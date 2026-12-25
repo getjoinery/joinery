@@ -80,7 +80,7 @@ class SubscriptionTier extends SystemBase {
             $count = $existing_groups->count_all();
 
             if ($count > 0) {
-                throw new Exception('A subscription tier with the name "' . $this->get('sbt_name') . '" already exists');
+                throw new SystemDisplayableError('A subscription tier with the name "' . $this->get('sbt_name') . '" already exists');
             }
 
             $group = new Group(NULL);

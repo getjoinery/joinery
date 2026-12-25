@@ -101,6 +101,13 @@ web session for the key's user (session id regenerated), marks it
 302s to the target. Invalid, used, or expired tokens render an "expired link"
 page (HTTP 410); the app's recovery is minting a fresh token.
 
+An ordinary browser (Safari, Chrome, Edge, Firefox) and a request another
+site's page sent (`Sec-Fetch-Site: cross-site` or `same-site`) get the same
+page and the token stays unspent: a bridge link sent to someone would
+otherwise sign their browser in as the sender. A webview keeps the name its
+system gives it (Android's says `; wv)`, an iPhone's has no `Safari/`); an app
+that sets a user agent of its own must not look like a browser.
+
 Tokens live in `abt_app_bridge_tokens` (`data/app_bridge_tokens_class.php`):
 60-second TTL, stored as SHA-256 hashes, purged opportunistically on mint.
 The plaintext exists only in the mint response and is never logged.
@@ -218,10 +225,13 @@ What the kit provides:
   redirect (bridged session gone) or an expired bridge token (410) triggers
   one silent re-bridge back to the intended path; a dead API key makes the
   re-bridge mint 401, which signs out the whole app. Link policy: same-origin
-  navigations stay in-webview, off-site links and non-web schemes leave the
-  app (Safari, Mail), subframes are untouched. The native bar shows the page
+  navigations stay in-webview; off-site links, `mailto:` and `tel:` leave the
+  app (Safari, Mail, Phone); any other scheme does nothing (`OutsideLinks`,
+  the one rule for every address that leaves the app); subframes are untouched.
+  The native bar shows the page
   title and a history-back chevron; pull-to-refresh, file uploads (WKWebView
-  native pickers), downloads (share-sheet hand-off), JS alert/confirm/prompt
+  native pickers), downloads (handed to the share sheet and deleted when it
+  closes, `OpenedFiles`), JS alert/confirm/prompt
   as native panels, and loading/error/offline-retry states are built in.
   The webview stays inside the safe area — extending under the native tab
   bar would leave fixed-bottom web UI (cookie consent, sticky action bars)
@@ -269,7 +279,8 @@ change is immediately visible in both:
 - **Thread view** (`ThreadDetailView` + `MessageCardView`) — subject header,
   message cards with older messages collapsed; opening marks the thread read
   (the reader's explicit `mark_read`); HTML bodies render in a sandboxed
-  `WKWebView` (content JavaScript off, link taps open externally, height
+  `WKWebView` (content JavaScript off; a tapped web, mail or phone link opens
+  externally and nothing else leaves the page; height
   self-measured); plain bodies render as native text; inline images arrive
   as signed URLs already rewritten server-side; attachment chips download
   via their signed URL into the share sheet. Toolbar: archive, mark unread,
@@ -393,10 +404,10 @@ conversation opened natively and one opened on the web are the same thread:
   poll handle, the store polls `chat_poll` (~600ms) folding partial text into
   the row until it settles; the poll's `activity` + `running_seconds` render
   as a live status line on the running turn ("Waiting for glm-5p2… · 2m 40s").
-  A turn that proposes a mutating action shows an
-  inline Confirm / Cancel card resolved through `chat_confirm`. Turn delete
-  and a lightweight block-markdown renderer (headings, bullets, rules, inline
-  emphasis) round it out.
+  An action a turn proposes waits for approval, and the approval card is on the
+  web chat: the app shows the assistant's own words about it and no card. Turn
+  delete and a lightweight block-markdown renderer (headings, bullets, rules,
+  inline emphasis) round it out.
 - **Settings sheet** (`ChatSettingsSheet`, gear toolbar button) — the per-chat
   controls: a model picker (catalog from `chat_controls`, with a not-private
   warning), Data access / Web search toggles, a thinking-level picker, and the
@@ -424,7 +435,7 @@ Accessibility ids (`chat_*`) are the stable UI-test API: `chat_loading`,
 `chat_error`, `chat_retry`, `chat_list`, `chat_empty`, `chat_new`,
 `chat_thread_loading`, `chat_thread_empty`, `chat_transcript`,
 `chat_user_message`, `chat_assistant_message`, `chat_typing`,
-`chat_activity`, `chat_confirm_card`, `chat_confirm_yes`, `chat_confirm_no`, `chat_composer`,
+`chat_activity`, `chat_composer`,
 `chat_send`, `chat_attach`, `chat_attachment_strip`, `chat_attachment_remove`,
 `chat_attachment_notice`, `chat_attachment_image`, `chat_attachment_chip`,
 `chat_settings`, `chat_set_model`, `chat_set_data_access`,
@@ -688,9 +699,10 @@ What the library provides:
   their targets directly. A `/login` redirect (bridged session gone) or an
   expired bridge token (410) triggers one silent re-bridge back to the intended
   path; a dead API key makes the re-bridge mint 401, which signs out the whole
-  app. Link policy: same-origin navigations stay in-webview, off-site links open
-  in Custom Tabs and non-web schemes (mailto, tel) leave the app, subframes are
-  untouched. The native app bar shows the page title; system back walks webview
+  app. Link policy: same-origin navigations stay in-webview; off-site links open
+  in Custom Tabs, `mailto:` and `tel:` leave the app, any other scheme does
+  nothing (`OutsideLinks`, the one rule for every address that leaves the app);
+  subframes are untouched. The native app bar shows the page title; system back walks webview
   history before the shell's navigation. Pull-to-refresh, file uploads (SAF
   picker), downloads (DownloadManager, carrying the bridged cookie), and
   loading/error/offline-retry states are built in. A file a page makes itself
@@ -741,7 +753,8 @@ suites) but no client code:
 - **Thread view** (`ThreadDetailScreen` + `MessageCard`) — subject header,
   message cards with older messages collapsed; opening marks the thread read
   (the reader's explicit `mark_read`); HTML bodies render in a sandboxed
-  `WebView` (JavaScript off, link taps open externally, height
+  `WebView` (JavaScript off; a tapped web, mail or phone link opens externally,
+  and a page that sends itself on goes nowhere; height
   self-measured); plain bodies render as native selectable text; inline
   images arrive as signed URLs already rewritten server-side; attachment
   chips download via their signed URL into the system viewer/share sheet
@@ -826,7 +839,9 @@ sign-out, on a 401, and when `vault_client_probe` (called at launch and on
 foreground) says this device no longer holds the scope or the vault's key is
 not the one the secret derives. That last case is a rotation or a
 recovery-code use: the app wipes the secret and shows the enroll banner again.
-Sign-out keeps the device key, so re-enrollment approves the same one.
+Sign-out wipes every secret the account stored on the phone, the mail secret and
+the key of the person's own AI model, whether or not a mailbox was opened since
+the app started. It keeps the device key, so re-enrollment approves the same one.
 
 **Reading.** List rows and messages arrive with empty clear fields and a
 `sealed` shape; the app opens the row key (`v2.edgeseal.mail.`) with the mail
@@ -977,11 +992,11 @@ client code is:
   `chat_send` returns a poll handle, the store polls `chat_poll` (~600ms)
   folding partial text into the row until it settles; the poll's `activity`
   + `running_seconds` render as a live status line on the running turn
-  ("Waiting for glm-5p2… · 2m 40s"). A turn that proposes
-  a mutating action shows an inline Confirm / Cancel card resolved through
-  `chat_confirm`. Long-press deletes a turn; a lightweight block-markdown
-  renderer (headings, bullets, rules, inline bold/italic/code) rounds it
-  out.
+  ("Waiting for glm-5p2… · 2m 40s"). An action a turn proposes waits
+  for approval, and the approval card is on the web chat: the app shows the
+  assistant's own words about it and no card. Long-press deletes a turn; a
+  lightweight block-markdown renderer (headings, bullets, rules, inline
+  bold/italic/code) rounds it out.
 - **Settings sheet** (`ChatSettingsSheet`, gear top-bar button) — the
   per-chat controls: a model picker (catalog from `chat_controls`, with a
   not-private warning), Data access / Web search toggles, a thinking-level
@@ -1010,7 +1025,7 @@ Compose `testTag` values (`chat_*`) are the stable UI-test addressing:
 `chat_empty`, `chat_search`, `chat_new`, `chat_back`, `chat_thread_loading`,
 `chat_thread_error`, `chat_thread_empty`, `chat_transcript`,
 `chat_user_message`, `chat_assistant_message`, `chat_typing`,
-`chat_activity`, `chat_confirm_card`, `chat_confirm_yes`, `chat_confirm_no`, `chat_composer`,
+`chat_activity`, `chat_composer`,
 `chat_send`, `chat_attach`, `chat_attachment_strip`,
 `chat_attachment_remove`, `chat_attachment_notice`, `chat_attachment_image`,
 `chat_attachment_chip`, `chat_settings`, `chat_settings_loading`,

@@ -12,6 +12,7 @@
  * reasoning about the deployment, which is the page's job. What it may not do
  * is invent a field the manifest does not declare.
  *
+ * @version 1.17 - a field whose declared access_class the admin does not reach is drawn locked, saying who may change it
  * @version 1.16 - a number setting whose stored value is no number says what is stored (B544)
  * @version 1.15 - after a refused save a field is drawn with what was typed (SettingsWriter::typed), never a credential
  * @version 1.14 - a vault-gated field says it is protected, and is drawn locked while the acting user's
@@ -362,6 +363,11 @@ class SettingsFieldRenderer {
 				$note = 'Protected: an admin who holds a vault changes this only while it is unlocked.';
 			}
 			$field['helptext'] = trim(($field['helptext'] ?? '') . ' ' . $note);
+		}
+		// One that needs a higher level than the page is drawn, and locked.
+		if (empty($declaration['secret']) && !SettingsWriter::mayChange($name)) {
+			$field['disabled'] = true;
+			$field['helptext'] = trim(($field['helptext'] ?? '') . ' Only a level ' . SettingsDeclarations::writeLevel($name) . ' admin may change this.');
 		}
 		$skip_options  = (array)($extra['skip_options'] ?? array());
 		$option_labels = (array)($extra['option_labels'] ?? array());

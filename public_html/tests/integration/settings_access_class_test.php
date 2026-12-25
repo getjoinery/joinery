@@ -1,0 +1,120 @@
+<?php
+/** @joinery-test
+ * name: settings_access_class
+ * tier: test-db
+ * env: dev-only
+ * needs: [test-db]
+ * covers: [public_html/includes/SettingsWriter.php, public_html/includes/SettingsDeclarations.php, public_html/includes/SettingsFieldRenderer.php, public_html/settings.json, public_html/adm/logic/admin_settings_email_logic.php]
+ */
+/**
+ * A setting that says where a stored credential, or the site's mail, is sent
+ * changes at the level the credential does.
+ *
+ * A level 8 admin may open the Email page and may not read the mail password.
+ * Pointing the site at a server of their own would hand it to them, and so
+ * would having every mail redirected to them: a password reset of a level 10
+ * account is a mail. Such a setting declares `"access_class": "keys"`, and
+ * SettingsWriter holds it on every page that saves one.
+ *
+ * Run: php tests/run.php test-db --filter=settings_access_class
+ *
+ * @version 1.0
+ */
+require_once(__DIR__ . '/../lib/harness.php');
+harness_boot();
+harness_test_mode();
+require_once(__DIR__ . '/../lib/logic.php');
+
+$snapshot = harness_settings_snapshot();
+harness_defer(function () use ($snapshot) { harness_settings_restore($snapshot); });
+
+$people = array();
+$as = function (int $level) use (&$people): void {
+	$people[$level] = $people[$level] ?? (int)make_user('SetClass' . $level, $level)->key;
+	$_SESSION = array('usr_user_id' => $people[$level], 'loggedin' => true, 'permission' => $level);
+};
+$stored = function (string $name): ?string {
+	$q = DbConnector::GetPreparedStatement('SELECT stg_value FROM stg_settings WHERE stg_name = ?');
+	$q->execute(array($name));
+	$value = $q->fetchColumn();
+	return $value === false ? null : (string)$value;
+};
+
+// ---------------------------------------------------------------------------
+section('Every setting that names where a credential goes says so');
+
+// Fields that read like one and send nothing: what the plugin shows, or a
+// public address no credential goes to.
+$no_credential = array(
+	'dns_filtering_dns_host' => 'the public name a device is told to use',
+	'joinery_calls_turn_urls' => 'browsers call it, with a name and password made for one call',
+);
+$holders = array();
+foreach (SettingsDeclarations::all() as $name => $d) {
+	if (!empty($d['secret'])) $holders[$d['_source'] . '/' . $d['_group']] = $name;
+}
+$holders['joinery_ai/advanced'] = 'joinery_ai_fireworks_api_key';
+$unmarked = array();
+foreach (SettingsDeclarations::all() as $name => $d) {
+	if (!empty($d['managed']) || !empty($d['secret']) || isset($no_credential[$name])) continue;
+	if (!preg_match('/(internal_url|base_url|service_url|services_url|api_url|api_link|turn_urls|_host|_port|_endpoint)$/', $name)) continue;
+	if (isset($holders[$d['_source'] . '/' . $d['_group']]) && ($d['access_class'] ?? '') !== 'keys') $unmarked[] = $name;
+}
+check($unmarked === array(), 'each address beside a credential is marked keys', implode(', ', $unmarked));
+
+$marked = array();
+foreach (SettingsDeclarations::active() as $name => $d) {
+	if (isset($d['access_class']) && empty($d['managed'])) $marked[] = $name;
+}
+$mail = array('smtp_host', 'smtp_port', 'smtp_auth', 'mailgun_eu_api_link', 'email_service', 'email_fallback_service',
+	'email_test_mode', 'email_test_recipient', 'connected_account_id', 'services_url');
+check(array_diff($mail, $marked) === array(), 'so is what decides where the mail goes', implode(', ', array_diff($mail, $marked)));
+$backups = array();
+foreach (SettingsDeclarations::forGroup('backups', 'core') as $d) $backups[] = $d['name'];
+check($backups !== array() && array_diff($backups, $marked) === array(), 'and the backups group, whose own page is level 10', implode(', ', array_diff($backups, $marked)));
+check(SettingsDeclarations::schemaErrors() === array(), 'the manifests are well-formed', implode('; ', SettingsDeclarations::schemaErrors()));
+
+// ---------------------------------------------------------------------------
+section('Below level 10 none of them changes');
+
+$as(8);
+$passed = array();
+foreach ($marked as $name) {
+	$before = $stored($name);
+	$write = SettingsWriter::write(array($name => '17'), array('page' => 'settings_access_class_test'));
+	if ($write['written'] !== array() || $stored($name) !== $before || strpos($write['errors'][$name][0] ?? '', 'level 10') === false) $passed[] = $name;
+}
+check(count($marked) >= 20 && $passed === array(), 'each is refused, naming the level, and nothing is stored', implode(', ', $passed));
+
+$post = function (array $fields) {
+	return harness_call_logic('adm/logic/admin_settings_email_logic.php', 'admin_settings_email_logic', $fields, 'POST');
+};
+$r = $post(array('email_test_mode' => '1', 'email_test_recipient' => 'mine@example.com'));
+check(!empty($r->data['errors']) && $stored('email_test_recipient') !== 'mine@example.com', 'the Email page redirects no mail for a level 8', json_encode($r->data));
+
+$same = array('smtp_host' => (string)$stored('smtp_host'), 'email_service' => (string)$stored('email_service'), 'defaultemailname' => 'Set Class');
+$r = $post($same);
+check(empty($r->data['errors']) && $stored('defaultemailname') === 'Set Class', 'their save of the rest of the page goes through, the locked values unchanged', json_encode($r->data));
+
+$draw = function (string $name): string {
+	$fw = new FormWriterV2HTML5('sac_form');
+	ob_start();
+	$out = SettingsFieldRenderer::renderGroup($fw, SettingsDeclarations::get($name)['_group'], array('only' => array($name)));
+	return ob_get_clean() . (is_string($out) ? $out : '');
+};
+$html = $draw('smtp_host');
+check(preg_match('/<input[^>]*name="smtp_host"[^>]*\sdisabled/', $html) === 1 && strpos($html, 'Only a level 10 admin may change this.') !== false,
+	'the field is drawn locked, saying who may', $html);
+
+// ---------------------------------------------------------------------------
+section('At level 10 they change');
+
+$as(10);
+$write = SettingsWriter::write(array('smtp_host' => 'sac.example.com', 'email_test_recipient' => 'sac@example.com'), array('page' => 'settings_access_class_test'));
+check($write['errors'] === array() && $stored('smtp_host') === 'sac.example.com' && $stored('email_test_recipient') === 'sac@example.com', 'a level 10 saves them', json_encode($write));
+check(strpos($draw('smtp_host'), ' disabled') === false, 'and is drawn an open field');
+$_SESSION = array();
+$write = SettingsWriter::write(array('smtp_host' => 'sac2.example.com'), array('page' => 'settings_access_class_test'));
+check($write['errors'] === array() && $stored('smtp_host') === 'sac2.example.com', 'a command-line run is the server\'s own');
+
+harness_finish();

@@ -18,7 +18,8 @@
 	require_once(PathHelper::getIncludePath('data/event_logs_class.php'));
 	
 	$session = SessionControl::get_instance();
-	$session->check_permission(5);
+	// Every row this writes (orders, addresses, people, invoices) is personal.
+	$session->check_permission('personal:write');
 	// A button on the Orders page (POST), never a link: a link is a GET any
 	// other site can make the browser follow.
 	if (PHP_SAPI !== 'cli' && !LibraryFunctions::isFormSubmission()) {
@@ -30,7 +31,8 @@
 	$event_log = new EventLog(NULL);
 	$event_log->set('evl_event', 'stripe_charges_synchronize');
 	$event_log->set('evl_usr_user_id', User::USER_SYSTEM);
-	$event_log->save();
+	// The run's own log row is the site's record, not the person's edit.
+	SystemBase::server_initiated_write(function () use ($event_log) { $event_log->save(); });
 	$event_log->load();
 	
 	$settings = Globalvars::get_instance();
@@ -318,28 +320,28 @@
 					$order->set('ord_stripe_charge_id', $charge->id);			
 				}
 				if($verbose){
-					echo 'Charge: '.$order->get('ord_stripe_charge_id').'<br>';	
+					echo 'Charge: '.htmlspecialchars((string)$order->get('ord_stripe_charge_id'), ENT_QUOTES, 'UTF-8').'<br>';	
 				}
 				
 				if(!$order->get('ord_stripe_payment_intent_id')){
 					$order->set('ord_stripe_payment_intent_id', $charge->payment_intent);					
 				}
 				if($verbose){
-					echo 'PI: '.$order->get('ord_stripe_payment_intent_id').'<br>';
+					echo 'PI: '.htmlspecialchars((string)$order->get('ord_stripe_payment_intent_id'), ENT_QUOTES, 'UTF-8').'<br>';
 				}
 				
 				if(!$order->get('ord_stripe_invoice_id')){
 					$order->set('ord_stripe_invoice_id', $charge->invoice);					
 				}
 				if($verbose){
-					echo 'Invoice: '.$order->get('ord_stripe_invoice_id').'<br>';
+					echo 'Invoice: '.htmlspecialchars((string)$order->get('ord_stripe_invoice_id'), ENT_QUOTES, 'UTF-8').'<br>';
 				}
 				
 				if(!$order->get('ord_usr_user_id') && $order_user){
 					$order->set('ord_usr_user_id', $order_user->key);			
 				}	
 				if($verbose){				
-					echo 'User: '.($order_user ? $order_user->display_name() : '(none)').'<br>';
+					echo 'User: '.htmlspecialchars($order_user ? $order_user->display_name() : '(none)', ENT_QUOTES, 'UTF-8').'<br>';
 				}
 
 				
@@ -359,7 +361,7 @@
 							$address->save();
 						}	
 						if($verbose){						
-							echo 'Default address: '.$address->get_address_string().'<br>';		
+							echo 'Default address: '.htmlspecialchars((string)$address->get_address_string(), ENT_QUOTES, 'UTF-8').'<br>';		
 						}							
 					}
 					else{
@@ -375,7 +377,7 @@
 						$address->set('usa_is_default', TRUE);
 						$address->set('usa_privacy', 2);
 						if($verbose){
-							print_r($address);
+							echo '<pre>'.htmlspecialchars(print_r($address, true), ENT_QUOTES, 'UTF-8').'</pre>';
 						}
 						$address->save();
 						//$address->update_coordinates();
@@ -385,7 +387,7 @@
 				else{
 					$user_name = LibraryFunctions::doSplitName($charge->billing_details->name);
 					if($charge['metadata']['customer_email']){
-						echo '<b>NEW USER: '.$charge['metadata']['customer_email'].'</b><br>';
+						echo '<b>NEW USER: '.htmlspecialchars((string)$charge['metadata']['customer_email'], ENT_QUOTES, 'UTF-8').'</b><br>';
 						$data = array(
 							'usr_first_name' => $user_name['first'],
 							'usr_last_name' => $user_name['last'],
@@ -397,7 +399,7 @@
 						//echo '<b>'.$print_r($order_user).'</b><br>'; 					
 					}
 					else if($charge->billing_details->email){
-						echo '<b>NEW USER: '.$charge->billing_details->email.'</b><br>';
+						echo '<b>NEW USER: '.htmlspecialchars((string)$charge->billing_details->email, ENT_QUOTES, 'UTF-8').'</b><br>';
 						$data = array(
 							'usr_first_name' => $user_name['first'],
 							'usr_last_name' => $user_name['last'],
@@ -461,5 +463,5 @@
 	
 	$event_log->set('evl_was_success', 1);
 	$event_log->set('evl_note', 'Charges processed: '.$num_processed);
-	$event_log->save();	
+	SystemBase::server_initiated_write(function () use ($event_log) { $event_log->save(); });
 ?>

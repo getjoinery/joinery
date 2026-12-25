@@ -15,6 +15,7 @@
  * run's working area once and read from there. In practice that is the Takeout
  * case — a zip holding one large mbox — and there is no way to avoid the copy.
  *
+ * @version 1.2 - unpacks into a folder only the site can open, and a copy cut short is never taken for the member
  * @version 1.1 - a member's first bytes are all that were asked for: one read of a zip stream gives 8 KB, and a
  *                message with longer headers lost its From and its labels
  * @version 1.0
@@ -101,24 +102,12 @@ class ZipReader extends MailArchiveTreeReader {
 			return $local;
 		}
 		if (!is_dir($this->work_dir)) {
-			@mkdir($this->work_dir, 0777, true);
+			@mkdir($this->work_dir, 0700, true);
 		}
-		$in = @fopen('zip://' . $path . '#' . $member, 'rb');
-		if (!$in) {
-			throw new RuntimeException('The archive member could not be opened.');
+		// Whole or not at all: the next pass takes what is here for the member.
+		if (!LibraryFunctions::copy_whole('zip://' . $path . '#' . $member, $local, 0600)) {
+			throw new RuntimeException('The archive member could not be unpacked.');
 		}
-		$out = @fopen($local, 'wb');
-		if (!$out) {
-			fclose($in);
-			throw new RuntimeException('The working area could not be written to.');
-		}
-		try {
-			stream_copy_to_stream($in, $out);
-		} finally {
-			fclose($in);
-			fclose($out);
-		}
-		@chmod($local, 0666);
 		return $local;
 	}
 }

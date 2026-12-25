@@ -31,6 +31,8 @@
  * visitor and refuses the version row.
  *
  * @version 0.1.0
+ * @version 0.2.2 - a password change ends an open document
+ * @version 0.2.1 - a disabled or deleted account's token opens nothing
  * @version 0.2.0 - PutFile's writes run under rule_checked_write(); $body_path lets the suite send a body
  */
 class OfficeEditorWopi {
@@ -62,9 +64,21 @@ class OfficeEditorWopi {
 			if (!$file || ($file->get('fil_delete_time') !== null && $file->get('fil_delete_time') !== '')) {
 				return self::reply(404, array('error' => 'no such file'));
 			}
+			// A session's token outlives the account's standing: one that was
+			// disabled or deleted since it was made opens nothing more.
 			$user = new User($claims['user_id'], true);
-			if (!$user->key || !DriveHelper::can_read(DriveHelper::ENTITY_FILE, $file, $user->key)) {
+			if (!$user->key || $user->get('usr_delete_time') || !$user->actions_allowed() || !DriveHelper::can_read(DriveHelper::ENTITY_FILE, $file, $user->key)) {
 				return self::reply(404, array('error' => 'no such file'));
+			}
+			// The password was changed since the document was opened: whoever
+			// opened it signs in again. The page is told why its save failed.
+			if ((int)$user->get('usr_session_generation') !== $claims['generation']) {
+				if ($method === 'POST') {
+					SystemBase::rule_checked_write(function () use ($file) {
+						OfficeEditorSession::recordRefusal($file->key, 'signed_out');
+					});
+				}
+				return self::reply(401, array('error' => 'signed out since'));
 			}
 			// The level is asked now, not at open: a file moved into a Private
 			// folder mid-session stops at its next request.

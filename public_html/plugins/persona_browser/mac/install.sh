@@ -29,8 +29,8 @@ echo "==> Persona Browser setup  ($APP_DIR)"
 
 # --- 1. platform detection --------------------------------------------------
 case "$(uname -m)" in
-  arm64)  NODE_ARCH="darwin-arm64" ;;
-  x86_64) NODE_ARCH="darwin-x64" ;;
+  arm64)  NODE_ARCH="darwin-arm64"; NODE_SHA256="3f1cf157479c1480352083105e13faf9d008ede98e7e157746b6df940d197b94" ;;
+  x86_64) NODE_ARCH="darwin-x64";   NODE_SHA256="d35e95230f46f6f0751df497c56622c6735e05d5e1fb1630996a005b9d328fe4" ;;
   *) echo "Unsupported CPU: $(uname -m)"; exit 1 ;;
 esac
 
@@ -56,6 +56,11 @@ if [ "$("$APP_DIR/node/bin/node" --version 2>/dev/null || true)" != "$NODE_VERSI
   echo "==> Downloading Node $NODE_VERSION ($NODE_ARCH)"
   TARBALL="node-$NODE_VERSION-$NODE_ARCH.tar.xz"
   curl -fsSL "https://nodejs.org/dist/$NODE_VERSION/$TARBALL" -o "/tmp/$TARBALL"
+  if ! echo "$NODE_SHA256  /tmp/$TARBALL" | shasum -a 256 -c - >/dev/null; then
+    rm -f "/tmp/$TARBALL"
+    echo "The Node download is not the file nodejs.org lists for $NODE_VERSION. Nothing was installed."
+    exit 1
+  fi
   rm -rf "${APP_DIR:?}/node"
   mkdir -p "$APP_DIR/node"
   tar -xJf "/tmp/$TARBALL" -C "$APP_DIR/node" --strip-components=1

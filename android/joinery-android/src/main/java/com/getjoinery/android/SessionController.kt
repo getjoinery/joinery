@@ -106,22 +106,23 @@ class SessionController(
         try {
             val envelope = client.request("GET", "/api/v1/auth/session")
             val user = UserSummary.from(envelope["data"])
-            if (user == null) signOutLocally() else enterUnlessHeld(envelope, user)
-        } catch (e: JoineryApiError) {
-            when (e) {
-                is JoineryApiError.Authentication -> signOutLocally() // key revoked while away
-                is JoineryApiError.UpgradeRequired -> state = State.UpgradeRequired(e.text)
-                is JoineryApiError.Network -> {
-                    // Offline at launch with a stored key: enter with a
-                    // placeholder; the next successful call refreshes the summary.
-                    state = State.LoggedIn(UserSummary.offlinePlaceholder)
-                    scope.launch { refreshUser() }
-                }
-                else -> signOutLocally()
-            }
+            // No user in it: not the site's answer (a portal's JSON).
+            if (user == null) enterAndAskAgain() else enterUnlessHeld(envelope, user)
         } catch (e: Exception) {
-            signOutLocally()
+            when {
+                signsOut(e) -> signOutLocally() // key revoked while away
+                e is JoineryApiError.UpgradeRequired -> state = State.UpgradeRequired(e.text)
+                // Offline, a redirect, a proxy's page, a server error: none of
+                // them says the key is bad, so the session stays.
+                else -> enterAndAskAgain()
+            }
         }
+    }
+
+    /** Enter with a placeholder; the next successful call brings the summary. */
+    private fun enterAndAskAgain() {
+        state = State.LoggedIn(UserSummary.offlinePlaceholder)
+        scope.launch { refreshUser() }
     }
 
     /** `auth/login`: mints a session key, stores it, enters the app. An
@@ -221,7 +222,10 @@ class SessionController(
         try {
             val envelope = client.request("GET", "/api/v1/auth/session")
             UserSummary.from(envelope["data"])?.let { enterUnlessHeld(envelope, it) }
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            // A refused key has signed the app out, and an app too old shows
+            // the upgrade screen: neither enters.
+            if (signsOut(e) || e is JoineryApiError.UpgradeRequired) return
             if (fallback != null && state !is State.Held) state = State.LoggedIn(fallback)
         }
     }
@@ -239,6 +243,9 @@ class SessionController(
     }
 
     companion object {
+        /** Only the site's own authentication error signs a stored session out. */
+        fun signsOut(error: Exception): Boolean = error is JoineryApiError.Authentication
+
         /** What the hold screen says for what is owed (`auth/session` `hold.owed`). */
         fun holdMessage(owed: String): String = when (owed) {
             "terms" -> "Please accept the terms to continue."

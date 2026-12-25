@@ -19,11 +19,11 @@ class RememberTool implements RecipeToolInterface, QueueableToolInterface {
     public function renderProposedAction(array $input): array {
         $lines = ['Remember a fact in your private memory'];
         if (trim((string)($input['title'] ?? '')) !== '') {
-            $lines[] = 'title: ' . ProposedActionFacts::scalar($input['title']);
+            $lines = array_merge($lines, ProposedActionFacts::verbatim('title', $input['title']));
         }
         $lines = array_merge($lines, ProposedActionFacts::verbatim('content', $input['content'] ?? ''));
         if (!empty($input['tags'])) {
-            $lines[] = 'tags: ' . ProposedActionFacts::scalar($input['tags']);
+            $lines = array_merge($lines, ProposedActionFacts::verbatim('tags', $input['tags']));
         }
         return $lines;
     }

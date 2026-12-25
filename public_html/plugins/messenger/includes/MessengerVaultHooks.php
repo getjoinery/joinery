@@ -12,6 +12,7 @@
  * hook itself needs no declaration: Message declares $sealed_fields and its own
  * decrypt path on the class, which loads wherever a message is read.
  *
+ * @version 1.1 - the opener is told which size is read
  * @version 1.0
  */
 class MessengerVaultHooks {
@@ -24,7 +25,7 @@ class MessengerVaultHooks {
 	 * plaintext and streams unchanged.
 	 */
 	public static function openAttachmentStream(File $file, $size_key = null) {
-		return $file->is_sealed() ? new ConversationAttachmentStream($file) : null;
+		return $file->is_sealed() ? new ConversationAttachmentStream($file, $size_key ?? 'original') : null;
 	}
 
 	/**

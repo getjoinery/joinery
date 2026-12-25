@@ -2,6 +2,7 @@
 /**
  * API v1 Endpoint
  *
+ * @version 2.56 - the borrowed session is given back by SessionControl::set_api_user() itself
  * @version 2.55 - a collection's page must be a whole number from 0, or the answer is a 400
  * @version 2.54 - a caller below a model's write level writes it only for the verbs the model gives its owner ($api_owner_writes)
  * @version 2.53 - the failed-auth limit holds on the sign-in endpoints whatever key headers the request carries
@@ -535,6 +536,51 @@ function api_authorize_row($object, $method, $auth_data) {
 	}
 }
 
+/**
+ * Set a field a caller named, when the model declares it. Any other name is
+ * passed over, as it is stored nowhere: SystemBase::set() logs one, and what a
+ * caller names must not fill the log.
+ */
+function api_set_declared($object, string $key, $value): void {
+	if (array_key_exists($key, $object::$field_specifications)) {
+		$object->set($key, $value);
+	}
+}
+
+/**
+ * Answer a record request that failed. The model's own refusal keeps its words
+ * and a value the database refused gets one fixed sentence, both 400
+ * (ErrorStatus::callerMessage()); a fault is thrown on, so ApiErrorHandler
+ * records it and answers 500 with an error_ref. The request log's note takes
+ * the sentence that was answered, since the agent can send that note off the
+ * machine.
+ */
+function api_record_failed(Throwable $e, string $doing, string $request, $api_user): never {
+	if ($e instanceof VaultLockedException) {
+		// The record exists and the caller may read it — its content is
+		// sealed and nobody who can open it is present. That is a different
+		// answer from "broken", and a client can act on it: prompt to
+		// unlock, then retry. Never the ciphertext, and never a 200.
+		RequestLogger::log('api', $request, false, [
+			'user_id' => $api_user->key,
+			'status_code' => 423,
+			'error_type' => 'VaultLocked',
+		]);
+		api_error('That content is sealed. Unlock your vault to read it.', 'VaultLocked', 423);
+	}
+	$told = ErrorStatus::callerMessage($e);
+	RequestLogger::log('api', $request, false, [
+		'user_id' => $api_user->key,
+		'status_code' => $told === null ? 500 : 400,
+		'error_type' => $told === null ? 'ServerError' : 'TransactionError',
+		'note' => $told ?? get_class($e),
+	]);
+	if ($told === null) {
+		throw $e;
+	}
+	api_error('Unable to ' . $doing . ' object (' . $told . ')', 'TransactionError', 400);
+}
+
 // Security headers
 header("X-Content-Type-Options: nosniff");
 header("X-Frame-Options: DENY");
@@ -921,9 +967,8 @@ if (strtolower($url_segments[2] ?? '') === 'action' && isset($url_segments[3])) 
 // model write-path check (spec declared_permissions 3.2) then sees who it is
 // and the level the request was authorized at.
 if ($api_user !== null) {
-	$api_session = SessionControl::get_instance();
-	$api_session->set_api_user($api_user->key, $api_entry ? $api_entry->key : null, (int)$auth_data['current_user_permission']);
-	register_shutdown_function(function () use ($api_session) { $api_session->clear_api_user(); });
+	SessionControl::get_instance()->set_api_user($api_user->key, $api_entry ? $api_entry->key : null,
+		(int)$auth_data['current_user_permission']);
 }
 
 // URL segments were parsed above the pre-auth dispatches
@@ -1028,25 +1073,8 @@ if ($record_class !== null) {
 				'success_message' => $class_name . ' found.',
 				'data' => api_export_row($object)
 			);
-		} catch (VaultLockedException $e) {
-			// The record exists and the caller may read it — its content is
-			// sealed and nobody who can open it is present. That is a different
-			// answer from "broken", and a client can act on it: prompt to
-			// unlock, then retry. Never the ciphertext, and never a 200.
-			RequestLogger::log('api', $request_method . ' ' . $operation, false, [
-				'user_id' => $api_user->key,
-				'status_code' => 423,
-				'error_type' => 'VaultLocked',
-			]);
-			api_error('That content is sealed. Unlock your vault to read it.', 'VaultLocked', 423);
 		} catch (Exception $e) {
-			RequestLogger::log('api', $request_method . ' ' . $operation, false, [
-				'user_id' => $api_user->key,
-				'status_code' => 400,
-				'error_type' => 'TransactionError',
-				'note' => $e->getMessage()
-			]);
-			api_error('Unable to fetch object (' . $e->getMessage() . ')', 'TransactionError', 400);
+			api_record_failed($e, 'fetch', $request_method . ' ' . $operation, $api_user);
 		}
 
 	} else if ($request_method == 'put') {
@@ -1072,7 +1100,7 @@ if ($record_class !== null) {
 			// it cannot be flipped to forge ownership mid-update).
 			api_authorize_row($object, 'authenticate_write', $auth_data);
 			foreach (api_sanitize_write_input(api_record_write_fields($url_parts), $class_name, true, $auth_data) as $key => $value) {
-				$object->set($key, $value);
+				api_set_declared($object, $key, $value);
 			}
 			$object->prepare();
 			$object->save();
@@ -1083,13 +1111,7 @@ if ($record_class !== null) {
 				'data' => $object->export_for_api()
 			);
 		} catch (Exception $e) {
-			RequestLogger::log('api', $request_method . ' ' . $operation, false, [
-				'user_id' => $api_user->key,
-				'status_code' => 400,
-				'error_type' => 'TransactionError',
-				'note' => $e->getMessage()
-			]);
-			api_error('Unable to update object (' . $e->getMessage() . ')', 'TransactionError', 400);
+			api_record_failed($e, 'update', $request_method . ' ' . $operation, $api_user);
 		}
 
 	} else if ($request_method == 'post') {
@@ -1116,7 +1138,7 @@ if ($record_class !== null) {
 			if (!$object = $class_name::CreateNew($write_input)) {
 				$object = new $class_name(NULL);
 				foreach ($write_input as $key => $value) {
-					$object->set($key, $value);
+					api_set_declared($object, $key, $value);
 				}
 				$object->prepare();
 				api_authorize_row($object, 'authenticate_write', $auth_data);
@@ -1134,13 +1156,7 @@ if ($record_class !== null) {
 				'data' => $object->export_for_api()
 			);
 		} catch (Exception $e) {
-			RequestLogger::log('api', $request_method . ' ' . $operation, false, [
-				'user_id' => $api_user->key,
-				'status_code' => 400,
-				'error_type' => 'TransactionError',
-				'note' => $e->getMessage()
-			]);
-			api_error('Unable to create object (' . $e->getMessage() . ')', 'TransactionError', 400);
+			api_record_failed($e, 'create', $request_method . ' ' . $operation, $api_user);
 		}
 
 	} else if ($request_method == 'delete') {
@@ -1169,13 +1185,7 @@ if ($record_class !== null) {
 				'data' => $object->export_for_api()
 			);
 		} catch (Exception $e) {
-			RequestLogger::log('api', $request_method . ' ' . $operation, false, [
-				'user_id' => $api_user->key,
-				'status_code' => 400,
-				'error_type' => 'TransactionError',
-				'note' => $e->getMessage()
-			]);
-			api_error('Unable to delete object (' . $e->getMessage() . ')', 'TransactionError', 400);
+			api_record_failed($e, 'delete', $request_method . ' ' . $operation, $api_user);
 		}
 	}
 

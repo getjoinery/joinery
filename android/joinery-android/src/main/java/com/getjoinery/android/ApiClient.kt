@@ -158,6 +158,11 @@ class ApiClient(
             throw JoineryApiError.Network(e)
         }
 
+        // The API answers at its own address: a redirect is no answer of its,
+        // and it is not followed, because the session key would go with it.
+        if (status in 300..399) {
+            throw JoineryApiError.Server("Redirected", "The site sent the app to another address, which it does not follow. Check the site's address, or try again later.", status)
+        }
         val json = try {
             JsonValue.parse(text)
         } catch (e: Exception) {
@@ -356,7 +361,11 @@ class ApiClient(
             return parsed
         }
 
+        /** Follows no redirect: OkHttp would send the session key on to
+         *  whatever address the answer names. */
         fun defaultHttpClient(): OkHttpClient = OkHttpClient.Builder()
+            .followRedirects(false)
+            .followSslRedirects(false)
             .connectTimeout(30, TimeUnit.SECONDS)
             .readTimeout(30, TimeUnit.SECONDS)
             .callTimeout(30, TimeUnit.SECONDS)

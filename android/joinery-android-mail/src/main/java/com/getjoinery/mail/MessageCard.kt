@@ -1,9 +1,6 @@
 package com.getjoinery.mail
 
-import android.content.ActivityNotFoundException
 import android.content.Context
-import android.content.Intent
-import android.net.Uri
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -44,6 +41,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import android.webkit.WebResourceResponse
 import com.getjoinery.android.JsonValue
+import com.getjoinery.android.OutsideLinks
 import com.getjoinery.mail.fortress.FortressOpener
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -199,9 +197,11 @@ private fun MailHtmlBody(html: String, endToEnd: Boolean) {
                         view: WebView,
                         request: WebResourceRequest,
                     ): Boolean {
-                        // The only allowed load is the HTML string itself; any
-                        // link tap (http, mailto, …) leaves the app.
-                        openExternally(view.context, request.url)
+                        // The only allowed load is the HTML string itself. A
+                        // tapped link leaves the app; anything else goes nowhere.
+                        if (OutsideLinks.fromMail(request.url.scheme, request.isForMainFrame, request.hasGesture())) {
+                            OutsideLinks.open(view.context, request.url)
+                        }
                         return true
                     }
 
@@ -272,14 +272,6 @@ private fun DangerBanner(message: MailMessage) {
                 }
             }
         }
-    }
-}
-
-private fun openExternally(context: Context, url: Uri) {
-    try {
-        context.startActivity(Intent(Intent.ACTION_VIEW, url).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-    } catch (e: ActivityNotFoundException) {
-        // No handler for the scheme — drop the tap.
     }
 }
 

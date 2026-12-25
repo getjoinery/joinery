@@ -21,7 +21,8 @@ class PasskeyCeremonyException extends SystemBaseException {}
  *   - 'challenge': the pending challenge for the session's one in-flight
  *     ceremony. Single-use - consumed (deleted) before verification.
  *   - 'stepup': the step-up-verified marker; its created time is what
- *     PasskeyService::hasRecentStepUp() measures against.
+ *     SessionControl::has_recent_second_factor() measures against, and its
+ *     purpose is the account that confirmed (isStepUpOf()).
  *
  *   - 'dns_holder': a passkey older than the account's DNS recovery answered
  *     in this session (DnsRecovery::holderPresent()); its purpose is the account.
@@ -54,6 +55,14 @@ class PasskeyCeremony extends SystemBase {
 		'pks_expires_time'        => array('type'=>'timestamp(6)', 'is_nullable'=>false),
 		'pks_create_time'        => array('type'=>'timestamp(6)', 'default'=>'now()'),
 	);
+
+	/** Whether this is the step-up marker of account $user_id. A session can act as
+	 *  more than one account (an API key sent beside its cookie), and a
+	 *  confirmation is good only for the account whose factor gave it. */
+	public function isStepUpOf(int $user_id): bool {
+		return $user_id > 0 && (string)$this->get('pks_kind') === 'stepup'
+			&& (string)$this->get('pks_purpose') === (string)$user_id;
+	}
 }
 
 class MultiPasskeyCeremony extends SystemMultiBase {

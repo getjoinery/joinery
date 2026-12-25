@@ -52,10 +52,14 @@ class User extends SystemBase {	public static $prefix = 'usr';
 		'usr_totp_last_used_step', 'usr_email_is_verified_time',
 		'usr_recovery_email_verified_time', 'usr_signup_date', 'usr_signup_ip', 'usr_lastlogin_time',
 		'usr_delete_time', 'usr_pic_picture_id', 'usr_phn_phone_number_id',
+		// The account's own choices that its pages change behind a check the
+		// API has no place for: a link mailed to the new recovery address, a
+		// second-factor confirmation, the consent's own page.
+		'usr_recovery_email', 'usr_2fa_cadence', 'usr_private_ai_consent',
 	);
 	// A member's own details. Everything else on the row (the address list,
-	// the second-factor cadence, a forced password change, the terms) is
-	// changed by its own page, or by staff at the write level.
+	// a forced password change, the terms) is changed by its own page, or by
+	// staff at the write level.
 	public static $api_owner_writable_fields = array(
 		'usr_first_name', 'usr_last_name', 'usr_nickname', 'usr_bio', 'usr_timezone',
 		'usr_organization_name', 'usr_date_of_birth', 'usr_gender', 'usr_profile_visibility',
@@ -748,6 +752,29 @@ class User extends SystemBase {	public static $prefix = 'usr';
 		return parent::undelete();
 	}
 
+	/**
+	 * A changed address list is one is_ip_allowed() can use: a list whose every
+	 * entry IpAddress::entryProblem() finds nothing wrong with, or no list at
+	 * all. Every way of saving an account passes here (the admin page, the
+	 * REST update), so a list nobody can match is refused where it is written,
+	 * not found at the next sign-in. A list stored before is left alone.
+	 */
+	private function check_allowed_ips() {
+		if (!in_array('usr_allowed_ips', $this->changed_columns(), true)) {
+			return;
+		}
+		$list = self::allowed_ip_list($this->get('usr_allowed_ips'));
+		if ($list === null) {
+			throw new DisplayableUserException('Allowed Login IPs must be a list of addresses.');
+		}
+		foreach ($list as $entry) {
+			$problem = is_string($entry) ? IpAddress::entryProblem($entry) : 'an entry that is not text';
+			if ($problem !== null) {
+				throw new DisplayableUserException('Allowed Login IPs: ' . $problem . '.');
+			}
+		}
+	}
+
 	private function identifier_set_here($column) {
 		if ($this->key === NULL) {
 			return true;
@@ -806,6 +833,38 @@ class User extends SystemBase {	public static $prefix = 'usr';
 
 		return password_hash($password, PASSWORD_ARGON2ID, self::password_hash_options());
 	}
+
+	/** The longest a signed-in session may go on guessing: ten wrong passwords an account in fifteen minutes. */
+	const PASSWORD_CONFIRM_LIMIT = array(10, 900);
+
+	/**
+	 * The current password, asked again of someone who is signed in already.
+	 * A session in the wrong hands must not become a way to guess it, so every
+	 * page that asks shares one count for the account, whatever network the
+	 * guesses come from. The count is its own: filling it keeps nobody from
+	 * signing in. An empty field is no guess.
+	 *
+	 * @return string '' when it is right, else 'wrong' or 'limited' (not tried)
+	 */
+	function confirm_password($typed): string {
+		$typed = is_string($typed) ? $typed : '';
+		if ($typed === '') {
+			return 'wrong';
+		}
+		list($max, $seconds) = self::PASSWORD_CONFIRM_LIMIT;
+		$row = array('user_id' => (int)$this->key, 'key' => 'password:' . (int)$this->key);
+		if (!RequestLogger::rate_limit_state('password_confirm', $max, $seconds, false, null, $row['key'])['allowed']) {
+			return 'limited';
+		}
+		if ($this->check_password($typed)) {
+			return '';
+		}
+		RequestLogger::log('password_confirm', 'password_confirm', false, $row);
+		return 'wrong';
+	}
+
+	/** What a page says when confirm_password() answers 'limited'. */
+	const PASSWORD_CONFIRM_LIMITED = 'Too many wrong passwords. Please wait 15 minutes and try again.';
 
 	/**
 	 * True when $password is this account's. A good password that just
@@ -887,6 +946,12 @@ class User extends SystemBase {	public static $prefix = 'usr';
 			return true;
 		}
 
+		// An old hash, or an account with no password yet, is refused in no
+		// time at all: that would say which emails have an account, as a
+		// refusal for an unknown email must not (spend_password_check()).
+		if (password_get_info($stored)['algo'] === null) {
+			self::spend_password_check($password);
+		}
 		return false;
 	}
 
@@ -1063,7 +1128,7 @@ class User extends SystemBase {	public static $prefix = 'usr';
 	 * Verify a 6-digit TOTP code against the stored secret.
 	 * Allows +-1 time-step window (30s each) for clock drift.
 	 * Rejects codes from the same or earlier step than the last accepted code (replay prevention).
-	 * On success, updates usr_totp_last_used_step and saves.
+	 * On success the step is spent in the database (claim_totp_step()).
 	 *
 	 * @param string $code 6-digit TOTP code
 	 * @return bool true if valid and not replayed
@@ -1094,14 +1159,37 @@ class User extends SystemBase {	public static $prefix = 'usr';
 			}
 			$ts = $candidate_step * 30;
 			if (hash_equals($totp->at($ts), $code)) {
-				$this->set('usr_totp_last_used_step', $candidate_step);
-				// Before anyone is signed in: the code just proved is the authority.
-				SystemBase::server_initiated_write(function () { $this->save(); });
-				return true;
+				return $this->claim_totp_step($candidate_step);
 			}
 		}
 
 		return false;
+	}
+
+	/**
+	 * Spend a time step: true for the one request that moves the account's
+	 * last used step on to it. The comparison and the write are one statement,
+	 * so of two requests carrying the same code at the same moment one signs
+	 * in and the other is refused as a replay. The code just proved is the
+	 * authority; nobody is signed in yet.
+	 */
+	private function claim_totp_step(int $step): bool {
+		$q = DbConnector::get_instance()->get_db_link()->prepare(
+			'UPDATE usr_users SET usr_totp_last_used_step = :step
+			  WHERE usr_user_id = :id AND usr_delete_time IS NULL
+			    AND (usr_totp_last_used_step IS NULL OR usr_totp_last_used_step < :step_before)');
+		$q->execute(array(':step' => $step, ':step_before' => $step, ':id' => (int)$this->key));
+		SessionControl::forget_user((int)$this->key);
+		$won = $q->rowCount() === 1;
+		if (!$won) {
+			// What the other request left, so totp_code_already_used() can say why.
+			$q = DbConnector::get_instance()->get_db_link()->prepare(
+				'SELECT usr_totp_last_used_step FROM usr_users WHERE usr_user_id = ?');
+			$q->execute(array((int)$this->key));
+			$step = (int)$q->fetchColumn();
+		}
+		$this->set_as_stored('usr_totp_last_used_step', $step);
+		return $won;
 	}
 
 	/**
@@ -1158,7 +1246,8 @@ class User extends SystemBase {	public static $prefix = 'usr';
 	/**
 	 * Verify a backup code against the stored hashes. Strips dashes and
 	 * whitespace before comparison so users can paste with or without the dash.
-	 * On success, removes the used code from the array and saves.
+	 * On success the used code is taken out of the stored list, in one
+	 * statement: of two requests carrying the same code, one is accepted.
 	 *
 	 * @param string $code 8-character backup code (with or without dash)
 	 * @return bool true if valid
@@ -1177,12 +1266,21 @@ class User extends SystemBase {	public static $prefix = 'usr';
 			return false;
 		}
 
-		foreach ($hashes as $idx => $hash) {
-			if (password_verify($code, $hash)) {
-				array_splice($hashes, $idx, 1);
-				$this->set('usr_totp_backup_codes', json_encode($hashes));
-				// Before anyone is signed in: the backup code just proved is the authority.
-				SystemBase::server_initiated_write(function () { $this->save(); });
+		foreach ($hashes as $hash) {
+			if (is_string($hash) && password_verify($code, $hash)) {
+				// The backup code just proved is the authority; nobody is signed in yet.
+				$q = DbConnector::get_instance()->get_db_link()->prepare(
+					'UPDATE usr_users SET usr_totp_backup_codes = usr_totp_backup_codes - :used::text
+					  WHERE usr_user_id = :id AND usr_delete_time IS NULL
+					    AND jsonb_exists(usr_totp_backup_codes, :held)
+					  RETURNING usr_totp_backup_codes');
+				$q->execute(array(':used' => $hash, ':held' => $hash, ':id' => (int)$this->key));
+				$left = $q->fetchColumn();
+				SessionControl::forget_user((int)$this->key);
+				if ($left === false) {
+					return false;
+				}
+				$this->set_as_stored('usr_totp_backup_codes', $left);
 				return true;
 			}
 		}
@@ -1197,32 +1295,41 @@ class User extends SystemBase {	public static $prefix = 'usr';
 	 * IpAddress::matchesEntry() reads them.
 	 *
 	 * @param string $ip The IP address to check
-	 * @return bool True if allowed (empty whitelist = allow all), false if blocked
+	 * @return bool True if allowed (no list = no limit). A stored value that is
+	 *         not a list allows nobody: a limit was meant and cannot be read.
 	 */
 	function is_ip_allowed($ip) {
-		$allowed_ips = $this->get('usr_allowed_ips');
-
-		// If no whitelist is set, allow all IPs
-		if (empty($allowed_ips)) {
+		$allowed_ips = self::allowed_ip_list($this->get('usr_allowed_ips'));
+		if ($allowed_ips === null) {
+			error_log('Allowed login addresses of user ' . (int)$this->key . ' cannot be read: nobody is let in until the list is saved again.');
+			return false;
+		}
+		if (!$allowed_ips) {
 			return true;
 		}
-
-		// Decode JSON if it's a string
-		if (is_string($allowed_ips)) {
-			$allowed_ips = json_decode($allowed_ips, true);
-		}
-
-		// If decoding failed or empty array, allow all
-		if (!is_array($allowed_ips) || empty($allowed_ips)) {
-			return true;
-		}
-
 		foreach ($allowed_ips as $allowed) {
-			if (IpAddress::matchesEntry((string)$ip, (string)$allowed)) {
+			if (is_string($allowed) && IpAddress::matchesEntry((string)$ip, $allowed)) {
 				return true;
 			}
 		}
 		return false;
+	}
+
+	/**
+	 * usr_allowed_ips as the list it holds: empty when no limit is set (NULL,
+	 * an empty text, JSON null, [] or {}), null when it holds something else.
+	 */
+	private static function allowed_ip_list($stored): ?array {
+		if ($stored === null || $stored === '') {
+			return array();
+		}
+		if (is_string($stored)) {
+			$stored = json_decode($stored, true);
+			if ($stored === null) {
+				return json_last_error() === JSON_ERROR_NONE ? array() : null;
+			}
+		}
+		return is_array($stored) && array_is_list($stored) ? $stored : null;
 	}
 
 	/**
@@ -1450,8 +1557,15 @@ class User extends SystemBase {	public static $prefix = 'usr';
 		}
 		$recovery_changed = $this->key !== NULL && in_array('usr_recovery_email', $set_by_caller, true)
 			&& $this->value_changes('usr_recovery_email');
+		// The confirmed mark is the old address's: a new one starts without it,
+		// unless this save says it was confirmed too.
+		if ($recovery_changed && !in_array('usr_recovery_email_verified_time', $set_by_caller, true)
+				&& strtolower(trim((string)$this->access_stored('usr_recovery_email'))) !== strtolower(trim((string)$this->get('usr_recovery_email')))) {
+			$this->set('usr_recovery_email_verified_time', NULL);
+		}
 
 		$this->check_identifiers();
+		$this->check_allowed_ips();
 		parent::save($debug);
 		// The session's copy of this row is out of date from here.
 		SessionControl::forget_user((int)$this->key);

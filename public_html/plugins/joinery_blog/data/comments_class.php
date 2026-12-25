@@ -93,6 +93,10 @@ class Comment extends SystemBase {	public static $prefix = 'cmt';
 		return $body;
 	}
 
+	/** At most this many comments, in this many seconds, from one member or one visitor's network. */
+	const LIMIT = 3;
+	const LIMIT_SECONDS = 60;
+
 	static function add_comment($post_id, $session, $data){
 		$settings = Globalvars::get_instance();
 		// The post page hides the form when comments are off, or off for
@@ -102,6 +106,12 @@ class Comment extends SystemBase {	public static $prefix = 'cmt';
 		}
 		if(!$session->get_user_id() && !$settings->get_setting('comments_unregistered_users')){
 			throw new SystemDisplayableError('Please sign in to comment.');
+		}
+		$state = $session->get_user_id()
+			? RequestLogger::rate_limit_state('blog_comment', self::LIMIT, self::LIMIT_SECONDS, null, (int)$session->get_user_id())
+			: RequestLogger::attempt_limit_state('blog_comment', self::LIMIT, self::LIMIT_SECONDS);
+		if(!$state['allowed']){
+			throw new CommentRefused('You are commenting quickly. Try again in ' . $state['retry_after'] . ' seconds; your text is still here.');
 		}
 		if(!$session->get_user_id()){
 			if(!empty($data['email'])){
@@ -168,6 +178,7 @@ class Comment extends SystemBase {	public static $prefix = 'cmt';
 		// owner: the comments settings, honeypot, anti-spam question and
 		// CAPTCHA above admitted it.
 		SystemBase::rule_checked_write(function () use ($comment) { $comment->save(); });
+		RequestLogger::log('blog_comment', 'comment', true, array('user_id' => $session->get_user_id() ? (int)$session->get_user_id() : null));
 
 		return $comment;
 	}

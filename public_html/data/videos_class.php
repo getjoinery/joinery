@@ -74,7 +74,7 @@ function get_embed($vidwidth = 560, $vidheight = 315) {
 		
 		if($this->get('vid_source') == 1) {
 			$elink = 'http://www.youtube.com/v/';
-			$link = '<iframe width="560" height="315" src="https://www.youtube-nocookie.com/embed/'.$this->get('vid_video_number').'" frameborder="0" allow="accelerometer; autoplay; encrypted-media; gyroscope; picture-in-picture" allowfullscreen></iframe>';
+			$link = '<iframe width="560" height="315" src="https://www.youtube-nocookie.com/embed/'.htmlspecialchars((string)$this->get('vid_video_number'), ENT_QUOTES, 'UTF-8').'" frameborder="0" allow="accelerometer; autoplay; encrypted-media; gyroscope; picture-in-picture" allowfullscreen></iframe>';
 			return $link;
 			//return $this->get_swfobject_html($elink . $this->get('vid_video_number'), $vidwidth, $vidheight);
 		} else if ($this->get('vid_source') == 2) {
@@ -92,7 +92,7 @@ function get_embed($vidwidth = 560, $vidheight = 315) {
 			} 
 			else{
 				$elink = 'https://vimeo.com/';
-				$link = '<iframe src="https://player.vimeo.com/video/'.$this->get('vid_video_number').'" width="'.$vidwidth.'" height="'.$vidheight.'" frameborder="0" allow="autoplay; fullscreen" allowfullscreen></iframe>';
+				$link = '<iframe src="https://player.vimeo.com/video/'.htmlspecialchars((string)$this->get('vid_video_number'), ENT_QUOTES, 'UTF-8').'" width="'.$vidwidth.'" height="'.$vidheight.'" frameborder="0" allow="autoplay; fullscreen" allowfullscreen></iframe>';
 			}
 			return $link;
 					

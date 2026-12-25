@@ -16,7 +16,9 @@
  *     typed;
  *   - which gate a Test outcome names: the browser asking or blocking, the
  *     model refusing this site, a wrong key, a missing model, a context too
- *     small (in the model's own words), or reachable.
+ *     small (in the model's own words), or reachable;
+ *   - what this browser keeps: Remove leaves nothing, and signing out leaves
+ *     no key (assets/js/signed-out.js, which every sign-out page loads).
  *
  * @version 1.4 - no automatic check: its outcomes go with it
  * @version 1.3 - the automatic check's outcomes
@@ -86,6 +88,66 @@ check(is_array($r), 'node loaded the panel module and ran its decisions', $raw);
 if (!is_array($r)) {
 	harness_finish();
 }
+
+section('What this browser keeps');
+$runner = tempnam(sys_get_temp_dir(), 'dai') . '.js';
+file_put_contents($runner, <<<'JS'
+const [panel, signedOut] = process.argv.slice(2);
+function browser(kept, cfg) {
+	const data = Object.assign(Object.create(null), kept), store = {};
+	Object.defineProperties(store, {
+		getItem: { value: (k) => (k in data ? data[k] : null) },
+		setItem: { value: (k, v) => { data[k] = store[k] = String(v); } },
+		removeItem: { value: (k) => { delete data[k]; delete store[k]; } },
+		key: { value: (i) => Object.keys(data)[i] ?? null },
+		length: { get: () => Object.keys(data).length },
+	});
+	Object.assign(store, data);
+	Object.defineProperty(globalThis, 'localStorage', { value: store, configurable: true, writable: true });
+	globalThis.window = globalThis;
+	globalThis.MAILBOX_DEVICE_AI = cfg;
+	let ready = null, clicked = null;
+	const button = { addEventListener: (e, f) => { clicked = f; } };
+	globalThis.document = { addEventListener: (e, f) => { ready = f; }, getElementById: () => null,
+		querySelector: (s) => (s.indexOf('data-device-ai-remove') !== -1 ? button : null) };
+	globalThis.location = { href: '', reload: () => {} };
+	globalThis.joineryApi = { post: () => Promise.resolve({}) };
+	delete globalThis.MailboxDeviceAi;
+	for (const f of [panel, signedOut]) if (f) delete require.cache[require.resolve(f)];
+	require(panel);
+	if (ready) ready();
+	return { data, remove: () => { clicked(); return new Promise((r) => setTimeout(r, 5)); } };
+}
+const O = 'https://api.example';
+const keyed = JSON.stringify({ origin: O, path: '/v1', key: 'sk-secret', model: 'm' });
+const keyless = JSON.stringify({ origin: O, path: '/v1', key: '', model: 'm' });
+const has = (d) => JSON.stringify(d).indexOf('sk-secret') !== -1;
+(async () => {
+	const out = {};
+	let b = browser({ 'jy_device_ai:7': keyed, 'other': 'x' }, { origin: O, user_id: 7 });
+	out.still_read = window.MailboxDeviceAi.loadSaved();
+	await b.remove();
+	out.removed = Object.keys(b.data);
+	b = browser({ 'jy_device_ai:7': keyed, 'jy_device_ai:8': keyed, 'jy_device_ai:9': keyless, 'other': 'x' }, { origin: O, user_id: 7 });
+	if (signedOut) require(signedOut);
+	out.after_sign_out = Object.keys(b.data).sort();
+	out.key_left = has(b.data);
+	process.stdout.write(JSON.stringify(out));
+})();
+JS);
+$signed_out = PathHelper::getIncludePath('assets/js/signed-out.js');
+$raw = trim((string)shell_exec(escapeshellarg($node) . ' ' . escapeshellarg($runner) . ' ' . escapeshellarg($js_path) . ' ' . (is_file($signed_out) ? escapeshellarg($signed_out) : '') . ' 2>&1'));
+@unlink($runner);
+$kept = json_decode($raw, true);
+check(($kept['still_read']['key'] ?? '') === 'sk-secret', 'a key saved before is still read', $raw);
+check(($kept['removed'] ?? null) === array('other'), 'Remove leaves nothing of the model here', $raw);
+check(($kept['after_sign_out'] ?? null) === array('jy_device_ai:9', 'other') && ($kept['key_left'] ?? true) === false,
+	'signing out leaves no key, whoever\'s it is, and everything that is no secret', $raw);
+$root = rtrim(PathHelper::getIncludePath(''), '/');
+$pages = array_filter(array_merge(array("$root/views/logout.php"),
+	array_map(function ($theme) use ($root) { return "$root/theme/$theme/views/logout.php"; }, preg_grep('/^[^.]/', scandir("$root/theme") ?: array()))), 'is_file');
+$without = array_filter($pages, function ($f) { return strpos((string)file_get_contents($f), "PageScript::src('assets/js/signed-out.js')") === false; });
+check(count($pages) > 0 && $without === array(), 'every sign-out page loads what does that', implode(', ', $without));
 
 section('Which state the section is in');
 check($r['hidden'] === 'hidden', 'off a Fortress mailbox the section is hidden');

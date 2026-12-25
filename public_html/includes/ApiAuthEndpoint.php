@@ -282,7 +282,11 @@ class ApiAuthEndpoint {
 			$options = $service->getAuthenticationOptions(null, 'required');
 		} catch (Exception $e) {
 			RequestLogger::log('passkey_login', 'app_options', false);
-			api_error($e->getMessage(), 'AuthenticationError', 400);
+			$told = ErrorStatus::callerMessage($e);
+			if ($told === null) {
+				throw $e;   // a fault: recorded, and answered with an error_ref
+			}
+			api_error($told, 'AuthenticationError', 400);
 		}
 		api_success(array('options' => $options ?? array(), 'ceremony_token' => $token), 'Passkey options');
 	}

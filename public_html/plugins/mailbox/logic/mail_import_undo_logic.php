@@ -14,6 +14,7 @@
  * that went to the wrong mailbox or brought in the wrong decade should be one
  * action to put right, not a mailbox to weed by hand.
  *
+ * @version 1.2 - only who started the run, or staff who may change it (MailImportService::maySteer())
  * @version 1.1 - the reversal runs as rule_checked_write(): loadRun() checked the caller holds the mailbox
  * @version 1.0
  */
@@ -33,6 +34,9 @@ function mail_import_undo_logic(array $input): LogicResult {
 	if ($run === null) {
 		return LogicResult::error('That import could not be found.');
 	}
+	if (!$service->maySteer($run)) {
+		return LogicResult::error(MailImportService::NOT_YOURS);
+	}
 
 	$state = (string)$run->get('mir_state');
 	if ($state === MailImportRun::STATE_UNDONE) {
@@ -45,14 +49,14 @@ function mail_import_undo_logic(array $input): LogicResult {
 	}
 
 	$importer = new MailArchiveImporter($run);
-	// loadRun() above admitted the caller: an operator, or a holder of the run's mailbox (canTarget).
+	// maySteer() above admitted the caller: who started the run, or staff who may change it.
 	$result = SystemBase::rule_checked_write(function () use ($importer) {
 		return $importer->undo();
 	});
 
 	$run->load();
 	return LogicResult::render(array(
-		'run'     => MailImportService::describe($run),
+		'run'     => $service->describe($run),
 		'removed' => $result['removed'],
 		'failed'  => $result['failed'],
 		'message' => 'Removed ' . $result['removed'] . ' imported message(s)'

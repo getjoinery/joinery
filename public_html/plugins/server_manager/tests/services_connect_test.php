@@ -17,6 +17,8 @@
  *   - One active key per site per account: a second connect deactivates the
  *     first key and moves the site's rows to the new one; both services get
  *     an unpaid row on first contact.
+ *   - The key's scope is every action a site calls with it, and nothing else;
+ *     the migration gives it to the keys made without one.
  *   - Disconnect releases every service the site holds and deactivates the key.
  *   - It first cancels the subscription that pays for them: refused, nothing is
  *     stopped; one that also pays for something the buyer keeps is not
@@ -27,6 +29,7 @@
  *
  * Run: php tests/run.php --only=plugins/server_manager/tests/services_connect_test.php
  *
+ * @version 1.3 - the key's scope
  * @version 1.2 - Disconnect cancels the paying subscription, first
  * @version 1.1 - Disconnect cuts the key first
  */
@@ -107,6 +110,36 @@ foreach ($rows as $row) {
 	check((string)$row->get('svt_state') === 'unpaid' && (int)$row->get('svt_apk_api_key_id') === $first['key_id'],
 		$row->get('svt_service') . ' row is unpaid and keyed by the new key');
 }
+
+$called = array();
+foreach (array('server_manager' => '/^(services_(enroll|release|status)|shelf_\w+)_logic\.php$/', 'support_desk' => '/^desk_\w+_logic\.php$/') as $plugin => $pattern) {
+	foreach (scandir(PathHelper::getIncludePath("plugins/$plugin/logic")) as $file) {
+		if (preg_match($pattern, $file)) $called[] = $plugin . '/' . substr($file, 0, -strlen('_logic.php'));
+	}
+}
+$scope = $k->scope();
+sort($scope); sort($called);
+check($scope === $called && count($called) === 16, 'its scope is every action a site calls', json_encode(array_merge(array_diff($scope, $called), array_diff($called, $scope))));
+check($k->is_scoped() && !$k->scope_allows_action('boards/card_edit') && !$k->scope_allows_record('User', 'read'), 'and no other action or record of the account');
+
+$q = $db->prepare('UPDATE apk_api_keys SET apk_scope = NULL WHERE apk_api_key_id = ?');
+$q->execute(array($first['key_id']));
+$own = new ApiKey(NULL);
+foreach (array('apk_usr_user_id' => $owner->key, 'apk_name' => 'Joinery services', 'apk_public_key' => 'public_' . bin2hex(random_bytes(8)),
+	'apk_secret_key' => ApiKey::GenerateKey('secret_x'), 'apk_type' => ApiKey::TYPE_MACHINE, 'apk_permission' => 3, 'apk_is_active' => TRUE) as $field => $value) $own->set($field, $value);
+$own->save();
+harness_register_key_id((int)$own->key);
+// In a transaction rolled back: the migration writes every connected site's key.
+$db->beginTransaction();
+$migrations = include PathHelper::getIncludePath('plugins/server_manager/migrations/migrations.php');
+$scoping = array_values(array_filter($migrations, function ($m) { return $m['id'] === 'sm_049_scope_connected_site_keys'; }))[0]['up'] ?? function () {};
+ob_start(); $scoping(DbConnector::get_instance()); ob_end_clean();
+$given = (new ApiKey($first['key_id'], TRUE))->scope();
+$own_scoped = (new ApiKey((int)$own->key, TRUE))->is_scoped();
+$db->rollBack();
+check($given === ($k->scope() ?: array('none')), 'the migration gives the scope to a connected site\'s key made without one');
+check(!$own_scoped, 'and leaves a key of the same name that no site is connected with');
+$own->permanent_delete();
 
 $second = ServicesConnect::mintKey($owner->key, $host);
 harness_register_key_id($second['key_id']);

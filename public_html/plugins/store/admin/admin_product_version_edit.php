@@ -86,7 +86,7 @@ else{
 	$formwriter->hiddeninput('prv_trial_period_days', '', ['value' => '']);
 
 	echo '<div class="ctrlHolder"><p class="label">Current Price</p>';
-	echo '<div class="textInput"><strong>'.$currency_symbol . $product_version->get('prv_version_price') . ' / ' . $product_version->get('prv_price_type') . '</strong>';
+	echo '<div class="textInput"><strong>'.$currency_symbol . $product_version->get('prv_version_price') . ' / ' . htmlspecialchars((string)$product_version->get('prv_price_type'), ENT_QUOTES, 'UTF-8') . '</strong>';
 	echo '<br><em style="color: #666;">Price cannot be edited because orders reference this version. To change pricing, create a new version and make this one inactive.</em></div></div>';
 
 	// The range a buyer may type stays editable: it changes no order already placed.

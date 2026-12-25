@@ -253,7 +253,9 @@ if (!$has_session || session_id() === '') {
 		$r = dlc_post($keep, intval($twofa->key));
 		check($r->redirect !== null && strpos($r->redirect, '/profile/verify-stepup') === 0 && strpos($time(), $failed_at) === 0,
 			'keeping a message as it is sends the admin to confirm, and changes nothing', $r->redirect . ' ' . $time());
+		$session->set_api_user(intval($twofa->key));
 		$session->stamp_second_factor();
+		$session->clear_api_user();
 		$r = dlc_post($keep, intval($twofa->key));
 		check(strpos((string)$r->redirect, 'fortress_now=1') !== false && $time() === MailboxFortressLevel::KEPT,
 			'once confirmed, it is kept', $r->redirect . ' ' . $time());

@@ -62,6 +62,11 @@ interface FileRemote {
  * File — uploaded file records: storage (local/cloud), visibility, resizing,
  * serving gates, and signed URLs (docs/file_signed_urls.md).
  *
+ * @version 1.29.9 - a source that is owner_only (mail attachments and archives, files in chats and messages) opens at no
+ *                   staff level, and no AI read names it (ai_travel_filter()); files_to_pick(); settle_bytes()
+ * @version 1.29.8 - served_type(): stored bytes are never sent as a script (an uploaded file named in a script tag ran)
+ * @version 1.29.7 - pictures_to_pick() and picker_options(): what a list of site pictures offers; its labels escape a name
+ * @version 1.29.6 - bytes on their way into the store are held where no other account can open them
  * @version 1.29.5 - a whole original whose stored length is not its recorded one is refused, not sent (S101)
  * @version 1.29.4 - an upload shares stored bytes only while they are still the ones it matched (B577)
  * @version 1.29.3 - text cut to a length is cut between characters, never inside one
@@ -214,11 +219,12 @@ class File extends SystemBase {	public static $prefix = 'fil';
 	 *   internal     A file the system made for its own use. Browse surfaces must
 	 *                not list it at all.
 	 *   default_view Included when a listing opens with no filter chosen.
+	 *   owner_only   No staff level opens or changes it (is_owner_or_admin()).
 	 *
 	 * INTERNAL IS NOT A PERMISSION. It means "don't list this", never "this is
-	 * secret" — is_viewable() alone decides who may read any file's bytes, and
-	 * nothing here widens or narrows that. A caller reaching for this to answer an
-	 * access question is asking the wrong method.
+	 * secret" — is_viewable() alone decides who may read any file's bytes. A
+	 * caller reaching for this to answer an access question is asking the wrong
+	 * method.
 	 *
 	 * Classification belongs to the SOURCE, not the row: whether a file should be
 	 * listed is a property of what created it, not of the file itself. Every sealed
@@ -226,7 +232,7 @@ class File extends SystemBase {	public static $prefix = 'fil';
 	 * stamped at creation carries the answer, with no per-row column for a writer to
 	 * get wrong and no backfill for rows that already exist.
 	 *
-	 * @return array<string,array{label:string,internal:bool,default_view:bool}>
+	 * @return array<string,array{label:string,internal:bool,default_view:bool,owner_only?:bool}>
 	 */
 	public static function source_catalog() {
 		return FileSourceDeclarations::catalog();
@@ -268,6 +274,28 @@ class File extends SystemBase {	public static $prefix = 'fil';
 			}
 		}
 		return $out;
+	}
+
+	/**
+	 * Tags whose files are their owner's alone. A listing of other people's files
+	 * leaves them out: their names are as private as what is in them.
+	 *
+	 * @return string[]
+	 */
+	public static function owner_only_sources() {
+		return array_keys(array_filter(self::source_catalog(), function ($spec) { return !empty($spec['owner_only']); }));
+	}
+
+	/**
+	 * What an AI read of files leaves out (ModelQueryExecutor): those that are
+	 * their owner's alone, whoever is reading. A mail attachment's name says as
+	 * much as its message, which goes only as far as its mail domain's AI
+	 * consent lets it, and that consent is not asked here.
+	 */
+	public static function ai_travel_filter(string $endpoint_trust): ?string {
+		$tags = self::owner_only_sources();
+		return $tags ? "(fil_source IS NULL OR fil_source NOT IN ('" . implode("', '", array_map(function ($tag) {
+			return str_replace("'", "''", $tag); }, $tags)) . "'))" : null;
 	}
 
 	/**
@@ -536,7 +564,7 @@ public static function get_by_name($name, $search_deleted = false) {
 		// blob names, then stage the bytes under it so a fresh blob adopts it.
 		$name = self::_mint_unique_name($display_name);
 		$stage_dir = sys_get_temp_dir() . '/fil_stage_' . bin2hex(random_bytes(4));
-		@mkdir($stage_dir, 0777, true);
+		@mkdir($stage_dir, 0700, true);
 		$staged = $stage_dir . '/' . $name;
 		if (!@rename($src_path, $staged)) {
 			if (!@copy($src_path, $staged)) {
@@ -642,7 +670,6 @@ public static function get_by_name($name, $search_deleted = false) {
 			if ($tmp !== false) { @unlink($tmp); }
 			throw new FileException('createFromBytes: unable to write bytes to temp file');
 		}
-		@chmod($tmp, 0666);
 		try {
 			return self::createFromUpload($tmp, ($filename !== null && $filename !== '') ? $filename : 'attachment', $content_type, $owner_id, $restrictions, false);
 		} finally {
@@ -834,6 +861,18 @@ public static function get_by_name($name, $search_deleted = false) {
 		}, function ($path) use ($new_bytes) {
 			return @file_put_contents($path, $new_bytes) !== false;
 		});
+	}
+
+	/**
+	 * Finish a rewrite that stopped after its bytes and before their length:
+	 * $bytes, which the caller has just read and knows for the new ones, give the
+	 * record their length. Bytes of another length than the recorded one are read
+	 * as a file cut short, and refused.
+	 *
+	 * @return bool false when the record could not be brought in line
+	 */
+	function settle_bytes($bytes) {
+		return $this->size_bytes() === strlen($bytes) || $this->replace_bytes($bytes);
 	}
 
 	/**
@@ -1147,10 +1186,26 @@ public static function get_by_name($name, $search_deleted = false) {
 	}
 
 	/**
+	 * The Content-Type stored bytes go out with. A page's script policy lets
+	 * anything on this site's own address run, and neither nosniff nor a
+	 * download disposition stops a script tag, so a file whose type is a
+	 * script's (the browsers' own closed list) goes out as unnamed bytes, and
+	 * so does a type that is not one plain word/word: a browser reads the last
+	 * of "text/plain,text/javascript". Every other type goes as stored.
+	 */
+	public static function served_type($stored): string {
+		$type = strtolower(trim(explode(';', (string)$stored, 2)[0]));
+		if (!preg_match('#^[a-z0-9.+_-]+/[a-z0-9.+_-]+$#D', $type) || preg_match('#^(application|text)/(x-)?(java|ecma|live|j)script#', $type)) {
+			return 'application/octet-stream';
+		}
+		return $type;
+	}
+
+	/**
 	 * Stream this file's bytes to the browser with the headers every
 	 * uploaded-file response must carry: the stored (magic-byte-detected)
-	 * Content-Type, X-Content-Type-Options: nosniff, and inline rendering
-	 * only for INLINE_SAFE_TYPES — everything else (SVG, HTML, PDF, office,
+	 * Content-Type (served_type(): never a script's), X-Content-Type-Options:
+	 * nosniff, and inline rendering only for INLINE_SAFE_TYPES — everything else (SVG, HTML, PDF, office,
 	 * unknown) is forced to download. Owning the whole header set here means
 	 * a serving branch cannot half-apply the policy. The one uploaded-bytes
 	 * path that doesn't come through here is RouteHelper's pre-boot fast
@@ -1370,7 +1425,7 @@ public static function get_by_name($name, $search_deleted = false) {
 			}
 		}
 
-		$content_type = $this->get('fil_type') ?: 'application/octet-stream';
+		$content_type = self::served_type($this->get('fil_type'));
 		header('Content-Type: ' . $content_type);
 		header('X-Content-Type-Options: nosniff');
 		header('Cache-Control: ' . $cache_control);
@@ -1513,7 +1568,7 @@ public static function get_by_name($name, $search_deleted = false) {
 			return;
 		}
 
-		$content_type = $this->get('fil_type') ?: 'application/octet-stream';
+		$content_type = self::served_type($this->get('fil_type'));
 		header('Content-Type: ' . $content_type);
 		header('X-Content-Type-Options: nosniff');
 		header('Cache-Control: ' . $cache_control);
@@ -2268,9 +2323,39 @@ public static function get_by_name($name, $search_deleted = false) {
 		return $blob ? $blob->delete_resized($size_key) : false;
 	}
 
-	// authenticate_write() is inherited from SystemBase — it applies the shared
-	// owner-or-admin rule (is_owner_or_admin), the same rule is_viewable() uses for
-	// private files. No File-specific override is needed.
+	// The shared owner-or-admin rule (is_owner_or_admin) decides who reads the
+	// record, and is_viewable() asks it for a private file's bytes. A file whose
+	// source is owner_only is narrower: a mail attachment is as private as its
+	// message, and the mailbox's own pages open it for whoever reads that.
+
+	/** Whether this file is its owner's alone, by the source it is stored with. */
+	private function is_owners_alone(): bool {
+		return in_array((string)$this->access_stored('fil_source'), self::owner_only_sources(), true);
+	}
+
+	protected function is_owner_or_admin($user_id, $permission, string $verb = 'read') {
+		if ($verb === 'read' && $this->is_owners_alone()) {
+			return $this->access_owner_is($user_id);
+		}
+		return parent::is_owner_or_admin($user_id, $permission, $verb);
+	}
+
+	/** Whoever could change its owner, its source or its restrictions could open it. */
+	function authenticate_write($data) {
+		if ($this->is_owners_alone() && !$this->access_owner_is($data['current_user_id'] ?? 0)) {
+			throw new SystemAuthenticationError('This file is its owner\'s alone: it is changed where they keep it.');
+		}
+		parent::authenticate_write($data);
+	}
+
+	/** Deleting one opens nothing: the level that deletes files still may. */
+	function authenticate_delete($data, string $verb = 'soft_delete') {
+		if ($this->is_owners_alone()
+				&& $this->is_owner_or_admin($data['current_user_id'] ?? 0, $data['current_user_permission'] ?? 0, $verb)) {
+			return;
+		}
+		parent::authenticate_delete($data, $verb);
+	}
 
 	/**
 	 * Strict ownership: does exactly this user own this file, and is it not
@@ -2456,10 +2541,59 @@ class MultiFile extends SystemMultiBase {
 		return $items;
 	}
 
+	/**
+	 * The options of a list a picture for the site is picked from: uploads and
+	 * photos for the site itself, not a member's Drive, a mail attachment or a
+	 * problem report, and never a private file.
+	 */
+	static function picker_options(): array {
+		return array('picture' => true) + self::site_file_options();
+	}
+
+	/** The site's own files, pictures and others. */
+	private static function site_file_options(): array {
+		return array(
+			'deleted'     => false,
+			'sources'     => File::default_view_sources(),
+			'fil_private' => false,
+		);
+	}
+
+	/**
+	 * The pictures an edit page offers, newest first. $current is the one the
+	 * record holds: it is offered whatever it is, so that saving the page keeps it.
+	 */
+	static function pictures_to_pick($current = null): MultiFile {
+		return self::offered(self::picker_options(), $current);
+	}
+
+	/** The same for a list any file for the site is picked from. */
+	static function files_to_pick($current = null): MultiFile {
+		return self::offered(self::site_file_options(), $current);
+	}
+
+	private static function offered(array $options, $current): MultiFile {
+		$files = new MultiFile($options, array('file_id' => 'DESC'));
+		$files->load();
+		if ($current) {
+			foreach ($files as $file) {
+				if ((int)$file->key === (int)$current) {
+					return $files;
+				}
+			}
+			$held = (new MultiFile(array('fil_file_id' => (int)$current)))->first();
+			if ($held) {
+				$files->add($held);
+			}
+		}
+		return $files;
+	}
+
+	/** Picture => its label, as HTML: imageinput() prints a label as it is given. */
 	function get_image_dropdown_array($include_new=FALSE) {
 		$items = array();
 		foreach($this as $file) {
-			$items[$file->key] = '<span class="dropimagewidth"><img loading="lazy" src="'.$file->get_url('avatar').'"></span>('.$file->key.') '.$file->get('fil_title');
+			$items[$file->key] = '<span class="dropimagewidth"><img loading="lazy" src="'.htmlspecialchars((string)$file->get_url('avatar'), ENT_QUOTES, 'UTF-8').'"></span>('.$file->key.') '.htmlspecialchars((string)$file->get('fil_title'), ENT_QUOTES, 'UTF-8');
 		}
 		if ($include_new) {
 			$items['new'] = 'Enter New Below';

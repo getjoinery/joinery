@@ -487,13 +487,14 @@ private static function UcAddress($string) {
 class MultiAddress extends SystemMultiBase {
 	protected static $model_class = 'Address';
 
+	/** The choices as HTML (get_address_dropdown_options() prints them): every text in them is escaped. */
 	function get_address_dropdown_array($include_new=TRUE, $message='', $short_address=FALSE) {
 		$items = array();
 		foreach($this as $address) {
 			if ($address->get('usa_address1')) {
 				$items[$address->key] =
-					($short_address ? htmlspecialchars($address->get('usa_address1')) : $address->get_address_string(' ')) .
-					($message ? ' ' . $message : '');
+					htmlspecialchars((string)($short_address ? $address->get('usa_address1') : $address->get_address_string(' ')), ENT_QUOTES, 'UTF-8') .
+					($message ? ' ' . htmlspecialchars((string)$message, ENT_QUOTES, 'UTF-8') : '');
 			}
 		}
 		if ($include_new) {

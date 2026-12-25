@@ -27,6 +27,7 @@
  *
  * See specs/mail_archive_import.md.
  *
+ * @version 1.4 - workDir(): a run unpacks into the site's own private folder
  * @version 1.3 - a filter that carries a value binds it (SqlCondition); no value is joined into a condition
  * @version 1.2 - recount() replaces addCounts(): counters are recounted from the entries' states,
  *   so a batch that died after storing messages no longer leaves them uncounted (B68)
@@ -407,7 +408,9 @@ class MailImportRun extends SystemBase {
 	 * second guard for the case where the name cannot be parsed at all.
 	 */
 	private static function sweepOrphanedWorkDirs(): int {
-		$dirs = glob(sys_get_temp_dir() . '/joinery-mail-import-*', GLOB_ONLYDIR);
+		// The second name is where a run unpacked before it had a folder of the site's own.
+		$dirs = array_merge(glob(self::workRoot() . '/*', GLOB_ONLYDIR) ?: array(),
+			glob(sys_get_temp_dir() . '/joinery-mail-import-*', GLOB_ONLYDIR) ?: array());
 		if (!$dirs) {
 			return 0;
 		}
@@ -416,7 +419,8 @@ class MailImportRun extends SystemBase {
 		$removed = 0;
 
 		foreach ($dirs as $dir) {
-			if (!preg_match('/joinery-mail-import-(\d+)$/', $dir, $m)) {
+			// A link is nobody's working area: what it points at is not ours to clear.
+			if (is_link($dir) || !preg_match('/^(?:joinery-mail-import-)?(\d+)$/', basename($dir), $m)) {
 				continue;
 			}
 
@@ -447,8 +451,26 @@ class MailImportRun extends SystemBase {
 		return $removed;
 	}
 
+	/** A test's own place for working areas: it may run as another user than the site. */
+	public static $root_for_tests = null;
+
+	/**
+	 * Every run's working area lives under here, in a folder of the site's own
+	 * that no other account can open: what is unpacked is somebody's mail, and a
+	 * file put there beforehand would be taken for it.
+	 */
+	public static function workRoot(): string {
+		return self::$root_for_tests !== null ? rtrim(self::$root_for_tests, '/')
+			: rtrim(PathHelper::getSiteRoot(), '/') . '/cache/mail_imports';
+	}
+
+	/** This run's working area. Named here, made by the reader that needs it. */
+	public function workDir(): string {
+		return self::workRoot() . '/' . intval($this->key);
+	}
+
 	/** Delete a directory and everything under it. Best-effort. */
-	private static function removeTree(string $dir): bool {
+	public static function removeTree(string $dir): bool {
 		try {
 			$items = new RecursiveIteratorIterator(
 				new RecursiveDirectoryIterator($dir, FilesystemIterator::SKIP_DOTS),

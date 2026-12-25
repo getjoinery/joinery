@@ -81,7 +81,12 @@ public struct WebScreen: View {
                 }
             }
         }
-        .sheet(item: $pageState.downloadedFile) { download in
+        // The sheet's own closing removes the file; its content also
+        // "disappears" when an app's full-screen page covers it, with the file
+        // still in use.
+        .sheet(item: $pageState.downloadedFile, onDismiss: {
+            OpenedFiles.sheetClosed(&pageState.sharedFiles, showing: pageState.downloadedFile?.url)
+        }) { download in
             ShareSheet(items: [download.url])
         }
     }
@@ -96,6 +101,8 @@ struct WebPageState {
     /// Incremented by the native back chevron; the coordinator consumes it.
     var goBackRequests = 0
     var downloadedFile: DownloadedFile?
+    /// What a share sheet was opened with: `downloadedFile` is empty again by the time it closes.
+    var sharedFiles: [URL] = []
 }
 
 struct DownloadedFile: Identifiable {
@@ -311,16 +318,16 @@ extension WebCoordinator: WKNavigationDelegate {
             return
         }
 
-        // Non-web schemes (mailto:, tel:, app links) leave the app.
+        // A mail or a phone number leaves the app; another scheme goes nowhere.
         if let scheme = url.scheme?.lowercased(), scheme != "http", scheme != "https" {
-            UIApplication.shared.open(url)
+            OutsideLinks.open(url)
             decisionHandler(.cancel)
             return
         }
 
         // Off-site: Safari (spec — same-origin only in the webview).
         if !isSameOrigin(url) {
-            UIApplication.shared.open(url)
+            OutsideLinks.open(url)
             decisionHandler(.cancel)
             return
         }
@@ -413,7 +420,7 @@ extension WebCoordinator: WKUIDelegate {
             if isSameOrigin(url) {
                 webView.load(URLRequest(url: url))
             } else {
-                UIApplication.shared.open(url)
+                OutsideLinks.open(url)
             }
         }
         return nil
@@ -475,10 +482,7 @@ extension WebCoordinator: WKDownloadDelegate {
                   decideDestinationUsing response: URLResponse,
                   suggestedFilename: String,
                   completionHandler: @escaping (URL?) -> Void) {
-        let directory = FileManager.default.temporaryDirectory
-            .appendingPathComponent("JoineryDownloads-\(UUID().uuidString)", isDirectory: true)
-        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        let destination = directory.appendingPathComponent(suggestedFilename)
+        let destination = try? OpenedFiles.place(for: suggestedFilename, protection: .completeUnlessOpen)
         downloadDestination = destination
         completionHandler(destination)
     }
@@ -489,6 +493,7 @@ extension WebCoordinator: WKDownloadDelegate {
             var s = state
             s.isLoading = false
             s.downloadedFile = DownloadedFile(url: fileURL)
+            s.sharedFiles.append(fileURL)
             return s
         }
         webView?.scrollView.refreshControl?.endRefreshing()

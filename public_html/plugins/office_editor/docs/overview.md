@@ -124,7 +124,11 @@ site  <──http 127.0.0.1:9981 (WOPI, signed)───────────
   8 hours. What it allows is asked of Drive again on every request
   (`DriveHelper::can_read` / `can_write`, the file's level, the member's tier),
   so a revoked share or a file moved into a Private folder stops at the next
-  request, not at expiry.
+  request, not at expiry. It also carries the account's session generation: a
+  password change ends the member's open documents with their other sessions, in
+  the browser that made the change too, and the page says "Not saved: a password
+  was changed since the document was opened" (a save is refused, never dropped:
+  the editor offers the copy for download).
 
 ### The three requests
 

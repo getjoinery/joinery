@@ -411,7 +411,9 @@ class RouteHelper {
         );
         $urls->load();
         
-        if ($urls->count()) {
+        // One stored for an address that a key or a code arrives at is not
+        // followed: it would hand them on.
+        if ($urls->count() && !Url::brings_a_secret($sanitized_path, $_GET)) {
             $url = $urls->get(0);
             
             // Check if there's a redirect URL configured
@@ -1365,6 +1367,12 @@ class RouteHelper {
      * @return void Exits on successful route match, or stores result in $match_only_result if $match_only_mode is true
      */
     public static function processRoutes($routes) {
+
+        // Every answer says a browser must not guess its type: bytes sent
+        // without it run in a script tag even as text/plain.
+        if (!self::$match_only_mode && !headers_sent()) {
+            header('X-Content-Type-Options: nosniff');
+        }
 
         // __route is what the Apache rewrite writes beside the path
         // (RewriteRule ^(.*)$ serve.php?__route=$1). Routing does not read it

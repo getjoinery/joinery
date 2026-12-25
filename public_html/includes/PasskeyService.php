@@ -25,6 +25,7 @@
  * for the same reason. RP ID/origin come from the site's own domain
  * (LibraryFunctions::get_absolute_url()) - no separate setting.
  *
+ * @version 1.24 - a step-up marker names the account whose passkey answered
  * @version 1.23 - passwordless sign-in takes no touch alone for an account that has a password
  * @version 1.22 - password sign-in has a ceremony of its own (getSecondFactorOptions(), verifySecondFactor()) that takes a
  *                touch from a key that can give no more and marks no step-up for it; the same touch with the password
@@ -136,7 +137,7 @@ class PasskeyService {
 	const STEPUP_MARKER_TTL_SECONDS = 3600;
 
 	/** The row that proves the set-up of an authenticator app (appSetupProven()). Never 'stepup', which opens
-	 *  every sensitive action (SessionControl::has_recent_second_factor() reads the kind alone). */
+	 *  every sensitive action of its account (SessionControl::has_recent_second_factor()). */
 	const APP_SETUP_KIND = 'app_setup';
 	const APP_SETUP_SECONDS = 900;
 
@@ -585,21 +586,9 @@ class PasskeyService {
 		// confirm a sensitive action.
 		$this->_checkAssertion($pk_credential, $passkey, $challenge, 'required');
 
-		$this->_keepRow('stepup', 'stepup_verified', self::STEPUP_MARKER_TTL_SECONDS);
+		$this->_keepRow('stepup', (string)(int)$user->key, self::STEPUP_MARKER_TTL_SECONDS);
 
 		return (string)$passkey->get('pkc_credential_id');
-	}
-
-	public function hasRecentStepUp(int $max_age_seconds = 300): bool {
-		$markers = new MultiPasskeyCeremony(['session_id' => $this->_sessionId(), 'kind' => 'stepup']);
-		$markers->load();
-		foreach ($markers as $marker) {
-			$verified_at = strtotime($marker->get('pks_create_time') . ' UTC');
-			if ($verified_at && (time() - $verified_at) <= $max_age_seconds) {
-				return true;
-			}
-		}
-		return false;
 	}
 
 	// ========================================================================
@@ -627,7 +616,7 @@ class PasskeyService {
 	public function verifySecondFactor(string $client_response_json, User $user): bool {
 		$verified = $this->_checkBesidePassword('login2fa:' . $user->key, $client_response_json, $user);
 		if ($verified) {
-			$this->_keepRow('stepup', 'stepup_verified', self::STEPUP_MARKER_TTL_SECONDS);
+			$this->_keepRow('stepup', (string)(int)$user->key, self::STEPUP_MARKER_TTL_SECONDS);
 		}
 		return $verified;
 	}
@@ -1358,9 +1347,10 @@ class PasskeyService {
 	}
 
 	/**
-	 * Keeps one row of $kind for this session, in place of any before it. The
-	 * row is keyed by the browser session, not a person: the server's record of
-	 * what was just answered in it.
+	 * Keeps one row of $kind for this session, in place of any before it: the
+	 * server's record of what was just answered in it. $purpose is what the
+	 * answer is good for, which for a step-up or an app set-up is the account
+	 * that gave it.
 	 */
 	private function _keepRow(string $kind, string $purpose, int $seconds): void {
 		$this->_deleteCeremonyRows($kind);

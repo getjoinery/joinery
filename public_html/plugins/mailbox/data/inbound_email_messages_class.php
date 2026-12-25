@@ -1817,7 +1817,9 @@ class InboundEmailMessage extends SystemBase {
 				if ($fk === null) {
 					$fk = DriveSealed::fileKey($file); // throws VaultLockedException when closed
 				}
-				return SealedFileContainer::openBytes($bytes, $fk);
+				$plain = SealedFileContainer::openBytes($bytes, $fk);
+				DriveSealed::assertLengthIsWhole($file, strlen($plain));
+				return $plain;
 			}
 		}
 

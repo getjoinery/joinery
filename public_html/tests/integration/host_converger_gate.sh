@@ -512,6 +512,14 @@ FIXP="$TOOLS/fix_permissions.sh"
 chk "fix_permissions.sh pins the key file" "$(grep -c 'VERIFY_KEYS="\$SITE_ROOT/config/release_verify_keys"' "$FIXP")" "1"
 chk "root:root 0644" "$(sed -n '/^VERIFY_KEYS=/,/^fi$/p' "$FIXP" | grep -c 'chown root:root "\$VERIFY_KEYS"\|chmod 644 "\$VERIFY_KEYS"')" "2"
 chk "and prunes it from the config/ data sweep" "$(sed -n '/^PINNED=(/,/^)$/p' "$FIXP" | grep -c 'config/release_verify_keys')" "1"
+# The same for every file of config/ that is the machine's word and not the
+# site's data (_restore_guard.sh): the web user could answer for root with it.
+PINNED_NAMES="$(sed -n '/^PINNED=(/,/^)$/p' "$FIXP" | sed -n 's|^ *"$SITE_ROOT/\(config/[^"]*\)".*|\1|p')"
+UNPINNED="$( . "$TOOLS/_restore_guard.sh"; for f in "${MACHINE_CONFIG_FILES[@]}"; do
+    [ "$f" = config/Globalvars_site.php ] || grep -qxF "$f" <<< "$PINNED_NAMES" || echo "$f"; done | paste -sd' ')"
+chk "no file of the machine's own is left to that sweep" "$UNPINNED" ""
+chk "the code check and the disk allowance are root's, 0644" \
+    "$(sed -n '/^for LOG_FILE in/,/^done$/p' "$FIXP" | tr -s '\\ \n' ' ' | grep -c 'code_check disk_allowance; do.*chown root:root.*chmod 644')" "1"
 
 echo "== a host installer runs only out of a package we built (specs/package_signing.md WP5) =="
 # Ownership says root put the plugin there; the signature says we built it. A

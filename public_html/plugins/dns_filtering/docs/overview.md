@@ -101,7 +101,7 @@ The plugin exposes its logic layer as REST API actions under the `dns_filtering/
 
 The site's own pages call the same actions, with the browser-session credential.
 
-`scan_url`'s SSRF boundary is the platform-shared `UrlSafetyValidator` (`includes/UrlSafetyValidator.php`), called from `logic/scan_url_logic.php` with `allowed_ports => null` so the page scanner can reach dev sites on non-standard ports: scheme allowlist, all-resolved-IPs private/loopback/link-local/reserved rejection (fail closed), `CURLOPT_RESOLVE` IP pinning, and manual redirect walking with per-hop revalidation. Covered by `tests/unit/url_safety_validator_test.php`.
+`scan_url` fetches the page with the platform's [SafeHttpClient](../../../docs/safe_http_client.md), with `allowed_ports => null` so the page scanner can reach dev sites on non-standard ports: every hop is checked and pinned, and the first 5 MB of the page (unpacked) are read, never more. What a page names is a stranger's text, so only plain host names go into the answer (`UrlSafetyValidator::isPlainHostName()`).
 
 ### Hard-block rules
 

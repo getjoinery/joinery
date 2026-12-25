@@ -1,5 +1,6 @@
 <?php
 /**
+ * @version 1.2 - wrong old passwords are limited for the account (User::confirm_password())
  * @version 1.1 - the two new passwords must match, as on every other password form
  */
 require_once(__DIR__ . '/../includes/PathHelper.php');
@@ -50,7 +51,11 @@ require_once(PathHelper::getIncludePath('includes/LogicResult.php'));
 		}
 
 		// Only check the old password if they had one!
-		if ($has_old_password && !$user->check_password($input['usr_old_password'])) {
+		$confirmed = $has_old_password ? $user->confirm_password($input['usr_old_password']) : '';
+		if ($confirmed === 'limited') {
+			return LogicResult::error(User::PASSWORD_CONFIRM_LIMITED);
+		}
+		if ($confirmed !== '') {
 			return LogicResult::error('Sorry, the old password you typed in was not correct.');
 		}
 		else {

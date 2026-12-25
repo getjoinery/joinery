@@ -1371,6 +1371,7 @@ function harness_named_fixture_families() {
 		array('Product', 'pro_products', 'pro_name', null, 'HarnessTest %'),
 		array('BookingType', 'bty_booking_types', 'bty_name', 'bty_create_time', 'HarnessTest %'),
 		array('Email', 'eml_emails', 'eml_subject', null, 'HarnessTest %'),
+		array('EmailTemplate', 'emt_email_templates', 'emt_name', 'emt_create_time', 'HarnessTest %'),
 		array('MailingList', 'mlt_mailing_lists', 'mlt_name', 'mlt_create_time', 'HarnessTest %'),
 		array('DirectMessage', 'dmg_direct_messages', 'dmg_subject', 'dmg_create_time', 'HarnessTest %'),
 		array('SignalReceiver', 'sgr_signal_receivers', 'sgr_name', 'sgr_create_time', 'HarnessTest %'),

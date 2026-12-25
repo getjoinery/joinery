@@ -309,7 +309,7 @@
 		$session_files = $event_session->get_files();
 		$rowcontent = '<ul>';
 		foreach($session_files as $session_file){
-			$rowcontent .= '<li><a href="/admin/admin_file?fil_file_id='.$session_file->key.'">'.$session_file->get_name().'</a> ('
+			$rowcontent .= '<li><a href="/admin/admin_file?fil_file_id='.$session_file->key.'">'.htmlspecialchars((string)$session_file->get_name(), ENT_QUOTES, 'UTF-8').'</a> ('
 				. AdminPage::action_button('remove', '/plugins/event_manager/admin/admin_event_session_edit', array(
 					'hidden' => array(
 						'action'                => 'removefile',
@@ -323,13 +323,7 @@
 		$rowcontent .= '</ul>';
 		echo $rowcontent;
 
-		$files = new MultiFile(
-			array('deleted'=>false),
-			array('file_id' => 'DESC'),		//SORT BY => DIRECTION
-			NULL,  //NUM PER PAGE
-			NULL);  //OFFSET
-		$files->load();
-		$optionvals = $files->get_file_dropdown_array();
+		$optionvals = MultiFile::files_to_pick()->get_file_dropdown_array();
 		$formwriter->dropinput('fil_file_id', 'Add file', [
 			'options' => $optionvals,
 			'empty_option' => '-- Select --'

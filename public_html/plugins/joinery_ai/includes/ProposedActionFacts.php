@@ -1,18 +1,28 @@
 <?php
 /**
  * Shared fact-line rendering for QueueableToolInterface implementations: the
- * literal argument values, one line per field, values flattened and bounded.
- * Lives once so every tool's card states its arguments the same way.
+ * literal argument values, each shown whole with its hidden characters made
+ * visible. What the owner approves is what the card says: a value cut short, or
+ * one that reads differently from what it holds, would run something they never
+ * saw. Lives once so every tool's card states its arguments the same way.
+ *
+ * scalar() alone is cut, with a count of what is missing: it is for a headline,
+ * and for a fact the platform looked up itself.
  *
  * Beside the lines, a tool may also state its card as labelled fields
  * (ProposalFieldsInterface): field() and text() build those values.
  *
+ * @version 1.4 - fieldLines() shows every value whole; scalar() and text() show hidden characters
+ *   and say how much they cut; titled() and wrapped()
  * @version 1.3 - revealed() split out of verbatim(); field() and text() for
  *   labelled card fields
  */
 class ProposedActionFacts {
 
     const VALUE_MAX = 160;
+
+    /** Longest field name a card prints before its value. */
+    const NAME_MAX = 80;
 
     /** verbatim() wraps at this width — under ActionQueue::FACT_LINE_MAX so a
      *  chunk is never itself truncated by the card renderer. */
@@ -34,7 +44,8 @@ class ProposedActionFacts {
 
     /**
      * Free text shown whole: its line breaks kept (a note is often a list),
-     * runs of spaces and blank lines closed up, bounded at TEXT_MAX.
+     * runs of spaces and blank lines closed up, hidden characters shown,
+     * bounded at TEXT_MAX with a count of the rest.
      */
     public static function text($value): string {
         $value = str_replace(["\r\n", "\r"], "\n", trim((string)$value));
@@ -42,21 +53,45 @@ class ProposedActionFacts {
         $value = preg_replace('/ *\n */', "\n", $value);
         $value = preg_replace('/\n{3,}/', "\n\n", $value);
         if ($value === '') return '(empty)';
-        return mb_strlen($value) > self::TEXT_MAX
-            ? mb_substr($value, 0, self::TEXT_MAX - 1) . '…' : $value;
+        $value = implode("\n", array_map([self::class, 'revealed'], explode("\n", $value)));
+        return self::cut($value, self::TEXT_MAX);
     }
 
-    /** One "name: value" line per entry of a field => value map. */
+    /**
+     * "name: value" for each entry of a field => value map, each value whole
+     * (verbatim()). A long name is cut with a count, so it cannot push its
+     * value off the card.
+     */
     public static function fieldLines(array $fields): array {
         $lines = [];
         foreach ($fields as $name => $value) {
-            if (!is_string($name)) continue;
-            $lines[] = $name . ': ' . self::scalar($value);
+            if (is_bool($value)) $value = $value ? 'true' : 'false';
+            $label = self::cut(self::revealed((string)$name), self::NAME_MAX);
+            foreach (self::verbatim($label, $value) as $line) $lines[] = $line;
         }
         return $lines;
     }
 
-    /** A literal value as bounded display text. */
+    /**
+     * A headline that names what it is about, as one short line; when that name
+     * does not fit, it follows whole on lines of its own.
+     */
+    public static function titled(string $headline, string $label, $value): array {
+        $short = self::scalar($value);
+        $whole = self::revealed(trim((string)$value));
+        return $whole === '' || $short === $whole
+            ? [$headline . $short] : array_merge([$headline . $short], self::verbatim($label, $value));
+    }
+
+    /** $text in at most $max characters, the last of them saying how many are missing. */
+    private static function cut(string $text, int $max): string {
+        $length = mb_strlen($text);
+        if ($length <= $max) return $text;
+        $room = $max - mb_strlen('… (' . $length . ' more characters)');
+        return mb_substr($text, 0, $room) . '… (' . ($length - $room) . ' more characters)';
+    }
+
+    /** A literal value as one bounded line: a headline, or a fact looked up here. */
     public static function scalar($value): string {
         if (is_bool($value)) return $value ? 'true' : 'false';
         if ($value === null) return '(empty)';
@@ -66,15 +101,12 @@ class ProposedActionFacts {
         $value = trim((string)$value);
         if ($value === '') return '(empty)';
         $value = preg_replace('/\s+/', ' ', $value);
-        return mb_strlen($value) > self::VALUE_MAX
-            ? mb_substr($value, 0, self::VALUE_MAX - 1) . '…' : $value;
+        return self::cut(self::revealed($value), self::VALUE_MAX);
     }
 
     /**
      * A literal value rendered COMPLETELY — wrapped across continuation lines,
-     * never truncated. For arguments whose whole value is the point of the
-     * card (an outbound URL, a search query: hot-turn egress approval), where
-     * scalar()'s bound could hide the tail — exactly where smuggled data
+     * never truncated: a cut would hide the tail, exactly where smuggled data
      * would sit.
      */
     public static function verbatim(string $label, $value): array {
@@ -82,23 +114,21 @@ class ProposedActionFacts {
         $value = trim((string)$value);
         if ($value === '') return [$label . ': (empty)'];
 
-        $value = self::revealed($value);
+        return self::wrapped($label . ': ' . self::revealed($value));
+    }
 
+    /**
+     * One line of any length as lines of VERBATIM_WIDTH, each after the first
+     * marked as a continuation. Nothing is dropped.
+     */
+    public static function wrapped(string $line): array {
         $lines = [];
-        $first = true;
-        while ($value !== '') {
-            // Bound each line — prefix included — under VERBATIM_WIDTH, itself
-            // under ActionQueue::FACT_LINE_MAX, so the card renderer can never
-            // truncate a chunk (which would hide exactly where smuggled data
-            // sits). Subtracting the prefix keeps the guarantee for any label,
-            // not just today's short ones.
-            $prefix = $first ? $label . ': ' : '↳ ';
+        $prefix = '';
+        while ($line !== '') {
             $room = self::VERBATIM_WIDTH - mb_strlen($prefix);
-            if ($room < 1) $room = 1;
-            $chunk = mb_substr($value, 0, $room);
-            $value = mb_substr($value, $room);
-            $lines[] = $prefix . $chunk;
-            $first = false;
+            $lines[] = $prefix . mb_substr($line, 0, $room);
+            $line = mb_substr($line, $room);
+            $prefix = '↳ ';
         }
         return $lines;
     }

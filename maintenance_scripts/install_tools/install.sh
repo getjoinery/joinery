@@ -1,4 +1,8 @@
 #!/usr/bin/env bash
+#VERSION 3.82 - A release, theme or plugin fetched for a site is unpacked beside the tree and goes into it only
+#               once its signature holds (package_verified). A core that does not is left out, and the site is built
+#               from this installer's own copy; a theme or plugin that does not ends the install, before anything of
+#               the site is made or removed, with the package named. Composer is a fixed version, checked by its sha256.
 #VERSION 3.81 - a yes or no is asked with nothing piped into grep -q: under pipefail that now and then read as no
 #VERSION 3.80 - site on a site that is here already: its agent is held between two jobs before its container stops, so no
 #              job it had just been handed is lost with it
@@ -906,6 +910,11 @@ site_engine_build_flags() {
 # (Ubuntu version, PHP version, new apt packages, new system config, etc.).
 # After bumping: run './install.sh build-base' on each host, then rebuild sites.
 BASE_IMAGE_VERSION="2.3"
+
+# The Composer every new server gets. Raise both together: the sha256 is the one
+# getcomposer.org lists for the version, and its GitHub release says the same.
+COMPOSER_VERSION="2.11.4"
+COMPOSER_SHA256="564e8ef1c09f08d3e3244b652e61379ee5153a8ea014debce0490ac9f81ec8de"
 
 # What an older `install.sh server` left: the postgres role's password, root-only.
 # Nothing reads it for a new install (the role has no password; root signs in by
@@ -2834,7 +2843,7 @@ download_themes_and_plugins() {
         IFS=',' read -ra THEME_ARRAY <<< "$themes_list"
         for theme in "${THEME_ARRAY[@]}"; do
             theme=$(echo "$theme" | xargs)  # Trim whitespace
-            download_single_item "$theme" "$target_dir"
+            need_package "$theme" "$target_dir"
         done
     else
         # No themes specified - download all system themes and plugins
@@ -2852,7 +2861,7 @@ download_themes_and_plugins() {
             done)
 
             for theme in $system_themes; do
-                download_single_item "$theme" "$target_dir" "theme"
+                need_package "$theme" "$target_dir" "theme"
             done
         else
             print_warning "Could not fetch theme list from server"
@@ -2870,7 +2879,7 @@ download_themes_and_plugins() {
             done)
 
             for plugin in $system_plugins; do
-                download_single_item "$plugin" "$target_dir" "plugin"
+                need_package "$plugin" "$target_dir" "plugin"
             done
         else
             print_warning "Could not fetch plugin list from server"
@@ -2979,6 +2988,15 @@ download_core_archive() {
         return 0
     fi
 
+    # Only public_html and the manifest are taken from it. config/ holds a copy
+    # of a template no manifest lists.
+    rm -rf "${tmp_extract:?}/config"
+    if ! package_verified "$tmp_extract"; then
+        print_warning "$(basename "$core_location") is not used: building with archive copy as-is"
+        rm -f "$tmp_archive"; rm -rf "${tmp_extract:?}"
+        return 0
+    fi
+
     # Overlay core files, skipping theme/ and plugins/ (already downloaded fresh)
     # .claude is a development artifact (Claude Code config) that must never ship to containers.
     if [[ -d "$tmp_extract/public_html" ]]; then
@@ -2999,6 +3017,71 @@ download_core_archive() {
     rm -f "$tmp_archive"; rm -rf "${tmp_extract:?}"
 }
 
+# The release's own agent binary, unpacked into DIR and checked against its
+# manifest, which records the unpacked binary's sha256 as the agent's own
+# update checks it.
+unpack_release_agent() {  # DIR
+    local dist_dir="$SCRIPT_DIR/../../public_html/agent_dist" arch gz want got
+    case "$(uname -m)" in
+        x86_64) arch="linux-amd64" ;;
+        aarch64) arch="linux-arm64" ;;
+        *) echo "no agent build for $(uname -m)"; return 1 ;;
+    esac
+    gz="$dist_dir/joinery-agent-${arch}.gz"
+    if ! gunzip -c "$gz" > "$1/joinery-agent" 2>/dev/null; then
+        echo "could not unpack the release's agent ($gz)"
+        return 1
+    fi
+    want="$(tr -d '\n ' < "$dist_dir/manifest.json" 2>/dev/null | grep -o "\"${arch}\":{[^}]*}" | grep -o '"sha256":"[0-9a-f]*"' | cut -d'"' -f4)"
+    got="$(sha256sum "$1/joinery-agent" | awk '{ print $1 }')"
+    if [ -z "$want" ] || [ "$want" != "$got" ]; then
+        echo "the release's agent ($gz) does not match its manifest"
+        return 1
+    fi
+    chmod 755 "$1/joinery-agent"
+}
+
+# Is the package just unpacked at DIR one a release key signed, whole and with
+# nothing added? A download runs as root on this machine, and TLS says only
+# which server sent it. The keys are the ones this installer carries; PHP reads
+# the signature where this machine has it, else the release's own agent does (a
+# container host has no PHP), which also trusts what a later release told it.
+# Said aloud when it is not: the caller decides whether it can go on without.
+package_verified() {  # DIR
+    local said="" rc=1 work
+    work="$(mktemp -d /var/tmp/joinery-verify-XXXXXX)" || return 1
+    if command -v php > /dev/null 2>&1 && php -r 'exit(function_exists("sodium_crypto_sign_verify_detached") ? 0 : 1);' 2>/dev/null; then
+        cat "$SCRIPT_DIR"/release_keys/release/*.pub > "$work/keys" 2>/dev/null || true
+        said="$(php "$SCRIPT_DIR/../../public_html/utils/verify_package.php" "$1" --fresh --keys="$work/keys" 2>&1)" && rc=0
+    elif said="$(unpack_release_agent "$work")"; then
+        said="$("$work/joinery-agent" verify-package "$1" 2>&1)" && rc=0
+    else
+        said="nothing on this machine can check it: ${said}"
+    fi
+    rm -rf "${work:?}"
+    [ "$rc" -eq 0 ] || print_warning "Refused a download from $UPGRADE_SERVER: ${said}"
+    return "$rc"
+}
+
+# Fetch one theme or plugin into the tree. Unpacked beside it, at the place its
+# manifest names, and copied in only once its signature holds.
+fetch_package() {  # NAME TARGET_DIR theme|plugin
+    local name="$1" target_dir="$2" folder=theme query="" work rc=1
+    [[ "$name" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ ]] || return 1
+    if [ "$3" = plugin ]; then folder=plugins; query="&type=plugin"; fi
+    work="$(mktemp -d /var/tmp/joinery-package-XXXXXX)" || return 1
+    mkdir -p "$work/public_html/$folder"
+    if curl -sfL --max-time 300 -o "$work/package.tar.gz" "${UPGRADE_SERVER}/utils/publish_theme?download=${name}${query}" \
+            && tar -xzf "$work/package.tar.gz" -C "$work/public_html/$folder" 2>/dev/null \
+            && [ -d "$work/public_html/$folder/$name" ] \
+            && package_verified "$work/public_html/$folder/$name" \
+            && cp -a "$work/public_html/$folder/$name" "$target_dir/$folder/"; then
+        rc=0
+    fi
+    rm -rf "${work:?}"
+    return "$rc"
+}
+
 # Download a single theme or plugin
 # Usage: download_single_item NAME TARGET_DIR [TYPE]
 #   TYPE is "theme" or "plugin" (defaults to trying both)
@@ -3006,50 +3089,31 @@ download_single_item() {
     local item_name="$1"
     local target_dir="$2"
     local item_type="${3:-auto}"
+    local kind
 
-    if [[ "$item_type" == "theme" ]]; then
-        print_info "Downloading theme: $item_name"
-        if curl -sfL "${UPGRADE_SERVER}/utils/publish_theme?download=${item_name}" | tar xz -C "$target_dir/theme" 2>/dev/null; then
-            if [[ -d "$target_dir/theme/$item_name" ]]; then
-                print_success "Downloaded theme: $item_name"
-                return 0
-            fi
+    print_info "Downloading: $item_name"
+    for kind in theme plugin; do
+        if [[ "$item_type" == auto || "$item_type" == "$kind" ]] && fetch_package "$item_name" "$target_dir" "$kind"; then
+            print_success "Downloaded ${kind}: $item_name"
+            return 0
         fi
-        print_error "Failed to download theme: $item_name"
-        return 1
-    elif [[ "$item_type" == "plugin" ]]; then
-        print_info "Downloading plugin: $item_name"
-        if curl -sfL "${UPGRADE_SERVER}/utils/publish_theme?download=${item_name}&type=plugin" | tar xz -C "$target_dir/plugins" 2>/dev/null; then
-            if [[ -d "$target_dir/plugins/$item_name" ]]; then
-                print_success "Downloaded plugin: $item_name"
-                return 0
-            fi
-        fi
-        print_error "Failed to download plugin: $item_name"
-        return 1
-    else
-        # Auto-detect: try theme first, then plugin
-        print_info "Downloading: $item_name"
+    done
 
-        # Try as theme first
-        if curl -sfL "${UPGRADE_SERVER}/utils/publish_theme?download=${item_name}" | tar xz -C "$target_dir/theme" 2>/dev/null; then
-            if [[ -d "$target_dir/theme/$item_name" ]]; then
-                print_success "Downloaded theme: $item_name"
-                return 0
-            fi
-        fi
-
-        # Try as plugin
-        if curl -sfL "${UPGRADE_SERVER}/utils/publish_theme?download=${item_name}&type=plugin" | tar xz -C "$target_dir/plugins" 2>/dev/null; then
-            if [[ -d "$target_dir/plugins/$item_name" ]]; then
-                print_success "Downloaded plugin: $item_name"
-                return 0
-            fi
-        fi
-
+    if [[ "$item_type" == auto ]]; then
         print_error "Failed to download: $item_name (not found as theme or plugin)"
-        return 1
+    else
+        print_error "Failed to download ${item_type}: $item_name"
     fi
+    return 1
+}
+
+# A theme or plugin the site is built with: the system's own (the admin pages'
+# theme is one) or one that was asked for. Without it no site is built.
+need_package() {  # NAME TARGET_DIR [TYPE]
+    download_single_item "$@" && return 0
+    print_error "The site is not built: $1 could not be taken from $UPGRADE_SERVER (the reason is above)."
+    print_error "Nothing was changed. Run the same command again to try again."
+    exit 1
 }
 
 # Create a test site (copy from main site)
@@ -4198,32 +4262,18 @@ no_tpm2_needs_encryption() {
     fi
 }
 encrypted_data_root_prepare() {
-    local tool="$SCRIPT_DIR/joinery_data_root.sh" dist_dir="$SCRIPT_DIR/../../public_html/agent_dist"
+    local tool="$SCRIPT_DIR/joinery_data_root.sh"
     if [ -z "$RECOVERY_PUBLIC_KEY" ]; then
         print_error "--encrypted-data-root needs --recovery-public-key=KEY: the public half of the recovery key its break-glass copy is sealed to"
         return 1
     fi
     if [ ! -x /usr/local/bin/joinery-agent ]; then
-        local arch gz want got stage
-        case "$(uname -m)" in
-            x86_64) arch="linux-amd64" ;;
-            aarch64) arch="linux-arm64" ;;
-            *) print_error "No agent build for $(uname -m): an encrypted data root needs the agent"; return 1 ;;
-        esac
-        gz="$dist_dir/joinery-agent-${arch}.gz"
+        local stage said
         # Unpacked on the root disk: /run is mounted noexec.
         stage="$(mktemp -d /var/tmp/joinery-agent.XXXXXX)" || { print_error "Could not make a folder to unpack the agent in"; return 1; }
-        if ! gunzip -c "$gz" > "$stage/joinery-agent" 2>/dev/null; then
+        if ! said="$(unpack_release_agent "$stage")"; then
             rm -rf "$stage"
-            print_error "Could not unpack the release's agent ($gz)"
-            return 1
-        fi
-        # The manifest records the unpacked binary's sha256, as the agent's own update checks it.
-        want="$(tr -d '\n ' < "$dist_dir/manifest.json" 2>/dev/null | grep -o "\"${arch}\":{[^}]*}" | grep -o '"sha256":"[0-9a-f]*"' | cut -d'"' -f4)"
-        got="$(sha256sum "$stage/joinery-agent" | awk '{ print $1 }')"
-        if [ -z "$want" ] || [ "$want" != "$got" ]; then
-            rm -rf "$stage"
-            print_error "The release's agent ($gz) does not match its manifest; an encrypted data root is not made with it"
+            print_error "An encrypted data root needs the agent: ${said}"
             return 1
         fi
         install -m 755 "$stage/joinery-agent" /usr/local/bin/joinery-agent
@@ -4524,9 +4574,16 @@ do_server_setup() {
     print_step "Installing Composer..."
     cd /tmp
     export COMPOSER_ALLOW_SUPERUSER=1
-    curl -sS https://getcomposer.org/installer | php
-    mv composer.phar /usr/local/bin/composer
-    chmod +x /usr/local/bin/composer
+    local composer_phar
+    composer_phar="$(mktemp /tmp/joinery-composer-XXXXXX)"
+    if ! curl -sfL --retry 3 --max-time 300 -o "$composer_phar" "https://getcomposer.org/download/${COMPOSER_VERSION}/composer.phar" \
+            || ! echo "${COMPOSER_SHA256}  ${composer_phar}" | sha256sum -c --quiet - ; then
+        rm -f "$composer_phar"
+        print_error "Composer ${COMPOSER_VERSION} could not be downloaded, or is not the file this installer knows"
+        exit 1
+    fi
+    install -m 755 "$composer_phar" /usr/local/bin/composer
+    rm -f "$composer_phar"
 
     print_success "Composer installed. Version: $(COMPOSER_ALLOW_SUPERUSER=1 composer --version)"
 
@@ -6484,6 +6541,13 @@ do_site_docker() {
         refuse_database_major_mismatch "$SITENAME" "joinery-base:${BASE_IMAGE_VERSION}"
     fi
 
+    # Download themes and plugins to the archive while a site that is here is
+    # still whole: one that is refused ends the install, and the site is left as
+    # it was. A site built from its release tree alone fetches nothing.
+    if [ "${RELEASE_TREE_ONLY:-false}" != true ] && { [ -n "$THEMES" ] || [ -n "$UPGRADE_SERVER" ]; }; then
+        download_themes_and_plugins "$ARCHIVE_ROOT/public_html" "$THEMES"
+    fi
+
     # Check for existing container
     print_step "Checking for existing container named '$SITENAME'..."
 
@@ -6579,12 +6643,6 @@ do_site_docker() {
     fi
 
     mkdir -p "$BUILD_DIR/$SITENAME"
-
-    # Download themes and plugins to archive before copying; a site built from
-    # its release tree alone fetches nothing.
-    if [ "${RELEASE_TREE_ONLY:-false}" != true ] && { [ -n "$THEMES" ] || [ -n "$UPGRADE_SERVER" ]; }; then
-        download_themes_and_plugins "$ARCHIVE_ROOT/public_html" "$THEMES"
-    fi
 
     print_info "Copying public_html..."
     cp -r "$ARCHIVE_ROOT/public_html" "$BUILD_DIR/$SITENAME/"

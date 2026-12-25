@@ -10,6 +10,7 @@ require_once(PathHelper::getIncludePath('includes/Validator.php'));
 require_once(PathHelper::getIncludePath('data/users_class.php'));
 
 /**
+ * @version 1.2 - the context holds names, never what was typed, kept in the session or bound to a query
  * @version 1.1 - err_context is stored as text, not escaped inside <pre>; context_text() reads either form
  */
 class GeneralErrorException extends SystemBaseException {}
@@ -116,7 +117,11 @@ function display_time($session) {
 	}	
 
 	/**
-	 * Instance method for logging errors following standard SystemBase patterns
+	 * Instance method for logging errors following standard SystemBase patterns.
+	 * The row says where it happened and what was there, by name: a session, a
+	 * request and a query's bound values are kept as their names (a mailed code, a
+	 * password hash or a person's name is on no list of secrets), the address as
+	 * GuardedPdo::addressShown() gives it, and the message as LogRedactor does.
 	 * 
 	 * @param \Throwable $exception The exception to log
 	 * @param array $session Session data (optional)
@@ -128,14 +133,10 @@ function display_time($session) {
 		$session_obj = SessionControl::get_instance();
 		$dbhelper = DbConnector::get_instance();
 		
-		// Sanitize data
-		$safe_session = self::sanitizeSessionData($session);
-		$safe_request = self::sanitizeSessionData($request);
-		
 		$error_context = $exception->getTraceAsString() . "\r\n \r\n REQUEST_URI: " .
-		                 ($_SERVER['REQUEST_URI'] ?? '(cli)') . "\r\n \r\n \$_SESSION: " .
-		                 print_r($safe_session, true) . ' $_REQUEST: ' . 
-		                 print_r($safe_request, true);
+		                 (isset($_SERVER['REQUEST_URI']) ? GuardedPdo::addressShown((string)$_SERVER['REQUEST_URI']) : '(cli)') . "\r\n \r\n \$_SESSION: " .
+		                 print_r(BaseException::namesOf((array)$session), true) . ' $_REQUEST: ' . 
+		                 print_r(BaseException::namesOf((array)$request), true);
 		
 		// Set fields using standard model methods
 		if ($exception instanceof PDOException) {
@@ -145,7 +146,7 @@ function display_time($session) {
 				$error_context .= print_r($dbhelper->query_history, true);
 			}
 			if(count($dbhelper->last_query_params)){
-				$error_context .= print_r($dbhelper->last_query_params, true);
+				$error_context .= print_r(BaseException::namesOf(array('bound' => $dbhelper->last_query_params)), true);
 			}
 		} else if (self::levelOf($exception) !== null) {
 			$this->set('err_level', self::levelOf($exception));
@@ -155,7 +156,7 @@ function display_time($session) {
 		
 		// Stored as text; whoever shows it escapes it (context_text()).
 		
-		$message = $exception->getMessage();
+		$message = LogRedactor::errorMessage($exception->getMessage());
 
 		// An exception thrown while this process holds sealed plaintext can quote
 		// it — a validation failure naming the offending value, a driver error
@@ -205,41 +206,6 @@ function display_time($session) {
 		           . ':' . $exception->getLine();
 		return substr($reference, 0, SealedEgressGuard::THRESHOLD);
 	}
-
-	private static function sanitizeSessionData($data) {
-		if (!is_array($data)) {
-			return $data;
-		}
-		
-		$safe_data = $data;
-		
-		// Remove sensitive keys
-		$sensitive_keys = ['password', 'token', 'csrf', 'api_key', 'secret', 'credit_card', 'cvv', 'pin'];
-		
-		foreach ($sensitive_keys as $key) {
-			if (isset($safe_data[$key])) {
-				$safe_data[$key] = '[REDACTED]';
-			}
-			// Also check with different cases and patterns
-			foreach ($safe_data as $k => $v) {
-				if (stripos($k, $key) !== false) {
-					$safe_data[$k] = '[REDACTED]';
-				}
-			}
-		}
-		
-		// Handle nested arrays recursively
-		array_walk_recursive($safe_data, function(&$value, $k) use ($sensitive_keys) {
-			foreach ($sensitive_keys as $key) {
-				if (stripos($k, $key) !== false) {
-					$value = '[REDACTED]';
-				}
-			}
-		});
-		
-		return $safe_data;
-	}
-		
 }
 
 class MultiGeneralError extends SystemMultiBase {

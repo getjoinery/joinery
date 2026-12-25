@@ -20,6 +20,11 @@
  * is asking and adds it (plugins/joinery_ai/assets/js/computers.js,
  * joinery_ai/ai_host_link_approve).
  *
+ * The page opens at 8, which is also who may add a computer that uses AI. A
+ * computer that runs AI is sent what people here ask it, so changing the first
+ * list needs keys:write, as the AI's own address and key do.
+ *
+ * @version 1.2.0 - adding, offering and removing a computer that runs AI need the level that may change keys
  * @version 1.1.1 - both Add a computer buttons in the table headers; a person reads add, never pair
  * @version 1.1.0 - Computers that use AI: Add a computer, its address, Remove
  * @version 1.0.8 - the empty list names the app's own button
@@ -39,6 +44,17 @@ require_once(PathHelper::getIncludePath('plugins/joinery_ai/logic/ai_use_remove_
 
 $session = SessionControl::get_instance();
 $settings = Globalvars::get_instance();
+
+$may_add = Access::permits('keys:write', $session);
+$add_level = Access::level('keys:write');
+$add_note = 'Computers that run this site\'s AI are changed by level ' . $add_level . ' (' . Access::levelName($add_level) . ').';
+
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && in_array($_POST['action'] ?? '', array('remove', 'offer'), true)
+		&& !Access::decide('keys:write', $session)) {
+	$session->save_message(new DisplayMessage($add_note, 'Nothing was changed', NULL, DisplayMessage::MESSAGE_ERROR));
+	header('Location: /admin/joinery_ai/computers');
+	exit;
+}
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'remove') {
 	$result = ai_host_remove_logic(array('host_id' => (int)($_POST['host_id'] ?? 0)));
@@ -102,7 +118,7 @@ if ($enabled && $code === '' && isset($_GET['added'])) {
 // from the app with ?code=. assets/js/computers.js moves this box into it.
 $in_app = Markup::format('In Joinery Local AI on that computer, press <em>Use it from anywhere…</em> and enter <strong>%s</strong>.',
 	(string)($_SERVER['HTTP_HOST'] ?? 'the address of this site'));
-if ($enabled) {
+if ($enabled && $may_add) {
 	echo '<div id="aihPairBox" hidden>';
 	echo '<h3>Add a computer</h3>';
 	if ($code === '') echo '<p class="jy-muted">' . $in_app . ' It then shows a code.</p>';
@@ -124,7 +140,10 @@ if ($enabled) {
 $hosts = new MultiAiHost(array('deleted' => false), array('aih_create_time' => 'ASC'));
 $page->tableheader(array('Computer', 'State', 'Model', 'Last checked in', 'Actions'),
 	array('title' => 'Computers that run AI (' . count($hosts) . ')',
-		'altlinks' => $enabled ? array('Add a computer' => '/admin/joinery_ai/computers?code') : array()));
+		'altlinks' => $enabled && $may_add ? array('Add a computer' => '/admin/joinery_ai/computers?code') : array()));
+if ($enabled && !$may_add) {
+	echo Markup::format('<tr><td colspan="5" class="jy-muted">%s</td></tr>', $add_note);
+}
 
 foreach ($hosts as $host) {
 	$age = $host->secondsSincePoll();
@@ -167,6 +186,8 @@ foreach ($hosts as $host) {
 		$row[] = Markup::of('<em class="text-muted">none yet</em>');
 	} elseif (!$extras) {
 		$row[] = $own;
+	} elseif (!$may_add) {
+		$row[] = implode(', ', array_merge(array($own), array_intersect($extras, $host->offeredModels())));
 	} else {
 		// Its own model is always offered; the others only when ticked.
 		ob_start();
@@ -185,6 +206,7 @@ foreach ($hosts as $host) {
 	$row[] = $age === null ? 'never' : $host->get_local('aih_last_poll_time', 'M j, Y g:i A');
 	$row[] = Markup::of(AdminPage::action_button('Remove', '/admin/joinery_ai/computers', array(
 		'hidden'        => array('action' => 'remove', 'host_id' => (int)$host->key),
+		'requires'      => 'keys:write',
 		'confirm'       => 'Remove ' . $host->get('aih_name') . '? It stops running AI for this site at once; adding it again needs a new code.',
 		'confirm_label' => 'Remove',
 		'confirm_style' => 'danger',
@@ -194,7 +216,7 @@ foreach ($hosts as $host) {
 }
 if (!count($hosts)) {
 	echo '<tr><td colspan="5" class="text-center text-muted py-4">None yet. '
-		. ($enabled ? $in_app : '') . '</td></tr>';
+		. ($enabled && $may_add ? $in_app : '') . '</td></tr>';
 }
 $page->endtable();
 

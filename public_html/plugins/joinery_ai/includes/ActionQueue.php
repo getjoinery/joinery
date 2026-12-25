@@ -26,6 +26,8 @@ class ActionQueueException extends Exception {}
  * the conversation through the resolution event row, where the next turn can
  * reason over it.
  *
+ * @version 1.10 - one request at a time resolves an action, so two approvals run it once
+ * @version 1.9 - a card's long line is wrapped, never cut
  * @version 1.8
  * @changelog 1.7 - a declined or failed action can still be approved while it
  *   has not expired (the AI panel's Past list); the card carries labelled
@@ -46,8 +48,11 @@ class ActionQueue {
     /** Resolved states an owner may still approve, until the action expires. */
     const REAPPROVABLE = [AiQueuedAction::STATUS_DECLINED, AiQueuedAction::STATUS_FAILED];
 
-    /** Longest rendered fact line — literal values, but bounded for the card. */
+    /** Longest rendered fact line; a longer one is wrapped, never cut. */
     const FACT_LINE_MAX = 200;
+
+    /** pg advisory lock namespace for resolving one action (resolve()). */
+    const LOCK_CLASS = 42006;
 
     /** Ceiling on a verbatim result carried in an event row. Above the web
      *  tools' own 50k output caps, so in practice nothing is cut; a hard
@@ -183,7 +188,7 @@ class ActionQueue {
 
     /**
      * The platform-rendered facts for a card: the queued tool's own renderer
-     * over the literal stored arguments, each line bounded. Null when the row
+     * over the literal stored arguments, a long line wrapped and never cut. Null when the row
      * is sealed and the owner's window is not open (the card then renders as
      * locked). The renderer's output is the card's substance — model prose
      * never reaches it.
@@ -204,10 +209,13 @@ class ActionQueue {
         // looking (a time in their zone, a source they may or may not read).
         $lines = [];
         foreach ($tool->renderProposedAction($arguments, (int)$row->get('aqa_owner_user_id')) as $line) {
-            $line = trim((string)$line);
-            if ($line === '') continue;
-            $lines[] = mb_strlen($line) > self::FACT_LINE_MAX
-                ? mb_substr($line, 0, self::FACT_LINE_MAX - 1) . '…' : $line;
+            // Kept as the tool wrote it: a space where a long value was
+            // wrapped is part of the value.
+            $line = (string)$line;
+            if (trim($line) === '') continue;
+            foreach (mb_strlen($line) > self::FACT_LINE_MAX ? ProposedActionFacts::wrapped($line) : [$line] as $part) {
+                $lines[] = $part;
+            }
         }
         return $lines !== [] ? $lines : ['Run ' . (string)$row->get('aqa_tool')];
     }
@@ -252,15 +260,42 @@ class ActionQueue {
      * a decline the owner regrets, or a failure whose cause has since been
      * fixed. It runs exactly as a pending one would; nothing else reopens.
      *
+     * One request at a time: an approval runs for as long as its tool does,
+     * and a second click, or the same card in another tab, that arrives
+     * meanwhile is refused rather than running it again. The lock is the
+     * database connection's, so a request that dies lets go of it.
+     *
      * @return AiQueuedAction the resolved row (fresh)
      * @throws ActionQueueException on every refusal (not the owner's, not
-     *         pending, expired) — idempotent-safe: the card refreshes to its
-     *         true state.
+     *         pending, expired, being resolved) — idempotent-safe: the card
+     *         refreshes to its true state.
      */
     public static function resolve(int $action_id, int $user_id, string $resolution): AiQueuedAction {
         if (!in_array($resolution, ['approve', 'decline'], true)) {
             throw new ActionQueueException('Invalid resolution.');
         }
+        $db = DbConnector::get_instance()->get_db_link();
+        $lock = [self::LOCK_CLASS, $action_id & 0x7FFFFFFF];
+        $q = $db->prepare('SELECT pg_try_advisory_lock(?, ?)');
+        $q->execute($lock);
+        if (!$q->fetchColumn()) {
+            throw new ActionQueueException('This action is being run right now. Look again in a moment.');
+        }
+        try {
+            return self::resolveHeld($action_id, $user_id, $resolution);
+        } finally {
+            try {
+                $db->prepare('SELECT pg_advisory_unlock(?, ?)')->execute($lock);
+            } catch (\Throwable $e) {
+                // The connection is gone or its transaction failed; what
+                // resolveHeld() threw is the error to report.
+                error_log('ActionQueue: lock of action ' . $action_id . ' not released: ' . $e->getMessage());
+            }
+        }
+    }
+
+    /** resolve(), with the action's lock held: the row is read here, after it is ours. */
+    private static function resolveHeld(int $action_id, int $user_id, string $resolution): AiQueuedAction {
         $row = new AiQueuedAction($action_id, TRUE);
         if (!$row->key || $row->get('aqa_delete_time')
                 || (int)$row->get('aqa_owner_user_id') !== $user_id) {

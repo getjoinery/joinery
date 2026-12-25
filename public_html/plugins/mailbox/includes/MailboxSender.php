@@ -1055,7 +1055,7 @@ class MailboxSender {
 		if ($alias_id <= 0) {
 			throw new MailboxSenderException('This message belongs to no mailbox, so it cannot be replied to.');
 		}
-		if (!$this->viewer->canAccess($alias_id)) {
+		if (!$this->viewer->canReadMessage($source)) {
 			throw new MailboxSenderException('You do not have access to this mailbox.');
 		}
 		return $source;
@@ -1379,10 +1379,11 @@ class MailboxSender {
 			// is always in-window (specs/implemented/inbound_email_encryption_at_rest.md
 			// § 4.6), so the owner's window should be open; a VaultLockedException
 			// (window closed mid-compose) surfaces as the same "no longer available"
-			// forward failure the caller already handles for a missing part.
+			// forward failure the caller already handles for a missing part, and so
+			// does one that is damaged where it is stored.
 			try {
 				return InboundEmailMessage::openSealedAttachment($source, $att, $bytes, $file);
-			} catch (VaultLockedException $e) {
+			} catch (VaultLockedException | DriveSealedException | SealedFileContainerException $e) {
 				return null;
 			}
 		}
@@ -1478,17 +1479,10 @@ class MailboxSender {
 		if (!$row->key || $row->get('iem_delete_time') || $row->get('iem_direction') !== 'draft') {
 			return null;
 		}
-		$alias_id = intval($row->get('iem_iea_inbound_email_alias_id'));
-		if ($alias_id <= 0 || !$this->viewer->canAccess($alias_id)) {
-			return null;
-		}
-		// A draft belongs to its author alone (fix pack Fix 1) — a co-grantee or an
+		// A draft belongs to its author alone (canReadMessage()) — a co-grantee or an
 		// all-access superadmin can never send-morph someone else's draft. A
 		// null/legacy author fails closed.
-		if (intval($row->get('iem_draft_author_user_id')) !== $this->viewer->getUserId()) {
-			return null;
-		}
-		return $row;
+		return $this->viewer->canReadMessage($row) ? $row : null;
 	}
 
 	/**

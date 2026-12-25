@@ -3,20 +3,15 @@ require_once(PathHelper::getIncludePath('plugins/joinery_ai/includes/RecipeToolI
 require_once(PathHelper::getIncludePath('plugins/joinery_ai/includes/RecipeRunContext.php'));
 require_once(PathHelper::getIncludePath('plugins/joinery_ai/includes/QueueableToolInterface.php'));
 require_once(PathHelper::getIncludePath('plugins/joinery_ai/includes/ProposedActionFacts.php'));
-require_once(PathHelper::getIncludePath('includes/UrlSafetyValidator.php'));
-require_once(PathHelper::getComposerAutoloadPath());
-
-use GuzzleHttp\Client;
-use GuzzleHttp\Exception\RequestException;
+// Its file also declares the exceptions caught below.
+require_once(PathHelper::getIncludePath('includes/SafeHttpClient.php'));
 
 /**
  * Fetch a URL and return readable text.
  *
- * Every candidate URL — initial and every redirect target — passes through
- * UrlSafetyValidator before any network is touched. Defenses are layered: the
- * validator handles SSRF, Guzzle is configured with timeouts and a response
- * size cap, and we manually walk redirects (5 hops max) so the validator can
- * re-check each one.
+ * The page is fetched with SafeHttpClient: every hop is checked and pinned (5
+ * redirects at most), and the transfer stops at the size limit, which counts
+ * unpacked bytes.
  *
  * The page's bytes are never opened here. This class downloads and converts
  * the charset; FetchUrlReader turns the HTML into text inside the parser jail
@@ -24,6 +19,9 @@ use GuzzleHttp\Exception\RequestException;
  * user that holds nothing. Reader-mode escalation and the full-page flatten
  * both live there.
  *
+ * @version 1.3 - a page naming a charset nobody knows is read by what its bytes look like, and plain text with a byte
+ *                that is no text comes back with that byte replaced, not empty
+ * @version 1.2 - the page is fetched with SafeHttpClient, which stops at the limit
  * @version 1.1 - the DOM work moves to FetchUrlReader, behind the jail
  *
  * Queueable (hot-turn egress approval): on a hot turn the URL itself is the
@@ -114,112 +112,43 @@ class FetchUrlTool implements RecipeToolInterface, QueueableToolInterface {
     }
 
     private function fetchWithRedirects(string $url, string $mode = 'reader') {
-        $http = new Client([
-            'timeout' => self::TIMEOUT,
-            'connect_timeout' => self::CONNECT_TIMEOUT,
-            'allow_redirects' => false,    // we walk redirects manually
-            'http_errors' => false,         // we handle non-2xx ourselves
-        ]);
-
-        $current_url = $url;
-        $hops = 0;
-        while ($hops <= self::MAX_REDIRECTS) {
-            // Validate the URL and capture the exact IPs it resolved to.
-            $pin = UrlSafetyValidator::checkAndResolve($current_url);
-
-            $request_opts = [
-                'headers' => [
-                    'User-Agent' => 'Joinery AI Recipe Runner / fetch_url',
-                    'Accept' => 'text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.8',
-                ],
-            ];
-            // Pin the connection to the IPs just validated, so the fetch
-            // cannot be DNS-rebound onto a private address between the
-            // safety check and the connect. Curl still uses the real
-            // hostname for SNI, the Host header, and certificate checks.
-            // Requires the curl handler — Guzzle's default when ext-curl
-            // is present.
-            if (!empty($pin['ips'])) {
-                $request_opts['curl'] = [
-                    CURLOPT_RESOLVE => [
-                        $pin['host'] . ':' . $pin['port'] . ':' . implode(',', $pin['ips']),
-                    ],
-                ];
-            }
-
-            try {
-                $response = $http->get($current_url, $request_opts);
-            } catch (RequestException $e) {
-                throw new Exception('HTTP error: ' . $e->getMessage());
-            }
-
-            $status = $response->getStatusCode();
-
-            if ($status >= 300 && $status < 400) {
-                $location = $response->getHeaderLine('Location');
-                if (!$location) {
-                    throw new Exception("Redirect response with no Location header (status $status).");
-                }
-                $current_url = self::resolveRelative($current_url, $location);
-                $hops++;
-                continue;
-            }
-
-            if ($status >= 400) {
-                throw new Exception("HTTP $status from $current_url");
-            }
-
-            return self::extractReadableBody($response, $current_url, $mode);
+        $response = (new SafeHttpClient([
+            'allow_redirects'    => true,
+            'max_redirects'      => self::MAX_REDIRECTS,
+            'connect_timeout'    => self::CONNECT_TIMEOUT,
+            'timeout'            => self::TIMEOUT,
+            'max_response_bytes' => self::MAX_BODY_BYTES,
+            'keep_partial'       => true,
+            'unpack'             => true,
+            'user_agent'         => 'Joinery AI Recipe Runner / fetch_url',
+        ]))->get($url, ['Accept' => 'text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.8']);
+        if ($response->status >= 400) {
+            throw new Exception('HTTP ' . $response->status . ' from ' . $response->final_url);
         }
-
-        throw new Exception('Too many redirects (>' . self::MAX_REDIRECTS . ').');
+        return self::extractReadableBody($response, $response->final_url, $mode);
     }
 
-    private static function resolveRelative(string $base, string $location): string {
-        if (preg_match('#^https?://#i', $location)) return $location;
+    private static function extractReadableBody(SafeHttpResponse $response, string $url, string $mode = 'reader'): string {
+        $body = $response->body;
 
-        $parts = parse_url($base);
-        if (!$parts) throw new UnsafeUrlException('Cannot resolve redirect against malformed base URL.');
-        $scheme = $parts['scheme'] ?? 'https';
-        $host = $parts['host'] ?? '';
-        $port = isset($parts['port']) ? ':' . $parts['port'] : '';
-        $authority = "$scheme://$host$port";
-
-        if (strpos($location, '/') === 0) {
-            return $authority . $location;
-        }
-        $path = $parts['path'] ?? '/';
-        $dir = substr($path, 0, strrpos($path, '/') + 1);
-        return $authority . $dir . $location;
-    }
-
-    private static function extractReadableBody($response, string $url, string $mode = 'reader'): string {
-        $stream = $response->getBody();
-        $body = '';
-        while (!$stream->eof() && strlen($body) < self::MAX_BODY_BYTES) {
-            $body .= $stream->read(8192);
-        }
-        $truncated_raw = !$stream->eof();
-        $stream->close();
-
-        $content_type = strtolower($response->getHeaderLine('Content-Type'));
+        $content_type = strtolower($response->header('Content-Type'));
         $is_html = strpos($content_type, 'html') !== false;
 
         $charset = self::detectCharset($content_type, $body);
         if ($charset && $charset !== 'utf-8') {
-            $converted = @mb_convert_encoding($body, 'UTF-8', $charset);
-            if ($converted !== false) $body = $converted;
+            $body = DocumentText::toUtf8($body, $charset);
         }
 
         // Note carried into the output: raw-download cap is independent of mode.
         $note = '';
-        if ($truncated_raw) {
+        if ($response->truncated) {
             $note .= "\n…(raw body capped at " . self::MAX_BODY_BYTES . " bytes; later content not shown)";
         }
 
         // Non-HTML (JSON, plain text, CSV, …) bypasses extraction in either mode.
         if (!$is_html) {
-            return self::cap("Source: $url\n\n", self::collapseWhitespace($body), $note);
+            // A download cut at the limit can end inside a character.
+            return self::cap("Source: $url\n\n", self::collapseWhitespace(mb_scrub($body, 'UTF-8')), $note);
         }
 
         // HTML opens in the jail: reader mode (visible DOM walk → embedded-data

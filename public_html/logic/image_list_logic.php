@@ -5,11 +5,11 @@
  * Read-only, staff-only (floor 5). Returns data.{images, total, hasMore}; each
  * image row carries id/url/thumbnail/title/filename.
  *
- * It offers the images the Files page opens on (File::default_view_sources()):
- * uploads and photos for the site itself, not a member's Drive, a mail
- * attachment or a problem report. A private file is never offered, whatever it
- * came from: the page it is picked for could not show it.
+ * It offers what every list a site picture is picked from offers
+ * (MultiFile::picker_options()): a private file never, the page it is picked
+ * for could not show it.
  *
+ * @version 1.2 - the options shared with the edit pages' picture lists
  * @version 1.1 - the Files page's default origins only, and no private file
  */
 
@@ -20,12 +20,7 @@ function image_list_logic(array $input): LogicResult {
 	$offset = isset($input['offset']) ? max(0, (int) $input['offset']) : 0;
 	$limit  = isset($input['limit']) ? min(100, max(1, (int) $input['limit'])) : 20;
 
-	$options = [
-		'picture'     => true,
-		'deleted'     => false,
-		'sources'     => File::default_view_sources(),
-		'fil_private' => false,
-	];
+	$options = MultiFile::picker_options();
 	if ($search !== '') {
 		$options['filename_like'] = $search;
 	}

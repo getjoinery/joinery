@@ -314,15 +314,15 @@ Career Area
 					$submenus = $menu['submenu'];
 					
 					if(empty($submenus)){	
-						echo '<li><a href="'.$menu['link'].'" class="text-base font-medium text-gray-500 hover:text-gray-900">'.$menu['name'].'</a></li>';
+						echo '<li><a href="'.htmlspecialchars((string)$menu['link'], ENT_QUOTES, 'UTF-8').'" class="text-base font-medium text-gray-500 hover:text-gray-900">'.htmlspecialchars((string)$menu['name'], ENT_QUOTES, 'UTF-8').'</a></li>';
 					}
 					else{
 						echo '
 						<li class="menu-item-has-children">
-							<a href="'.$menu["link"].'">'.$menu["name"].'</a>
+							<a href="'.htmlspecialchars((string)$menu['link'], ENT_QUOTES, 'UTF-8').'">'.htmlspecialchars((string)$menu['name'], ENT_QUOTES, 'UTF-8').'</a>
 							<ul class="sub-menu">';
 							foreach ($submenus as $submenu){ 
-								echo '<li><a href="'.$submenu["link"].'">'.$submenu["name"].'</a></li>';
+								echo '<li><a href="'.htmlspecialchars((string)$submenu['link'], ENT_QUOTES, 'UTF-8').'">'.htmlspecialchars((string)$submenu['name'], ENT_QUOTES, 'UTF-8').'</a></li>';
 							 }
 							echo '</ul>
 						</li>';
@@ -366,15 +366,15 @@ Career Area
 												$submenus = $menu['submenu'];
 
 												if(empty($submenus)){
-													echo '          <li><a href="'.$menu['link'].'" class="text-base font-medium text-gray-500 hover:text-gray-900">'.$menu['name'].'</a></li>';
+													echo '          <li><a href="'.htmlspecialchars((string)$menu['link'], ENT_QUOTES, 'UTF-8').'" class="text-base font-medium text-gray-500 hover:text-gray-900">'.htmlspecialchars((string)$menu['name'], ENT_QUOTES, 'UTF-8').'</a></li>';
 												}
 												else{
 													echo '
 													<li class="menu-item-has-children">
-														<a href="'.$menu["link"].'">'.$menu["name"].'</a>
+														<a href="'.htmlspecialchars((string)$menu['link'], ENT_QUOTES, 'UTF-8').'">'.htmlspecialchars((string)$menu['name'], ENT_QUOTES, 'UTF-8').'</a>
 														<ul class="sub-menu">';
 														foreach ($submenus as $submenu){
-															echo '<li><a href="'.$submenu["link"].'">'.$submenu["name"].'</a></li>';
+															echo '<li><a href="'.htmlspecialchars((string)$submenu['link'], ENT_QUOTES, 'UTF-8').'">'.htmlspecialchars((string)$submenu['name'], ENT_QUOTES, 'UTF-8').'</a></li>';
 														 }
 														echo '</ul>
 													</li>';

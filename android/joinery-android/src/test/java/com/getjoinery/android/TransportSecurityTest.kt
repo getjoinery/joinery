@@ -84,6 +84,45 @@ class TransportSecurityTest {
         assertEquals("Bearer model-key", r.header("Authorization"))
     }
 
+    /** The API client follows no redirect: a second host never sees the session
+     *  key, and its answer is never taken for the site's. */
+    @Test
+    fun theApiClientFollowsNoRedirect() {
+        for (status in listOf(301, 302, 303, 307, 308)) {
+            val site = okhttp3.mockwebserver.MockWebServer()
+            val elsewhere = okhttp3.mockwebserver.MockWebServer()
+            site.start(); elsewhere.start()
+            try {
+                elsewhere.enqueue(okhttp3.mockwebserver.MockResponse().setBody("{\"success\":true}"))
+                site.enqueue(okhttp3.mockwebserver.MockResponse().setResponseCode(status)
+                    .setHeader("Location", elsewhere.url("/take").toString()))
+                val http = ApiClient.defaultHttpClient()
+                val request = okhttp3.Request.Builder().url(site.url("/api/v1/action/x")).header("secret-key", "secret").get().build()
+                http.newCall(request).execute().use { assertEquals(status, it.code) }
+                assertEquals("the second host must get nothing ($status)", 0, elsewhere.requestCount)
+            } finally {
+                site.shutdown(); elsewhere.shutdown()
+            }
+        }
+    }
+
+    @Test
+    fun aRedirectIsAnErrorAndNoAnswer() {
+        val redirecting = OkHttpClient.Builder().addInterceptor(Interceptor { chain ->
+            Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(302).message("Found")
+                .header("Location", "https://elsewhere.example/").body("{\"success\":true}".toResponseBody(null)).build()
+        }).build()
+        val c = ApiClient(JoineryConfig(baseUrl = "https://dev.example.test", clientApp = "t", clientVersion = "1", appName = "t"), redirecting)
+        for (call in listOf<suspend () -> Unit>({ c.request("GET", "/api/v1/auth/session") }, { c.submitMultipart("x", listOf("a" to "b"), emptyList()) })) {
+            try {
+                runBlocking { call() }
+                fail("a redirect was taken for an answer")
+            } catch (e: JoineryApiError.Server) {
+                assertEquals("Redirected", e.errortype)
+            }
+        }
+    }
+
     /** F5: a model that answers with a redirect gets no second request; the
      *  opened message never reaches the host it points at. */
     @Test

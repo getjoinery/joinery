@@ -257,6 +257,44 @@ check($key !== null, 'a present member resolves the key that opens it');
 check(SealedFileContainer::openBytes((string)$stored, $key) === $plain_bytes,
 	'and the bytes come back byte-for-byte');
 
+// A big file is sealed in pieces, and one that has lost its last pieces opens
+// without an error: only the recorded length tells.
+$long_plain = random_bytes(SealedFileContainer::CHUNK_BYTES + 500);
+$long = File::createFromBytes($long_plain, 'film-' . $suffix . '.bin', 'application/octet-stream', $alice['id'],
+	array('fil_access_provider' => 'messenger_conversation', 'fil_access_ref' => (int)$room->key,
+		'fil_source' => MessengerUploads::FILE_SOURCE));
+harness_register_model('File', (int)$long->key);
+$with_long = $room->add_message($alice['id'], 'a film', array('attachments' => array($long)));
+$long = new File((int)$long->key, TRUE);
+$long_path = $long->get_filesystem_path('original');
+$serve = function () use ($long, $long_path) {
+	$stream = call_user_func(array('MessengerVaultHooks', 'openAttachmentStream'), new File((int)$long->key, TRUE), null);
+	$got = '';
+	try {
+		$stream->prepare($long_path);
+		$stream->stream($long_path, function ($part) use (&$got) { $got .= $part; });
+	} catch (DriveSealedException $e) { return 'refused'; }
+	return $got;
+};
+$outgoing = new ReflectionMethod('MessengerFederation', 'attachmentFilesFor');
+$send = function () use ($outgoing, $with_long, $room) {
+	try { return $outgoing->invoke(null, new Message((int)$with_long->key, TRUE), $room)[0]->read_bytes(); }
+	catch (DriveSealedException $e) { return 'refused'; }
+};
+check($serve() === $long_plain && $send() === $long_plain, 'a file of more than one piece is shown whole, and sent whole');
+$long_stored = file_get_contents($long_path);
+file_put_contents($long_path, substr($long_stored, 0,
+	strlen(SealedFileContainer::sealBytes(substr($long_plain, 0, SealedFileContainer::CHUNK_BYTES), random_bytes(32)))));
+$cut_opens = strlen(SealedFileContainer::openBytes(file_get_contents($long_path), ConversationSealing::attachmentKey($long)));
+check($cut_opens === SealedFileContainer::CHUNK_BYTES, 'fixture: without its last piece it still opens, shorter', (string)$cut_opens);
+check($serve() === 'refused', 'it is refused, not shown as if it were whole');
+check($send() === 'refused', 'nor sent to another site as if it were whole');
+ConversationSealing::sealAttachment($long, $room->conversation_key());
+check((int)(new File((int)$long->key, TRUE))->get('fil_plain_size_bytes') === strlen($long_plain) && $serve() === 'refused',
+	'sealing the conversation again does not take the shorter length for the right one');
+file_put_contents($long_path, $long_stored);
+check($serve() === $long_plain, 'with its bytes back it opens');
+
 lock_everyone(array($alice, $bob, $carol));
 check(ConversationSealing::attachmentKey($attachment) === null,
 	'with nobody present there is no key, so the bytes stay closed');
@@ -925,6 +963,9 @@ $marked_only->set('fil_plain_size_bytes', strlen($sent['three']['bytes']));
 $marked_only->save();
 open_window($alice);
 $file_of('four')->replace_bytes(SealedFileContainer::sealBytes($sent['four']['bytes'], $broken->conversation_key()));
+// It stopped before the new length was on record, too.
+$db->prepare('UPDATE fbb_file_blobs SET fbb_size_bytes = ? WHERE fbb_file_blob_id = ?')
+	->execute(array(strlen($sent['four']['bytes']), (int)$file_of('four')->get('fil_fbb_file_blob_id')));
 lock_everyone(array($alice, $bob));
 
 $grants_of = function () use ($db, $broken): array {
@@ -957,6 +998,8 @@ foreach (array('Alice' => $alice, 'Bob' => $bob) as $who => $member) {
 	}
 }
 $dek = $again->conversation_key();
+check($file_of('four')->size_bytes() === strlen((string)$file_of('four')->read_bytes()),
+	'the file whose sealing stopped before its new length was recorded has it on record');
 foreach ($sent as $word => $was) {
 	$file = $file_of($word);
 	$opened = null;

@@ -580,6 +580,11 @@ class PaypalHelper{
 		return $said;
 	}
 
+	/** The second before PayPal is asked the same thing again; a test has none to lose. */
+	public function wait_to_ask_again(): void {
+		sleep(1);
+	}
+
 	/**
 	 * GET a path of PayPal's API. A seam, so a test can answer for PayPal.
 	 * @return array array(int HTTP status, 0 when PayPal did not answer; string body; string curl's words for no answer)

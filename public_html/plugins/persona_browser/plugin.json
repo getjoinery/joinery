@@ -1,8 +1,8 @@
 {
     "name": "Persona Browser",
-    "version": "0.8.5",
+    "version": "0.8.6",
     "host_installer": "provisioning/relocate_media_cache.sh",
-    "description": "Reads your own social feed through a real logged-in browser on a Mac and shows it on a clean profile page. Experimental; Facebook only.",
+    "description": "Reads your own social feed through a real logged-in browser on a Mac and shows it on a clean admin page. Experimental; Facebook only.",
     "author": "Joinery",
     "license": "PolyForm-Noncommercial-1.0.0",
     "status": "experimental",
@@ -18,6 +18,12 @@
             "order": 40,
             "items": [
                 {
+                    "slug": "persona-feed",
+                    "title": "My Feed",
+                    "url": "/plugins/persona_browser/admin/admin_persona_feed",
+                    "order": 0
+                },
+                {
                     "slug": "persona-senders",
                     "title": "Senders",
                     "url": "/plugins/persona_browser/admin/admin_persona_senders",
@@ -26,19 +32,10 @@
             ]
         }
     ],
-    "profileMenu": [
-        {
-            "slug": "persona-browser-feed",
-            "title": "My Feed",
-            "url": "/profile/persona_browser/feed",
-            "icon": "rss_feed",
-            "visibility": "in",
-            "order": 80
-        }
-    ],
     "settings": [
         {
             "name": "persona_browser_endpoint",
+            "access_class": "keys",
             "default": "http://100.85.61.49:8899",
             "group": "service",
             "label": "Service Endpoint",

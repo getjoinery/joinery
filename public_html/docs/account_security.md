@@ -84,7 +84,9 @@ every other browser session ends at its next request, and it forgets every
 remembered device but the one making the change
 (`SessionControl::end_other_sessions()`). A change made on the website keeps
 the browser that made it; one made through the API, or by an admin or a reset
-link, keeps none. The silent hash upgrade at sign-in is not a change. Pinned by
+link, keeps none. A document open in the Drive editor ends in every browser,
+this one too: its next save is refused with the reason, and the document is
+opened again. The silent hash upgrade at sign-in is not a change. Pinned by
 `tests/functional/api/browser_session_test.php` § 8.
 
 **A sign-in something else vouched for still owes the account's own rules.** Two doors open a session without the password form: the emailed activation button, and an arrival from the account's home site where the Single Sign-On plugin is on ([Joinery Single Sign-On](../plugins/joinery_sso/docs/overview.md)). Both ask `Login2fa::mayBeVouched()` (good standing, a person's account, an allowed address) and then sign in through `Login2fa::signInVouched()`, which leaves the sign-in pending at `/verify-totp` when the account owes a second factor (`Login2fa::owesFactor()`: one held on the `every_login` cadence, or any factor when the caller says so). Single sign-on changes nothing about an existing account until those are met, and asks any factor the account holds before linking it to a home site for the first time. An account at staff level or above never arrives from another site.
@@ -114,10 +116,14 @@ must still produce a different credential to get a session at all.
 ## Step-up confirmation
 
 Any feature can demand "re-confirm your second factor before this". Passkey and
-TOTP step-ups share **one** short-lived verified marker (session-bound, stored
-server-side in `pks_passkey_ceremonies`, kind `stepup`): a passkey step-up writes
-it via `PasskeyService::verifyStepUp()`, a TOTP step-up via
-`SessionControl::stamp_second_factor()`. Step-up proves the account owner is
+TOTP step-ups share **one** short-lived verified marker (bound to the session and
+to the account that confirmed, stored server-side in `pks_passkey_ceremonies`, kind
+`stepup`, the account in `pks_purpose`): a passkey step-up writes it via
+`PasskeyService::verifyStepUp()`, a TOTP step-up via
+`SessionControl::stamp_second_factor()`. Every reader asks
+`PasskeyCeremony::isStepUpOf()` or compares `pks_purpose` with the acting account's
+id, because one session can act as two accounts: an API key's request runs as the
+key's owner in the session of the browser that sent it. Step-up proves the account owner is
 present at *this* keyboard *now*; a stolen session cookie cannot mint one.
 
 `SessionControl::require_recent_second_factor($return_url)` is the shared gate a
@@ -154,7 +160,7 @@ that reason. A gate built on the bare "was there a recent confirmation?"
 question instead of the outstanding-debt question refuses such an account
 **forever**: the page sends the user to the ceremony, the ceremony sends them
 straight back, and no amount of confirming will satisfy it. Ask
-`step_up_outstanding()`, never `hasRecentStepUp()` alone. The line the gate draws:
+`step_up_outstanding()`, never `has_recent_second_factor()` alone. The line the gate draws:
 **the vault gates plaintext redirection; the second factor gates
 administration.** Every protection-level change is gated this way — Drive
 folders, mail domains and mailboxes, chats — through `ProtectionLevelChange`
@@ -691,7 +697,12 @@ presses the button on a link mailed within `Activation::SIGN_IN_MINUTES` is
 signed in by it. The code is spent as it does so, so the email is a sign-in
 once; the account's IP restriction applies, and an account that holds a second
 factor on the `every_login` cadence goes to `/verify-totp` first. A link older
-than that verifies and asks for a sign-in. Either way the member lands where
+than that verifies and asks for a sign-in. A member with no password yet is
+signed in by the button for as long as the link lives, under the same rules and
+once too, and lands on `/password-set`; after that "Forgot password" is their
+way in. The press must carry the form token this browser's session issued, as a
+sign-in form's does: without it another site's page could press the button with
+a code of its own, and the page shows the button again. Either way the member lands where
 they belong: a plugin claims its own members with a public static method
 `(User): string` named under `contracts.activation_landing` in its
 `plugin.json` (it returns a local path, or `''`), and a member nobody claims lands where a sign-in does.
@@ -720,6 +731,12 @@ with no password set is signed in and sent to `/password-set`. A resolver that h
 would make an already-used activation email a live credential until its expiry.
 Codes are never invalidated merely by being *read*, so re-clicking a link that
 was never completed still works.
+
+**A code is in the mail and nowhere else.** The table holds its SHA-256 digest,
+so a copy of the database, or a page that lists the row, opens no account. Where
+the same person is handed their link a second time (Finish, pressed again in a
+DNS account recovery), `Activation::renewCode()` puts a new code in the row's
+place: the first link ends, and the new one is good no longer than it was.
 
 **A new password or address ends the links mailed before it.** Every open
 email-change and password-reset code of the account ends when its password or
@@ -765,7 +782,9 @@ consumed by `password_reset_2_logic`, never anything vault-scoped):
 - **External recovery address** — an out-of-band inbox the reset link is also
   sent to (`usr_recovery_email`, confirmed by the button the mailed link
   opens, `recovery_verify_logic`; opening the link confirms nothing;
-  set/removed under step-up in `security_logic`). **Vault recovery codes are
+  set/removed under step-up in `security_logic`, and by no API update, staff's
+  included). The confirmation belongs to the address: `User::save()` clears it
+  when the address changes. **Vault recovery codes are
   never account-reset authorizers** — they answer "give me my data", never "log
   me in", and are only consumed by `vault_unlock_recovery_logic`.
 
@@ -1089,10 +1108,13 @@ The address the check reads is the auth-grade one (`get_client_ip(true)`):
 past the check. Behind Cloudflare or a host's proxy it is still the visitor,
 because mod_remoteip has already put the visitor in `REMOTE_ADDR`.
 
-When the check fires, `get_permission()` answers 0 and the session's vault
-window closes, for every user; `check_permission()` sends a staff member (any level above a
-member's, `Access::staffLevel()`) to the sign-in page. A member is not signed out: they are treated as
-signed out for as long as that session lasts.
+When the check fires, a staff session (any level above a member's,
+`Access::staffLevel()`) is signed out before it answers anything, pages and API
+calls alike (`SessionControl::end_staff_session_elsewhere()`), and its vault
+window closes. The browser is remembered no longer ("Remember Me" is a
+sign-in too), but its push notifications stay on. A member stays signed in, so a phone moving between Wi-Fi and
+mobile data does not have to sign in again: only their vault window closes, and
+`get_permission()` answers 0, which is a member's own level.
 
 ### Sign-in limits
 
@@ -1123,6 +1145,12 @@ under the known browsers' key and carries no account id, so a query of failed
 sign-ins by account does not include it. A
 browser the account has never seen, and `auth/login`, are held to the
 account's count; passkey sign-in keeps its own count and still works.
+
+A page that asks a signed-in person for the current password again (changing it,
+adding a first passkey) goes through `User::confirm_password()`: ten wrong ones an
+account in fifteen minutes, one count for all such pages and apart from the
+sign-in counts, so a session in the wrong hands is no way to guess the password
+and filling the count keeps nobody from signing in.
 
 Every other limit that guards an account — second factor, step-up, password
 reset, sign-up, passkey sign-in, vault unlock, recovery checks, device-link

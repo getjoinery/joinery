@@ -1128,7 +1128,12 @@ class ApiAuth {
 			$service->useCeremonyToken($ceremony_token);
 			$user = $service->verifySignInAssertion(json_encode($credential), 'required');
 		} catch (Exception $e) {
-			return array('ok' => false, 'user' => null, 'reason' => 'passkey', 'message' => $e->getMessage());
+			if (ErrorStatus::sqlState($e) !== '') {
+				throw $e;   // a fault here, not a wrong passkey: recorded
+			}
+			// The passkey library's own words are about bytes; the caller is a
+			// guest, who is told only that it did not check out.
+			return array('ok' => false, 'user' => null, 'reason' => 'passkey', 'message' => ErrorStatus::callerMessage($e));
 		}
 
 		$refusal = self::accountRefusal($user);

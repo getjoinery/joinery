@@ -16,6 +16,8 @@ struct MessageCardView: View {
 
     @State private var htmlHeight: CGFloat = 60
     @State private var download: AttachmentDownload?
+    /// What a share sheet was opened with: `download` is empty again by the time it closes.
+    @State private var sharedFiles: [URL] = []
     @State private var downloadingID: Int?
 
     var body: some View {
@@ -36,9 +38,11 @@ struct MessageCardView: View {
         }
         .background(Color(uiColor: .systemBackground))
         .overlay(Divider(), alignment: .bottom)
+        // B4: an opened part lives on disk only while the share sheet is up.
+        // The sheet's own closing says so; its content also "disappears" when
+        // an app's full-screen page covers it, with the file still in use.
         .sheet(item: $download, onDismiss: {
-            // B4: an opened part lives on disk only while the share sheet is up.
-            OpenedFiles.removeAll()
+            OpenedFiles.sheetClosed(&sharedFiles, showing: download?.url)
         }) { item in
             MailShareSheet(items: [item.url])
         }
@@ -202,7 +206,9 @@ struct MessageCardView: View {
                 guard (response as? HTTPURLResponse)?.statusCode == 200 else { return }
                 data = d
             }
-            download = AttachmentDownload(url: try OpenedFiles.write(data, name: attachment.filename))
+            let file = try OpenedFiles.write(data, name: attachment.filename)
+            sharedFiles.append(file)
+            download = AttachmentDownload(url: file)
         } catch {
             // Transient network failure — the chip stays tappable to retry.
         }
@@ -296,7 +302,7 @@ struct HTMLBodyView: UIViewRepresentable {
             // (http, mailto, …) leaves the app.
             if navigationAction.navigationType == .linkActivated,
                let url = navigationAction.request.url {
-                UIApplication.shared.open(url)
+                OutsideLinks.open(url)
                 decisionHandler(.cancel)
                 return
             }
@@ -330,35 +336,5 @@ struct HTMLBodyView: UIViewRepresentable {
                 }
             }
         }
-    }
-}
-
-// MARK: - Opened files (B4)
-
-/// Where an opened part is written for the share sheet: the app's caches,
-/// under complete file protection (unreadable while the phone is locked),
-/// one directory per file so it keeps its name, and gone when the sheet
-/// closes, at launch and at sign-out. No plaintext copy lingers at rest.
-enum OpenedFiles {
-    static var root: URL {
-        FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("opened-parts", isDirectory: true)
-    }
-
-    static func write(_ data: Data, name: String) throws -> URL {
-        let dir = root.appendingPathComponent(UUID().uuidString, isDirectory: true)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true,
-                                                attributes: [.protectionKey: FileProtectionType.complete])
-        let clean = name.replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: ":", with: "_")
-        let file = dir.appendingPathComponent(clean.isEmpty ? "attachment" : clean)
-        try data.write(to: file, options: [.atomic, .completeFileProtection])
-        return file
-    }
-
-    static func removeAll() {
-        try? FileManager.default.removeItem(at: root)
-        // The pre-B4 location: parts written there were never deleted.
-        try? FileManager.default.removeItem(at: FileManager.default.temporaryDirectory
-            .appendingPathComponent("mail-attachments", isDirectory: true))
     }
 }

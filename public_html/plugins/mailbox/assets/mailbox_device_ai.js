@@ -55,6 +55,7 @@
  * computer with nothing saved yet for that address, the form starts filled
  * with it.
  *
+ * @version 1.15 - an entry with a key in it is kept under jy_key:, which signing out clears, and Remove deletes it
  * @version 1.14 - a model reference entry matches a name whose colon is a dash, as the server grades it
  * @version 1.13 - the consent refusal shows only for a recipe on here; the panel names an AI-off domain itself
  * @version 1.12 - its page settings come from a JSON block the page writes (no inline script); a read before the block exists is not kept
@@ -78,6 +79,9 @@
 	'use strict';
 
 	var STORE_PREFIX = 'jy_device_ai:';
+	// Before that for an entry holding a key: signing out deletes every entry
+	// so named (assets/js/signed-out.js), so the next person here finds none.
+	var KEY_PREFIX = 'jy_key:';
 	var DOCS_URL = '/documentation?doc=plugin/mailbox/using_your_own_model';
 	var TEST_TIMEOUT_MS = 120000;
 
@@ -294,26 +298,48 @@
 
 	// ---- this browser's settings ---------------------------------------------
 
-	function storeKey() {
-		var cfg = window.MAILBOX_DEVICE_AI || (window.MAILBOX_DEVICE_AI = (window.joineryPageData && joineryPageData('mailbox-device-ai-config')) || null) || {};
-		return STORE_PREFIX + String(cfg.user_id || 0);
+	/** What this browser keeps of one account's model: {origin, path, key, model}. */
+	function store(userId) {
+		return entryNamed(STORE_PREFIX + String(userId || 0));
 	}
+	function entryNamed(plain) {
+		function read(name) {
+			try {
+				var v = JSON.parse(window.localStorage.getItem(name) || 'null');
+				return v && typeof v === 'object' ? v : null;
+			} catch (e) { return null; }
+		}
+		return {
+			load: function () { return read(KEY_PREFIX + plain) || read(plain); },
+			save: function (entry) {
+				var keyed = String(entry.key || '') !== '';
+				try {
+					window.localStorage.setItem((keyed ? KEY_PREFIX : '') + plain, JSON.stringify(entry));
+					window.localStorage.removeItem((keyed ? '' : KEY_PREFIX) + plain);
+					return true;
+				} catch (e) { return false; }
+			},
+			forget: function () {
+				try {
+					window.localStorage.removeItem(KEY_PREFIX + plain);
+					window.localStorage.removeItem(plain);
+				} catch (e) { /* nothing is kept here */ }
+			},
+		};
+	}
+	// An entry that holds a key under the plain name, whoever's it is, moves
+	// to where signing out finds it.
+	try {
+		Object.keys(window.localStorage).forEach(function (name) {
+			if (name.indexOf(STORE_PREFIX) !== 0) return;
+			var entry = entryNamed(name), v = entry.load();
+			if (v && v.key) entry.save(v);
+		});
+	} catch (e) { /* no storage here */ }
+
 	function loadSaved() {
-		try {
-			var raw = window.localStorage.getItem(storeKey());
-			var v = raw ? JSON.parse(raw) : null;
-			return v && typeof v === 'object' ? v : null;
-		} catch (e) {
-			return null;
-		}
-	}
-	function save(entry) {
-		try {
-			window.localStorage.setItem(storeKey(), JSON.stringify(entry));
-			return true;
-		} catch (e) {
-			return false;
-		}
+		var cfg = window.MAILBOX_DEVICE_AI || (window.MAILBOX_DEVICE_AI = (window.joineryPageData && joineryPageData('mailbox-device-ai-config')) || null) || {};
+		return store(cfg.user_id).load();
 	}
 
 	// ---- registering an origin (shared with the settings page) ---------------
@@ -692,6 +718,7 @@
 		registerOrigin: registerOrigin,
 		runTest: runTest,
 		loadSaved: loadSaved,
+		store: store,
 		logic: { isLocalHost: isLocalHost, normalizePath: normalizePath, callUrl: callUrl, sectionState: sectionState, siteOffer: siteOffer, classify: classify,
 			gradeModel: gradeModel, paramsFromTag: paramsFromTag, floorWarning: floorWarning,
 			entryFromMessage: entryFromMessage, actionLabel: actionLabel },
@@ -727,7 +754,8 @@
  * [data-device-ai-use-site] button when the site's own model is offered —
  * one click registers its origin and keeps its path and model here.
  *
- * Vanilla JS. @version 1.4 - Test lives here; a key or model change for the registered
+ * Vanilla JS. @version 1.5 - Remove deletes what this browser keeps, the key with it
+ * @version 1.4 - Test lives here; a key or model change for the registered
  *   address skips the confirmation; the site's model prefills an empty browser
  * @version 1.3 - the form takes the key and model too, and opens on request
  * @version 1.2 - the site's own model with one click; registration shared
@@ -739,7 +767,7 @@
 	if (typeof document === 'undefined' || typeof window === 'undefined') return;
 
 	var cfg = window.MAILBOX_DEVICE_AI || (window.MAILBOX_DEVICE_AI = (window.joineryPageData && joineryPageData('mailbox-device-ai-config')) || null) || {};
-	var STORE = 'jy_device_ai:' + String(cfg.user_id || 0);
+	var kept = window.MailboxDeviceAi.store(cfg.user_id);
 	var RETURN = '/profile/mailbox/settings#your-model';
 
 	function note(text) {
@@ -770,22 +798,17 @@
 
 	/** Keep the rest of the address here, with the model and key when given. */
 	function keepPath(origin, path, model, key) {
-		try {
-			var raw = window.localStorage.getItem(STORE);
-			var old = raw ? JSON.parse(raw) : null;
-			var entry = (old && old.origin === origin) ? old : { origin: origin, key: '', model: '' };
-			entry.path = path;
-			if (model !== undefined) entry.model = model;
-			if (key !== undefined) entry.key = key;
-			window.localStorage.setItem(STORE, JSON.stringify(entry));
-		} catch (e) { /* a browser that keeps nothing: the panel asks again */ }
+		var old = kept.load();
+		var entry = (old && old.origin === origin) ? old : { origin: origin, key: '', model: '' };
+		entry.path = path;
+		if (model !== undefined) entry.model = model;
+		if (key !== undefined) entry.key = key;
+		kept.save(entry);   // a browser that keeps nothing: the panel asks again
 	}
 
 	function savedHere() {
-		try {
-			var saved = JSON.parse(window.localStorage.getItem(STORE) || 'null');
-			return saved && cfg.origin && saved.origin === cfg.origin ? saved : null;
-		} catch (e) { return null; }
+		var saved = kept.load();
+		return saved && cfg.origin && saved.origin === cfg.origin ? saved : null;
 	}
 
 	function register(origin) {
@@ -898,6 +921,7 @@
 			remove.addEventListener('click', function () {
 				remove.disabled = true;
 				window.joineryApi.post('mailbox/device_ai_host', { origin: '' }).then(function () {
+					kept.forget();
 					window.location.href = RETURN;
 					window.location.reload();
 				}).catch(function (e) {

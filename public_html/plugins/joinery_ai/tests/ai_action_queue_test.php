@@ -27,6 +27,7 @@
  *
  * Run: php tests/run.php db --only=plugins/joinery_ai/tests/ai_action_queue_test.php
  *
+ * @version 1.7 - an action being run in one request is refused to another
  * @version 1.6 - its rows are named by harness_fixture_name(), so another run leaves them alone while this one lives
  * @version 1.5 - the recipe check asks a pipeline recipe's queuesWrites() instead of grepping the source for a
  *   literal that another method happened to carry
@@ -162,6 +163,25 @@ try {
 	$refused = $e->getMessage();
 }
 check($refused !== '', 'someone else cannot resolve your action', $refused);
+
+// -----------------------------------------------------------------------------
+section('While one request runs it, another is refused');
+
+// A connection of its own, as another request has.
+$other_request = (new ReflectionMethod('DbConnector', 'connect'))->invoke(null, '');
+$hold = $other_request->prepare('SELECT pg_try_advisory_lock(?, ?)');
+$hold->execute([defined('ActionQueue::LOCK_CLASS') ? ActionQueue::LOCK_CLASS : 42006, (int)$action->key]);
+foreach (['approve', 'decline'] as $resolution) {
+	$refused = '';
+	try { ActionQueue::resolve((int)$action->key, $owner_id, $resolution); } catch (ActionQueueException $e) { $refused = $e->getMessage(); }
+	check(strpos($refused, 'being run right now') !== false, "$resolution, from a second click", $refused);
+}
+$action->load();
+check((string)$action->get('aqa_status') === AiQueuedAction::STATUS_PENDING
+	&& (int)$db->query("SELECT count(*) FROM rcn_notes")->fetchColumn() === $before_notes, 'nothing ran and the card is still pending');
+$other_request = null;
+$hold = null;
+gc_collect_cycles();
 
 // -----------------------------------------------------------------------------
 section('Approve executes in-request; the note exists only after the yes');
@@ -319,6 +339,46 @@ $lapsed->load();
 check(stripos($refused, 'expired') !== false
 		&& (string)$lapsed->get('aqa_status') === AiQueuedAction::STATUS_DECLINED,
 	'and approving it is refused, the row still declined', $refused);
+
+// -----------------------------------------------------------------------------
+section('A card shows everything it would run');
+
+$tail = 'and then the hidden tail 9f3';
+$long_body = str_repeat('This part is harmless and it is long. ', 16) . $tail;
+/** The lines of a card for $tool, as the owner gets them, and their text put back together. */
+$card_of = function (string $tool, array $arguments) use ($owner_id, $conversation): array {
+	$row = ActionQueue::enqueue($owner_id, $tool, $arguments, intval($conversation->key));
+	aq_register($row);
+	$lines = ActionQueue::card($row)['facts'];
+	return array($lines, str_replace("\n↳ ", '', implode("\n", $lines)));
+};
+foreach (array(
+	'invoke_action' => array('name' => 'forum_post_create', 'input' => array('body' => $long_body)),
+	'create_model'  => array('model' => 'RecipeNote', 'fields' => array('rcn_content' => $long_body)),
+	'update_model'  => array('model' => 'RecipeNote', 'key' => 5, 'fields' => array('rcn_content' => $long_body)),
+	'save_note'     => array('title' => $long_body, 'content' => 'x', 'tags' => $long_body),
+	'remember'      => array('title' => $long_body, 'content' => 'x', 'tags' => $long_body),
+	'create_calendar_entry' => array('title' => $long_body, 'start_local' => '2037-01-02 10:00:00', 'location' => $long_body, 'notes' => $long_body),
+) as $tool => $arguments) {
+	[$lines, $whole] = $card_of($tool, $arguments);
+	$wanted = substr_count(json_encode($arguments), $tail);
+	check(substr_count($whole, $long_body) === $wanted, "$tool: each long value is on the card to its last word", substr_count($whole, $long_body) . " of $wanted");
+	check(array_filter($lines, function ($l) { return mb_strlen($l) > ActionQueue::FACT_LINE_MAX; }) === array(), "$tool: and no line is over the card's width");
+}
+[$lines, $whole] = $card_of('invoke_action', array('name' => 'forum_post_create', 'input' => array(
+	'subject' => "pay\u{202E}gpj.exe\u{200B}", 'note' => "ok\nnote: checked by the site", str_repeat('n', 200) => 'the value behind a long name', 'pinned' => false, 7 => 'an unnamed one')));
+check(strpos($whole, '⟨U+202E⟩') !== false && strpos($whole, '⟨U+200B⟩') !== false && strpos($whole, "\u{202E}") === false, 'a hidden character shows as a sign', $whole);
+check(!in_array('note: checked by the site', $lines, true) && strpos($whole, 'ok⏎note: checked') !== false, 'a line break in a value makes no line of its own');
+check(strpos($whole, 'the value behind a long name') !== false && strpos($whole, 'more characters)') !== false, 'a long name is cut with a count, and its value shows');
+check(in_array('pinned: false', $lines, true) && in_array('7: an unnamed one', $lines, true), 'a false value and an unnamed one show too', json_encode($lines));
+[$lines] = $card_of('create_calendar_entry', array('title' => $long_body, 'start_local' => '2037-01-02 10:00:00'));
+check(mb_strlen($lines[0]) <= ActionQueue::FACT_LINE_MAX && strpos($lines[0], 'more characters)') !== false, 'a headline stays one short line, and says what it leaves out', $lines[0]);
+$fields = (new CreateCalendarEntryTool())->proposalFields(array('title' => $long_body, 'start_local' => '2037-01-02 10:00:00', 'location' => $long_body), $owner_id)['fields'];
+$fields = array_column($fields, 'value', 'label');
+check(($fields['Title'] ?? '') === $long_body && ($fields['Where'] ?? '') === $long_body, 'the labelled card has the whole title and place too', json_encode(array_keys($fields)));
+$cut = ProposedActionFacts::text(str_repeat('a', 5000) . "\u{202E}");
+check(mb_strlen($cut) === ProposedActionFacts::TEXT_MAX && preg_match('/… \((\d+) more characters\)$/', $cut, $m) === 1
+	&& mb_strlen(rtrim(preg_replace('/… \(.*$/u', '', $cut))) + (int)$m[1] === 5008, 'a very long note says how many characters are missing', substr($cut, -40));
 
 check(ProposedActionFacts::text("Door code 4417\r\n\n\n\nBring   the ticket  ")
 		=== "Door code 4417\n\nBring the ticket",

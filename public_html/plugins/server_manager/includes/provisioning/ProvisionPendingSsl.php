@@ -643,6 +643,7 @@ class ProvisionPendingSsl {
 			CURLOPT_RETURNTRANSFER => true,
 			CURLOPT_TIMEOUT        => 15,
 			CURLOPT_PROTOCOLS      => CURLPROTO_HTTP | CURLPROTO_HTTPS,
+			CURLOPT_MAXFILESIZE_LARGE => SameSiteFetch::MAX_BYTES,
 		]);
 		$body = SameSiteFetch::exec($ch, 3);
 		$status = (int)curl_getinfo($ch, CURLINFO_RESPONSE_CODE);

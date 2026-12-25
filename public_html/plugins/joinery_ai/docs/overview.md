@@ -593,7 +593,8 @@ turning a mail card on means "handle my mail as it comes"; the taint acceptance
 rode the same dialog), carrying `rcp_template_key` — non-unique, never the seeder's
 unique `rcp_declared_key` — and bound to the clicked mailbox. Every later
 toggle edits that instance; the seeded row is never mutated by the panel.
-Members still cannot *create* recipes — the dashboard stays superadmin-only;
+Members still cannot *create* recipes — the dashboard needs level 8 (`config`) and the recipe
+editor level 10 (`keys`);
 instantiating and steering the shipped ones is the whole member surface.
 
 The mounts: the member mailbox page (`/profile/mailbox/mailbox`) mounts the
@@ -648,6 +649,13 @@ best possible outcome drops to "proposed an action the owner saw and
 declined." This is the third leg of an existing pattern: `TaintGate` arms on
 untrusted reads, `SealedEgressGuard` refuses unprotected writes of sealed
 content — the queue **defers** an AI write to a human.
+
+**A card shows every argument whole.** What the owner approves is what the card says, so
+`ProposedActionFacts` wraps a long value across lines and cuts none, prints hidden
+characters (a right-to-left mark, a zero-width space, a line break) as visible signs, and
+cuts a long field name with a count so it cannot push its value away. Only a headline is
+bounded, and says how much it leaves out; a title too long for it follows whole on its own
+line. `ActionQueue` wraps any longer line a tool returns.
 
 **Hot-turn web egress queues the same way.** The web tools' arguments leave
 the box verbatim — a URL, a search query, a ticker symbol all reach an
@@ -715,7 +723,7 @@ and `fields` beside its `facts`; the lines remain what the conversation is
 told on resolution. `create_calendar_entry` states its card this way. Every state-writing tool
 (`create_model`, `update_model`, `delete_model`, `invoke_action`, and the
 memory, note and workspace writers `remember`, `forget`, `save_note`,
-`set_workspace`; `RiskHeuristic::STATE_WRITE_TOOLS`) implements it via
+`set_workspace`, and `create_calendar_entry`; `RiskHeuristic::STATE_WRITE_TOOLS`) implements it via
 `ProposedActionFacts`, so a message the model just read can steer none of
 them past the owner. `aqa_model_note` is reserved for a
 model-authored reason and only ever renders as collapsed quotation, never as
@@ -1040,8 +1048,11 @@ The admin approves the code on **Joinery AI > Your Computers**
 and *Add a computer* in the header of **Computers that run AI** asks for one) after a
 step-up: `ai_host_link_approve` mints an `ai_host` app password for the admin and records
 the computer as an `AiHost` (`aih_ai_hosts`). The credential acts as that admin
-and reaches only the computer actions below, which also require
-`config:write`. Removing the computer (`ai_host_remove`, or the app's own
+and reaches only the computer actions below. Pairing, choosing its models and
+the computer's own actions all require `keys:write` (level 10): a paired
+computer is sent what people ask the AI, as the AI's own address and key are.
+The page itself opens at level 8, which may add and remove a computer that uses
+AI; below 10 the first list is shown and not changed. Removing the computer (`ai_host_remove`, or the app's own
 `ai_host_unlink`) revokes the credential. `ai_host_link_info` and
 `ai_host_link_deny` show and refuse a code. Pairing a site the app is already
 paired with replaces its credential: the app unlinks the old one first.
@@ -1088,14 +1099,17 @@ is shown as needing attention, and both its row and the poll's answer
 (`shortfall`) carry the sentence `AiHostProfiles::shortfall()` writes for what
 it lacks ("This PC needs 48 GB of graphics and main memory together (it has
 40)."), which the app shows. The first time a computer is ready, its model
-becomes `joinery_ai_default_model` when that names nothing the site can reach.
+becomes `joinery_ai_default_model` when that names nothing the site can reach,
+unless another endpoint declares a model by that name.
 
 **The `paired` endpoint.** `ai_endpoints.json` declares it after `local`
 (`dialect: paired`, `probe: paired`, `models_source: paired_hosts`, trust
 `local`). Its models are what ready computers reported within
 `joinery_ai_paired_host_stale_minutes` (default 10) while their credential is
 live (`AiHost::servedModels()`); their facts come from those reports instead of
-`/api/show`. A model id the `local` endpoint also serves goes to `local` while
+`/api/show`. A name another endpoint declares (`AiEndpointRegistry::fixedModelIds()`)
+stays that endpoint's, so a computer cannot take over a model the site uses
+elsewhere. A model id the `local` endpoint also serves goes to `local` while
 the server at `joinery_ai_local_base_url` answered its last check
 (`AiLocalModels::answering()`, kept in `joinery_ai_local_answering` by the
 refresh that runs every cron tick), and to the paired computer while it did
@@ -1911,9 +1925,9 @@ Each chat endpoint exists as a full file under `views/admin/` plus a one-line `v
 
 ### Permanently deleting conversations
 
-The thread-level `delete` action only soft-deletes (`aic_delete_time = now()`) — the conversation, its messages, attachment links, and any uploaded `File` bytes all stay in the database and in storage until a superadmin purges them. There is no automatic retention timer.
+The thread-level `delete` action only soft-deletes (`aic_delete_time = now()`) — the conversation, its messages, attachment links, and any uploaded `File` bytes all stay in the database and in storage until an admin purges them. There is no automatic retention timer.
 
-A superadmin purge tool lives at `/admin/joinery_ai/deleted_conversations` (permission 10): it lists every soft-deleted conversation across all owners with a per-row **Purge** link (a dry-run preview + confirm, via `AiConversation::permanent_delete_dry_run()` / `permanent_delete()`) and a bulk **Empty Trash** action that purges all of them. `AiConversation::permanent_delete()` cascades through `AiConversationMessage::permanent_delete()` → `AiMessageAttachment::permanent_delete()` → the underlying `File`, so purging a conversation reclaims the uploaded-file bytes it references. Per-turn soft-deleted messages inside otherwise-live conversations are not covered by this tool — only conversation-level deletes are purgeable today.
+The purge tool lives at `/admin/joinery_ai/deleted_conversations` (level 8, `config`): it lists every soft-deleted conversation across all owners with a per-row **Purge** link (a dry-run preview + confirm, via `AiConversation::permanent_delete_dry_run()` / `permanent_delete()`) and a bulk **Empty Trash** action that purges all of them. `AiConversation::permanent_delete()` cascades through `AiConversationMessage::permanent_delete()` → `AiMessageAttachment::permanent_delete()` → the underlying `File`, so purging a conversation reclaims the uploaded-file bytes it references. Per-turn soft-deleted messages inside otherwise-live conversations are not covered by this tool — only conversation-level deletes are purgeable today.
 
 ### Chat API surface
 
@@ -2015,7 +2029,7 @@ Every stored text in both layers is wrapped `<<UNTRUSTED_$nonce>>…<</UNTRUSTED
 
 **Human curation.**
 
-- **Admin → Joinery AI → Memory** (`/admin/joinery_ai/memory`, permission 10) manages the shared pool — list, add, edit, soft-delete, tag (`memory_edit`). New rows there are always shared, `source='admin'`, `created_by` the acting admin. A view filter also browses one user's private memories for support.
+- **Admin → Joinery AI → Memory** (`/admin/joinery_ai/memory`, level 8, `config`) manages the shared pool — list, add, edit, soft-delete, tag (`memory_edit`). New rows there are always shared, `source='admin'`, `created_by` the acting admin. A view filter also browses one user's private memories for support.
 - **Profile → AI Memory** (`/profile/joinery_ai/memory`, any member) manages the member's own rows — list, add, edit, delete — including AI-written ones, badged **AI** so they can be corrected or deleted. Edits are live on the next turn.
 
 **Settings:** `joinery_ai_memory_default_on` (new-chat toggle seed), `joinery_ai_memory_prefetch_max`, `joinery_ai_memory_prefetch_max_chars`, `joinery_ai_memory_context_max_entries` — all on the plugin's settings form.
@@ -2158,7 +2172,7 @@ The personal calendar (`CalendarEntry`/`Schedule`, core — see [Personal Calend
 
 - **Reads** go through the polymorphic `$ai_owner_field` form (above): both models declare `type_value = 'user'`, so a member's `query_model` call sees only their own entries/schedule; a non-`user` subject (`resource`/`team`/`venue`, reserved) is out of scope.
 - **Writes never go through `$ai_writable_fields`** — `CalendarEntry`'s write rule lets any caller at its write level (personal, 8) write any subject's entry (recipes are typically admin-configured), so a raw write tool would let model output aim at another user's calendar. Every AI-originated entry instead goes through one shared owner-fixed helper, `CalendarEntryImporter::upsert()` (`includes/calendar/CalendarEntryImporter.php`, core): it fixes the subject from the *caller's* code, derives UTC from wall-clock + timezone, always writes `cal_status = 'tentative'`, and dedupes on `(cal_source, cal_source_event_id)` scoped to the owner so a re-run updates the same entry instead of duplicating it.
-  - **Agent mode** (chat, agent recipes) enters through the `create_calendar_entry` action (`logic/create_calendar_entry_logic.php`, `ai_agent: 'confirm'`) — the acting user is always the session user; the model supplies title/time/timezone and, optionally, location/link/notes (the importer refuses a link that is not http(s)). The approval card shows the location, the link in full (`ProposedActionFacts::verbatim`), and a bounded notes line.
+  - **Agent mode** (chat, agent recipes) enters through the `create_calendar_entry` action (`logic/create_calendar_entry_logic.php`, `ai_agent: 'confirm'`) — the acting user is always the session user; the model supplies title/time/timezone and, optionally, location/link/notes (the importer refuses a link that is not http(s)). The approval card shows the title, location, link and notes whole.
   - **Pipeline mode** proposes: `EmailScheduleJob::recordVerdict()` (`plugins/joinery_ai/pipeline_jobs/EmailScheduleJob.php`) queues a `create_calendar_entry` tool call (`plugins/joinery_ai/recipe_tools/CreateCalendarEntryTool.php`, queueable) for the owner; approving it runs the tool under `ApprovedActionContext` — the recipe's scope, the owner as the acting user — and the tool calls the importer. A stranger's message can put a card in front of the owner; it cannot put a row on their calendar.
 - **Firmness vs. busy/free.** `cal_status` (`tentative` / `confirmed` / `cancelled`) is a separate axis from `cal_blocks_availability`: an AI-extracted meeting still blocks time (busy is a fact), but stays `tentative` until the owner acts on it in the calendar UI. See `docs/calendar.md` and `CalendarItemSourceRegistry::getBusyBlocks()`'s `$include` parameter for how a downstream consumer (e.g. bookings) can choose to treat tentative entries differently.
 
@@ -2235,7 +2249,7 @@ Reader mode escalates automatically through three tiers, gated on a small conten
 2. **Embedded-data harvest** — for JavaScript-rendered pages whose visible body is empty, the page's own shipped data is read (JSON-LD `articleBody`/`headline`, then OpenGraph/`<meta>`). This reads the JSON already in the HTML; it does **not** execute JavaScript, so a page that fetches its body over the network after load and embeds nothing is the remaining gap.
 3. **Full strip** — the same flatten as `mode: "full"`, for anything the first two miss.
 
-Extraction is pure string/DOM work on already-downloaded bytes, and it runs in the parser jail: the tool downloads in the pool — the SSRF guard (the platform-shared `includes/UrlSafetyValidator.php`, restricting `fetch_url` to ports 80/443), IP pinning, redirect re-validation, and size/time caps all run there — and hands the body to `FetchUrlReader`, a [sandbox parser](../../../docs/document_text.md#sandbox-parsers) that does the DOM walk, the escalation and the flatten as the `joinery-jail` user with no network, no config and no key. The HTML is parsed with `LIBXML_NONET` so the parser can never fetch an external DTD or entity. **Reader mode is a structure filter, not a trust filter:** its output is exactly as untrusted as the raw page and still flows through the chat assistant's untrusted-content handling. Non-HTML responses (JSON, plain text, CSV) bypass extraction in both modes.
+Extraction is pure string/DOM work on already-downloaded bytes, and it runs in the parser jail: the tool downloads in the pool with the platform's [SafeHttpClient](../../../docs/safe_http_client.md) (ports 80 and 443, every redirect checked and pinned, 15 seconds, the first 2 MB of the unpacked page and no more) and hands the body to `FetchUrlReader`, a [sandbox parser](../../../docs/document_text.md#sandbox-parsers) that does the DOM walk, the escalation and the flatten as the `joinery-jail` user with no network, no config and no key. The HTML is parsed with `LIBXML_NONET` so the parser can never fetch an external DTD or entity. **Reader mode is a structure filter, not a trust filter:** its output is exactly as untrusted as the raw page and still flows through the chat assistant's untrusted-content handling. Non-HTML responses (JSON, plain text, CSV) bypass extraction in both modes.
 
 ## Cost protection
 

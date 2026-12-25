@@ -174,8 +174,11 @@ class ShoppingCart {
 		require_once(PathHelper::getIncludePath('plugins/store/data/coupon_codes_class.php'));
 		require_once(PathHelper::getIncludePath('data/visitor_events_class.php'));
 
-		$coupon = CouponCode::GetByColumn('ccd_code', $code);
-		$valid  = $coupon && $coupon->is_valid();
+		$coupon = self::try_code($code);
+		if ($coupon === self::TOO_MANY_CODES) {
+			return;
+		}
+		$valid  = $coupon instanceof CouponCode;
 
 		try {
 			$session->save_visitor_event(VisitorEvent::TYPE_COUPON_ATTEMPT, FALSE, NULL, NULL, $code);
@@ -302,10 +305,10 @@ class ShoppingCart {
 	/**
 	 * Why something in this cart cannot be supplied, as the buyer-facing
 	 * sentence, or null: more of a limited product than are left (others may
-	 * have bought it since it was added), or a line its fulfillment provider
-	 * refuses. What another checkout is paying for at this moment counts as
-	 * gone (LimitedSupply). Asked wherever a payment step is about to start,
-	 * never after money has moved.
+	 * have bought it since it was added), a code whose last use is gone, or a
+	 * line its fulfillment provider refuses. What another checkout is paying for
+	 * at this moment counts as gone (LimitedSupply). Asked wherever a payment
+	 * step is about to start, never after money has moved.
 	 */
 	public function supply_refusal(): ?string {
 		$asked = array();
@@ -331,13 +334,52 @@ class ShoppingCart {
 				? $product->get('pro_name') . ' is sold out. Remove it from your cart to continue.'
 				: 'Only ' . $left . ' of ' . $product->get('pro_name') . ' left. Remove the others from your cart to continue.';
 		}
+		// One use left is enough for a cart of any size: a code for one use
+		// takes its discount off every line it is for. Only its uses are asked
+		// here, not its dates: a buyer back from their bank keeps the price they
+		// were shown.
+		foreach ($this->limited_coupons() as list($coupon)) {
+			$held = LimitedSupply::held_by_others('coupon:' . (int)$coupon->key);   // before the count
+			$left = $coupon->uses_left();
+			if ($left < 1) {
+				return 'The code ' . $coupon->get('ccd_code') . ' has been used up. Remove it from your cart to continue.';
+			}
+			if ($left - $held < 1) {
+				return 'Someone else is using the last of the code ' . $coupon->get('ccd_code') . ' right now. Please try again in a minute.';
+			}
+		}
 		return FulfillmentRegistry::cartRefusal($this);
 	}
 
 	/**
+	 * The codes of this cart that may be used a limited number of times, each
+	 * with how many of its lines the code is for: a use is written for each.
+	 *
+	 * @return array<int, array{0: CouponCode, 1: int}>
+	 */
+	private function limited_coupons(): array {
+		$limited = array();
+		foreach ($this->coupon_codes as $code) {
+			$coupon = CouponCode::GetByColumn('ccd_code', $code);
+			if (!$coupon || $coupon->uses_left() === null) {
+				continue;
+			}
+			$lines = 0;
+			foreach ($this->items as $item) {
+				$lines += $coupon->is_for($item[1], $item[5]) ? 1 : 0;
+			}
+			if ($lines > 0) {
+				$limited[] = array($coupon, $lines);
+			}
+		}
+		return $limited;
+	}
+
+	/**
 	 * What this cart takes that can run out, by name, and how many of each: a
-	 * product sold in a limited number, and what its lines' providers name (an
-	 * event's places). LimitedSupply holds these while the cart is paid for.
+	 * product sold in a limited number, the uses of a code that has a limit, and
+	 * what its lines' providers name (an event's places). LimitedSupply holds
+	 * these while the cart is paid for.
 	 *
 	 * @return array<string, int>
 	 */
@@ -348,22 +390,34 @@ class ShoppingCart {
 				$takes['product:' . (int)$item[1]->key] = $this->quantity_of($item[1]);
 			}
 		}
+		foreach ($this->limited_coupons() as list($coupon, $lines)) {
+			$takes['coupon:' . (int)$coupon->key] = $lines;
+		}
 		return $takes;
 	}
 
 	/**
-	 * The products of this cart sold past their limit, asked once its lines are
-	 * written: a sentence each, for the operator. A hosted payment is paid after
-	 * supply_refusal() was asked, so one can be.
+	 * The products of this cart sold past their limit, and the codes that gave
+	 * their discount past theirs, asked once its lines are written: a sentence
+	 * each, for the operator. A hosted payment is paid after supply_refusal() was
+	 * asked, and so is a plan confirmed at the buyer's bank, so one can be.
 	 *
+	 * @param string[] $codes_recorded the codes a use was written of for this order
 	 * @return string[]
 	 */
-	public function sold_past_limit(): array {
+	public function sold_past_limit(array $codes_recorded): array {
 		$over = array();
 		foreach ($this->items as $item) {
 			$limit = (int)$item[1]->get('pro_max_purchase_count');
 			if ($limit > 0 && ($sold = (int)$item[1]->get_number_purchased()) > $limit) {
 				$over[(int)$item[1]->key] = $item[1]->get('pro_name') . ' is over its limit: ' . $sold . ' sold, limit ' . $limit . '.';
+			}
+		}
+		foreach ($this->limited_coupons() as list($coupon)) {
+			// No use is written of a code that has none left.
+			if ($coupon->uses_left() === 0 && !in_array((string)$coupon->get('ccd_code'), $codes_recorded, true)) {
+				$over['coupon:' . $coupon->key] = 'The code ' . $coupon->get('ccd_code') . ' gave its discount here after its last use was gone (limit '
+					. (int)$coupon->get('ccd_max_num_uses') . ').';
 			}
 		}
 		return array_values($over);
@@ -639,29 +693,46 @@ class ShoppingCart {
 		$this->persist();
 	}
 
+	/** @return int|string 1 when the code is on the cart, else why it is not */
 	public function add_coupon($coupon_code){
-			$coupon_code_test = CouponCode::GetByColumn('ccd_code', trim(strtolower($coupon_code)));
+		$coupon = self::try_code((string)$coupon_code);
+		if (is_string($coupon)) {
+			return $coupon;
+		}
+		// A code that takes nothing off any line here is not taken as
+		// applied: the cart would show it beside an unchanged total.
+		if (count($this->items) > 0 && !$this->coupon_applies_here((string)$coupon->get('ccd_code'))) {
+			return 'That code does not apply to anything in your cart.';
+		}
+		$this->coupon_codes[] = $coupon->get('ccd_code');
+		$this->coupon_codes = array_unique($this->coupon_codes);
+		$this->update_items_for_coupon();
+		$this->persist();
+		return 1;
+	}
 
-			if($coupon_code_test){
-				if($coupon_code_test->is_valid()){
-					// A code that takes nothing off any line here is not taken as
-					// applied: the cart would show it beside an unchanged total.
-					if (count($this->items) > 0 && !$this->coupon_applies_here((string)$coupon_code_test->get('ccd_code'))) {
-						return 'That code does not apply to anything in your cart.';
-					}
-					$this->coupon_codes[] = $coupon_code_test->get('ccd_code');
-					$this->coupon_codes = array_unique($this->coupon_codes);
-					$this->update_items_for_coupon();
-					$this->persist();
-					return 1;
-				}
-				else{
-					return 'Coupon code not valid.';
-				}
-			}
-			else{
-				return 'Coupon code not found.';
-			}
+	/** Wrong codes one network may try, in how many seconds. */
+	const WRONG_CODES = array(20, 900);
+	const TOO_MANY_CODES = 'Too many coupon codes were tried from here. Please wait a few minutes and try again.';
+
+	/**
+	 * A code a visitor brought, typed or in a link. Wrong ones count against
+	 * the visitor's network, and once there are too many no code is looked up,
+	 * so codes cannot be found by trying them.
+	 *
+	 * @return CouponCode|string the code, or why it is not taken
+	 */
+	private static function try_code(string $typed) {
+		list($wrong, $seconds) = self::WRONG_CODES;
+		if (!RequestLogger::check_attempt_limit('coupon_code', $wrong, $seconds, false)) {
+			return self::TOO_MANY_CODES;
+		}
+		$coupon = CouponCode::GetByColumn('ccd_code', trim(strtolower($typed)));
+		if ($coupon && $coupon->is_valid()) {
+			return $coupon;
+		}
+		RequestLogger::log('coupon_code', 'wrong_code', false);
+		return $coupon ? 'Coupon code not valid.' : 'Coupon code not found.';
 	}
 
 	/** Is this code one any line in the cart accepts (global, or tied to the line's product)? */

@@ -19,6 +19,9 @@
  *                it. Optional, default false.
  *   default_view Included when a listing opens with no filter chosen. Optional,
  *                default false.
+ *   owner_only   The file is as private as what it belongs to: no staff level
+ *                opens or changes it, and the feature that made it decides who
+ *                else sees it, on its own pages. Optional, default false.
  *
  * Every plugin on disk is read, active or not: an inactive plugin's files keep
  * their name, and an internal tag stays unlisted while its plugin is off.
@@ -42,6 +45,7 @@
  * sbx_{plugin}, labelled by its title (sandboxTags()). No native plugin may be
  * named sbx..., so it cannot collide.
  *
+ * @version 1.6 - owner_only: files no staff level opens
  * @version 1.5 - tags are contracts.file_source entries; the retired fileSources key is refused and still read
  * @version 1.4 - tagsOf(): the tags one plugin's manifest declares
  * @version 1.3 - each installed sandboxed plugin that takes uploads names its files' tag (spec sandboxed_plugin_uploads)
@@ -72,7 +76,7 @@ class FileSourceDeclarations {
 	/**
 	 * Core's tags, then every plugin's, then any a test declared. Keyed by tag.
 	 *
-	 * @return array<string,array{label:string,internal:bool,default_view:bool}>
+	 * @return array<string,array{label:string,internal:bool,default_view:bool,owner_only?:bool}>
 	 */
 	public static function catalog(): array {
 		if (self::$catalog !== null) return self::$catalog;
@@ -344,13 +348,13 @@ class FileSourceDeclarations {
 		if (!isset($spec['label']) || !is_string($spec['label']) || trim($spec['label']) === '') {
 			$errors[] = "'label' is required";
 		}
-		foreach (array('internal', 'default_view') as $flag) {
+		foreach (array('internal', 'default_view', 'owner_only') as $flag) {
 			if (array_key_exists($flag, $spec) && !is_bool($spec[$flag])) {
 				$errors[] = "'{$flag}' must be true or false";
 			}
 		}
 		foreach (array_keys($spec) as $key) {
-			if (!in_array($key, array('label', 'internal', 'default_view'), true)) {
+			if (!in_array($key, array('label', 'internal', 'default_view', 'owner_only'), true)) {
 				$errors[] = "unknown key '{$key}'";
 			}
 		}
@@ -368,6 +372,7 @@ class FileSourceDeclarations {
 			'label'        => (string)$spec['label'],
 			'internal'     => !empty($spec['internal']),
 			'default_view' => !empty($spec['default_view']),
+			'owner_only'   => !empty($spec['owner_only']),
 		);
 	}
 }

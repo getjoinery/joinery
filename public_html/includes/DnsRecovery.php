@@ -546,7 +546,7 @@ final class DnsRecovery {
 			return $status;
 		}
 		$proof = null;
-		if (self::liveResetCode((int)$found->get('drw_reset_code_id')) === null) {
+		if (!Activation::codeRowLives((int)$found->get('drw_reset_code_id'), Activation::PASSWORD_RESET)) {
 			$proof = self::proof($domain, self::recordValue($secret));
 		}
 
@@ -572,8 +572,9 @@ final class DnsRecovery {
 			if (!Login2fa::mayBeVouched($user)) {
 				return array('state' => 'refused');
 			}
-			// A code already handed out and still good is handed out again.
-			$live = self::liveResetCode((int)$wait->get('drw_reset_code_id'));
+			// A code already handed out and still good: a new one in its place,
+			// good for the time that one had left.
+			$live = Activation::renewCode((int)$wait->get('drw_reset_code_id'), Activation::PASSWORD_RESET);
 			if ($live !== null) {
 				return array('state' => 'reset', 'url' => PasswordResetAuthorizers::resetUrlFor($live));
 			}
@@ -587,10 +588,8 @@ final class DnsRecovery {
 			// Whoever holds the domain's DNS decides where its mail goes, so
 			// the record proves the address: completing the reset confirms it.
 			$code = PasswordResetAuthorizers::issueResetCode($user, (string)$user->get('usr_email'));
-			$q = $db->prepare('SELECT act_activation_code_id FROM act_activation_codes WHERE act_code = ? AND act_purpose = ?');
-			$q->execute(array(strtolower($code), Activation::PASSWORD_RESET));
 			$db->prepare('UPDATE drw_dns_recovery_waits SET drw_reset_code_id = ?, drw_last_confirmed_time = NOW()
-				WHERE drw_dns_recovery_wait_id = ?')->execute(array((int)$q->fetchColumn(), $wait_id));
+				WHERE drw_dns_recovery_wait_id = ?')->execute(array(Activation::codeRowId($code, Activation::PASSWORD_RESET), $wait_id));
 			self::logState($wait, $user, 'reset code issued');
 			return array('state' => 'reset', 'url' => PasswordResetAuthorizers::resetUrlFor($code));
 		});
@@ -599,19 +598,6 @@ final class DnsRecovery {
 			return self::statusOf(new DnsRecoveryWait($wait_id, TRUE));
 		}
 		return $out;
-	}
-
-	/** The text of a reset code that is still good, by its row id, or null. */
-	private static function liveResetCode(int $code_id): ?string {
-		if ($code_id <= 0) {
-			return null;
-		}
-		$q = DbConnector::get_instance()->get_db_link()->prepare(
-			'SELECT act_code FROM act_activation_codes WHERE act_activation_code_id = ? AND act_purpose = ?
-			   AND act_delete_time IS NULL AND act_expires_time > NOW()');
-		$q->execute(array($code_id, Activation::PASSWORD_RESET));
-		$code = $q->fetchColumn();
-		return $code === false ? null : (string)$code;
 	}
 
 	// ==================================================================
@@ -628,12 +614,8 @@ final class DnsRecovery {
 		if ($act_code === '' || !self::tableReady()) {
 			return null;
 		}
-		$q = DbConnector::get_instance()->get_db_link()->prepare(
-			'SELECT act_activation_code_id FROM act_activation_codes WHERE act_code = ? AND act_purpose = ?
-			   AND act_delete_time IS NULL AND act_expires_time > NOW()');
-		$q->execute(array(strtolower($act_code), Activation::PASSWORD_RESET));
-		$code_id = (int)$q->fetchColumn();
-		if ($code_id <= 0) {
+		$code_id = Activation::codeRowId($act_code, Activation::PASSWORD_RESET);
+		if ($code_id === null) {
 			return null;
 		}
 		return (new MultiDnsRecoveryWait(array('reset_code_id' => $code_id)))->first();
@@ -1337,7 +1319,7 @@ final class DnsRecovery {
 			if ($event === 'started') {
 				$code = Activation::getTempCode((int)$user->key,
 					(int)ceil((($waives ? self::WAIT_SECONDS : self::HOLD_SECONDS) / 3600) + self::FINISH_HOURS) . ' hours',
-					Activation::DNS_RECOVERY_CANCEL, NULL, $account, 32);
+					Activation::DNS_RECOVERY_CANCEL, NULL, $account);
 				$link = LibraryFunctions::get_absolute_url('/password-reset-dns-cancel?c=' . rawurlencode($code));
 				$subject = $site . ' security alert: an account recovery through DNS has started';
 				$body = "Someone published a DNS record on the domain of " . $account . " to get back into that account on " . $site . ".\n\n"

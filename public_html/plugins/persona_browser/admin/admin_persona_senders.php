@@ -1,5 +1,5 @@
 <?php
-/** @joinery-admin class=personal */
+/** @joinery-admin level=10 */
 /**
  * Persona Browser — Senders
  * URL: /plugins/persona_browser/admin/admin_persona_senders
@@ -16,6 +16,7 @@
  *
  * Every action is a POST handled before rendering, then a redirect.
  *
+ * @version 2.2 - level 10, as the feed it is about
  * @version 2.1 - text cells go to the row helper unescaped, buttons as Markup
  * @version 2.0 - both lists on one page; allow list added
  */

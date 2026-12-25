@@ -59,9 +59,7 @@ function profile_attachment_logic(array $input): LogicResult {
 	// Grant check — identical to the reader (an attachment is as private as
 	// its message). A NULL-alias (catch-all/unmatched) message is superadmin-only.
 	$viewer = MailboxViewer::fromSession($session);
-	$alias_id = intval($message->get('iem_iea_inbound_email_alias_id'));
-	$allowed = $alias_id > 0 ? $viewer->canAccess($alias_id) : $viewer->isAllAccess();
-	if (!$allowed) {
+	if (!$viewer->canReadMessage($message)) {
 		return _profile_attachment_error($session, $settings, 'You do not have access to this mailbox.', $reader_url);
 	}
 	// Here, not in the retrieval helper: the helper does not authorize and is

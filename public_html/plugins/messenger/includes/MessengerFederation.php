@@ -16,6 +16,7 @@
  * that signed the request. A stranger cannot open a conversation with you, for
  * exactly the reason a stranger cannot send you direct mail.
  *
+ * @version 1.3.4 - a message deleted while it waited is not sent
  * @version 1.3.3 - emailUrl(): where a new mail to an address is written
  * @version 1.3.2 - an unreachable address names its domain and says chat reaches Joinery sites
  * @version 1.3.1 - addressFor() names the mailbox's classes without requiring their files
@@ -331,9 +332,18 @@ class MessengerFederation {
 	 * mailbox here) — never a silent
 	 * transmutation of one into the other.
 	 *
+	 * A message its sender deleted while it waited is not sent: the delete went
+	 * out when they asked for it, so one arriving after would stay over there.
+	 *
 	 * @return string the resulting msg_delivery_state
 	 */
 	public static function sendMessage(Conversation $conversation, Message $message): string {
+		// Asked of the row: a queue's copy can be as old as the sends before it.
+		if (Message::GetByColumn('msg_message_id', (int)$message->key) === null) {
+			Message::updateColumns((int)$message->key,
+				array('msg_delivery_state' => Message::DELIVERY_LOCAL, 'msg_delivery_next_try' => null));
+			return Message::DELIVERY_LOCAL;
+		}
 		$peers = ConversationRemotePeer::forConversation($conversation->key);
 		if (!$peers) {
 			return Message::DELIVERY_LOCAL;
@@ -360,6 +370,9 @@ class MessengerFederation {
 			// same way: an attachment-only message must never go out as a
 			// header-only envelope because its files could not be opened.
 			return self::deferUntilPresent($message);
+		} catch (SealedFileContainerException | DriveSealedException $e) {
+			// The stored file is damaged or has lost its end, and waiting mends neither.
+			return self::recordFailure($message, $e->getMessage());
 		}
 
 		return self::deliver($conversation, $message, $sender, $peers, $header, $body, $attachments);
@@ -521,6 +534,8 @@ class MessengerFederation {
 	 * @throws VaultLockedException when a sealed attachment's conversation key
 	 *         is not openable right now — the whole delivery defers rather than
 	 *         going out without the file.
+	 * @throws SealedFileContainerException|DriveSealedException when the stored
+	 *         bytes are damaged or have lost their end
 	 */
 	protected static function attachmentFilesFor(Message $message, Conversation $conversation): array {
 		$out = array();
@@ -545,6 +560,7 @@ class MessengerFederation {
 						'conversation key unavailable for attachment ' . $file->key);
 				}
 				$plain = SealedFileContainer::openBytes((string)$file->read_bytes(), $key);
+				DriveSealed::assertLengthIsWhole($file, strlen($plain));
 				$out[] = new MessengerPlainAttachment($file, $plain);
 				continue;
 			}

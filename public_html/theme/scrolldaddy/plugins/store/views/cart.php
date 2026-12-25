@@ -51,10 +51,10 @@ Contact Area
                             <div class="contact-item_icon"><i class=""><img src="assets/img/icon/message.svg" alt=""></i>
                             </div>
                             <div class="media-body">
-                                <span class="contact-item_title"><?php echo $product->get('pro_name').' '. $product_version->get('prv_version_name');?></span>
+                                <span class="contact-item_title"><?php echo htmlspecialchars($product->get('pro_name').' '. $product_version->get('prv_version_name'), ENT_QUOTES, 'UTF-8');?></span>
 								<span class="contact-item_text"><?php echo $product->get_readable_price($product_version->key). $coupon_discount_words; ?></span>
                                 <span class="contact-item_text"><button type="submit" form="jy-cart-act" name="r" value="<?php echo (int)$key; ?>" class="btn btn-link p-0 align-baseline">Remove</button></span>
-								<p class=""><?php echo $product->get('pro_short_description'); ?></p>
+								<p class=""><?php echo htmlspecialchars((string)$product->get('pro_short_description'), ENT_QUOTES, 'UTF-8'); ?></p>
                             </div>
                         </div>
 				  
@@ -127,7 +127,7 @@ Contact Area
 							}
 						?>
 						<div class="media-body">
-							<span class="contact-item_text">Coupon applied: <?php echo $coupon_code . ' ('.$coupon_code_obj->get_readable_discount(). ' discount ) <button type="submit" form="jy-cart-act" name="rc" value="'.htmlspecialchars($coupon_code, ENT_QUOTES).'" class="btn btn-link p-0 align-baseline">remove</button>'; ?></span>
+							<span class="contact-item_text">Coupon applied: <?php echo htmlspecialchars((string)$coupon_code, ENT_QUOTES, 'UTF-8') . ' ('.$coupon_code_obj->get_readable_discount(). ' discount ) <button type="submit" form="jy-cart-act" name="rc" value="'.htmlspecialchars($coupon_code, ENT_QUOTES).'" class="btn btn-link p-0 align-baseline">remove</button>'; ?></span>
 						</div>
 						<?php
 						}

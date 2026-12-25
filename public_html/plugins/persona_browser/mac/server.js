@@ -9,9 +9,9 @@
 // only Facebook knowledge here is the feed URL, the scroll count, and the
 // post-container selector used to decide what markup to snapshot.
 //
-// Endpoints (all require Authorization: Bearer <token> from config.json except
-// /health):
-//   GET  /health          -> service + engine + per-persona profile state
+// Endpoints (all require Authorization: Bearer <token> from config.json):
+//   GET  /health          -> service + engine + per-persona profile state;
+//                            without the token, only that the service answers
 //   POST /content         -> { persona } : scroll the feed, return
 //                            { loggedIn, needsLogin, url, posts:[<html>], media:{src:file} }
 //   GET  /media/<file>    -> bytes of a cached post image (downloaded during a read)
@@ -172,7 +172,10 @@ function send(res, code, obj) {
 function authed(req) {
   const h = req.headers['authorization'] || '';
   const m = h.match(/^Bearer\s+(.+)$/i);
-  return m && m[1] === CONFIG.token;
+  if (!m || typeof CONFIG.token !== 'string' || CONFIG.token === '') return false;
+  // Compared as hashes: timingSafeEqual throws on two lengths.
+  const hash = s => crypto.createHash('sha256').update(s).digest();
+  return crypto.timingSafeEqual(hash(m[1]), hash(CONFIG.token));
 }
 
 function personaState() {
@@ -183,11 +186,11 @@ function personaState() {
   return out;
 }
 
-const server = http.createServer(async (req, res) => {
+async function handle(req, res) {
   const url = new URL(req.url, `http://${CONFIG.bind}`);
 
   if (req.method === 'GET' && url.pathname === '/health') {
-    return send(res, 200, { ok: true, engine: 'firefox', personas: personaState() });
+    return send(res, 200, authed(req) ? { ok: true, engine: 'firefox', personas: personaState() } : { ok: true });
   }
 
   if (!authed(req)) return send(res, 401, { error: 'unauthorized' });
@@ -196,7 +199,7 @@ const server = http.createServer(async (req, res) => {
   if (req.method === 'GET' && url.pathname.startsWith('/media/')) {
     const file = path.basename(decodeURIComponent(url.pathname.slice('/media/'.length)));
     const full = path.join(MEDIA_DIR, file);
-    if (!full.startsWith(MEDIA_DIR) || !fs.existsSync(full)) return send(res, 404, { error: 'not found' });
+    if (!full.startsWith(MEDIA_DIR) || !fs.existsSync(full) || !fs.statSync(full).isFile()) return send(res, 404, { error: 'not found' });
     const ext = path.extname(full).slice(1).toLowerCase();
     const type = ext === 'png' ? 'image/png' : ext === 'gif' ? 'image/gif' : ext === 'webp' ? 'image/webp' : 'image/jpeg';
     res.writeHead(200, { 'Content-Type': type, 'Content-Length': fs.statSync(full).size });
@@ -223,6 +226,15 @@ const server = http.createServer(async (req, res) => {
   }
 
   return send(res, 404, { error: 'not found' });
+}
+
+// An address that does not parse is the caller's mistake: it is answered, and
+// the service goes on.
+const server = http.createServer((req, res) => {
+  handle(req, res).catch(e => {
+    console.error('request refused:', String(e.message || e));
+    if (res.headersSent) res.destroy(); else send(res, 400, { error: 'bad request' });
+  });
 });
 
 server.listen(CONFIG.port, CONFIG.bind, () => {

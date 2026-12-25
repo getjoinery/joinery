@@ -1362,4 +1362,19 @@ return [
 {support_email}<p>Stuck? Write to <a href="mailto:*support_email*">*support_email*</a>.</p>{end}', 'hosting_recovery_key'));
 		},
 	],
+	[
+		// The keys of connected sites reached whatever their account may do;
+		// they reach the actions a site calls (ServicesConnect::KEY_ACTIONS).
+		// Only a key ServicesConnect made: its name, and a tenant row on it.
+		'id' => 'sm_049_scope_connected_site_keys',
+		'version' => '1.0.108',
+		'up' => function($dbconnector) {
+			$q = $dbconnector->get_db_link()->prepare("UPDATE apk_api_keys SET apk_scope = ?
+				WHERE apk_name = ? AND apk_type = ? AND COALESCE(TRIM(apk_scope), '') = ''
+				  AND EXISTS (SELECT 1 FROM svt_service_tenants WHERE svt_apk_api_key_id = apk_api_key_id)");
+			$q->execute(array(implode(',', ServicesConnect::KEY_ACTIONS), ServicesConnect::KEY_NAME, ApiKey::TYPE_MACHINE));
+			echo 'sm_049: ' . $q->rowCount() . " key(s) of connected sites reach only the actions a site calls.\n";
+			return true;
+		},
+	],
 ];

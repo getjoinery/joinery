@@ -273,7 +273,7 @@ private class WebController(
     }
 
     private fun openExternal(uri: Uri) {
-        runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, uri)) }
+        OutsideLinks.open(context, uri)
     }
 
     private fun openExternalTab(uri: Uri) {

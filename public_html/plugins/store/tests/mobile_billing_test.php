@@ -15,6 +15,9 @@
  * traffic. Billing sections drive MobileBilling with verified-payload arrays,
  * the exact shape the webhooks/claim actions hand it.
  *
+ * @version 1.8.0 - two claims of one purchase at the same moment make one order
+ * @version 1.7.0 - only a chain of the App Store's own shape is taken; a Google notification is taken from this site's own
+ *                service account, and one that says revoked ends nothing Google says is running
  * @version 1.6.1 - the refund of an earlier month leaves the plan paid for since
  * @version 1.6.0 - a receipt kept from before a refund brings nothing back, one signed after it does; an answer from
  *                Google or Apple that names no state known here changes nothing
@@ -33,6 +36,7 @@
 require_once(__DIR__ . '/../../../tests/lib/harness.php');
 harness_boot();
 
+require_once(__DIR__ . '/support/app_store_chain.php');
 require_once(PathHelper::getIncludePath('plugins/store/includes/AppStoreHelper.php'));
 require_once(PathHelper::getIncludePath('plugins/store/includes/GooglePlayHelper.php'));
 require_once(PathHelper::getIncludePath('plugins/store/includes/MobileBilling.php'));
@@ -52,31 +56,6 @@ $mbt_run = getmypid() . '-' . bin2hex(random_bytes(3));
 // Local crypto fixtures
 // ---------------------------------------------------------------------------
 
-function mbt_make_ec_chain() {
-	$config = array('digest_alg' => 'sha256', 'private_key_type' => OPENSSL_KEYTYPE_EC, 'curve_name' => 'prime256v1');
-
-	$root_key = openssl_pkey_new($config);
-	$root_csr = openssl_csr_new(array('CN' => 'MBT Test Root'), $root_key, $config);
-	$root_cert = openssl_csr_sign($root_csr, null, $root_key, 30, $config, 1);
-
-	$leaf_key = openssl_pkey_new($config);
-	$leaf_csr = openssl_csr_new(array('CN' => 'MBT Test Leaf'), $leaf_key, $config);
-	$leaf_cert = openssl_csr_sign($leaf_csr, $root_cert, $root_key, 30, $config, 2);
-
-	openssl_x509_export($root_cert, $root_pem);
-	openssl_x509_export($leaf_cert, $leaf_pem);
-
-	return array(
-		'root_pem'  => $root_pem,
-		'leaf_key'  => $leaf_key,
-		'x5c'       => array(mbt_pem_to_b64der($leaf_pem), mbt_pem_to_b64der($root_pem)),
-	);
-}
-
-function mbt_pem_to_b64der($pem) {
-	return preg_replace('/-----[^-]+-----|\s+/', '', $pem);
-}
-
 function mbt_sign_jws(array $payload, $chain) {
 	$header = array('alg' => 'ES256', 'x5c' => $chain['x5c']);
 	$input = AppStoreHelper::b64url_encode(json_encode($header)) . '.' . AppStoreHelper::b64url_encode(json_encode($payload));
@@ -88,7 +67,7 @@ function mbt_sign_jws(array $payload, $chain) {
 section('App Store JWS verification');
 // ---------------------------------------------------------------------------
 
-$chain = mbt_make_ec_chain();
+$chain = asc_chain();
 AppStoreHelper::$root_ca_pem_override = $chain['root_pem'];
 harness_defer(function () { AppStoreHelper::$root_ca_pem_override = null; });
 
@@ -104,7 +83,7 @@ $threw = false;
 try { AppStoreHelper::verifySignedPayload(implode('.', $tampered)); } catch (AppStoreHelperException $e) { $threw = true; }
 check($threw, 'tampered payload is rejected');
 
-$other_chain = mbt_make_ec_chain(); // different root — not the pinned one
+$other_chain = asc_chain(); // different root — not the pinned one
 $foreign_jws = mbt_sign_jws($payload, $other_chain);
 $threw = false;
 try { AppStoreHelper::verifySignedPayload($foreign_jws); } catch (AppStoreHelperException $e) { $threw = true; }
@@ -113,6 +92,25 @@ check($threw, 'JWS anchored at an untrusted root is rejected');
 $threw = false;
 try { AppStoreHelper::verifySignedPayload('not-a-jws'); } catch (AppStoreHelperException $e) { $threw = true; }
 check($threw, 'malformed JWS is rejected');
+
+// Each of these leads up to the same root, link by link: a paid Apple developer is given
+// certificates for keys of their own under the root the App Store's receipts lead to.
+foreach (array(
+	'an Apple Pay certificate, under Apple\'s other intermediate'         => array('leaf' => '1.2.840.113635.100.6.29', 'intermediate' => '1.2.840.113635.100.6.2.14'),
+	'a Swift signing certificate, under the App Store\'s own intermediate' => array('leaf' => '1.2.840.113635.100.6.1.35'),
+	'a certificate with no marker at all'                                  => array('leaf' => ''),
+	'the right marker under another intermediate'                          => array('intermediate' => '1.2.840.113635.100.6.2.14'),
+	'an intermediate that may not sign certificates'                       => array('ca' => false),
+	'a chain of two'                                                       => array('length' => 2),
+	'a certificate signed with an ordinary certificate\'s key'             => array('length' => 4),
+) as $what => $shape) {
+	$other = asc_chain($shape);
+	AppStoreHelper::$root_ca_pem_override = $other['root_pem'];
+	$said = '';
+	try { AppStoreHelper::verifySignedPayload(mbt_sign_jws($payload, $other)); } catch (AppStoreHelperException $e) { $said = $e->getMessage(); }
+	check(strpos($said, 'Certificate chain is not') === 0, "$what signs no receipt", $said);
+}
+AppStoreHelper::$root_ca_pem_override = $chain['root_pem'];
 
 // ---------------------------------------------------------------------------
 section('Play RTDN bearer verification');
@@ -128,6 +126,7 @@ GooglePlayHelper::$jwks_override = array('keys' => array(array(
 harness_defer(function () { GooglePlayHelper::$jwks_override = null; });
 
 harness_set_setting_mem('store_play_rtdn_audience', 'https://example.test/ajax/play_rtdn_webhook');
+harness_set_setting_mem('store_play_service_account_json', json_encode(array('client_email' => 'pubsub@mbt.iam.gserviceaccount.com', 'private_key' => 'none')));
 
 function mbt_sign_oidc(array $claims, $key) {
 	$header = array('alg' => 'RS256', 'typ' => 'JWT', 'kid' => 'mbt-kid');
@@ -141,6 +140,7 @@ $good_claims = array(
 	'aud' => 'https://example.test/ajax/play_rtdn_webhook',
 	'exp' => time() + 300,
 	'email' => 'pubsub@mbt.iam.gserviceaccount.com',
+	'email_verified' => true,
 );
 $verified = GooglePlayHelper::verifyRtdnBearer(mbt_sign_oidc($good_claims, $rsa_key));
 check($verified['email'] === 'pubsub@mbt.iam.gserviceaccount.com', 'valid OIDC bearer verifies');
@@ -161,6 +161,23 @@ $parts[1] = GooglePlayHelper::b64url_encode(json_encode(array_merge($good_claims
 $threw = false;
 try { GooglePlayHelper::verifyRtdnBearer(implode('.', $parts)); } catch (GooglePlayHelperException $e) { $threw = true; }
 check($threw, 'forged bearer payload is rejected');
+
+// Google signs these too: for anybody's service account, with the audience they ask for.
+foreach (array(
+	'another project\'s service account'  => array('email' => 'pubsub@stranger.iam.gserviceaccount.com'),
+	'an address Google has not verified'  => array('email_verified' => false),
+	'a token that does not say verified'  => array('email_verified' => null),
+	'a token that names no address'       => array('email' => null),
+) as $what => $claims) {
+	$said = '';
+	try { GooglePlayHelper::verifyRtdnBearer(mbt_sign_oidc(array_filter(array_merge($good_claims, $claims), function ($v) { return $v !== null; }), $rsa_key)); }
+	catch (GooglePlayHelperException $e) { $said = $e->getMessage(); }
+	check(strpos($said, 'service account') !== false, "$what is refused", $said);
+}
+harness_set_setting_mem('store_play_service_account_json', '');
+$said = '';
+try { GooglePlayHelper::verifyRtdnBearer(mbt_sign_oidc($good_claims, $rsa_key)); } catch (GooglePlayHelperException $e) { $said = $e->getMessage(); }
+check(strpos($said, 'store_play_service_account_json is not configured') !== false, 'and with no service account set, none is taken', $said);
 
 // ---------------------------------------------------------------------------
 section('Fixtures');
@@ -248,6 +265,20 @@ $apple_txn = array(
 	'currency'              => 'USD',
 	'appAccountToken'       => MobileBilling::appAccountTokenForUser($user1->key),
 );
+
+// The store's notice, on a connection of its own, is at work on this purchase.
+$notice = (new ReflectionMethod('DbConnector', 'connect'))->invoke(null, '');
+$notice->prepare('SELECT pg_advisory_lock(hashtext(?))')->execute(array('payment:app_store:' . $apple_txn['originalTransactionId']));
+$own_link = DbConnector::get_instance()->get_db_link();
+$own_link->exec("SET lock_timeout = '300ms'");
+$waited = '';
+try {
+	$early = MobileBilling::claimAppStoreTransaction($user1->key, $apple_txn);
+	$mbt_register_order_rows($early['order_item_id']);
+} catch (PDOException $e) { $waited = $e->getMessage(); }
+$own_link->exec('RESET lock_timeout');
+$notice = null;
+check(strpos($waited, 'lock timeout') !== false, 'the app\'s claim waits for the notice that is recording the same purchase', $waited);
 
 $summary = MobileBilling::claimAppStoreTransaction($user1->key, $apple_txn);
 $apple_item = $mbt_register_order_rows($summary['order_item_id']);
@@ -575,6 +606,12 @@ $result = MobileBilling::applyPlayEvent(3, 'com.test.mbt.android', 'mbt-play-tok
 $play_item->load();
 check($result['processed'] && $play_item->get('odi_subscription_cancel_at_period_end'), 'RTDN CANCELED sets cancel-at-period-end, still entitled');
 check($play_item->check_subscription_status(), 'cancelled-but-not-expired Play subscription stays entitled');
+
+// A notification only says why: the state is what Google answers when asked.
+$result = MobileBilling::applyPlayEvent(12, 'com.test.mbt.android', 'mbt-play-token-1-' . $mbt_run, $play_purchase);
+$play_item->load();
+check($result['processed'] && !$play_item->get('odi_refund_time') && $play_item->get('odi_subscription_status') === 'active' && !$play_item->get('odi_subscription_cancelled_time')
+	&& SubscriptionTier::GetUserTier($user3->key) !== null, 'a notification that says revoked, of a plan Google says is running, ends and refunds nothing', $result['message']);
 
 // Expiry revokes
 $expired_purchase = array_merge($play_purchase, array('subscriptionState' => 'SUBSCRIPTION_STATE_EXPIRED', 'acknowledgementState' => 'ACKNOWLEDGEMENT_STATE_ACKNOWLEDGED'));

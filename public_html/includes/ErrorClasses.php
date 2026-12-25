@@ -52,6 +52,58 @@ final class ErrorStatus {
     }
 
     /**
+     * What the caller of a record or a ceremony may be told: the thrower's own
+     * words when they were written for a person (a model's refusal, any
+     * Displayable error, a displayable BaseException), one fixed sentence when
+     * the database refused a value, and null for a fault, which the caller
+     * throws on so that it is recorded and answered with a reference. The
+     * database's own text never leaves: it quotes the stored row.
+     */
+    public static function callerMessage(\Throwable $exception): ?string {
+        if (in_array(substr(self::sqlState($exception), 0, 2), ['22', '23'], true)) {
+            return self::VALUE_REFUSED;
+        }
+        if (self::sqlState($exception) !== '') {
+            return null;
+        }
+        if ($exception instanceof \SystemBaseException
+                || $exception instanceof \DisplayableErrorMessage
+                || $exception instanceof \DisplayableErrorMessageNoLog
+                || $exception instanceof \DisplayablePermanentErrorMessage
+                || $exception instanceof \DisplayablePermanentErrorMessageNoLog
+                || ($exception instanceof BaseException && $exception->shouldDisplay())) {
+            return $exception->getMessage();
+        }
+        return null;
+    }
+
+    /** Class 22 is a value the database could not read, class 23 one a rule of the table refused. */
+    const VALUE_REFUSED = 'the database refused a value: one that is required is missing, one is of the wrong kind or too long, or another record has it already';
+
+    /**
+     * The five-character SQLSTATE behind an exception, or ''. Read from the
+     * driver's own error, the innermost one: a wrapper keeps the code as a
+     * number, which turns 22P02 into 22.
+     */
+    public static function sqlState(\Throwable $exception): string {
+        $state = '';
+        for ($e = $exception; $e !== null; $e = $e->getPrevious()) {
+            if ($e instanceof \PDOException) {
+                $state = (string)($e->errorInfo[0] ?? $e->getCode());
+            }
+        }
+        return $state;
+    }
+
+    /**
+     * An exception's raw text for a site that shows errors (show_errors), with
+     * what a database error quotes and every credential masked.
+     */
+    public static function shownText(\Throwable $exception): string {
+        return LogRedactor::errorMessage($exception->getMessage());
+    }
+
+    /**
      * Whether it is expected, so it is not recorded as an error and offers
      * nothing to report: what its thrower marked (the NoLog family), and a
      * request refused for who is asking (sign in, level, row rule). A refusal
@@ -109,11 +161,16 @@ abstract class BaseException extends Exception {
      * sent, cleaned: a context must be keyed by names, never by data.
      */
     public function getContextNames(): array {
+        return self::namesOf($this->context);
+    }
+
+    /** What getContextNames() makes of any array: a session, a request's fields. */
+    public static function namesOf(array $values): array {
         $clean = function ($name) {
             return substr(preg_replace('/[^A-Za-z0-9_:.\-]/', '', (string)$name), 0, 64);
         };
         $names = [];
-        foreach (array_slice($this->context, 0, 50, true) as $key => $value) {
+        foreach (array_slice($values, 0, 50, true) as $key => $value) {
             $names[$clean($key)] = is_array($value)
                 ? array_map($clean, array_slice(array_keys($value), 0, 50))
                 : gettype($value);
@@ -443,7 +500,7 @@ class WebErrorHandler implements ErrorHandlerInterface {
         $html = '<div class="debug-info">';
         $html .= '<h3>Debug Information</h3>';
         $html .= '<p><strong>Exception:</strong> ' . htmlspecialchars(get_class($exception)) . '</p>';
-        $html .= '<p><strong>Message:</strong> ' . htmlspecialchars($exception->getMessage()) . '</p>';
+        $html .= '<p><strong>Message:</strong> ' . htmlspecialchars(ErrorStatus::shownText($exception)) . '</p>';
         $html .= '<p><strong>File:</strong> ' . htmlspecialchars($exception->getFile()) . '</p>';
         $html .= '<p><strong>Line:</strong> ' . htmlspecialchars($exception->getLine()) . '</p>';
         
@@ -820,7 +877,7 @@ class AjaxErrorHandler implements ErrorHandlerInterface {
         }
 
         return [
-            'message' => $this->isProduction() ? 'An error occurred processing your request.' : $exception->getMessage(),
+            'message' => $this->isProduction() ? 'An error occurred processing your request.' : ErrorStatus::shownText($exception),
             'type' => 'error'
         ];
     }
@@ -903,7 +960,7 @@ class ApiErrorHandler implements ErrorHandlerInterface {
 		}
 		return $this->isProduction()
 			? 'An error occurred processing your request.'
-			: $exception->getMessage();
+			: ErrorStatus::shownText($exception);
 	}
 
 	private function isProduction(): bool {

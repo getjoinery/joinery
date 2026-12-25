@@ -26,6 +26,7 @@
  *
  * Run: php tests/run.php db --filter=relay_fleet
  *
+ * @version 1.7 - a claim nobody proved blocks no other slot; of two proofs one is kept
  * @version 1.6 - a suspended or released slot's shard allowlist is empty; release asks for it to be sent,
  *                stamps the release time, and the keeping time decides a forced remove (hosting_paid_launch B6)
  * @version 1.5 - FleetService::mailNameOwed(): a slot's mail name owed to a 3.13 shard, settled once delivered
@@ -203,7 +204,29 @@ class RelayFleetTest {
 		$slot_b->save();
 		$this->cleanup[] = array('mft_mailbox_fleet_slots', 'mft_mailbox_fleet_slot_id', intval($slot_b->key));
 
-		// Claim uniqueness is FLEET-WIDE: slot B cannot claim what slot A holds.
+		// A claim nobody proved says only that somebody typed the name: the
+		// domain's owner can still claim it, and the DNS record decides.
+		$typed = FleetService::claimDomain($slot_a, 'relay-fleet-typed.example');
+		$this->cleanup[] = array('mfd_mailbox_fleet_domain_claims', 'mfd_mailbox_fleet_domain_claim_id', intval($typed->key));
+		$owners = null;
+		try { $owners = FleetService::claimDomain($slot_b, 'relay-fleet-typed.example'); } catch (FleetServiceException $e) { $said = $e->getMessage(); }
+		if ($owners) { $this->cleanup[] = array('mfd_mailbox_fleet_domain_claims', 'mfd_mailbox_fleet_domain_claim_id', intval($owners->key)); }
+		check($owners !== null && intval($owners->key) !== intval($typed->key) && $owners->get('mfd_txt_token') !== $typed->get('mfd_txt_token'),
+			'a claim another slot never proved does not block the domain', $said ?? '');
+		if (method_exists('FleetService', 'recordProof')) {
+			// Two proofs at one moment: the database refuses the second.
+			$late = new class(NULL) extends MailboxFleetDomainClaim {
+				function save($debug = false) { throw new PDOException('SQLSTATE[23505]: Unique violation'); }
+			};
+			$said = '';
+			try { (new ReflectionMethod('FleetService', 'recordProof'))->invoke(null, $slot_b, $late); } catch (FleetServiceException $e) { $said = $e->getMessage(); }
+			$slot_b->load();
+			check($said === 'That domain is already claimed on this fleet.' && !$slot_b->get('mft_needs_domain_sync'), 'the later of two proofs is refused in the usual words, and nothing is sent to the relay for it', $said);
+		}
+		$rule = MailboxFleetDomainClaim::$index_specifications[0] ?? array();
+		check(($rule['columns'] ?? null) === array('mfd_domain') && !empty($rule['unique']), 'one proved claim per domain is the database\'s own rule');
+
+		// A proved claim is FLEET-WIDE: slot B cannot claim what slot A holds.
 		$claim = new MailboxFleetDomainClaim(NULL);
 		$claim->set('mfd_mft_mailbox_fleet_slot_id', intval($slot_a->key));
 		$claim->set('mfd_domain', 'relay-fleet-test.example');
@@ -212,10 +235,13 @@ class RelayFleetTest {
 		$claim->save();
 		$this->cleanup[] = array('mfd_mailbox_fleet_domain_claims', 'mfd_mailbox_fleet_domain_claim_id', intval($claim->key));
 
-		$other = MailboxFleetDomainClaim::liveClaimByOtherSlot('relay-fleet-test.example', intval($slot_b->key));
+		$other = MailboxFleetDomainClaim::provenClaimByOtherSlot('relay-fleet-test.example', intval($slot_b->key));
 		check($other !== null && intval($other->get('mfd_mft_mailbox_fleet_slot_id')) === intval($slot_a->key),
-			'another slot\'s live claim blocks the domain fleet-wide');
-		check(MailboxFleetDomainClaim::liveClaimByOtherSlot('relay-fleet-test.example', intval($slot_a->key)) === null,
+			'another slot\'s proved claim blocks the domain fleet-wide');
+		$said = '';
+		try { FleetService::claimDomain($slot_b, 'relay-fleet-test.example'); } catch (FleetServiceException $e) { $said = $e->getMessage(); }
+		check($said === 'That domain is already claimed on this fleet.', 'and a new claim on it is refused', $said);
+		check(MailboxFleetDomainClaim::provenClaimByOtherSlot('relay-fleet-test.example', intval($slot_a->key)) === null,
 			'the owning slot is not blocked by its own claim');
 		check($claim->challengeHost() === '_joinery-fleet-challenge.relay-fleet-test.example',
 			'TXT challenge host shape');
@@ -226,7 +252,7 @@ class RelayFleetTest {
 		// Revoked/evicted rows stop blocking.
 		$claim->set('mfd_status', MailboxFleetDomainClaim::STATUS_REVOKED);
 		$claim->save();
-		check(MailboxFleetDomainClaim::liveClaimByOtherSlot('relay-fleet-test.example', intval($slot_b->key)) === null,
+		check(MailboxFleetDomainClaim::provenClaimByOtherSlot('relay-fleet-test.example', intval($slot_b->key)) === null,
 			'a revoked claim frees the domain');
 
 		// Release is the exit ramp: the slot goes released AND its live claims
@@ -246,7 +272,7 @@ class RelayFleetTest {
 		$claim2_reload = new MailboxFleetDomainClaim(intval($claim2->key), TRUE);
 		check((string)$claim2_reload->get('mfd_status') === MailboxFleetDomainClaim::STATUS_REVOKED,
 			'releaseSlot revokes the slot\'s live claims');
-		check(MailboxFleetDomainClaim::liveClaimByOtherSlot('relay-fleet-release.example', intval($slot_b->key)) === null,
+		check(MailboxFleetDomainClaim::provenClaimByOtherSlot('relay-fleet-release.example', intval($slot_b->key)) === null,
 			'a released slot\'s domains are claimable elsewhere');
 
 		// B6: what the shard may accept is nothing once a slot is released,

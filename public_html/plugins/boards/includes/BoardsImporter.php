@@ -30,6 +30,7 @@
  *
  * NOT IMPORTED: add-on data, custom fields and automation rules.
  *
+ * @version 1.0.2 - at most 300 people a file, and 20 files an hour that name them by address
  * @version 1.0.1 - the importer's first admin row is written under rule_checked_write()
  * @version 1.0.0
  */
@@ -41,6 +42,16 @@ class BoardsImporter {
 
 	/** Most lists, labels, comments or checklist items one export may carry. */
 	const MAX_PARTS = 20000;
+
+	/** Most people one export may name. */
+	const MAX_PEOPLE = 300;
+
+	/**
+	 * Exports naming people by email address one member may send in an hour, a
+	 * preview and an import each counting: the answer says which addresses
+	 * belong to a site member.
+	 */
+	const MATCHES_PER_HOUR = 20;
 
 	/** The export's label colours onto our ten. Light and dark variants collapse to the base colour. */
 	const COLOR_MAP = array(
@@ -102,6 +113,10 @@ class BoardsImporter {
 			}
 		}
 
+		if (count($members) > self::MAX_PEOPLE) {
+			throw new BoardsRefusal('That board names more than ' . self::MAX_PEOPLE . ' people, too many to import.');
+		}
+
 		$checklists = array();
 		foreach ((array)($data['checklists'] ?? array()) as $c) {
 			if (is_array($c) && !empty($c['idCard'])) {
@@ -146,9 +161,13 @@ class BoardsImporter {
 	/**
 	 * What an import would bring, and who in the export matches a site member.
 	 * Nothing is written.
+	 *
+	 * @param int $asker_id the member asking, whose files are counted (matchByEmail())
+	 * @throws BoardsRefusal
 	 */
-	public static function preview(string $json): array {
+	public static function preview(string $json, int $asker_id): array {
 		$parsed = self::parse($json);
+		$matched = self::matchByEmail($parsed['members'], $asker_id);
 		$people = array();
 		foreach ($parsed['members'] as $member) {
 			// Whether an address belongs to a site member is all the preview says —
@@ -158,7 +177,7 @@ class BoardsImporter {
 				'id'       => $member['id'],
 				'name'     => $member['name'],
 				'username' => $member['username'],
-				'match'    => ($member['email'] !== '' && self::userByEmail($member['email'])) ? array('name' => 'a site member') : null,
+				'match'    => isset($matched[$member['id']]) ? array('name' => 'a site member') : null,
 			);
 		}
 
@@ -193,6 +212,33 @@ class BoardsImporter {
 		);
 	}
 
+	/**
+	 * The export's people whose email address belongs to a site member: export
+	 * member id => user id. Which addresses have an account is told to one
+	 * member for MATCHES_PER_HOUR files an hour, each naming at most MAX_PEOPLE;
+	 * a file with no addresses asks nothing and is not counted.
+	 *
+	 * @throws BoardsRefusal over the hour's files
+	 */
+	private static function matchByEmail(array $members, int $asker_id): array {
+		$with_email = array_filter($members, function ($m) { return $m['email'] !== ''; });
+		if (!$with_email) {
+			return array();
+		}
+		if (!RequestLogger::rate_limit_state('boards_import_match', self::MATCHES_PER_HOUR, 3600, null, $asker_id)['allowed']) {
+			throw new BoardsRefusal('You have imported many boards in the last hour. Please wait an hour and try again.');
+		}
+		RequestLogger::log('boards_import_match', 'match', true, array('user_id' => $asker_id));
+		$matched = array();
+		foreach ($with_email as $id => $member) {
+			$user_id = self::userByEmail($member['email']);
+			if ($user_id) {
+				$matched[$id] = $user_id;
+			}
+		}
+		return $matched;
+	}
+
 	/** The site member with this email address, or null. */
 	private static function userByEmail(string $email): ?int {
 		$q = DbConnector::GetPreparedStatement(
@@ -222,12 +268,10 @@ class BoardsImporter {
 		}
 
 		// Resolve every person in the export to a site member, or to nobody.
+		$matched = self::matchByEmail($parsed['members'], $importer_id);
 		$people = array();
 		foreach ($parsed['members'] as $id => $member) {
-			$uid = isset($member_map[$id]) ? (int)$member_map[$id] : 0;
-			if (!$uid && $member['email'] !== '') {
-				$uid = (int)self::userByEmail($member['email']);
-			}
+			$uid = (isset($member_map[$id]) ? (int)$member_map[$id] : 0) ?: (int)($matched[$id] ?? 0);
 			if ($uid && (User::is_placeholder($uid) || !User::check_if_exists($uid))) {
 				$uid = 0;
 			}

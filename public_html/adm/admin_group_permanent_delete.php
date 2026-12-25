@@ -29,7 +29,7 @@ echo $formwriter->begin_form();
 
 echo '<fieldset><h4>Confirm Delete</h4>';
 	echo '<div class="fields full">';
-	echo '<p>WARNING:  This will permanently delete this group ('.$group->get('grp_name') . ').</p>';
+	echo '<p>WARNING:  This will permanently delete this group ('.htmlspecialchars((string)$group->get('grp_name'), ENT_QUOTES, 'UTF-8') . ').</p>';
 
 $formwriter->hiddeninput('confirm', '', ['value' => 1]);
 $formwriter->hiddeninput('grp_group_id', '', ['value' => $grp_group_id]);

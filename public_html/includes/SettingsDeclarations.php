@@ -26,8 +26,12 @@
  *   secret       Rendered as a password field, never emits the stored value,
  *                and only a non-empty submission is written.
  *   vault_gated  Writing it requires an open vault unlock window.
+ *   access_class A class of permissions.json whose write level a change needs,
+ *                where the page's own level is too low: `keys` for a setting
+ *                that says where a stored credential, or the site's mail, goes.
  *   managed      Machine-written. Never rendered on a form.
  *
+ * @version 1.8 - access_class and writeLevel(): a setting that needs more than its page to change
  * @version 1.7 - groupCollapsed(): a group named in settingsCollapsedGroups renders folded
  * @version 1.6 - type radio, with option_descriptions: a sentence under each choice
  * @version 1.5 - clearsPages ["/"] clears every cached page (a setting that changes a header every page sends)
@@ -167,6 +171,18 @@ class SettingsDeclarations {
 	public static function isSecret(string $name): bool {
 		$declaration = self::get($name);
 		return $declaration !== null && !empty($declaration['secret']);
+	}
+
+	/**
+	 * The level a change to it needs beyond its page's own, 0 when none: a
+	 * credential's, or its declared access_class's write level.
+	 */
+	public static function writeLevel(string $name): int {
+		if (self::isSecret($name)) {
+			return SettingsWriter::SECRET_WRITE_PERMISSION;
+		}
+		$class = self::get($name)['access_class'] ?? '';
+		return $class === '' ? 0 : Access::level($class . ':write');
 	}
 
 	/**
@@ -334,6 +350,10 @@ class SettingsDeclarations {
 
 			if (isset($d['type']) && !in_array($d['type'], $valid_types, true)) {
 				$errors[] = "{$where}: unknown type '{$d['type']}'. Expected one of " . implode(', ', $valid_types) . '.';
+			}
+
+			if (isset($d['access_class']) && (!is_string($d['access_class']) || !in_array($d['access_class'], Access::classes(), true))) {
+				$errors[] = "{$where}: access_class must be a class of permissions.json.";
 			}
 
 			if (isset($d['label']) && !is_string($d['label'])) {

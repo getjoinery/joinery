@@ -205,6 +205,14 @@ class ProviderAuthTest {
 			['http://sns.us-east-1.amazonaws.com/cert.pem']);
 		$this->ok($bad2 === false, 'non-https rejected');
 
+		foreach (array('https://sns.us-gov-west-1.amazonaws.com/a.pem', 'https://sns.ap-southeast-2.amazonaws.com/a.pem', 'https://sns.cn-north-1.amazonaws.com.cn/a.pem') as $url) {
+			$this->ok($this->callStatic('SesProvider', 'isAwsSnsUrl', array($url, true)) === true, 'a region\'s own address is taken: ' . $url);
+		}
+		foreach (array("https://sns.us-east-1.amazonaws.com/a\0b.pem", "https://sns.us-east-1.amazonaws.com/a\x07.pem", "https://sns.us-east-1.amazonaws.com/a b.pem", "https://sns.us-east-1.amazonaws.com/a.pem\n", 'https://sns.cn-north-1.amazonaws.com/a.pem', 'https://sns.us-east-1.amazonaws.com.cn/a.pem', 'https://sns.anything-at-all.amazonaws.com/a.pem', 'https://sns.us-east-1.amazonaws.com/a.txt') as $url) {
+			$this->ok($this->callStatic('SesProvider', 'isAwsSnsUrl', array($url, true)) === false, 'refused for a certificate: ' . json_encode($url));
+		}
+		$this->ok($this->callStatic('SesProvider', 'isAwsSnsUrl', array('https://sns.us-east-1.amazonaws.com/?Action=ConfirmSubscription&TopicArn=a&Token=b')) === true, 'a confirmation address is taken');
+
 		$this->out('-- SES: SNS string-to-sign canonical order, optional Subject skipped --');
 		$msg = [
 			'Type' => 'Notification', 'MessageId' => 'mid', 'TopicArn' => 'arn',

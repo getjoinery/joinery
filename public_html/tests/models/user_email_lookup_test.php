@@ -22,6 +22,7 @@
  */
 require_once(__DIR__ . '/../lib/harness.php');
 harness_boot();
+require_once(PathHelper::getIncludePath('tests/lib/mail_capture.php'));
 harness_test_mode();
 
 $db = DbConnector::get_instance()->get_db_link();
@@ -94,37 +95,34 @@ section('B119: the email-change code stores the address lowercased');
 
 $mover = uel_make('lookup_mover');
 $target = harness_fixture_email('lookup_target');
-Activation::email_change_send($mover->key, strtoupper($target));
-$q = $db->prepare('SELECT act_code, act_usr_email FROM act_activation_codes
-	WHERE act_usr_user_id = ? AND act_purpose = ? AND act_delete_time IS NULL ORDER BY act_activation_code_id DESC LIMIT 1');
-$q->execute(array($mover->key, Activation::EMAIL_CHANGE));
-$code = $q->fetch(PDO::FETCH_ASSOC);
-check($code && $code['act_usr_email'] === strtolower($target), 'the code holds the address lowercased',
-	$code ? $code['act_usr_email'] : 'no code');
+$mails = harness_captured_mail(function () use ($mover, $target) { Activation::email_change_send($mover->key, strtoupper($target)); });
+$code = (string)($mails[0]['vars']['act_code'] ?? '');
+$row = Activation::getTempCodeInfo($code, Activation::EMAIL_CHANGE);
+check($row && $row->act_usr_email === strtolower($target), 'the code holds the address lowercased',
+	$row ? $row->act_usr_email : 'no code');
 
-$changed = $code ? Activation::ChangeEmailUser($code['act_code']) : false;
+$changed = Activation::ChangeEmailUser($code);
 check($changed && (int)$changed->key === (int)$mover->key, 'spending the code changes the account');
 check((new User($mover->key, TRUE))->get('usr_email') === strtolower($target), 'to the new address, lowercased');
-check($code && Activation::ChangeEmailUser($code['act_code']) === FALSE, 'and the code cannot be spent twice');
+check(Activation::ChangeEmailUser($code) === FALSE, 'and the code cannot be spent twice');
 
 section('B119: a code for an address another account took meanwhile is refused');
 
 $asker = uel_make('lookup_asker');
 $taken = harness_fixture_email('lookup_taken');
-Activation::email_change_send($asker->key, $taken);
-$q->execute(array($asker->key, Activation::EMAIL_CHANGE));
-$code = $q->fetch(PDO::FETCH_ASSOC);
+$mails = harness_captured_mail(function () use ($asker, $taken) { Activation::email_change_send($asker->key, $taken); });
+$code = (string)($mails[0]['vars']['act_code'] ?? '');
 $taker = User::CreateNew(array('usr_first_name' => 'Taker', 'usr_email' => $taken, 'send_emails' => false));
 harness_register_user($taker);
 
 $error = '';
 try {
-	Activation::ChangeEmailUser($code['act_code']);
+	Activation::ChangeEmailUser($code);
 } catch (DisplayableUserException $e) {
 	$error = $e->getMessage();
 }
 check(strpos($error, 'now belongs to another account') !== false, 'the change is refused, saying why', $error);
 check((new User($asker->key, TRUE))->get('usr_email') !== $taken, 'the asker keeps their address');
-check(!Activation::checkTempCode($code['act_code'], Activation::EMAIL_CHANGE), 'and the code is spent');
+check($code !== '' && !Activation::checkTempCode($code, Activation::EMAIL_CHANGE), 'and the code is spent');
 
 harness_finish();

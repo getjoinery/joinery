@@ -81,8 +81,11 @@
 
 	$page->begin_box($options);
 
-	echo '<p>By: '.htmlspecialchars($comment->get('cmt_author_name')).' at '.$comment->get_local('cmt_create_time').'<br>';
-	echo 'On: <a href="'.$post->get_url().'">'.$post->get('pst_title').'</a><br>';
+	// The name is what was typed at the comment, and can be anybody's.
+	$account = (int)$comment->get('cmt_usr_user_id');
+	echo '<p>By: '.htmlspecialchars((string)$comment->get('cmt_author_name'))
+		.($account ? ' (<a href="/admin/admin_user?usr_user_id='.$account.'">member '.$account.'</a>)' : ' (not signed in)').' at '.$comment->get_local('cmt_create_time').'<br>';
+	echo 'On: <a href="'.htmlspecialchars($post->get_url(), ENT_QUOTES, 'UTF-8').'">'.htmlspecialchars((string)$post->get('pst_title'), ENT_QUOTES, 'UTF-8').'</a><br>';
 	if($comment->get('cmt_delete_time')){
 		echo 'Status: Deleted at '.$comment->get_local('cmt_delete_time').'<br />';
 	}

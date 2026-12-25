@@ -8,8 +8,9 @@
  *    app submits and App Store Server Notifications V2 both arrive as JWS
  *    strings signed by Apple, carrying their certificate chain in the x5c
  *    header. verifySignedPayload() validates that chain down to the pinned
- *    Apple Root CA - G3 (includes/certs/AppleRootCA-G3.pem) and the ES256
- *    signature before any payload field is trusted.
+ *    Apple Root CA - G3 (includes/certs/AppleRootCA-G3.pem), that its first
+ *    two certificates are the App Store's own, and the ES256 signature before
+ *    any payload field is trusted.
  *
  * 2. Call the App Store Server API (subscription status refresh) using an
  *    ES256 JWT built from the store_app_store_issuer_id / store_app_store_key_id /
@@ -19,6 +20,7 @@
  * store_app_store_private_key (contents of the .p8 key), store_app_store_bundle_ids
  * (comma-separated allowed bundle IDs).
  *
+ * @version 1.3.0 - a chain must be the App Store's: Apple gives any developer certificates under the same root
  * @version 1.2.0 - an answer with no status, or one not known here, says nothing of the subscription; it was read as expired
  * @version 1.1.0 - a refresh that finds the subscription over ends the member's tier (OrderItem::save_checked_state())
  * @version 1.0.0
@@ -35,6 +37,10 @@ class AppStoreHelper {
 	// verifier at their own root; live code never sets these.
 	public static $root_ca_pem_override = null;
 	public static $api_response_override = null;
+
+	/** What Apple marks the certificate that signs App Store receipts with, and the intermediate over it. */
+	const LEAF_MARKER         = '1.2.840.113635.100.6.11.1';
+	const INTERMEDIATE_MARKER = '1.2.840.113635.100.6.2.1';
 
 	/**
 	 * Bundle IDs allowed to bill through this deployment.
@@ -108,8 +114,12 @@ class AppStoreHelper {
 
 	/**
 	 * Validate the x5c chain: each certificate signed by the next, every
-	 * certificate within its validity window, and the chain anchored at the
-	 * pinned Apple root. Returns the leaf certificate's public key.
+	 * certificate within its validity window, the chain anchored at the pinned
+	 * Apple root, and three long: a certificate marked for signing receipts,
+	 * under an intermediate marked for such certificates that may sign others.
+	 * The root alone says little: a paid Apple developer is given certificates
+	 * for keys of their own that lead up to it (Apple Pay, Swift signing).
+	 * Returns the leaf certificate's public key.
 	 */
 	private static function verifyCertificateChain(array $x5c) {
 		$certs = array();
@@ -121,8 +131,16 @@ class AppStoreHelper {
 			}
 			$certs[] = $cert;
 		}
-		if (count($certs) < 2) {
-			throw new AppStoreHelperException('Certificate chain too short');
+		if (count($certs) !== 3) {
+			throw new AppStoreHelperException('Certificate chain is not three certificates');
+		}
+		// Apple renews both, so neither is known by its name or its key. The
+		// intermediate's constraint reads "CA:TRUE, pathlen:0".
+		$leaf = openssl_x509_parse($certs[0])['extensions'] ?? array();
+		$intermediate = openssl_x509_parse($certs[1])['extensions'] ?? array();
+		if (!array_key_exists(self::LEAF_MARKER, $leaf) || !array_key_exists(self::INTERMEDIATE_MARKER, $intermediate)
+				|| strpos(trim((string)($intermediate['basicConstraints'] ?? '')), 'CA:TRUE') !== 0) {
+			throw new AppStoreHelperException('Certificate chain is not the App Store\'s');
 		}
 
 		$now = time();

@@ -148,7 +148,7 @@ foreach ($rows as $row) {
 	// Ingest a COPY: createFromPath consumes the file it is handed, and the
 	// source directory is the only place these bytes still exist.
 	$stage_dir = sys_get_temp_dir() . '/filrepair_' . bin2hex(random_bytes(4));
-	@mkdir($stage_dir, 0777, true);
+	@mkdir($stage_dir, 0700, true);
 	$staged = $stage_dir . '/' . $name;
 
 	try {

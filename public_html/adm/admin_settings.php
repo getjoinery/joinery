@@ -117,13 +117,14 @@
 				),
 				'apache_error_log' => array(
 					'helptext_append' => 'For example /var/www/html/'
-						. htmlspecialchars((string)$settings->get_setting('site_template')) . '/logs/error.log.',
+						. htmlspecialchars((string)$settings->get_setting('site_template')) . '/logs/error.log.'
+						. ' An error log in the site\'s logs folder or under /var/log.',
 					'validation' => array(
 						'remote' => array(
 							'url' => '/api/v1/action/validate_server_file',
 							'dataFieldName' => 'value',
 							'data' => array('field' => 'apache_error_log'),
-							'message' => 'File does not exist or is not readable',
+							'message' => 'No readable error log there: it has to be in the site\'s logs folder or under /var/log, with "error" in its name',
 						),
 					),
 				),

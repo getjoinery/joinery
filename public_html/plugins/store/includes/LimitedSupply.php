@@ -16,9 +16,11 @@
  * holds with it.
  *
  * A supply is named by whoever counts it: 'product:12' for a product sold in
- * a limited number (ShoppingCart), 'event:34' for an event's places (its
- * fulfillment provider, FulfillmentSharedSupply::limitedSupplies()).
+ * a limited number and 'coupon:56' for the uses of a code (ShoppingCart),
+ * 'event:34' for an event's places (its fulfillment provider,
+ * FulfillmentSharedSupply::limitedSupplies()).
  *
+ * @version 1.1 - a code with a limit is one too
  * @version 1.0
  */
 class LimitedSupply {

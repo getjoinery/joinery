@@ -16,6 +16,7 @@
  * A protected conversation's messages are the words while the reader's vault is
  * open, and "Protected message" while it is locked, as in the inbox.
  *
+ * @version 1.1.1 - composing to a closed or disabled account is answered as an unknown number is
  * @version 1.1.0 - newest and before_message_id: a client opens on the last messages and pages back; a call with neither is answered as ever
  * @version 1.0.2 - a sealed body is opened through the model, and never answered as stored
  * @version 1.0.1
@@ -48,10 +49,6 @@ function conversation_thread_logic(array $input): LogicResult {
 		if ($recipient_id == $current_user_id) {
 			return LogicResult::error('Cannot message yourself.');
 		}
-		if (!User::check_if_exists($recipient_id)) {
-			return LogicResult::error('That user does not exist.');
-		}
-
 		$dbconnector = DbConnector::get_instance();
 		$dblink = $dbconnector->get_db_link();
 		$sql = "SELECT cnp1.cnp_cnv_conversation_id
@@ -74,6 +71,14 @@ function conversation_thread_logic(array $input): LogicResult {
 		$row = $q->fetch(PDO::FETCH_ASSOC);
 
 		if (!$row) {
+			// A number with no account, and one that is closed or disabled, get
+			// one answer; asked after the search, so an old conversation with
+			// such an account still opens.
+			try {
+				Conversation::assert_can_be_messaged(array($recipient_id));
+			} catch (ConversationException $e) {
+				return LogicResult::error($e->getMessage());
+			}
 			$recipient = new User($recipient_id, TRUE);
 			return LogicResult::render(array(
 				'is_compose_mode'    => true,

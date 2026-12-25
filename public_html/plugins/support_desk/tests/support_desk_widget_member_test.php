@@ -130,6 +130,50 @@ $g = new SupportThread((int)$guest_thread->key, TRUE);
 check((int)$g->get('sth_account_user_id') === (int)$member->key && (string)$g->get('sth_state') === SupportThread::STATE_WAITING,
 	'the browser\'s own conversation becomes the member\'s and waits for a person');
 
+section('What one visitor may spend is counted by their network');
+harness_set_setting_mem('support_desk_widget_daily_tokens_per_address', '60000');
+harness_set_setting_mem('support_desk_daily_tokens_total', '0');
+$network = '2001:db8:' . dechex(random_int(1, 65535)) . ':' . dechex(random_int(1, 65535));
+$spend = function (string $ip, int $tokens): void {
+	list($t) = SupportIntake::createThread(SupportThread::SURFACE_WIDGET, array('ip' => $ip, 'title' => 'budget', 'visitor' => 'test'));
+	harness_defer(function () use ($t) {
+		$t = new SupportThread((int)$t->key, TRUE);
+		if ($t->key) { $t->permanent_delete(); }
+	});
+	$m = new AiConversationMessage(NULL);
+	foreach (array('aim_aic_conversation_id' => (int)$t->get('sth_aic_conversation_id'), 'aim_role' => 'assistant', 'aim_content' => 'Yes.', 'aim_input_tokens' => $tokens) as $k => $v) { $m->set($k, $v); }
+	SystemBase::rule_checked_write(function () use ($m) { $m->save(); });
+};
+$spend("$network::1", 30000);
+$spend("$network::2", 30000);
+$may = function (string $ip): bool { return SupportBudget::refusalFor(SupportThread::SURFACE_WIDGET, null, $ip) === null; };
+check(!$may("$network::1") && !$may("$network:1:2:3:4"), 'spent from two addresses of one IPv6 network, the day\'s tokens are spent for all of it');
+check($may('2001:db8:cccc:' . dechex(random_int(1, 65535)) . '::1'), 'another network still has its own');
+$v4 = '198.51.100.' . random_int(10, 250);
+$spend($v4, 60000);
+check(!$may($v4) && $may('203.0.113.' . random_int(10, 250)), 'an IPv4 visitor is one address');
+
+section('A report the desk files is not one of the strangers\'');
+if (!class_exists('BugReportIntake')) {
+	check(true, 'skipped: this site takes no bug reports');
+} else {
+	harness_set_setting_mem('bug_reports_notify_email', '');
+	$site = 'desk-files-' . bin2hex(random_bytes(4)) . '.example.org';
+	list($asked) = SupportIntake::createThread(SupportThread::SURFACE_SITE, array('host' => $site, 'version' => '0.8.435', 'verdict' => 'verified', 'ip' => "$network::9", 'title' => 'Saving fails',
+		'bundle' => array('format' => 1, 'site' => array('host' => $site, 'version' => '0.8.435'))));
+	harness_defer(function () use ($asked, $site) {
+		foreach (new MultiReceivedBugReport(array('host' => $site)) as $r) { $r->permanent_delete(); }
+		$t = new SupportThread((int)$asked->key, TRUE);
+		if ($t->key) { $t->permanent_delete(); }
+	});
+	RecipeToolRegistry::all();   // loads the tools' files
+	$ctx = new SupportTurnContext($asked, 0, '0.8.435', true);
+	$said = array();
+	for ($i = 0; $i < 5; $i++) { $answer = (new SupportFileBugReportTool())->execute(array('summary' => 'Saving a page fails.'), $ctx); $said[] = is_array($answer) ? $answer['content'] : 'filed'; }
+	check($said === array_fill(0, 5, 'filed'), 'five for one customer in an hour are all filed', json_encode($said));
+	check(BugReportIntake::unverifiedFrom("$network::1") === 0, 'and leave that network its own three');
+}
+
 section('Opening a reply clears its mark (B35)');
 SupportThread::updateColumns((int)$thread->key, array('sth_unread_reply' => true));
 SupportWidget::mark_read(new SupportThread((int)$thread->key, TRUE));

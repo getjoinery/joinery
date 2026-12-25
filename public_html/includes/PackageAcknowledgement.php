@@ -39,6 +39,7 @@
  * gate exists to be more than. Same rule as resetting another admin's factors
  * (adm/logic/admin_user_logic.php).
  *
+ * @version 1.5 - the second-factor confirmation has to be the acknowledging account's own
  * @version 1.4 - refusal(): the publishing box takes no unsigned package either, so mint() refuses there too
  *                (specs/shell_command_audit_wp2_results.md D6)
  * @version 1.3 - mint() refuses on a host that refuses unsigned packages (specs/host_restrictions.md D3)
@@ -106,7 +107,7 @@ class PackageAcknowledgement {
 				. 'The acknowledgement root checks is your second-factor confirmation, and an account without '
 				. 'one cannot give it.');
 		}
-		$marker = self::freshMarker((string)session_id(), self::STEP_UP_TTL);
+		$marker = self::freshMarker((string)session_id(), $uid, self::STEP_UP_TTL);
 		if ($marker === null) {
 			throw new Exception('A recent second-factor confirmation is needed to install an unsigned package.');
 		}
@@ -120,11 +121,11 @@ class PackageAcknowledgement {
 	}
 
 	/**
-	 * The newest `stepup` marker for a session, when one is at most $ttl old.
+	 * The newest `stepup` marker of $user_id in a session, when one is at most $ttl old.
 	 * The same question has_recent_second_factor() asks; this returns the
 	 * row so the acknowledgement can name it.
 	 */
-	private static function freshMarker(string $session_id, int $ttl): ?PasskeyCeremony {
+	private static function freshMarker(string $session_id, int $user_id, int $ttl): ?PasskeyCeremony {
 		if ($session_id === '') {
 			return null;
 		}
@@ -133,7 +134,7 @@ class PackageAcknowledgement {
 		$newest_at = 0;
 		foreach (new MultiPasskeyCeremony(array('session_id' => $session_id, 'kind' => 'stepup')) as $m) {
 			$t = strtotime($m->get('pks_create_time') . ' UTC');
-			if ($t && $t >= $cutoff && $t > $newest_at) {
+			if ($t && $t >= $cutoff && $t > $newest_at && $m->isStepUpOf($user_id)) {
 				$newest = $m;
 				$newest_at = $t;
 			}
@@ -183,14 +184,18 @@ class PackageAcknowledgement {
 			return 'the acknowledging user is not a live superadmin';
 		}
 
-		// The marker: the one row named, session-bound, kind `stepup`, created
-		// in the step-up window that ended when the acknowledgement was minted.
+		// The marker: the one row named, session-bound, kind `stepup`, of the
+		// acknowledging account, created in the step-up window that ended when
+		// the acknowledgement was minted.
 		$m = new PasskeyCeremony($marker_id, TRUE);
 		if (!$m->key || (string)$m->get('pks_kind') !== 'stepup') {
 			return 'the acknowledgement names no second-factor confirmation';
 		}
 		if (!hash_equals($session_hash, hash('sha256', (string)$m->get('pks_session_id')))) {
 			return 'the second-factor confirmation named belongs to another session';
+		}
+		if (!$m->isStepUpOf($user_id)) {
+			return 'the second-factor confirmation named belongs to another account';
 		}
 		$created = strtotime($m->get('pks_create_time') . ' UTC');
 		if (!$created || $created > $at + 60 || $created < $at - self::STEP_UP_TTL) {

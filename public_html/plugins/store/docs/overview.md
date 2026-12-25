@@ -58,7 +58,11 @@ Everything else stays locked down: an anonymous caller is denied by default and
 reaches only the actions that opt in with `allow_guest`. See
 [API § Authentication](../../../docs/api.md) for the anonymous-principal contract.
 
-A guest's checkout makes a new account from the billing email. Paying as an
+A guest's checkout makes a new account from the billing email, and a line for
+somebody else makes one from theirs. Neither is mailed before the order has gone
+through (paid, or completed for nothing): then the buyer gets the welcome and the
+link that proves their address, and the others the link. A declined card or a
+checkout that was left mails nobody (`_cart_charge_account_mail()`). Paying as an
 account that already exists needs that account's sign-in: the checkout page
 asks for it before it offers payment, and `cart_charge` refuses a charge to an
 existing account other than the one signed in. A free order completes when the
@@ -143,8 +147,13 @@ The return (`/cart/charge?session_id=`, or PayPal's `?id=` / `?subscription=`):
 1. verifies the payment with the gateway before writing anything (paid, and
    its Stripe `client_reference_id` the recorded signed-in user);
 2. finds the open record by that reference, from whatever browser session it
-   lands in, and checks the payment against it: a PayPal order's amount is the
-   recorded cart's, and a PayPal subscription's plan is the recorded one, for a
+   lands in, and checks the payment against it, since the buyer's browser is
+   what asks PayPal for the payment. A PayPal order is one payment, taken (each
+   capture `COMPLETED`), of the recorded cart's amount; an order whose money is
+   only held, or was declined, is not a payment and the buyer is told it could
+   not be verified. A PayPal subscription is `ACTIVE` (one PayPal still calls
+   `APPROVED` is asked about twice more, a second apart), its plan is the
+   recorded one with nothing changed for it, quantity one, starting now, for a
    recorded cart of exactly one subscription line of quantity one;
 3. completes the order from the record, never from the live cart, under a lock
    on the payment reference (`Order::with_payment_lock()`), and marks the
@@ -170,8 +179,9 @@ A payment that was taken but cannot be completed as recorded (billing as an
 account the buyer was not signed in to when they paid, a coupon gone invalid,
 an ownership conflict) keeps its order in error with the reason and the cart,
 marks its record refused, and emails the operator; the refund is theirs to
-decide; a PayPal payment whose amount or plan is not the record's is kept the
-same way. A payment that matches no record is emailed to the operator. The
+decide; a PayPal payment whose amount or plan is not the record's, or that
+PayPal still holds as pending, and a subscription it has not started, are kept
+the same way. A payment that matches no record is emailed to the operator. The
 buyer lands on `/cart/confirm`, which shows that the payment was received and
 offers no second payment; a reload shows the same and emails nobody again.
 
@@ -183,8 +193,9 @@ completes it: no PayPal webhook completes a one-time order.
 ### The last of a limited supply
 
 `ShoppingCart::supply_refusal()` is the one question whether a cart can still
-be supplied: a product sold in a limited number (`pro_max_purchase_count`),
-then each line's fulfillment provider (`checkAvailability()`). The checkout
+be supplied: a product sold in a limited number (`pro_max_purchase_count`), a
+coupon code with a limit (`ccd_max_num_uses`), then each line's fulfillment
+provider (`checkAvailability()`). The checkout
 page, the start of a hosted payment and the charge ask it, always before any
 money moves.
 
@@ -209,13 +220,20 @@ nothing. A provider counts what others hold with
 `LimitedSupply::held_by_others($name)`, asked before it counts what was bought.
 A free order goes through the same question and hold.
 
+**A code with a limit.** A use is written for each line the code is for, so a
+cart holds that many (`coupon:56`, 2). It is refused only when no use is left
+that nobody else holds: a code for one use takes its discount off every line of
+one cart. A buyer back from their bank is asked about the uses again, never
+about the code's dates.
+
 **Paid after the question.** A hosted payment (Stripe Checkout, PayPal) is paid
 on the gateway's page, minutes or hours after it was asked about, and nothing is
 held for it. The buyer has paid, so they keep what they bought. When that leaves
 an event over its limit, `fulfill()` answers a `problem` sentence; when it leaves
 a product over its `pro_max_purchase_count`, `ShoppingCart::sold_past_limit()`
-does. The store writes them on the order (`ord_error`, shown on the Orders page)
-and emails them to the operator, once per order. Nothing is refunded.
+does, and so it does for a code whose last use was gone by then. The store
+writes them on the order (`ord_error`, shown on the Orders page) and emails them
+to the operator, once per order. Nothing is refunded.
 
 ## Subscription emails
 
@@ -307,7 +325,10 @@ effects**: `ShoppingCart::update_items_for_coupon()` re-calls `get_price()`
 with the persisted form data and derives the same number, with no lookup and
 no second call to anything external. `ShoppingCart::add_coupon()` refuses a
 code that no line in the cart accepts (neither global nor tied to a product in
-it), so a cart never shows a code beside an unchanged total.
+it), so a cart never shows a code beside an unchanged total. A code a visitor
+types and one in a `?coupon=` link are tried the same way: twenty wrong ones from
+one network in fifteen minutes (`ShoppingCart::WRONG_CODES`) and none is looked up
+until the wait is over, so codes cannot be found by trying them.
 
 ### The version's Stripe price
 

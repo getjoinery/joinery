@@ -29,7 +29,7 @@ echo $formwriter->begin_form();
 
 echo '<fieldset><h4>Confirm Delete</h4>';
 	echo '<div class="fields full">';
-	echo '<p>WARNING:  This will permanently delete this email_template ('.$email_template->get('emt_name') . ').</p>';
+	echo '<p>WARNING:  This will permanently delete this email_template ('.htmlspecialchars((string)$email_template->get('emt_name'), ENT_QUOTES, 'UTF-8') . ').</p>';
 
 $formwriter->hiddeninput('confirm', '', ['value' => 1]);
 $formwriter->hiddeninput('emt_email_template_id', '', ['value' => $emt_email_template_id]);

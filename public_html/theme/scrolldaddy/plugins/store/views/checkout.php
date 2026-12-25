@@ -64,10 +64,10 @@ Contact Area
                             <div class="contact-item_icon"><i class=""><img src="assets/img/icon/message.svg" alt=""></i>
                             </div>
                             <div class="media-body">
-                                <span class="contact-item_title"><?php echo $product->get('pro_name').' '. $product_version->get('prv_version_name');?></span>
+                                <span class="contact-item_title"><?php echo htmlspecialchars($product->get('pro_name').' '. $product_version->get('prv_version_name'), ENT_QUOTES, 'UTF-8');?></span>
 								<span class="contact-item_text"><?php echo $product->get_readable_price($product_version->key). $coupon_discount_words; ?></span>
                                 <span class="contact-item_text"><button type="submit" form="jy-cart-act" name="r" value="<?php echo (int)$key; ?>" class="btn btn-link p-0 align-baseline">Remove</button></span>
-								<p class=""><?php echo $product->get('pro_short_description'); ?></p>
+								<p class=""><?php echo htmlspecialchars((string)$product->get('pro_short_description'), ENT_QUOTES, 'UTF-8'); ?></p>
                             </div>
                         </div>
 				  
@@ -140,7 +140,7 @@ Contact Area
 							}
 						?>
 						<div class="media-body">
-							<span class="contact-item_text">Coupon applied: <?php echo $coupon_code . ' ('.$coupon_code_obj->get_readable_discount(). ' discount ) <button type="submit" form="jy-cart-act" name="rc" value="'.htmlspecialchars($coupon_code, ENT_QUOTES).'" class="btn btn-link p-0 align-baseline">remove</button>'; ?></span>
+							<span class="contact-item_text">Coupon applied: <?php echo htmlspecialchars((string)$coupon_code, ENT_QUOTES, 'UTF-8') . ' ('.$coupon_code_obj->get_readable_discount(). ' discount ) <button type="submit" form="jy-cart-act" name="rc" value="'.htmlspecialchars($coupon_code, ENT_QUOTES).'" class="btn btn-link p-0 align-baseline">remove</button>'; ?></span>
 						</div>
 						<?php
 						}
@@ -178,7 +178,6 @@ Contact Area
 							echo $formwriter->textinput('billing_last_name', 'Last Name', ['value' => $cart->billing_user['billing_last_name'] ?? '', 'maxlength' => 64, 'required' => true]);
 							echo $formwriter->textinput('billing_email', 'Email', ['value' => $cart->billing_user['billing_email'] ?? '', 'maxlength' => 64, 'required' => true, 'type' => 'email']);
 							if(!$session->get_user_id()){
-								echo $formwriter->passwordinput('password', 'Create Password', ['required' => true]);
 								echo $formwriter->checkboxinput('privacy', 'I consent to the terms of use and privacy policy.', ['required' => true]);
 							}
 							echo '</div>';
@@ -194,17 +193,30 @@ Contact Area
 
 
 					<?php 
-					if($cart->is_billing_user_complete()){
+					if($cart->items && $cart->is_billing_user_complete() && !$require_login){
 					?>
 						<div class="contact-item-wrap mt-40">
                         <div class="title-area mt-n2 mb-25">
                             <h3 class="sec-title">Checkout</h3>
                         </div>
 						<?php
-						if($cart->get_total() > 0){			
-							$formwriter = $page->getFormWriter('form_stripe');
-							echo $page_vars['stripe_helper']->output_stripe_regular_form($formwriter, 'th-btn');					
-						}		
+						if(!empty($page_vars['payment_refusal'])){
+							echo '<div class="alert alert-warning" role="alert">'.htmlspecialchars($page_vars['payment_refusal'], ENT_QUOTES, 'UTF-8').'</div>';
+						}
+						else if($cart->get_total() > 0){
+							if(!empty($page_vars['stripe_helper'])){
+								$formwriter = $page->getFormWriter('form_stripe');
+								echo $page_vars['stripe_helper']->output_stripe_regular_form($formwriter, 'th-btn');
+							}
+						}
+						else{
+							// Nothing to pay: the order is completed with the billing user above.
+							$formwriter = $page->getFormWriter('form_complete', ['action' => $page_vars['store_urls']['charge']]);
+							$formwriter->begin_form();
+							echo $formwriter->hiddeninput('complete_order', '1');
+							echo $formwriter->submitbutton('btn_complete', 'Complete Order', ['class' => 'btn btn-primary']);
+							echo $formwriter->end_form();
+						}
 						?>  
 						</div>
 					<?php

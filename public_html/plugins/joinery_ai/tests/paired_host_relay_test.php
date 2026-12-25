@@ -60,7 +60,7 @@ harness_defer(function () use ($default_before) {
 	}
 });
 
-$admin = make_user('aihostadmin', 8);
+$admin = make_user('aihostadmin', 10);
 $uid = (int)$admin->key;
 
 // ===========================================================================

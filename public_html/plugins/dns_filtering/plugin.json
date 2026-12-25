@@ -1,6 +1,6 @@
 {
     "name": "DNS Filtering",
-    "version": "0.9.7",
+    "version": "0.9.8",
     "depends": { "store": ">=1.0.0" },
     "description": "Self-hosted DNS filtering service with per-device filtering profiles",
     "author": "System Developer",
@@ -31,6 +31,7 @@
         },
         {
             "name": "dns_filtering_dns_internal_url",
+            "access_class": "keys",
             "default": "",
             "group": "primary",
             "label": "ScrollDaddy Internal URL",
@@ -71,6 +72,7 @@
         },
         {
             "name": "dns_filtering_dns_secondary_internal_url",
+            "access_class": "keys",
             "default": "",
             "group": "secondary",
             "label": "Secondary Internal URL",

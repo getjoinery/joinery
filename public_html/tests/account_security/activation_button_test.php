@@ -38,6 +38,7 @@
  *
  * Run: php tests/run.php db --filter=activation_button
  *
+ * @version 1.5 - another site cannot press the button; a member with no password is signed in by it once
  * @version 1.4 - the button's sign-in lands where RouteHelper::memberHomepage() says
  * @version 1.3 - a recovery address is confirmed by the button too
  * @version 1.2 - its rows are named by harness_fixture_name(), so another run leaves them alone while this one lives
@@ -87,13 +88,20 @@ $unverified = function (string $label) {
 	$code = Activation::getTempCode($user->key, '30 days', Activation::EMAIL_VERIFY, NULL, $user->get('usr_email'));
 	harness_defer(function () use ($code) {
 		$q = DbConnector::get_instance()->get_db_link()->prepare('DELETE FROM act_activation_codes WHERE act_code = ?');
-		$q->execute(array(strtolower($code)));
+		$q->execute(array(hash('sha256', $code)));
 	});
 	return array($user, $code);
 };
 $is_verified = function ($user): bool {
 	$fresh = new User($user->key, TRUE);
 	return (bool)$fresh->get('usr_email_is_verified');
+};
+
+/** Press the page's button, as its form does: with the token this session issued. */
+$press = function (string $code) {
+	new FormWriterV2HTML5('form1');
+	return harness_call_logic('logic/verify_email_logic.php', 'verify_email_logic',
+		array('act_code' => $code, '_csrf_token' => $_SESSION['csrf_tokens']['form1']['token'] ?? ''), 'POST');
 };
 
 section('Declared');
@@ -123,9 +131,17 @@ check(!$is_verified($u1), 'the address is still unverified');
 check(Activation::checkTempCode($c1, Activation::EMAIL_VERIFY), 'the code is still usable');
 check($queued($m) === array(), 'nothing fired');
 
+section('Another site cannot press the button');
+foreach (array('no token' => array(), 'a token this session never issued' => array('_csrf_token' => str_repeat('ab', 32))) as $what => $token) {
+	$_SESSION = array();
+	$res = harness_call_logic('logic/verify_email_logic.php', 'verify_email_logic', array('act_code' => $c1) + $token, 'POST');
+	check(empty($_SESSION['usr_user_id']) && ($res->data['state'] ?? '') === 'confirm' && !$is_verified($u1) && Activation::checkTempCode($c1, Activation::EMAIL_VERIFY),
+		"$what: nobody is signed in, nothing is verified, and the button is shown again", var_export($res->redirect ?? $res->data['state'] ?? null, true));
+}
+
 section('Pressing the button verifies, once');
 $_SESSION = array();
-$res = harness_call_logic('logic/verify_email_logic.php', 'verify_email_logic', array('act_code' => $c1), 'POST');
+$res = $press($c1);
 check($is_verified($u1), 'the POST verifies the address');
 check($res->redirect === '/profile' && (int)($_SESSION['usr_user_id'] ?? 0) === (int)$u1->key,
 	'and a link mailed a moment ago signs them in, where a sign-in lands', var_export($res->redirect, true));
@@ -133,26 +149,26 @@ check(!Activation::checkTempCode($c1, Activation::EMAIL_VERIFY), 'the sign-in sp
 $got = $queued($m);
 check(count($got) === 1 && ($got[0]['user_id'] ?? 0) === (int)$u1->key && ($got[0]['method'] ?? '') === 'activation'
 	&& ($got[0]['email'] ?? '') === $u1->get('usr_email'), 'account.email_verified fired once, method activation', json_encode($got));
-harness_call_logic('logic/verify_email_logic.php', 'verify_email_logic', array('act_code' => $c1), 'POST');
+$press($c1);
 check(count($queued($m)) === 1, 'pressing it again fires nothing more');
 
 list($u7, $c7) = $unverified('ActBtnHome');
 $_SESSION = array();
 harness_set_setting_mem('alternate_loggedin_homepage', '/welcome');
-$res = harness_call_logic('logic/verify_email_logic.php', 'verify_email_logic', array('act_code' => $c7), 'POST');
+$res = $press($c7);
 check($res->redirect === '/' && (int)($_SESSION['usr_user_id'] ?? 0) === (int)$u7->key,
 	'a signed-in homepage drawn at / is reached there', var_export($res->redirect, true));
 harness_set_setting_mem('alternate_loggedin_homepage', '/profile');
 
 section('The button signs in only for a short while, and once');
 $age = function (string $code) use ($db) {
-	$q = $db->prepare("UPDATE act_activation_codes SET act_create_time = NOW() - INTERVAL '" . (Activation::SIGN_IN_MINUTES + 5) . " minutes' WHERE act_code = ?");
-	$q->execute(array(strtolower($code)));
+	$q = $db->prepare("UPDATE act_activation_codes SET act_create_time = NOW() - INTERVAL '" . (Activation::SIGN_IN_MINUTES + 5) . " minutes' WHERE act_activation_code_id = ?");
+	$q->execute(array(Activation::codeRowId($code, Activation::EMAIL_VERIFY)));
 };
 list($u5, $c5) = $unverified('ActBtnOld');
 $age($c5);
 $_SESSION = array();
-$res = harness_call_logic('logic/verify_email_logic.php', 'verify_email_logic', array('act_code' => $c5), 'POST');
+$res = $press($c5);
 check($is_verified($u5) && empty($_SESSION['usr_user_id']) && $res->redirect === '/login?msgtext=email_verified',
 	'an older link verifies, signs nobody in, and lands on the sign-in page saying so (never a content page a fresh site lacks)', var_export($res->redirect, true));
 check(Activation::checkTempCode($c5, Activation::EMAIL_VERIFY), 'and its code is not spent');
@@ -164,20 +180,50 @@ Activation::registerLanding(function (User $user) use (&$claimed) {
 list($u6, $c6) = $unverified('ActBtnLand');
 $claimed = (int)$u6->key;
 $_SESSION = array();
-$res = harness_call_logic('logic/verify_email_logic.php', 'verify_email_logic', array('act_code' => $c6), 'POST');
+$res = $press($c6);
 check($res->redirect === '/profile/harness-home' && (int)($_SESSION['usr_user_id'] ?? 0) === (int)$u6->key,
 	'a member a plugin claims is signed in and lands on its page', var_export($res->redirect, true));
 $_SESSION = array();
-$res = harness_call_logic('logic/verify_email_logic.php', 'verify_email_logic', array('act_code' => $c6), 'POST');
+$res = $press($c6);
 check(empty($_SESSION['usr_user_id']) && ($res->data['state'] ?? '') === 'invalid', 'pressing the same link again signs nobody in');
 
 list($u7, $c7) = $unverified('ActBtnLandOld');
 $claimed = (int)$u7->key;
 $age($c7);
 $_SESSION = array();
-$res = harness_call_logic('logic/verify_email_logic.php', 'verify_email_logic', array('act_code' => $c7), 'POST');
+$res = $press($c7);
 check(empty($_SESSION['usr_user_id']) && $res->redirect === '/login?msgtext=email_verified&return=' . rawurlencode('/profile/harness-home'),
 	'an older link sends them to sign in, then to that page', var_export($res->redirect, true));
+
+section('A member with no password is signed in once, under the same rules');
+$passwordless = function (string $label, array $more = array()) use ($unverified, $age) {
+	list($user, $code) = $unverified($label);
+	$user->set('usr_password', NULL);
+	foreach ($more as $column => $value) { $user->set($column, $value); }
+	$user->save();
+	$age($code);
+	return array($user, $code);
+};
+list($u9, $c9) = $passwordless('ActBtnNoPw');
+$_SESSION = array();
+$res = $press($c9);
+check((int)($_SESSION['usr_user_id'] ?? 0) === (int)$u9->key && $res->redirect === '/password-set' && $is_verified($u9),
+	'the button signs them in on an older link too, to choose a password', var_export($res->redirect, true));
+$_SESSION = array();
+$res = $press($c9);
+check(empty($_SESSION['usr_user_id']) && ($res->data['state'] ?? '') === 'invalid', 'pressed again, it signs nobody in', var_export($res->redirect, true));
+check(strpos((string)($res->data['message'] ?? ''), 'Forgot password') !== false, 'and the page says how to choose a password after that');
+list($u10, $c10) = $passwordless('ActBtnNoPwIp', array('usr_allowed_ips' => json_encode(array('198.51.100.7'))));
+$_SESSION = array();
+$res = $press($c10);
+check(empty($_SESSION['usr_user_id']) && $res->redirect === '/login?msgtext=email_verified', 'not from an address the account does not allow', var_export($res->redirect, true));
+list($u11, $c11) = $passwordless('ActBtnNoPw2f', array('usr_2fa_cadence' => 'every_login'));
+$u11->enable_totp('JBSWY3DPEHPK3PXP');
+$_SESSION = array();
+$res = $press($c11);
+check(empty($_SESSION['loggedin']) && $res->redirect === '/verify-totp' && ($_SESSION['totp_pending_return'] ?? '') === '/password-set',
+	'and an account that owes a second factor is asked for it first', var_export($res->redirect, true));
+$_SESSION = array();
 
 Activation::registerLanding(function (User $user) { return 'https://elsewhere.example/'; });
 list($u8, $c8) = $unverified('ActBtnUnsafe');
@@ -189,7 +235,7 @@ section('Registration closed');
 harness_set_setting_mem('register_active', '0');
 list($u4, $c4) = $unverified('ActBtnClosed');
 $_SESSION = array();
-harness_call_logic('logic/verify_email_logic.php', 'verify_email_logic', array('act_code' => $c4), 'POST');
+$press($c4);
 check($is_verified($u4), 'an admin-added member still verifies on a site that takes no sign-ups');
 $res = harness_call_logic('logic/password_set_logic.php', 'password_set_logic', array(), 'GET');
 check(empty($res->error), 'and the page where a member sets a first password opens there too', var_export($res->error ?? null, true));

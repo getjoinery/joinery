@@ -8,12 +8,10 @@
 
 require_once(PathHelper::getIncludePath('data/email_templates_class.php'));
 
-header('Content-type: text/html');
-
 $session = SessionControl::get_instance();
 
 $template = new EmailTemplate($_GET['emt_email_template_id'] ?? null, TRUE);
 $template->assert_found();
 
-echo $template->get('emt_body');
+EmailPreview::send((string)$template->get('emt_body'));
 ?>

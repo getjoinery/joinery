@@ -16,6 +16,7 @@
  * Android package names), store_play_service_account_json (the service account's
  * JSON key), store_play_rtdn_audience (expected `aud` on RTDN push tokens).
  *
+ * @version 1.6.0 - a notification is taken only from this site's own service account; Google signs one for anybody's
  * @version 1.5.0 - an answer with no state, or one not known here, says nothing of the subscription; it was read as expired
  * @version 1.4.0 - a refresh of a line whose purchase Google no longer knows ends it, once the day it was paid to is past
  * @version 1.3.0 - a purchase Google no longer knows is told apart from a failure that may pass
@@ -305,8 +306,10 @@ class GooglePlayHelper {
 	/**
 	 * Verify the OIDC bearer token on an RTDN Pub/Sub push request. Returns
 	 * the verified claims; throws on any failure. The expected audience comes
-	 * from the store_play_rtdn_audience setting — verification refuses to run when
-	 * it is unconfigured.
+	 * from the store_play_rtdn_audience setting, and the sender is the service
+	 * account this site holds the key of (store_play_service_account_json):
+	 * Google signs a token for anybody's service account, with whatever audience
+	 * they ask for. Verification refuses to run when either is unconfigured.
 	 */
 	public static function verifyRtdnBearer($jwt) {
 		$settings = Globalvars::get_instance();
@@ -314,6 +317,7 @@ class GooglePlayHelper {
 		if (!$expected_audience) {
 			throw new GooglePlayHelperException('store_play_rtdn_audience is not configured');
 		}
+		$expected_sender = strtolower(trim((string)self::serviceAccount()['client_email']));
 
 		if (!is_string($jwt) || substr_count($jwt, '.') !== 2) {
 			throw new GooglePlayHelperException('Malformed bearer token');
@@ -354,6 +358,10 @@ class GooglePlayHelper {
 		}
 		if ((int)($claims['exp'] ?? 0) < time()) {
 			throw new GooglePlayHelperException('Bearer token is expired');
+		}
+		$sender = is_string($claims['email'] ?? null) ? strtolower(trim($claims['email'])) : '';
+		if (($claims['email_verified'] ?? null) !== true || $sender === '' || !hash_equals($expected_sender, $sender)) {
+			throw new GooglePlayHelperException('Bearer token is not from this site\'s service account');
 		}
 		return $claims;
 	}

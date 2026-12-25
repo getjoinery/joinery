@@ -41,7 +41,11 @@ foreach ($comments as $comment){
 
 	$rowvalues = array();
 	array_push($rowvalues, Markup::format("(%d) <a href='/plugins/joinery_blog/admin/admin_comment?cmt_comment_id=%d'>%s</a>", $comment->key, $comment->key, mb_substr($comment->get('cmt_body'), 0,40)));
-	array_push($rowvalues, $comment->get('cmt_author_name'));
+	// The name is what was typed at the comment, and can be anybody's.
+	$account = (int)$comment->get('cmt_usr_user_id');
+	array_push($rowvalues, $account
+		? Markup::format("%s (<a href='/admin/admin_user?usr_user_id=%d'>member %d</a>)", $comment->get('cmt_author_name'), $account, $account)
+		: $comment->get('cmt_author_name') . ' (not signed in)');
 	array_push($rowvalues, $comment->get_local('cmt_create_time'));
 
 	if($comment->get('cmt_delete_time')) {

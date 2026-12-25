@@ -87,6 +87,7 @@ class ReleaseProvenance {
 			CURLOPT_RETURNTRANSFER => true,
 			CURLOPT_TIMEOUT => 15,
 			CURLOPT_CONNECTTIMEOUT => 8,
+			CURLOPT_MAXFILESIZE_LARGE => SameSiteFetch::MAX_BYTES,
 		));
 		$body = SameSiteFetch::exec($curl, 5);
 		$err  = curl_error($curl);

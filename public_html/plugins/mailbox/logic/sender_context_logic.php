@@ -65,7 +65,7 @@ function sender_context_logic(array $input): LogicResult {
 	}
 	$alias_id = intval($msg->get('iem_iea_inbound_email_alias_id'));
 	$viewer = MailboxViewer::fromSession($session);
-	if (!$viewer->isAllAccess() && ($alias_id <= 0 || !$viewer->canAccess($alias_id))) {
+	if (!$viewer->canReadMessage($msg)) {
 		return LogicResult::error('Not authorized.');
 	}
 	// The panel reads the message's addresses: an all-access viewer asking about

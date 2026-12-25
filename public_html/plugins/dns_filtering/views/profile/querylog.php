@@ -72,9 +72,10 @@ if (!$device->get('sdd_is_active')) {
 					<option value="250"' . ($lines_requested == 250 ? ' selected' : '') . '>250 entries</option>
 					<option value="500"' . ($lines_requested == 500 ? ' selected' : '') . '>500 entries</option>
 				</select>
-			</form>
+			</form>'
+			. ($device->can_write(SessionControl::get_instance()) ? '
 			<button type="button" id="scd-clear-btn" class="th-btn style5 dnsf-ql-clear">Clear Log</button>
-			<span id="scd-clear-status" class="dnsf-note"></span>
+			<span id="scd-clear-status" class="dnsf-note"></span>' : '') . '
 		</div>';
 
 	if (!$fetch_error && count($lines) === 0) {

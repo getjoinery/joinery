@@ -83,6 +83,7 @@
  * dedup return adopts from the raw in hand, storeDirectMessage's from the
  * delivered parts. See AttachmentByteCustody.
  *
+ * @version 1.71 - an SRS bounce notice is sent only for a delivery report, in fixed words, and only while SRS has its secret
  * @version 1.70 - a raw copy is written, or destroyed, together with what its row says of it (RawMessageStore::holding(), B565);
  *                one is whole only when its closing line is one, with no part after it, and one shorter than the message was
  *                ends there (B546); one that cannot be parsed is not used up either (B545)
@@ -395,7 +396,7 @@ class InboundEmailRouter {
 			// the address was accepted while the sender was connected, and a
 			// refusal now would be bounced to whoever the message claims sent it.
 			$this->logTransaction($parsed, null, InboundEmailLog::STATUS_DISCARDED, $envelope_recipient, null,
-				'SRS bounce address while SRS is off');
+				'SRS bounce address while SRS is off or has no secret');
 			return 0;
 		}
 		$envelope_recipient = strtolower($envelope_recipient);
@@ -2120,8 +2121,8 @@ class InboundEmailRouter {
 
 	/**
 	 * The user who owns a message's attachment Files. With fil_private the owner
-	 * IS the access subject (plus admins), so this decides who — besides admins —
-	 * can see them:
+	 * IS the access subject, at no staff level anybody else (the tag is
+	 * owner_only), so this decides who can see them:
 	 *  - a single-grantee alias (an individual mailbox) → that user, so a
 	 *    permission-0 owner sees their own attachments;
 	 *  - a shared alias (several grantees) or an ownerless catch-all/NULL alias →
@@ -3382,7 +3383,7 @@ class InboundEmailRouter {
 
 		// SRS rewrite envelope sender
 		$envelope_sender = $parsed['from_email'];
-		if ($this->settings->get_setting('mailbox_srs_enabled')) {
+		if (SRSRewriter::ready()) {
 			$srs = new SRSRewriter();
 			$envelope_sender = $srs->rewrite($parsed['from_email'], $forwarding_domain);
 		}
@@ -3648,7 +3649,7 @@ class InboundEmailRouter {
 	 * dependence on a separate SMTP password.
 	 */
 	/**
-	 * If $recipient is an SRS-rewritten bounce address (and SRS is enabled), decode
+	 * If $recipient is an SRS-rewritten bounce address (and SRS is ready), decode
 	 * it and deliver a delivery-failure notice to the original sender; returns the
 	 * exit code. Returns null when it is not an SRS address, so the caller continues
 	 * normal routing. Shared by the receive-time router (processEmail) and the relay
@@ -3656,7 +3657,7 @@ class InboundEmailRouter {
 	 * ones (specs/mailbox_relay_fix_pack.md § Fix 6).
 	 */
 	public function handleSrsBounceIfApplicable(array $parsed, string $raw_email, string $recipient): ?int {
-		if ($this->settings->get_setting('mailbox_srs_enabled') && SRSRewriter::isSRSAddress($recipient)) {
+		if (SRSRewriter::ready() && SRSRewriter::isSRSAddress($recipient)) {
 			return $this->handleSRSBounce($parsed, $raw_email, $recipient);
 		}
 		return null;
@@ -3670,18 +3671,31 @@ class InboundEmailRouter {
 			return 0;
 		}
 
+		// Whoever received a forwarded message has seen the address, and an
+		// automatic reply goes to it too: only a delivery report (RFC 3464) says
+		// that a message was not delivered.
+		$content_type = $parsed['headers']['content-type'] ?? '';
+		$content_type = (string)(is_array($content_type) ? ($content_type[0] ?? '') : $content_type);
+		if (!preg_match('#^\s*multipart/report\b#i', $content_type) || !preg_match('#report-type\s*=\s*"?delivery-status\b#i', $content_type)) {
+			$this->logTransaction($parsed, null, InboundEmailLog::STATUS_DISCARDED, $envelope_recipient, null, 'Mail to an SRS address that is not a delivery report');
+			return 0;
+		}
+
 		$original_sender = $srs->decode($envelope_recipient);
 		if (!$original_sender) {
 			return 0;
 		}
 
 		try {
+			// Our own words only. The report is a stranger's text, and this notice
+			// goes out under the site's name.
 			$message = new EmailMessage();
 			$message->to($original_sender)
-				->subject('Delivery failure: ' . ($parsed['subject'] ?: '(no subject)'))
-				->text("Your email could not be delivered.\n\n" . ($parsed['body'] ?: ''))
-				// It carries the inbound message's subject and body: not the outbox's to keep.
-				->unrecorded('carries the inbound message');
+				->subject('Your email could not be delivered')
+				->text("An email you sent to an address at " . substr((string)strrchr($envelope_recipient, '@'), 1)
+					. " was forwarded to another mailbox, and that mailbox did not accept it.\n\n"
+					. "The person you wrote to may not have seen your email.\n")
+				->unrecorded('the mail log has the bounce');
 
 			// No explicit From: EmailSender stamps its platform default — the
 			// identity the ambient provider is verified and DKIM-aligned for,

@@ -4,7 +4,7 @@
  * tier: db
  * env: any
  * needs: []
- * covers: [plugins/server_manager/includes/JoinedServers.php, plugins/server_manager/includes/AgentChannelEndpoint.php, plugins/server_manager/includes/FleetBackupPolicy.php]
+ * covers: [plugins/server_manager/data/managed_hosts_class.php, plugins/server_manager/includes/JoinedServers.php, plugins/server_manager/includes/AgentChannelEndpoint.php, plugins/server_manager/includes/FleetBackupPolicy.php]
  */
 /**
  * A server its owner already runs is added from their own account
@@ -160,6 +160,123 @@ check($let_go['bundle_cancelled'] === false, 'a bundle already ending is left as
 $gone = new ManagedNode((int)$mine[0]->key, TRUE);
 check(JoinedServers::for_user((int)$paying->key) === array() && !$gone->get('mgn_enabled')
 	&& trim((string)$gone->get('mgn_agent_public_key')) === '', 'it leaves their page, its agent forgotten and the node disabled');
+
+section('A claimed server never lands on a host of ours');
+// The addresses in a join are the machine's own word, and nobody looks at a
+// claim: only the account's own record may be found by them.
+$member = make_user('JoinedMember');
+$claim = function ($user, string $name, string $source, array $reported = array(), string $web_root = '') use ($run) {
+	$request = jsv_request($name . '-' . $run . '.example.com', $source);
+	if ($reported) $request->set('ajr_addresses', implode(',', $reported));
+	if ($web_root !== '') { $request->set('ajr_web_root', $web_root); $request->set('ajr_container', true); }
+	$request->save();
+	$result = JoinedServers::claim((string)$request->get('ajr_fingerprint'), $user);
+	if ($result['node']) {
+		harness_register_row('mgn_managed_nodes', 'mgn_managed_node_id', $result['node']->key);
+		$node = new ManagedNode((int)$result['node']->key, TRUE);
+		$host = (int)$node->get('mgn_mgh_managed_host_id');
+		if ($host > 0) harness_register_row('mgh_managed_hosts', 'mgh_managed_host_id', $host);
+		return $node;
+	}
+	return null;
+};
+$host_record = function (string $addr, bool $sells) use ($run): ManagedHost {
+	$host = new ManagedHost(NULL);
+	$host->set('mgh_slug', 'jsv-' . substr(bin2hex(random_bytes(4)), 0, 8));
+	$host->set('mgh_name', 'jsv host ' . $run);
+	$host->set('mgh_host', $addr);
+	$host->set('mgh_max_sites', 7);
+	$host->set('mgh_tier', strpos($addr, ':') === false ? 'starter' : 'general');
+	$host->set('mgh_provisioning_enabled', $sells);
+	$host->prepare();
+	$host->save(); $host->load();
+	harness_register_row('mgh_managed_hosts', 'mgh_managed_host_id', $host->key);
+	return $host;
+};
+foreach (array('one that takes new sites' => true, 'one that does not' => false) as $which => $sells) {
+	$ours_at = '203.0.113.' . random_int(2, 120);
+	$ours = $host_record($ours_at, $sells);
+	$from = '198.51.100.' . random_int(2, 250);
+	$node = $claim($member, 'jsv-says', $from, array($ours_at));
+	$ours->load();
+	check($node && (string)$node->get('mgn_host') === $from && !(int)$node->get('mgn_mgh_managed_host_id'),
+		"a machine naming our host's address ($which) is recorded at the address it came from, on no host", $node ? $node->get('mgn_host') . ' / ' . $node->get('mgn_mgh_managed_host_id') : 'not approved');
+	check($ours->host_node() === null && $ours->count_sites() === 0, '  and our host has no agent from it and no place taken');
+	if ($node) $node->permanent_delete();
+
+	$node = $claim($member, 'jsv-same', $ours_at);
+	$ours->load();
+	check($node && !(int)$node->get('mgn_mgh_managed_host_id') && $ours->host_node() === null, '  nor does one that really comes from that address');
+	check($node && ManagedHost::link_host_node($node) === null && ($ours->load() || true) && $ours->host_node() === null, '  or its later host reports');
+	if ($node) $node->permanent_delete();
+
+	$node = $claim($member, 'jsv-box', $ours_at, array($ours_at), '/var/www/html/st99/public_html');
+	$ours->load();
+	check($node && (int)$node->get('mgn_mgh_managed_host_id') !== (int)$ours->key && $ours->count_sites() === 0, '  or a site in a container there, which gets a record of its own');
+	if ($node) $node->permanent_delete();
+}
+
+$spelled = $host_record('2001:db8:5a::7', false);
+check((int)(ManagedHost::placement_for_addresses(array('2001:DB8:5a:0:0:0:0:7'))->key ?? 0) === (int)$spelled->key, 'an address is matched in any spelling for an operator\'s approval');
+check(ManagedHost::placement_for_addresses(array('2001:db8:5a::7'), (int)$member->key) === null, 'and not for a member\'s');
+
+// What a member's bought site says of the record it stands on: a host of ours
+// stays ours when it sells places, or when an agent of ours is on it.
+$node_at = function (string $name, string $addr, string $container = '') use ($run): ManagedNode {
+	$node = new ManagedNode(NULL);
+	$node->set('mgn_name', harness_fixture_name($name . ' ' . $run));
+	$node->set('mgn_slug', $name . '-' . $run);
+	$node->set('mgn_host', $addr);
+	if ($container !== '') { $node->set('mgn_container_name', $container); }
+	$node->set('mgn_enabled', false);
+	$node->save(); $node->load();
+	harness_register_row('mgn_managed_nodes', 'mgn_managed_node_id', $node->key);
+	return $node;
+};
+foreach (array('that sells places' => array(true, false, 0), 'with an agent of ours on it' => array(false, true, 0), 'that has neither' => array(false, false, (int)$member->key)) as $which => list($sells, $linked, $whose)) {
+	$ours_at = '203.0.113.' . random_int(130, 250);
+	$ours = $host_record($ours_at, $sells);
+	if ($linked) {
+		$ours->set('mgh_mgn_managed_node_id', $node_at('jsv-agent', $ours_at)->key);
+		$ours->save();
+	}
+	$bought = $node_at('jsv-bought' . (int)$sells . (int)$linked, $ours_at, 'jsvb' . (int)$sells . (int)$linked);
+	$bought->set('mgn_mgh_managed_host_id', $ours->key);
+	$bought->set('mgn_owner_usr_user_id', $member->key);
+	$bought->save();
+	check($ours->account() === $whose, 'a record ' . $which . ', with a member\'s bought site there, is ' . ($whose ? 'the member\'s' : 'ours'), $ours->account());
+	// Removed and put back, the site is on the same record: it stood there. (One
+	// with nothing else on it is retired as the site leaves, and made again.)
+	if ($whose === 0) {
+		$bought->soft_delete();
+		$bought->undelete();
+		$bought->load();
+		check((int)$bought->get('mgn_mgh_managed_host_id') === (int)$ours->key, '  and that site, removed and put back, is on it again', $bought->get('mgn_mgh_managed_host_id') . ' of ' . $ours->key);
+		if ((int)$bought->get('mgn_mgh_managed_host_id') !== (int)$ours->key) { harness_register_row('mgh_managed_hosts', 'mgh_managed_host_id', $bought->get('mgn_mgh_managed_host_id')); }
+	}
+	$bought->permanent_delete();
+}
+$from = '10.9.8.7';
+$claimed = jsv_request('jsv-key-' . $run . '.example.com', $from);
+$claimed->set('ajr_addresses', '8.8.4.4');
+check(AgentChannelEndpoint::node_address_for_join($claimed, $from) === '8.8.4.4', 'an operator\'s approval keys a machine by the public address it reports', AgentChannelEndpoint::node_address_for_join($claimed, $from));
+$claimed->set('ajr_usr_user_id', $member->key);
+check(AgentChannelEndpoint::node_address_for_join($claimed, $from) === $from, 'a member\'s claim by the address it came from', AgentChannelEndpoint::node_address_for_join($claimed, $from));
+
+section('A member\'s own Docker host is one record');
+$docker_v4 = '198.51.100.' . random_int(2, 250);
+$docker_v6 = '2001:db8:77::' . dechex(random_int(1, 65535));
+$site_a = $claim($member, 'jsv-a', $docker_v4, array($docker_v4, $docker_v6), '/var/www/html/jsva/public_html');
+$site_b = $claim($member, 'jsv-b', $docker_v6, array($docker_v4, $docker_v6), '/var/www/html/jsvb/public_html');
+$record = $site_a ? (int)$site_a->get('mgn_mgh_managed_host_id') : 0;
+check($record > 0 && $site_b && (int)$site_b->get('mgn_mgh_managed_host_id') === $record, 'two sites of one account share it, over either family',
+	$record . ' / ' . ($site_b ? $site_b->get('mgn_mgh_managed_host_id') : 'none'));
+$machine = $claim($member, 'jsv-host', $docker_v4);
+$its = new ManagedHost($record, TRUE);
+check($machine && $its->host_node() && (int)$its->host_node()->key === (int)$machine->key, 'and the machine itself is its agent');
+$stranger = make_user('JoinedStranger');
+$other = $claim($stranger, 'jsv-other', $docker_v4, array($docker_v4), '/var/www/html/jsvc/public_html');
+check($other && (int)$other->get('mgn_mgh_managed_host_id') !== $record && (int)$other->get('mgn_mgh_managed_host_id') > 0, 'another account\'s site is not filed with it');
 
 section('As the signed-in owner, on the rule the page checks');
 $again = jsv_request('jsv-again-' . $run . '.example.com', '198.51.100.' . random_int(2, 250));

@@ -8,13 +8,16 @@
  * run one out of a directory nobody we know built (specs/package_signing.md
  * WP5). A shell script cannot read an Ed25519 signature; this can.
  *
- *   php utils/verify_package.php <dir> [--keys=<file>]
+ *   php utils/verify_package.php <dir> [--fresh] [--keys=<file>]
  *   php utils/verify_package.php --tree <site root> [--tsv] [--keys=<file>]
  *
  * Prints one line, `verdict: <name>: <why>`, and exits 0 for `signed` and 1
- * for anything else. --keys names a key file other than the node's own
- * config/release_verify_keys — the gate hands it a throwaway key; nothing on
- * a real box passes it. Reads nothing but the directory and the key file.
+ * for anything else. --fresh is for an archive just unpacked: a file on a path
+ * no manifest lists (uploads, cache) is refused, where a live tree may hold
+ * one. --keys names a key file other than the node's own
+ * config/release_verify_keys: install.sh hands it the keys it carries, before
+ * there is a site, and the gate a throwaway key. Reads nothing but the
+ * directory and the key file.
  *
  * On a node that requires the release log (config/release_log_required),
  * `signed` also needs the package's release statement in the public log;
@@ -26,6 +29,7 @@
  * trusts its own tree) is the converger's decision, not this tool's: this
  * answers the question about bytes and nothing else.
  *
+ * @version 1.7 - --fresh, for what install.sh fetches
  * @version 1.6 - --tree judges a sandboxed plugin as any plugin
  * @version 1.5 - --tree, run by root against the node's own keys, writes the trusted set the live core's verdict
  *                leaves (specs/release_key_rotation.md F15)
@@ -46,11 +50,14 @@ require_once(__DIR__ . '/../includes/PathHelper.php');
 
 $dir = '';
 $keys_file = null;
+$fresh = false;
 $tree = false;
 $tsv = false;
 foreach (array_slice($argv, 1) as $arg) {
 	if (strpos($arg, '--keys=') === 0) {
 		$keys_file = substr($arg, strlen('--keys='));
+	} elseif ($arg === '--fresh') {
+		$fresh = true;
 	} elseif ($arg === '--tree') {
 		$tree = true;
 	} elseif ($arg === '--tsv') {
@@ -60,7 +67,7 @@ foreach (array_slice($argv, 1) as $arg) {
 	}
 }
 if ($dir === '') {
-	fwrite(STDERR, "Usage: verify_package.php <dir> [--keys=<file>]\n"
+	fwrite(STDERR, "Usage: verify_package.php <dir> [--fresh] [--keys=<file>]\n"
 		. "       verify_package.php --tree <site root> [--tsv] [--keys=<file>]\n");
 	exit(2);
 }
@@ -108,7 +115,7 @@ if ($tree) {
 	exit($failures ? 1 : 0);
 }
 
-$verdict = PackageSignature::verify($dir, $keys_file);
+$verdict = PackageSignature::verify($dir, $keys_file, array('fresh' => $fresh));
 echo 'verdict: ' . $verdict->line() . "\n";
 if ($verdict->signed() && $verdict->keys_proven && $keys_file === null
 		&& function_exists('posix_geteuid') && posix_geteuid() === 0) {

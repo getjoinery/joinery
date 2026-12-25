@@ -30,6 +30,7 @@ class AiCatalogException extends Exception {}
  *
  * See specs/joinery_ai_model_capability_resolution.md §1, §3a, §3b.
  *
+ * @version 1.8 - a paired computer cannot take the name of a model another endpoint declares
  * @version 1.7 - a model the site's own server and a paired computer both list goes to the paired computer while the server is not answering
  * @version 1.6 - a reference entry matches a name whose colon is a dash (an operator's renamed copy)
  * @version 1.5 - a tag's size in millions (smollm2:135m) is read, so a tiny model grades basic
@@ -373,10 +374,13 @@ class AiEndpointRegistry {
         }
 
         // Paired computers (Joinery Local AI) report what they serve; the ids
-        // are whatever ready hosts listed within the stale window.
+        // are whatever ready hosts listed within the stale window, never the
+        // name of a model another endpoint declares.
         if ((string)($e['models_source'] ?? '') === 'paired_hosts') {
+            $declared = self::fixedModelIds();
             $out = [];
             foreach (array_keys(self::pairedServed()) as $id) {
+                if (isset($declared[(string)$id])) continue;
                 $out[(string)$id] = self::gradeHostModel((string)$id, $e);
             }
             return $out;

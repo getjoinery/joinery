@@ -80,6 +80,34 @@ account_edit_logic($edit + array('usr_email_new' => $next));
 $said = $words();
 check(strpos($said, 'click the link') !== false && lea_codes($user) === 1 && $sent === array('email_change_content ' . $next), 'one of 64 characters gets its link', $said . json_encode($sent));
 
+section('Five changes asked for in an hour');
+// Asked before the look-up, so a sixth address is not even said to be taken.
+$_SERVER['REMOTE_ADDR'] = '2001:db8:' . dechex(random_int(0x1000, 0xffff)) . ':1::1';
+$forget_asked = function () use ($user) {
+	DbConnector::get_instance()->get_db_link()->prepare("DELETE FROM rql_request_logs WHERE rql_feature = 'email_change_send' AND rql_usr_user_id = ?")->execute(array((int)$user->key));
+};
+$forget_asked();
+harness_defer($forget_asked);
+// The page's newest message.
+$said_last = function () use ($words): string {
+	$lines = explode("\n", trim($words()));
+	return (string)end($lines);
+};
+$taken = (string)$super->get('usr_email');
+$sent = array();
+$answers = array();
+for ($i = 0; $i < 7; $i++) {
+	account_edit_logic($edit + array('usr_email_new' => $i % 2 ? $taken : lea_address('lea_again' . $i, 50)));
+	$answers[] = $said_last();
+}
+$mailed = count($sent);
+check(strpos($answers[1], 'already been registered') !== false && strpos($answers[4], 'click the link') !== false, 'the first are answered', json_encode($answers));
+check(strpos($answers[5], 'wait an hour') !== false && $answers[5] === $answers[6], 'after five, a taken address and a free one are answered alike', json_encode(array($answers[5], $answers[6])));
+check($mailed <= 3, 'and no more mail goes out', json_encode($sent));
+$_SERVER['REMOTE_ADDR'] = '2001:db8:' . dechex(random_int(0x1000, 0xffff)) . ':2::1';
+account_edit_logic($edit + array('usr_email_new' => $taken));
+check(strpos($said_last(), 'wait an hour') !== false, 'another network does not start the count again');
+
 section('A save that leaves the address alone');
 $user = new User($user->key, TRUE);
 $user->set('usr_nickname', 'Lea');

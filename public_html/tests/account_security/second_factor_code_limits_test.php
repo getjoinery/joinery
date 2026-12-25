@@ -22,13 +22,16 @@
  *    codes close it for a day, by the name typed as well: a name nobody has
  *    reads exactly like one that somebody has, or one that protects sealed
  *    mail. It closes nothing else;
- *  - and no page checks a code without it.
+ *  - no page checks a code without it;
+ *  - and a code, of either kind, is good for one of two requests that carry it
+ *    at the same moment.
  *
  * Every wrong code comes from a network of its own, an IPv6 /64 out of a
  * documentation range picked for this run, so no per-network limit is met.
  *
  * Run: php tests/account_security/second_factor_code_limits_test.php
  *
+ * @version 1.1 - one code signs in one of two requests that carry it together
  * @version 1.0
  */
 
@@ -161,6 +164,34 @@ $by_code = function (string $name, string $code) {
 	$r = harness_call_logic('logic/password_reset_totp_logic.php', 'password_reset_totp_logic', array('email' => $name, 'totp_code' => $code));
 	return strpos((string)$r->redirect, '/password-reset-2?act_code=') === 0 ? 'ok' : (string)($r->error ?? $r->data['error'] ?? '');
 };
+
+// ─────────────────────────────────────────────────────────────────────────────
+section('A code is good once, also for two requests at the same moment');
+
+// Two requests at once have both read the account before either writes: two
+// copies loaded before the first is asked.
+$u = $holder('Once');
+$GLOBALS['sfl_users'][] = (int)$u->key;
+$code = $right($u);
+$one = new User($u->key, TRUE);
+$two = new User($u->key, TRUE);
+$new_network();
+$first = $one->verify_totp($code);
+$second = SecondFactorCode::check('sign_in', $two, $code);
+check($first === true && $second['ok'] === false, 'the same six digits sign in one of the two', json_encode(array($first, $second)));
+check($second['reason'] === 'used', 'and the other is told the code was just used', (string)$second['reason']);
+$codes = $u->generate_backup_codes();
+$one = new User($u->key, TRUE);
+$two = new User($u->key, TRUE);
+$three = new User($u->key, TRUE);
+$one->set('usr_first_name', 'Unsaved');
+check($one->verify_backup_code($codes[3]) === true && $two->verify_backup_code($codes[3]) === false, 'the same backup code signs in one of the two');
+check($three->verify_backup_code($codes[4]) === true, 'another backup code from a third copy is good');
+$left = json_decode((string)(new User($u->key, TRUE))->get('usr_totp_backup_codes'), true);
+check(is_array($left) && count($left) === 8, 'two codes are gone and eight are left: no copy put a spent one back', json_encode(is_array($left) ? count($left) : $left));
+check((new User($u->key, TRUE))->get('usr_first_name') !== 'Unsaved', 'and spending a code saves nothing else the caller had set');
+$fresh = new User($u->key, TRUE);
+check(!$fresh->verify_backup_code($codes[3]) && !$fresh->verify_backup_code($codes[4]) && $fresh->verify_backup_code($codes[0]), 'a spent one is refused later, one of the eight is good');
 
 // ─────────────────────────────────────────────────────────────────────────────
 section('Ten wrong codes an account, from however many networks');

@@ -2018,4 +2018,19 @@ return [
 			return true;
 		},
 	],
+	[
+		// The keys sites use for the relay fleet reached whatever their account
+		// may do; they reach the fleet actions (FleetProvisionSeeding::KEY_ACTIONS).
+		// Only names the seeding gives: 'Fleet enrollment' and 'Fleet enrollment #<n>'.
+		'id' => 'fleet_001_scope_fleet_keys',
+		'version' => '1.0.45',
+		'up' => function ($dbconnector) {
+			$q = $dbconnector->get_db_link()->prepare("UPDATE apk_api_keys SET apk_scope = ?
+				WHERE (apk_name = ? OR apk_name ~ ?) AND apk_type = ? AND COALESCE(TRIM(apk_scope), '') = ''");
+			$q->execute(array(implode(',', FleetProvisionSeeding::KEY_ACTIONS), FleetProvisionSeeding::KEY_NAME,
+				'^' . FleetService::SITE_KEY_NAME_PREFIX . '[0-9]+$', ApiKey::TYPE_MACHINE));
+			echo 'fleet_001: ' . $q->rowCount() . " fleet key(s) reach only the fleet actions.\n";
+			return true;
+		},
+	],
 ];

@@ -17,6 +17,8 @@
  * the reader decides visibility. Both reader mounts — the admin page and the
  * member page at /profile/mailbox/mailbox — sit on this one seam.
  *
+ * @version 1.7 - canReadMessage(): a draft is its author's alone
+ * @version 1.6 - the step-up that confirms oversight has to be the viewer's own
  * @version 1.5 - no all-access for an account recovered through DNS in the last 30 days (DnsRecovery::recentlyRecovered())
  * @version 1.4 - all-access is deliberate (mail_access_hardening WP3): a level-10 viewer is all-access only
  *               with a second factor on the account and a step-up marker younger than
@@ -144,12 +146,12 @@ final class MailboxViewer {
 				return self::OVERSIGHT_NEEDS_STEPUP;
 			}
 			// The same marker SessionControl::has_recent_second_factor() reads
-			// (stamp_second_factor(), PasskeyService::verifyStepUp()), keyed by the
-			// browser session, read for this session id rather than the live one.
+			// (stamp_second_factor(), PasskeyService::verifyStepUp()): this viewer's
+			// own, read for this session id rather than the live one.
 			$q = DbConnector::get_instance()->get_db_link()->prepare(
 				"SELECT 1 FROM pks_passkey_ceremonies WHERE pks_session_id = ? AND pks_kind = 'stepup'
-				 AND pks_create_time > ? LIMIT 1");
-			$q->execute(array($session_id, gmdate('Y-m-d H:i:s', time() - self::oversightMinutes() * 60)));
+				 AND pks_purpose = ? AND pks_create_time > ? LIMIT 1");
+			$q->execute(array($session_id, (string)$user_id, gmdate('Y-m-d H:i:s', time() - self::oversightMinutes() * 60)));
 			return $q->fetchColumn() ? self::OVERSIGHT_CONFIRMED : self::OVERSIGHT_NEEDS_STEPUP;
 		} catch (\Throwable $e) {
 			// A question that cannot be answered is answered no: oversight is
@@ -232,9 +234,16 @@ final class MailboxViewer {
 	 * catch-all, unmatched mail) is readable only by an all-access viewer. The one
 	 * place this rule lives: the reader's export and every plugin page that opens a
 	 * message by id (a reader action's target) call it rather than re-deriving it.
+	 *
+	 * A draft is its author's alone, while they have the mailbox: neither a person
+	 * who shares it nor an all-access viewer reads what somebody has not sent.
 	 */
 	public function canReadMessage(InboundEmailMessage $message): bool {
 		$alias_id = intval($message->get('iem_iea_inbound_email_alias_id'));
+		if ((string)$message->get('iem_direction') === 'draft') {
+			return $this->user_id > 0 && intval($message->get('iem_draft_author_user_id')) === $this->user_id
+				&& $alias_id > 0 && $this->canAccess($alias_id);
+		}
 		return $alias_id > 0 ? $this->canAccess($alias_id) : $this->isAllAccess();
 	}
 

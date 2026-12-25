@@ -102,7 +102,7 @@ $json = json_encode($export);
 // =====================================================================
 section('the preview shows what would come across and who matches');
 
-$preview = BoardsImporter::preview($json);
+$preview = BoardsImporter::preview($json, $iid);
 check($preview['name'] === "Imported\nboard", 'it names the board');
 check($preview['counts']['lists'] === 3 && $preview['counts']['cards'] === 5 && $preview['counts']['open_cards'] === 4
 	&& $preview['counts']['labels'] === 4 && $preview['counts']['checklist_items'] === 4 && $preview['counts']['comments'] === 2,
@@ -238,11 +238,39 @@ foreach (array(
 	check($refused, "$label is refused");
 }
 
+$crowd = boards_fixture_export((string)$matched->get('usr_email'));
+for ($i = 0; $i < 301; $i++) {
+	$crowd['members'][] = array('id' => 'm-crowd-' . $i, 'fullName' => 'Person ' . $i, 'email' => 'crowd' . $i . '@boards.example');
+}
+$refused = '';
+try { BoardsImporter::parse(json_encode($crowd)); } catch (BoardsRefusal $e) { $refused = $e->getMessage(); }
+check(stripos($refused, 'people') !== false, 'a file naming more people than any board has is refused: it is a list of addresses to look up', $refused);
+
 harness_set_setting_mem('boards_max_cards_per_board', '3');
 $refused = '';
 try { BoardsImporter::import($json, $iid); } catch (BoardsRefusal $e) { $refused = $e->getMessage(); }
 check(stripos($refused, 'more cards than the limit') !== false, 'an export over the card ceiling is refused before anything is made', $refused);
 check(boards_scalar("SELECT COUNT(*) FROM bbd_boards WHERE bbd_usr_user_id_owner = ?", array($iid)) == 1, 'and leaves no half-made board');
+
+section('files that name people by address are counted for the member who sends them');
+
+$asker = make_user('BoardsImportAsker');
+$no_addresses = $export;
+foreach ($no_addresses['members'] as &$m) { unset($m['email']); }
+unset($m);
+$answered = 0;
+$refused = '';
+try {
+	for ($i = 0; $i < 21; $i++) { BoardsImporter::preview($json, (int)$asker->key); $answered++; }
+} catch (BoardsRefusal $e) { $refused = $e->getMessage(); }
+check($answered === 20 && stripos($refused, 'wait an hour') !== false, 'twenty an hour are answered, the next is refused', $answered . ': ' . $refused);
+$refused = '';
+try { BoardsImporter::import($json, (int)$asker->key); } catch (BoardsRefusal $e) { $refused = $e->getMessage(); }
+check($refused !== '' && boards_scalar("SELECT COUNT(*) FROM bbd_boards WHERE bbd_usr_user_id_owner = ?", array((int)$asker->key)) == 0,
+	'an import is counted with the previews, and makes no board', $refused);
+check(count(BoardsImporter::preview(json_encode($no_addresses), (int)$asker->key)['members']) === count($export['members']),
+	'a file with no addresses asks nothing about anyone and still comes through');
+check(isset(BoardsImporter::preview($json, $iid)['members']), 'and another member is not held up');
 
 section('through the API action');
 

@@ -271,13 +271,50 @@ function display_title(){
 		}
 	}
 
+	/**
+	 * A message deleted for everyone takes its photos and files with it: from
+	 * this save on they open for nobody, as its words do not show. Brought back,
+	 * it brings back what went with it, and not a file deleted before it. The
+	 * words quoted in its notifications go for good: brought back, they say
+	 * where to read it. Every way of doing either saves msg_delete_time, so it
+	 * is done here, once.
+	 */
+	function save($debug = false) {
+		$was = $this->key === NULL ? null : $this->access_stored('msg_delete_time');
+		$is = $this->get('msg_delete_time');
+		$result = parent::save($debug);
+		if ($this->key === NULL || (bool)$was === (bool)$is) {
+			return $result;
+		}
+		foreach (new MultiMessageAttachment(array('message_id' => (int)$this->key)) as $attachment) {
+			$file_id = (int)$attachment->get('msa_fil_file_id');
+			$file = File::check_if_exists($file_id) ? new File($file_id, TRUE) : null;
+			$gone = $file ? $file->get('fil_delete_time') : null;
+			// Whoever could delete or bring back the message may do so to what it carried.
+			if ($file && $is && !$gone) {
+				SystemBase::rule_checked_write(function () use ($file) { $file->soft_delete(); });
+			} elseif ($file && !$is && $gone && strtotime($gone) >= strtotime($was)) {
+				SystemBase::rule_checked_write(function () use ($file) { $file->undelete(); });
+			}
+		}
+		foreach (new MultiNotification(array('ntf_msg_message_id' => (int)$this->key)) as $notification) {
+			$notification->set('ntf_body', $is ? 'This message was deleted.' : 'Open Messages to read it.');
+			SystemBase::rule_checked_write(function () use ($notification) { $notification->save(); });
+		}
+		return $result;
+	}
+
 	// REST API per-record read scope: a message is readable at the model's read
 	// level (8, Q13) and by anyone in its conversation. Membership, not the
 	// sender column, is what admits a reader: a group thread's messages belong
-	// to every participant, whoever wrote each one.
+	// to every participant, whoever wrote each one. One deleted for everyone is
+	// read by neither, its sender included: the thread shows that it was there.
 	function authenticate_read($data) {
 		if (Access::allows(static::access_level('read'), (int)($data['current_user_permission'] ?? 0))) {
 			return;
+		}
+		if ($this->get('msg_delete_time')) {
+			throw new SystemAuthenticationError('This message was deleted.');
 		}
 		$uid = (int)$data['current_user_id'];
 		if ($this->get('msg_usr_user_id_sender') == $uid) {

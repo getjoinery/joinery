@@ -3,6 +3,7 @@
  * joinery_ai/ai_host_link_deny — an admin refuses a computer asking to pair.
  * The app's next poll of the ceremony says so, and nothing is minted.
  *
+ * @version 1.0.1 - asks for the level that may change keys (keys:write)
  * @version 1.0.0
  */
 
@@ -24,7 +25,7 @@ function ai_host_link_deny_logic_descriptor(): array {
 	return array(
 		'requires_session' => true,
 		'requires_setting' => 'joinery_ai_paired_hosts_enabled',
-		'auth'             => array('min_user_permission' => 'config:write', 'requires_browser_session' => true),
+		'auth'             => array('min_user_permission' => 'keys:write', 'requires_browser_session' => true),
 		'description'      => 'Refuse a computer asking to pair under a code',
 		'input'            => array(
 			'code' => array('type' => 'string', 'required' => true, 'label' => 'Code the app shows', 'max_length' => 16),

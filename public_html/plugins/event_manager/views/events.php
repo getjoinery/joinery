@@ -20,7 +20,7 @@ $page->public_header([
     <div class="jy-container">
         <div class="page-title-row">
             <div class="page-title-content">
-                <h1><?php echo $page_vars['events_label']; ?></h1>
+                <h1><?php echo htmlspecialchars((string)$page_vars['events_label'], ENT_QUOTES, 'UTF-8'); ?></h1>
                 <span>Browse our upcoming events and register today</span>
             </div>
             <nav aria-label="breadcrumb">
@@ -42,6 +42,7 @@ $page->public_header([
                 <ul class="grid-filter grid-filter-links position-relative">
                     <?php
                     foreach ($page_vars['tab_menus'] as $id => $name) {
+                        $name = htmlspecialchars((string)$name, ENT_QUOTES, 'UTF-8');
                         $tab_url = htmlspecialchars($page_vars['tab_urls'][$id], ENT_QUOTES, 'UTF-8');
                         if ($id == ($_REQUEST['type'] ?? '')) {
                             echo '<li class="activeFilter"><a href="' . $tab_url . '">' . $name . '</a></li>';
@@ -62,6 +63,7 @@ $page->public_header([
                 <select class="form-select jy-events-mobile-select" data-jy-navigate>
                     <?php
                     foreach ($page_vars['tab_menus'] as $id => $name) {
+                        $name = htmlspecialchars((string)$name, ENT_QUOTES, 'UTF-8');
                         $selected = ($id == ($_REQUEST['type'] ?? '')) ? 'selected' : '';
                         echo '<option value="' . htmlspecialchars($page_vars['tab_urls'][$id], ENT_QUOTES, 'UTF-8') . '" ' . $selected . '>' . $name . '</option>';
                     }
@@ -151,7 +153,7 @@ $page->public_header([
                                     }
                                     if ($instructor_str) {
                                         if ($date_str) echo ', ';
-                                        echo '<a href="#">' . $instructor_str . '</a>';
+                                        echo '<a href="#">' . htmlspecialchars((string)$instructor_str, ENT_QUOTES, 'UTF-8') . '</a>';
                                     }
                                     ?>
                                 </span>

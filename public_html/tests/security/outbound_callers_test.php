@@ -51,7 +51,7 @@ $callers = array(
 	'includes/B2Client.php' => array('fixed', 'api.backblazeb2.com'),
 	'includes/BackupBroker.php' => array('admin', 'Broker address handed with the backup job by the management node; https only, no redirects'),
 	'includes/BackupFetch.php' => array('admin', 'Signed download links handed with a job by the management node; https only, no redirects'),
-	'includes/email_providers/SesProvider.php' => array('fixed', 'The two SNS fetches: host must be sns.<region>.amazonaws.com (isAwsSnsUrl), https only, no redirect'),
+	'includes/email_providers/SesProvider.php' => array('fixed', 'The two SNS fetches: the address must be https://sns.<an AWS region>.amazonaws.com/ (isAwsSnsUrl), no redirect'),
 	'includes/BucketCheck.php' => array('admin', 'Endpoint and bucket of a storage target an admin set up (driver url)'),
 	'includes/cloud_compute/HetznerComputeDriver.php' => array('fixed', 'api.hetzner.cloud'),
 	'includes/cloud_compute/LinodeComputeDriver.php' => array('fixed', 'api.linode.com'),
@@ -71,6 +71,7 @@ $callers = array(
 	'includes/PluginProvisioning.php' => array('fixed', 'Host and port a plugin declares in its own manifest check'),
 	'includes/ProviderHttp.php' => array('admin', 'Mail provider API hosts; region or data center from the admin\'s mail settings; no redirects'),
 	'includes/ReleaseLogClient.php' => array('fixed', 'tuf-repo-cdn.sigstore.dev; log shard address is read from Sigstore\'s own config there; no redirects'),
+	'includes/ReleasePin.php' => array('admin', 'Release source of a server rollout: this site, the upgrade_source setting or getjoinery.com; https only, redirects followed to https'),
 	'includes/ReleaseProvenance.php' => array('site', 'Node site address, can be a buyer\'s domain; a redirect is followed only on the same site (SameSiteFetch)'),
 	'includes/ReleaseVerifier.php' => array('admin', 'Release source given to the verify tool (upgrade source); redirects followed'),
 	'includes/S3Signer.php' => array('admin', 'Endpoint of a storage target an admin set up; no redirects'),
@@ -85,7 +86,7 @@ $callers = array(
 	'plugins/dns_filtering/includes/ScrollDaddyApiClient.php' => array('admin', 'dns_filtering_dns_internal_url and secondary URL settings'),
 	'plugins/dns_filtering/logic/purge_querylog_logic.php' => array('admin', 'dns_filtering_dns_internal_url setting'),
 	'plugins/dns_filtering/logic/querylog_logic.php' => array('admin', 'dns_filtering_dns_internal_url setting'),
-	'plugins/dns_filtering/logic/scan_url_logic.php' => array('guard', 'UrlSafetyValidator::checkAndResolve on every hop, address pinned; second call uses the DNS URL setting'),
+	'plugins/dns_filtering/logic/scan_url_logic.php' => array('admin', 'dns_filtering_dns_internal_url setting (the page itself is fetched with SafeHttpClient)'),
 	'plugins/dns_filtering/logic/test_domain_logic.php' => array('admin', 'dns_filtering_dns_internal_url setting'),
 	'plugins/joinery_ai/includes/catalog/AiEndpointRegistry.php' => array('admin', 'AI endpoint base URL: a literal in the endpoint list or its base-URL setting'),
 	'plugins/joinery_ai/includes/catalog/AiLocalDetect.php' => array('fixed', 'localhost on a fixed list of ports; redirects off'),
@@ -93,7 +94,6 @@ $callers = array(
 	'plugins/joinery_ai/includes/llm/AnthropicProvider.php' => array('admin', 'Anthropic API address from the endpoint definition (default api.anthropic.com)'),
 	'plugins/joinery_ai/includes/llm/OpenAiCompatibleProvider.php' => array('admin', 'Endpoint base URL from the AI endpoint registry (admin setting)'),
 	'plugins/joinery_ai/includes/market_data/FinnhubProvider.php' => array('fixed', 'Finnhub API host'),
-	'plugins/joinery_ai/recipe_tools/FetchUrlTool.php' => array('guard', 'UrlSafetyValidator::checkAndResolve on every hop, address pinned, redirects walked by hand'),
 	'plugins/joinery_ai/recipe_tools/WebSearchTool.php' => array('fixed', 'Brave Search API (ENDPOINT constant)'),
 	'plugins/joinery_markets/includes/sources/SchwabMarketSource.php' => array('fixed', 'api.schwabapi.com'),
 	'plugins/mail_apps/includes/MailAppGateway.php' => array('admin', '127.0.0.1, or in a container the site\'s own mail name from settings'),
@@ -116,7 +116,6 @@ $callers = array(
 	'plugins/server_manager/includes/ProxiedOriginMove.php' => array('site', 'Node site domain, can be a buyer\'s domain; https, redirects off'),
 	'plugins/server_manager/includes/ReleaseNotesDrafter.php' => array('admin', 'This site\'s own address or the upgrade_source setting; redirects followed'),
 	'plugins/server_manager/includes/SiteCopyLiveRun.php' => array('admin', 'api.cloudflare.com, and the test zone name of the live copy test (run by the operator); redirects off'),
-	'plugins/server_manager/includes/SiteRolloutPayload.php' => array('admin', 'Release source: this site or the upgrade_source setting; https only, redirects followed to https'),
 	'plugins/server_manager/includes/Smtp2GoClient.php' => array('fixed', 'SMTP2GO API (API_BASE constant)'),
 	'plugins/server_manager/includes/TrustedRouterClient.php' => array('fixed', 'trustedrouter.com'),
 	'plugins/server_manager/logic/refresh_node_status_logic.php' => array('site', 'Node site address, can be a buyer\'s domain; a redirect is followed only on the same site (SameSiteFetch)'),
@@ -222,6 +221,19 @@ foreach ($callers as $path => $entry) {
 	}
 }
 check($guards_named, 'every guard is named as a class and a method');
+
+section('how much of a node\'s answer is read is bounded');
+foreach ($callers as $path => $entry) {
+	if ($entry[0] !== 'site') {
+		continue;
+	}
+	$asks = array_slice(explode('curl_init(', (string)file_get_contents(PathHelper::getIncludePath($path))), 1);
+	$open = 0;
+	foreach ($asks as $ask) {
+		$open += preg_match('/CURLOPT_MAXFILESIZE_LARGE\]?\s*=|CURLOPT_NOBODY\s*=>\s*true|FETCH_BODY_CAP/', substr($ask, 0, 2600)) ? 0 : 1;
+	}
+	check($asks && $open === 0, $path . ' asks for headers only, or says how much it reads (SameSiteFetch::MAX_BYTES)', $open . ' of ' . count($asks) . ' without a limit');
+}
 
 section('the files that ask a node\'s own site are the known ones, and no more');
 $site = array();

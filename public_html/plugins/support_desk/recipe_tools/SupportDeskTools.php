@@ -187,7 +187,7 @@ class SupportFileBugReportTool implements RecipeToolInterface {
 		$comment = 'From support thread #' . (int)$thread->key . ":\n" . mb_substr($summary, 0, 4000);
 		try {
 			$report = BugReportIntake::receive(json_encode($bundle, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE),
-				$comment, null, (string)$thread->get('sth_sender_ip'));
+				$comment, null, (string)$thread->get('sth_sender_ip'), null, '', true);
 		} catch (\Throwable $e) {
 			return array('content' => 'The report was not filed: ' . $e->getMessage(), 'is_error' => true);
 		}

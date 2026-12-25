@@ -65,12 +65,12 @@ $grant->set('ieg_usr_user_id', $aid);
 $grant->save();
 harness_register_row('ieg_inbound_email_mailbox_grants', 'ieg_inbound_email_mailbox_grant_id', (int)$grant->key);
 
-$stamp = function (int $age_seconds) use ($db, $sid): void {
+$stamp = function (int $age_seconds, ?int $by = null) use ($db, $sid, $aid): void {
 	$db->prepare('DELETE FROM pks_passkey_ceremonies WHERE pks_session_id = ?')->execute(array($sid));
 	$m = new PasskeyCeremony(NULL);
 	$m->set('pks_session_id', $sid);
 	$m->set('pks_kind', 'stepup');
-	$m->set('pks_purpose', 'stepup_verified');
+	$m->set('pks_purpose', (string)($by ?? $aid));
 	$m->set('pks_expires_time', gmdate('Y-m-d H:i:s', time() + 3600));
 	$m->save();
 	$db->prepare("UPDATE pks_passkey_ceremonies SET pks_create_time = now() - make_interval(secs => ?) WHERE pks_passkey_ceremony_id = ?")
@@ -119,6 +119,9 @@ check(!$v->isAllAccess() && $v->oversightState() === MailboxViewer::OVERSIGHT_NE
 	'a marker older than the window is not enough');
 check(MailboxViewer::withOversight($aid, 10, 'ovs-other-' . $suffix)->oversightState() === MailboxViewer::OVERSIGHT_NEEDS_STEPUP,
 	'another session has no marker to show');
+$stamp(10, (int)$member->key);
+check(MailboxViewer::withOversight($aid, 10, $sid)->oversightState() === MailboxViewer::OVERSIGHT_NEEDS_STEPUP,
+	'a fresh marker of another account in this session does not confirm for this one');
 check(MailboxViewer::oversightMinutes() >= 1 && MailboxViewer::oversightMinutes() <= MailboxViewer::OVERSIGHT_MAX_MINUTES,
 	'the window is clamped to 1 to 60 minutes', (string)MailboxViewer::oversightMinutes());
 

@@ -452,11 +452,11 @@ check(substr_count($install_src, '--allow-unsupported-os) ALLOW_UNSUPPORTED_OS=1
 
 section('An install started without a login has a HOME (B104)');
 
-// A systemd unit, cron or cloud-init leaves HOME unset, and the Composer
-// installer then refuses ('The HOME or COMPOSER_HOME environment variable must
+// A systemd unit, cron or cloud-init leaves HOME unset, and Composer
+// then refuses ('The HOME or COMPOSER_HOME environment variable must
 // be set'), stopping `server` before Apache or PostgreSQL is installed.
 $home_at = strpos($install_src, 'if [ -z "${HOME:-}" ]; then');
-$composer_at = strpos($install_src, 'https://getcomposer.org/installer');
+$composer_at = strpos($install_src, 'https://getcomposer.org/download/');
 check($home_at !== false && strpos($install_src, 'export HOME=', $home_at) !== false,
     'install.sh sets HOME from the running account when it is unset');
 check($home_at !== false && $composer_at !== false && $home_at < $composer_at
@@ -755,8 +755,11 @@ check(strpos($t210, "\nLogFormat \"%a %l %u %t \\\"%r\\\" %>s %O %D \\\"%{Refere
     'joinery_timed is combined with %D after the byte count: the user agent stays last');
 check(substr_count($t210, 'access.log joinery_timed') === 3 && strpos($t210, 'access.log combined') === false,
     'every access log the template writes uses joinery_timed');
-check(preg_match_all('/<IfModule authz_host_module>\s*<Location \/fpm-status>\s*SetHandler "proxy:unix:\/run\/php\/joinery-fpm-status\.sock\|fcgi:\/\/joinery-fpm-status"\s*Require local\s*<\/Location>\s*<\/IfModule>/', $t210) === 2,
-    '/fpm-status on the main site\'s two hosts, Require local, and only where Require local can be said');
+check(preg_match_all('/<IfModule authz_host_module>\s*<Location \/fpm-status>\s*SetHandler "proxy:unix:\/run\/php\/joinery-fpm-status\.sock\|fcgi:\/\/joinery-fpm-status"\s*Require ip 127\.0\.0\.1 ::1\s*<\/Location>\s*<Location \/server-status>\s*Require ip 127\.0\.0\.1 ::1\s*<\/Location>\s*<\/IfModule>/', $t210) === 2,
+    'both status pages on the main site\'s two hosts, loopback only, and only where that can be said');
+// Require local also lets in the server's own public address, where the site's
+// own fetches (the AI chat's web tool) come from.
+check(preg_match('/^\s*Require local/m', $t210) === 0, 'and no page is held by Require local');
 check(strpos($t210, 'RewriteCond %{REQUEST_URI} !^/(server-status|fpm-status)$') !== false,
     'the status pages are kept out of the route rewrite');
 check(is_file($history_dir . '/default_virtualhost-2.09.conf'), 'vhost_history carries 2.09');
@@ -786,6 +789,7 @@ check(preg_match_all('/<Directory \/var\/www\/html\/\{\{SITE_NAME\}\}(?:_test)?\
 check(is_file($history_dir . '/default_virtualhost-2.12.conf'), 'vhost_history carries 2.12');
 check(is_file($history_dir . '/default_virtualhost-2.13.conf'), 'vhost_history carries 2.13');
 check(is_file($history_dir . '/default_virtualhost-2.14.conf'), 'vhost_history carries 2.14');
+check(is_file($history_dir . '/default_virtualhost-2.15.conf'), 'vhost_history carries 2.15');
 $oe = (string)file_get_contents(PathHelper::getIncludePath('plugins/office_editor/provisioning/install_office_editor.sh'));
 check(strpos($oe, "ProxyPass http://127.0.0.1:9980/cool upgrade=websocket retry=0 disablereuse=On nocanon\n") !== false,
     'the office editor proxies /cool with nocanon');
@@ -833,7 +837,7 @@ if ($cool_rule !== '') {
     }
 }
 
-foreach (array('default_virtualhost.conf' => '2.15', 'default_proxy_vhost.conf' => '1.07') as $tpl => $ver) {
+foreach (array('default_virtualhost.conf' => '2.16', 'default_proxy_vhost.conf' => '1.07') as $tpl => $ver) {
     $t = (string)file_get_contents($tools_dir . '/' . $tpl);
     check(strpos($t, '#Version ' . $ver) === 0, "$tpl is $ver");
     preg_match_all('/<VirtualHost [^>]*:443>(.*?)<\/VirtualHost>/s', $t, $hosts);

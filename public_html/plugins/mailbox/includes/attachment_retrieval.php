@@ -15,6 +15,7 @@
  * (the admin endpoint per its backing rules, the member endpoint via
  * MailboxViewer scope) and only then retrieves.
  *
+ * @version 1.5.2 - an attachment is never sent as a script
  * @version 1.5.1 - one whose file is in the trash is handed over to a caller that asks for it
  * @version 1.5.0 - a failure says 'gone' when the source mailbox certainly holds the attachment no longer (B485)
  * @version 1.4.1 - text cut to a length is cut between characters, never inside one
@@ -87,6 +88,10 @@ function mailbox_retrieve_attachment_bytes(InboundMessageAttachment $att, Inboun
 			$content = InboundEmailMessage::openSealedAttachment($message, $att, $content, $file);
 		} catch (VaultLockedException $e) {
 			return $fail('Unlock your vault to download this attachment.', true);
+		} catch (DriveSealedException | SealedFileContainerException $e) {
+			// Cut short or changed where it is stored: never handed over as if whole.
+			error_log('mailbox: attachment ' . (int)$att->key . ' (file ' . $fil_id . ') cannot be opened: ' . $e->getMessage());
+			return $fail('This attachment is damaged and cannot be opened.');
 		}
 		return array('ok' => true, 'content' => $content, 'error' => null, 'locked' => false, 'browser_sealed' => false);
 	}
@@ -158,7 +163,8 @@ function mailbox_attachment_safe_filename(string $name): string {
  * Stream attachment bytes pass-through and exit(). Sanitizes the filename
  * for the header (header-injection guard) and serves with nosniff +
  * attachment disposition so attacker-controlled bytes are never rendered
- * inline; text/html is downgraded so it can never render in our origin.
+ * inline; text/html is downgraded so it can never render in our origin, and the
+ * sender's word for the type is never a script's (File::served_type()).
  *
  * $browser_sealed (a Fortress attachment's ciphertext) streams as
  * octet-stream with no filename: the name and type live in the sealed
@@ -166,7 +172,7 @@ function mailbox_attachment_safe_filename(string $name): string {
  */
 function mailbox_stream_attachment(InboundMessageAttachment $att, string $content, bool $browser_sealed = false): void {
 	$filename = mailbox_attachment_safe_filename((string)$att->get('ima_filename'));
-	$content_type = (string)$att->get('ima_content_type') ?: 'application/octet-stream';
+	$content_type = File::served_type($att->get('ima_content_type'));
 	if (stripos($content_type, 'text/html') !== false || $browser_sealed) {
 		$content_type = 'application/octet-stream';
 	}

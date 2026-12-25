@@ -58,6 +58,7 @@
  *
  * See docs/tracking.md.
  *
+ * @version 1.2.1 - same_site() asks SessionControl::is_local_path()
  * @version 1.2.0 - release_finished(): a release ships what the tracker holds finished
  * @version 1.1.0 - sources and trackers are declared classes (TrackingSource, TrackingTracker); no bootstrap is loaded
  * @version 1.0.0
@@ -693,6 +694,6 @@ class Tracking {
 
 	/** A same-site path, or '' for anything else: neither side can send a person off the site. */
 	public static function same_site(string $url): string {
-		return preg_match('~^/(?![/\\\\])~', $url) ? $url : '';
+		return SessionControl::is_local_path($url) ? $url : '';
 	}
 }

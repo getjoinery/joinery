@@ -13,6 +13,7 @@
  * Everything left out is marked skipped rather than deleted, so the run's final
  * reconciliation can still account for every message the scan found.
  *
+ * @version 1.2 - only who started the run, or staff who may change it (MailImportService::maySteer())
  * @version 1.1 - the selection is written as rule_checked_write(): loadRun() checked the caller holds the mailbox
  * @version 1.0
  */
@@ -31,6 +32,9 @@ function mail_import_select_logic(array $input): LogicResult {
 	$run = $service->loadRun(intval($input['run_id'] ?? 0));
 	if ($run === null) {
 		return LogicResult::error('That import could not be found.');
+	}
+	if (!$service->maySteer($run)) {
+		return LogicResult::error(MailImportService::NOT_YOURS);
 	}
 	if ((string)$run->get('mir_state') !== MailImportRun::STATE_SCANNED) {
 		return LogicResult::error('That import is not waiting for a choice.');
@@ -53,14 +57,14 @@ function mail_import_select_logic(array $input): LogicResult {
 	}
 
 	$importer = new MailArchiveImporter($run);
-	// loadRun() above admitted the caller: an operator, or a holder of the run's mailbox (canTarget).
+	// maySteer() above admitted the caller: who started the run, or staff who may change it.
 	$skipped = SystemBase::rule_checked_write(function () use ($importer, $folders, $include_spam, $include_trash) {
 		return $importer->applySelection($folders, $include_spam, $include_trash);
 	});
 
 	$run->load();
 	return LogicResult::render(array(
-		'run'     => MailImportService::describe($run),
+		'run'     => $service->describe($run),
 		'skipped' => $skipped,
 		'message' => 'Importing ' . max(0, intval($run->get('mir_total_entries')) - $skipped)
 			. ' message(s) in the background. You can leave this page.',

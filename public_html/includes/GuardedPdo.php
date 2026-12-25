@@ -164,6 +164,32 @@ class GuardedPdo extends PDO {
 		return (string)preg_replace('#/(?=[A-Za-z_\-]*[0-9])[A-Za-z0-9_\-]{24,}(?=/|$)#', '/…', $path);
 	}
 
+	/**
+	 * A request's whole address for a log: pathShown(), and its query with each
+	 * value but a plain number as '…'. What was searched for, an address, or the
+	 * code of a mailed link stands in a query.
+	 */
+	public static function addressShown(string $uri): string {
+		$at = strpos($uri, '?');
+		$query = $at === false ? '' : self::queryShown(substr($uri, $at + 1));
+		// A client may send any byte. One that is no text would lose the whole
+		// record: the database and json_encode() both refuse it.
+		return preg_replace('/[^\x21-\x7e…]/u', '?', mb_scrub(self::pathShown($uri), 'UTF-8')) . ($query === '' ? '' : '?' . $query);
+	}
+
+	/** A query string as names, with each value but a plain number as '…'. */
+	public static function queryShown(string $query): string {
+		$shown = array();
+		foreach (array_slice(array_filter(explode('&', $query), 'strlen'), 0, 50) as $pair) {
+			$parts = explode('=', $pair, 2);
+			$value = isset($parts[1]) ? urldecode($parts[1]) : '';
+			// Printable ASCII only, so a cut never falls inside a character.
+			$name = preg_replace('/[^\x21-\x7e]/', '', urldecode($parts[0]));
+			$shown[] = substr($name, 0, 64) . '=' . (preg_match('/^\d{1,12}$/D', $value) ? $value : '…');
+		}
+		return implode('&', $shown);
+	}
+
 	/** The verb and table of a statement, never its values: 'INSERT INTO rql_request_logs'. */
 	public static function statementName(string $sql): string {
 		if (preg_match('/\b(INSERT\s+INTO|UPDATE|DELETE\s+FROM|MERGE\s+INTO|TRUNCATE(?:\s+TABLE)?|ALTER\s+TABLE|CREATE\s+\w+|DROP\s+\w+|GRANT|REVOKE|COPY)\s+("?[\w.]+"?)/i', $sql, $m)) {

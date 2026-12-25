@@ -245,7 +245,7 @@ section('Every external host the tree loads is in the policy (the standing inven
 // csp_policy() lists it or the asset ships locally; docs and tests are not
 // swept, and neither is anything under a vendor directory.
 $root = realpath(__DIR__ . '/../..');
-$skip = '#/(\.git|node_modules|docs|specs|tests|theme-sources|cache|logs|uploads|backups|\.claude|\.playwright-mcp|vendor|content_staging)(/|$)#';
+$skip = '#/(\.git|node_modules|docs|specs|tests|theme-sources|cache|logs|uploads|backups|\.claude|\.playwright-mcp|vendor)(/|$)#';
 $allowed = function ($directive, $host) use ($policy) {
 	foreach ($policy[$directive] as $src) {
 		if ($src === "https://{$host}") return true;

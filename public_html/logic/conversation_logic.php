@@ -2,6 +2,7 @@
 /**
  * Single conversation logic (view + compose mode)
  *
+ * @version 1.4 - composing to a closed or disabled account ends as an unknown number does
  * @version 1.3 - opens on the newest messages; offset counts back from the newest. Marks read what the page showed
  * @version 1.2 - a negative offset counts as 0
  * @version 1.1 - sign-in through check_permission(0), so the navigation gates apply
@@ -40,11 +41,6 @@ function conversation_logic(array $input): LogicResult {
 			return LogicResult::redirect('/profile/conversations');
 		}
 
-		// Check if recipient exists
-		if (!User::check_if_exists($recipient_id)) {
-			return LogicResult::redirect('/profile/conversations');
-		}
-
 		// Check if conversation already exists between these users
 		try {
 			$dbconnector = DbConnector::get_instance();
@@ -72,6 +68,16 @@ function conversation_logic(array $input): LogicResult {
 			}
 		} catch (Exception $e) {
 			// Tables may not exist yet — continue to compose mode
+		}
+
+		// Nobody to write to: a number with no account, and an account that is
+		// closed or disabled, end the same way, so this page names nobody it
+		// could not send to. Asked after the search, so an old conversation
+		// with such an account still opens.
+		try {
+			Conversation::assert_can_be_messaged(array($recipient_id));
+		} catch (ConversationException $e) {
+			return LogicResult::redirect('/profile/conversations');
 		}
 
 		$recipient = new User($recipient_id, TRUE);

@@ -13,6 +13,7 @@
  * .tar.bz2 is deliberately absent: the bz2 extension is not present on this
  * platform, and .zip plus .tar.gz cover every export tool in scope.
  *
+ * @version 1.1 - unpacks into a folder only the site can open
  * @version 1.0
  */
 
@@ -57,7 +58,7 @@ class TarReader extends EmlDirectoryReader {
 		if (is_file($marker)) {
 			return $target;
 		}
-		if (!is_dir($target) && !@mkdir($target, 0777, true) && !is_dir($target)) {
+		if (!is_dir($target) && !@mkdir($target, 0700, true) && !is_dir($target)) {
 			throw new RuntimeException('The working area could not be created.');
 		}
 
@@ -71,7 +72,6 @@ class TarReader extends EmlDirectoryReader {
 		}
 
 		@file_put_contents($marker, gmdate('c'));
-		@chmod($marker, 0666);
 		return $target;
 	}
 }

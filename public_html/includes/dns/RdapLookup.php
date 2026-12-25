@@ -154,7 +154,7 @@ class RdapLookup {
 				'max_response_bytes' => 500000,
 				'user_agent'         => 'Joinery/RdapLookup',
 			));
-			$response = $client->get($url, array('Accept: application/rdap+json, application/json'));
+			$response = $client->get($url, array('Accept' => 'application/rdap+json, application/json'));
 			if (!$response->isSuccess()) {
 				return null;
 			}

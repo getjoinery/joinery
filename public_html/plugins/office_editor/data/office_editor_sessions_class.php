@@ -16,7 +16,7 @@
  *                        first save; a later save replaces the head only while
  *                        it is still this blob
  *   oes_refusal          why the last save was refused (conflict, quota,
- *                        too_large, read_only), null once one lands: the
+ *                        too_large, read_only, signed_out), null once one lands: the
  *                        editor reports a refused save to its page exactly as
  *                        it reports one that landed, so the page asks here
  *

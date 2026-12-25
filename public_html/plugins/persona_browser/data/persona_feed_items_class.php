@@ -16,7 +16,7 @@ class PersonaFeedItemException extends SystemBaseException {}
  * pfi_first_seen_time is the authoritative displayed date: Facebook obscures a
  * post's real timestamp, so "when our fetch first captured it" is the reliable,
  * correctly-ordered signal. pfi_media holds a JSON array of locally-cached
- * image filenames served via /profile/persona_browser/media.
+ * image filenames served via admin/admin_persona_media.php.
  */
 class PersonaFeedItem extends SystemBase {
 
@@ -30,7 +30,7 @@ class PersonaFeedItem extends SystemBase {
      * files into, sitting inside the directory the web server runs, is the exact
      * shape that spec exists to remove.
      *
-     * Files here are served by views/profile/media.php through readfile(), never
+     * Files here are served by admin/admin_persona_media.php through readfile(), never
      * by Apache, so nothing under it is reachable as a URL.
      */
     public static function media_cache_dir() {
@@ -43,7 +43,7 @@ class PersonaFeedItem extends SystemBase {
 
     public static $prefix = 'pfi';
     public static $tablename = 'pfi_persona_feed_items';
-    public static $access_class = 'content';
+    public static $access_class = 'keys';   // the owner's own social account
     public static $pkey_column = 'pfi_persona_feed_item_id';
 
     const OWNER_INSTANCE = 0;

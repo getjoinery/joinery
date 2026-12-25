@@ -626,12 +626,17 @@ function mailbox_protection_alias_scope_sql(int $alias_scope_id, string $tbl = '
  * one would store empty content under a fresh key and mark it done.
  * One ProtectionLevelChange::convergeBatch() pass over MailboxSealConvergence:
  * at most $limit rows and the platform's byte budget.
+ * THE CALLER has asked the messages' write level, or a stricter one: the pass
+ * rewrites the holder's own attachment files and lists, which their models
+ * refuse to anybody else, so it writes past them (rule_checked_write()).
  * Returns ['sealed' => rows this pass sealed, 'remaining' => rows left,
  * 'sealed_total' => the messages sealed by now, which is what the receipt states].
  */
 function mailbox_protection_seal_batch(InboundEmailDomain $domain, int $limit = 200,
 		int $alias_scope_id = 0): array {
-	$pass = ProtectionLevelChange::convergeBatch(new MailboxSealConvergence($domain, $alias_scope_id, $limit));
+	$pass = SystemBase::rule_checked_write(function () use ($domain, $alias_scope_id, $limit) {
+		return ProtectionLevelChange::convergeBatch(new MailboxSealConvergence($domain, $alias_scope_id, $limit));
+	});
 	return array('sealed' => $pass['converted'], 'remaining' => $pass['remaining'],
 		'sealed_total' => mailbox_protection_sealed_count(intval($domain->key), $alias_scope_id));
 }

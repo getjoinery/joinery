@@ -19,7 +19,10 @@
  * Reactions and deletes are deliberately absent: they correct something already
  * delivered, and a missing reaction chip does not justify a second queue.
  *
- * @version 1.0
+ * A message deleted while it waited is not sent (MessengerFederation::sendMessage())
+ * and leaves the queue.
+ *
+ * @version 1.1
  */
 
 require_once(PathHelper::getIncludePath('includes/ScheduledTaskInterface.php'));
@@ -55,6 +58,7 @@ class DrainChatOutbox implements ScheduledTaskInterface {
 		$delivered = 0;
 		$still_queued = 0;
 		$failed = 0;
+		$withdrawn = 0;
 
 		foreach ($queued as $message) {
 			$conversation_id = (int)$message->get('msg_cnv_conversation_id');
@@ -68,6 +72,12 @@ class DrainChatOutbox implements ScheduledTaskInterface {
 				$message->set('msg_delivery_next_try', null);
 				$message->save();
 				$failed++;
+				continue;
+			}
+
+			if ($message->get('msg_delete_time')) {
+				MessengerFederation::sendMessage($conversation, $message); // takes it out of the queue
+				$withdrawn++;
 				continue;
 			}
 
@@ -87,13 +97,15 @@ class DrainChatOutbox implements ScheduledTaskInterface {
 		}
 
 		if ($attempted === 0) {
-			return array('status' => 'success', 'message' => 'Nothing waiting to send.');
+			return array('status' => 'success', 'message' => 'Nothing waiting to send.'
+				. ($withdrawn ? ' ' . $withdrawn . ' deleted before they were sent.' : ''));
 		}
 
 		return array(
 			'status'  => 'success',
 			'message' => 'Attempted ' . $attempted . ': ' . $delivered . ' delivered, '
-				. $still_queued . ' still queued, ' . $failed . ' given up on.',
+				. $still_queued . ' still queued, ' . $failed . ' given up on.'
+				. ($withdrawn ? ' ' . $withdrawn . ' deleted before they were sent.' : ''),
 		);
 	}
 }

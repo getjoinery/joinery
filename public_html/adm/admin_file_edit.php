@@ -20,6 +20,7 @@
 		echo 'Must pass a file';
 		exit();
 	}
+	$file->assert_can_read($session);
 
 	if($_POST){
 

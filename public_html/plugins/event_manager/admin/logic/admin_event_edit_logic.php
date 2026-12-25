@@ -274,12 +274,7 @@ function admin_event_edit_logic(array $input): LogicResult {
 	}
 
 	// Load files for dropdown
-	$files = new MultiFile(
-		array('deleted'=>false, 'picture'=>true),
-		array('file_id' => 'DESC'),
-		NULL,
-		NULL);
-	$files->load();
+	$files = MultiFile::pictures_to_pick($event->get('evt_fil_file_id'));
 
 	// Load locations for dropdown
 	$locations = new MultiLocation(

@@ -385,6 +385,36 @@ $trash_me->soft_delete();
 list($st) = oe_request('GET', $trash_me->key, false, $tt);
 check($st === 404, 'a trashed file is gone to the editor (' . $st . ')');
 
+// The account's standing as well: the page's token is good for hours.
+$leaver = make_user('OeLeaver');
+$left = oe_file($leaver->key, 'Left.docx');
+$tl = OfficeEditorToken::mint($leaver->key, $left->key, true, 'https://example.org')['token'];
+$answers = function () use ($left, &$tl) {
+	return array(oe_request('GET', $left->key, false, $tl)[0], oe_request('GET', $left->key, true, $tl)[0]);
+};
+check($answers() === array(200, 200), 'an account in good standing opens its file');
+User::updateColumns((int)$leaver->key, array('usr_is_disabled' => true));
+check($answers() === array(404, 404), 'disabled since, it opens nothing with the same token', json_encode($answers()));
+$versions = oe_versions($left->key);
+list($st) = oe_request('POST', $left->key, true, $tl, array('HTTP_X_WOPI_OVERRIDE' => 'PUT'), 'after the account was disabled');
+check($st === 404 && oe_versions($left->key) === $versions, 'and saves nothing', (string)$st);
+User::updateColumns((int)$leaver->key, array('usr_is_disabled' => false, 'usr_delete_time' => gmdate('Y-m-d H:i:s')));
+check($answers() === array(404, 404), 'deleted, the same', json_encode($answers()));
+User::updateColumns((int)$leaver->key, array('usr_delete_time' => null));
+
+// And the sign-in it was opened under: a password change ends it.
+$tl = OfficeEditorToken::mint($leaver->key, $left->key, true, 'https://example.org')['token'];
+check($answers() === array(200, 200), 'an open document, before the password is changed', json_encode($answers()));
+$leaver = new User((int)$leaver->key, TRUE);
+$leaver->set('usr_password', User::GeneratePassword('Changed_' . bin2hex(random_bytes(6))));
+$leaver->save();
+check($answers() === array(401, 401), 'after it, the document opens nothing more', json_encode($answers()));
+list($st) = oe_request('POST', $left->key, true, $tl, array('HTTP_X_WOPI_OVERRIDE' => 'PUT'), 'after the password was changed');
+check($st === 401 && oe_versions($left->key) === $versions, 'and saves nothing', (string)$st);
+check(OfficeEditorSession::refusal($left->key) === 'signed_out', 'the page is told why its save was refused', (string)OfficeEditorSession::refusal($left->key));
+$tl = OfficeEditorToken::mint($leaver->key, $left->key, true, 'https://example.org')['token'];
+check($answers() === array(200, 200), 'opened again, it works', json_encode($answers()));
+
 // ---------------------------------------------------------------------------
 section('Quota');
 

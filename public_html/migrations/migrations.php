@@ -1916,6 +1916,40 @@
 	END \$\$";
 	$migrations[] = $migration;
 
+	// A mailed code (signup, password reset, email change, recovery address,
+	// the cancel link of a DNS recovery) is kept as its sha256
+	// (Activation::stored()). Codes kept as they were mailed are turned into
+	// theirs, so a link already in somebody's inbox still opens. A digest has 64
+	// characters, so none is turned twice. Idempotent.
+	$migration = array();
+	$migration['database_version'] = '267';
+	$migration['test'] = NULL;
+	$migration['migration_file'] = NULL;
+	$migration['migration_sql'] = "UPDATE act_activation_codes SET act_code = encode(sha256(convert_to(lower(act_code), 'UTF8')), 'hex') WHERE length(act_code) < 64";
+	$migrations[] = $migration;
+
+	// An error record keeps names and never what was typed, kept in a session or
+	// bound to a query (GeneralError::logError()). Records from before are cut
+	// after their stack trace: what follows it is a request's address, session
+	// and fields as they were. Idempotent (a second run costs newer records their
+	// names, nothing else). One from before 1.1 is escaped inside <pre>, which
+	// has to end for context_text() to read it.
+	$migration = array();
+	$migration['database_version'] = '268';
+	$migration['test'] = NULL;
+	$migration['migration_file'] = NULL;
+	$migration['migration_sql'] = "UPDATE err_general_errors SET err_context = split_part(err_context, ' REQUEST_URI: ', 1) || ' REQUEST_URI: (removed)' || CASE WHEN err_context LIKE '<pre>%' THEN '</pre>' ELSE '' END WHERE err_context LIKE '% REQUEST_URI: %'";
+	$migrations[] = $migration;
+
+	// And the row or key a database error quoted in a record's message, cut as
+	// LogRedactor::text() cuts it, so the record keeps its grouping hash.
+	$migration = array();
+	$migration['database_version'] = '269';
+	$migration['test'] = NULL;
+	$migration['migration_file'] = NULL;
+	$migration['migration_sql'] = "UPDATE err_general_errors SET err_message = regexp_replace(regexp_replace(err_message, 'Failing row contains \\([^\\n]*', 'Failing row contains (<row>)', 'g'), '(Key \\([^\\n]*?\\)=\\()[^\\n]*?(\\) (already exists|is not present in table|is still referenced from table|conflicts with))', '\\1<value>\\2', 'g') WHERE err_message ~ 'Failing row contains \\(|Key \\('";
+	$migrations[] = $migration;
+
 	// A Drive file whose level change stopped between its new bytes and their
 	// record, finished by a pass from before 12-23, kept the old length and
 	// hash; it would be refused as cut. Idempotent.

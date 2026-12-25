@@ -101,7 +101,7 @@ $page->public_header($page_options);
 
                             if ($evt_get('evt_usr_user_id_leader')) {
                                 $leader = new User($evt_get('evt_usr_user_id_leader'), TRUE);
-                                echo '<p class="mb-0 jy-muted">&#128100; Led by: ' . $leader->display_name() . '</p>';
+                                echo '<p class="mb-0 jy-muted">&#128100; Led by: ' . htmlspecialchars((string)$leader->display_name(), ENT_QUOTES, 'UTF-8') . '</p>';
                             }
                             ?>
                         </div>
@@ -185,14 +185,15 @@ $page->public_header($page_options);
                     <!-- Location Widget -->
                     <?php if ($page_vars['location_object']): ?>
                     <div class="widget bg-white rounded-4 shadow-sm p-4 mb-4">
-                        <h4 class="mb-3">Location: <?php echo $page_vars['location_object']->get('loc_name'); ?></h4>
+                        <h4 class="mb-3">Location: <?php echo htmlspecialchars((string)$page_vars['location_object']->get('loc_name'), ENT_QUOTES, 'UTF-8'); ?></h4>
 
                         <?php if ($page_vars['location_object']->get('loc_address')): ?>
-                        <p class="mb-2">&#128205; <?php echo $page_vars['location_object']->get('loc_address'); ?></p>
+                        <p class="mb-2">&#128205; <?php echo htmlspecialchars((string)$page_vars['location_object']->get('loc_address'), ENT_QUOTES, 'UTF-8'); ?></p>
                         <?php endif; ?>
 
                         <?php if ($page_vars['location_object']->get('loc_website')): ?>
-                        <p class="mb-3">&#127760; <a href="<?php echo $page_vars['location_object']->get('loc_website'); ?>" target="_blank"><?php echo $page_vars['location_object']->get('loc_website'); ?></a></p>
+                        <?php $loc_website = htmlspecialchars((string)$page_vars['location_object']->get('loc_website'), ENT_QUOTES, 'UTF-8'); ?>
+                        <p class="mb-3">&#127760; <?php if (preg_match('#^https?://#i', $loc_website)): ?><a href="<?php echo $loc_website; ?>" target="_blank" rel="noopener"><?php echo $loc_website; ?></a><?php else: ?><?php echo $loc_website; ?><?php endif; ?></p>
                         <?php endif; ?>
 
                         <?php if (!empty($page_vars['location_picture'])): ?>

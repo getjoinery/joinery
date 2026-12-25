@@ -5,6 +5,7 @@
  * env: any
  * needs: []
  * timeout: 120
+ * covers: [public_html/includes/server_rollout/management_node_first_boot.sh, maintenance_scripts/install_tools/install.sh]
  *
  * The management node payload (specs/server_rollouts.md D7, WP4), driven
  * through the server rollout core against a fake provider:
@@ -54,6 +55,14 @@ $driver = new MnpFakeDriver();
 ServerRolloutRunner::$driver_factory = function () use ($driver) { return $driver; };
 harness_defer(function () { ServerRolloutRunner::$driver_factory = null; });
 
+// The release is fetched and checked for real by release_pin_test.php; here it is handed in.
+$pins = array();
+ReleasePin::$pin = function (string $entry, string $version) use (&$pins) {
+	$pins[] = $entry;
+	return array('https://getjoinery.com/static_files/joinery-core-9.9.9.tar.gz', str_repeat('ab', 32));
+};
+harness_defer(function () { ReleasePin::$pin = null; });
+
 section('opening a run');
 $refused = 0;
 foreach (array(array('not a domain', 'a@example.com'), array('manage.example.com', 'not-an-email'),
@@ -64,7 +73,7 @@ foreach (array(array('not a domain', 'a@example.com'), array('manage.example.com
 		$refused++;
 	}
 }
-check($refused === 3, 'a bad domain or email is refused before anything is made');
+check($refused === 3 && !$pins, 'a bad domain or email is refused before anything is made');
 list($run, $password) = ManagementNodeRolloutPayload::openRun('Manage.MNP-Test.example.', 'owner@mnp-test.example', 'made', 0);
 harness_register_model('ServerRollout', $run->key);
 check(strlen($password) === 24 && ctype_alnum($password), 'the first admin password is 24 letters and digits');
@@ -94,6 +103,33 @@ preg_match('/RUN_TOKEN="\$\{RUN_TOKEN:-([0-9a-f]+)\}"/', $ud, $m);
 $token = $m[1] ?? '';
 $r->advance($run);
 check((string)$run->get('sro_status') === 'provisioning', 'booted, it installs and will report');
+
+section('it installs the release this site checked, and no other');
+check(strpos($ud, 'RELEASE_URL="${RELEASE_URL:-https://getjoinery.com/static_files/joinery-core-9.9.9.tar.gz}"') !== false
+	&& strpos($ud, 'RELEASE_SHA256="${RELEASE_SHA256:-' . str_repeat('ab', 32) . '}"') !== false, 'the script carries its address and its hash');
+// The release step on its own, against a stand-in curl that serves an archive.
+$lab = harness_scratch_dir('mnp_release');
+mkdir($lab . '/src/maintenance_scripts/install_tools', 0700, true);
+file_put_contents($lab . '/src/maintenance_scripts/install_tools/linode_stackscript.sh', "#!/bin/sh\n");
+exec('tar -czf ' . escapeshellarg($lab . '/served.tar.gz') . ' -C ' . escapeshellarg($lab . '/src') . ' .');
+$from = strpos($ud, '# --- the release ---');
+$step = substr($ud, $from, strpos($ud, '# --- the install ---') - $from);
+$fetch = function (string $sha) use ($lab, $step): array {
+	@mkdir($lab . '/boot');
+	PathHelper::deleteTree($lab . '/work');
+	$script = $lab . '/step.sh';
+	file_put_contents($script, "set -euo pipefail\nsay() { echo \"\$*\"; }\nBOOT=" . escapeshellarg($lab . '/boot') . "\nWORKDIR=" . escapeshellarg($lab . '/work')
+		. "\nRELEASE_URL=https://x.invalid/r\nRELEASE_SHA256=" . $sha . "\n"
+		. 'curl() { while [ $# -gt 0 ]; do if [ "$1" = "-o" ]; then cp ' . escapeshellarg($lab . '/served.tar.gz') . ' "$2"; return; fi; shift; done; cat '
+		. escapeshellarg($lab . '/served.tar.gz') . "; }\n" . $step);
+	$out = array();
+	exec('bash ' . escapeshellarg($script) . ' 2>&1', $out, $rc);
+	return array($rc, implode("\n", $out), is_file($lab . '/work/maintenance_scripts/install_tools/linode_stackscript.sh'));
+};
+$right = $fetch((string)hash_file('sha256', $lab . '/served.tar.gz'));
+check($right[0] === 0 && $right[2], 'the archive with that hash is unpacked', $right[1]);
+$wrong = $fetch(str_repeat('ab', 32));
+check($wrong[0] !== 0 && !$wrong[2], 'another one is not', $wrong[1]);
 
 section('the password, once');
 check(ServerRolloutEndpoint::processSecret((string)$run->key, $token, '203.0.113.9')['status'] === 403, 'not to another address');

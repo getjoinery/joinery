@@ -17,6 +17,7 @@
 require_once(__DIR__ . '/../lib/harness.php');
 harness_boot();
 
+require_once(PathHelper::getIncludePath('logic/validate_server_file_logic.php'));
 $dir = harness_scratch_dir('error_log_parser');
 $log = $dir . '/error-' . getmypid() . '.log';
 $fpm = '[Tue Dec 22 03:03:51.040277 2026] [proxy_fcgi:error] [pid 1502096:tid 1502109] [remote 2600:4040:772b:9b00:ea6a:64ff:feab:92c7:0] AH01071: Got error \'';
@@ -107,14 +108,46 @@ check($empty->readFrom() === null, 'and no time');
 section('Where the log is, and saying so when it is not there');
 $_ = harness_set_setting_mem('apache_error_log', ' '); // '' would be read from the database instead
 check(ErrorLogParser::logPath() === PathHelper::getSiteRoot() . '/logs/error.log', 'an empty setting means the site\'s own log', ErrorLogParser::logPath());
-$_ = harness_set_setting_mem('apache_error_log', '/srv/elsewhere.log');
-check(ErrorLogParser::logPath() === '/srv/elsewhere.log', 'a set one is used');
+$_ = harness_set_setting_mem('apache_error_log', '/var/log/apache2/error.log');
+check(ErrorLogParser::logPath() === '/var/log/apache2/error.log', 'a set one is used');
 check((new ErrorLogParser($log))->problem() === null, 'a log that can be read is no problem');
 check((new ErrorLogParser($dir . '/none.log'))->problem() === 'There is no error log at ' . $dir . '/none.log.', 'one that is missing is named');
 chmod($log, 0000);
 check(posix_geteuid() === 0 || (new ErrorLogParser($log))->problem() === 'The error log at ' . $log . ' cannot be read by the website.', 'one that cannot be read is said to be so');
 chmod($log, 0600);
 check(strpos((string)file_get_contents(PathHelper::getIncludePath('adm/admin_errors.php')), "\$page_vars['log_problem']") !== false, 'and the page says it');
+
+section('The setting names an error log, and no other file');
+// The pages print what the file holds.
+$site = PathHelper::getSiteRoot();
+$logs = $site . '/logs';
+$mark = 'harness-' . getmypid();
+$planted = array(
+	$logs . '/' . $mark . '-error.log' => $site . '/config/Globalvars_site.php',
+	$logs . '/' . $mark . '-error2.log' => $logs . '/' . $mark . '-access.log',
+);
+file_put_contents($logs . '/' . $mark . '-access.log', "GET /password-reset-2?act_code=made-up\n");
+file_put_contents($logs . '/' . $mark . '-own-error.log', "[Tue Dec 22 03:03:51.040277 2026] [php:warn] [pid 1] PHP Warning:  ours in /srv/a.php on line 1\n");
+foreach ($planted as $link => $to) { symlink($to, $link); }
+harness_defer(function () use ($planted, $logs, $mark) {
+	foreach (array_merge(array_keys($planted), array($logs . '/' . $mark . '-access.log', $logs . '/' . $mark . '-own-error.log')) as $f) { @unlink($f); }
+});
+$refused = 'The error log setting has to name an error log in the site\'s logs folder or under /var/log.';
+$with = function (string $path) {
+	$_ = harness_set_setting_mem('apache_error_log', $path);
+	$parser = new ErrorLogParser();
+	$parser->clearCache();
+	return array($parser->problem(), count($parser->getRecentErrors()),
+		(bool)validate_server_file_logic(array('field' => 'apache_error_log', 'value' => $path))->data['valid']);
+};
+foreach (array_merge(array($site . '/config/Globalvars_site.php', $site . '/config/backup_site_key', $logs . '/../config/Globalvars_site.php',
+		$logs . '/' . $mark . '-access.log', $logs . 'x/error.log', '/srv/error.log', '/etc/passwd'), array_keys($planted)) as $path) {
+	$got = $with($path);
+	check($got === array($refused, 0, false), str_replace($site, '{site}', $path) . ' is refused, and the settings page says nothing of it', json_encode($got));
+}
+$got = $with($logs . '/' . $mark . '-own-error.log');
+check($got === array(null, 1, true), 'an error log in the site\'s logs folder is read', json_encode($got));
+check(ErrorLogParser::isErrorLog('/var/log/apache2/error.log') && ErrorLogParser::isErrorLog($logs . '/error.log'), 'and so are the web server\'s own and the usual one');
 
 @unlink($log);
 harness_finish();

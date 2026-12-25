@@ -1924,7 +1924,7 @@ fpm_status_tmp="$(mktemp)"
 cat > "${fpm_status_tmp}" <<FPMSTATUS
 ; Written by host_housekeeping.sh (Joinery) on every run - edits here do not survive.
 ; PHP-FPM's status page on a listener of its own, read over loopback through the
-; site vhost's /fpm-status (Require local) by the agent's web_workers word,
+; site vhost's /fpm-status (for 127.0.0.1 and ::1) by the agent's web_workers word,
 ; and no core files from a crashing worker (rlimit_core).
 [global]
 process_control_timeout = 10s

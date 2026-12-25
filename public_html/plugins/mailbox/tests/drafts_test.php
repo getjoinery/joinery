@@ -4,6 +4,7 @@
  * tier: db
  * env: dev-only
  * needs: []
+ * covers: [public_html/plugins/mailbox/logic/**.php]
  */
 /**
  * Compose maturity Phase 2 — saved drafts (specs/mailbox_compose_maturity.md § Phase 2).
@@ -32,6 +33,7 @@
  * (Fix 2), and the refold queue (Fix 6, see drafts_fts_test.php) need a real transport
  * or an open window and are verified there / on dev with Playwright (§ Tests).
  *
+ * @version 1.6 - a draft does not give back the conversation of a message its writer may not read
  * @version 1.5 - sending a draft (EmailSender::$capture, nothing leaves): it is personal mail, one request sends
  *   it at a time, and one already sent or deleted is refused with a reason code
  * @version 1.4 - a file whose upload ends after newer words were saved (words_saved)
@@ -299,6 +301,30 @@ check(empty($super_drafts->getDraft($authz_did)), 'superadmin cannot draft_get t
 check($co_drafts->deleteDraft($authz_did) === false, 'co-grantee cannot delete the author\'s draft');
 check($super_drafts->deleteDraft($authz_did) === false, 'superadmin cannot delete the author\'s draft');
 
+// A reply names its source by a number anyone can count to. Its conversation is
+// told only to somebody who may read the message.
+$sources = array();
+foreach (array('own' => $std_alias, 'other' => $sealed_alias) as $which => $in_alias) {
+	$src = new InboundEmailMessage(NULL);
+	$src->set('iem_iea_inbound_email_alias_id', $in_alias);
+	$src->set('iem_ied_inbound_email_domain_id', (int)$domain->key);
+	$src->set('iem_message_id', '<' . $which . '-' . bin2hex(random_bytes(6)) . '@far.example>');
+	$src->set('iem_thread_key', $which . '-thread@far.example');
+	$src->set('iem_recipient', 'x@far.example');
+	$src->set('iem_sender', 'writer@far.example');
+	$src->save(); $src->load();
+	harness_register_row('iem_inbound_email_messages', 'iem_inbound_email_message_id', $src->key);
+	$sources[$which] = (int)$src->key;
+}
+foreach (array('own' => 'own-thread@far.example', 'other' => null) as $which => $want) {
+	$reply = intval($co_drafts->saveDraft(array('alias_id' => $std_alias, 'mode' => 'reply', 'source_id' => $sources[$which],
+		'to' => 'a@x.com', 'subject' => 'Re', 'body_html' => '<p>r</p>'))['draft_id']);
+	$key = $db->query('SELECT iem_thread_key FROM iem_inbound_email_messages WHERE iem_inbound_email_message_id = ' . $reply)->fetchColumn();
+	check(($key ?: null) === $want, $want === null ? 'a reply to a message in a mailbox its writer cannot open learns no conversation'
+		: 'a reply to a message in a mailbox they share joins its conversation', var_export($key, true));
+	$co_drafts->deleteDraft($reply);
+}
+
 // draft_save with the foreign draft_id must not hijack it (loadDraftInScope fails
 // closed → "no longer exists").
 $hijack_blocked = false;
@@ -324,6 +350,54 @@ check(count($co_service->listThreads($std_alias, array('drafts' => true), 1, 50)
 	'co-grantee\'s Drafts view excludes the author\'s draft');
 check(count($std_service->listThreads($std_alias, array('drafts' => true), 1, 50)['threads']) === 1,
 	'author\'s Drafts view shows the draft');
+
+// Opening it by its number, which the reader's other pages take: its source, its
+// timeline, who it is to, what is attached, the conversation it opens at, and as
+// the message a reply quotes.
+$authz_row = new InboundEmailMessage($authz_did, TRUE);
+check($std_viewer->canReadMessage($authz_row), 'the author may read the draft by its number');
+check(!$co_viewer->canReadMessage($authz_row), 'a co-grantee may not');
+check(!$super_viewer->canReadMessage($authz_row), 'nor may an all-access viewer');
+$authz_file = File::createFromBytes('draft text', 'draft-note.txt', 'text/plain', $std_uid, array('fil_private' => true));
+harness_register_model('File', (int)$authz_file->key);
+$authz_att = InboundMessageAttachment::CreateEntry(array('ima_iem_inbound_email_message_id' => $authz_did,
+	'ima_filename' => 'draft-note.txt', 'ima_content_type' => 'text/plain', 'ima_size_bytes' => 10,
+	'ima_mime_part' => 'draft:authz', 'ima_fil_file_id' => (int)$authz_file->key));
+harness_register_row('ima_inbound_message_attachments', 'ima_inbound_message_attachment_id', (int)$authz_att->key);
+foreach (array('message_source', 'message_timeline', 'sender_context', 'attachment_text', 'profile_attachment', 'profile_mailbox') as $f) {
+	require_once(PathHelper::getIncludePath('plugins/mailbox/logic/' . $f . '_logic.php'));
+}
+$as = function (User $who, string $logic, array $input): LogicResult {
+	$session = SessionControl::get_instance();
+	$session->set_api_user((int)$who->key, null, 5);
+	try { return $logic($input); } finally { $session->clear_api_user(); }
+};
+$closed = 'You do not have access to this mailbox.';
+foreach (array('message_source_logic' => array('its source', array('message_id' => $authz_did), $closed),
+		'message_timeline_logic' => array('its timeline', array('message_id' => $authz_did), $closed),
+		'sender_context_logic' => array('who it is to', array('message_id' => $authz_did), 'Not authorized.'),
+		'attachment_text_logic' => array('the text of its attachment', array('attachment_id' => (int)$authz_att->key), $closed))
+		as $logic => list($what, $input, $refusal)) {
+	$got = $as($co_user, $logic, $input);
+	check($got->error === $refusal, "a co-grantee does not get $what", $got->error . ' ' . substr(json_encode($got->data), 0, 120));
+	check($as($std_user, $logic, $input)->error !== $refusal, "the author does get $what");
+}
+$got = $as($co_user, 'profile_attachment_logic', array('ima_inbound_message_attachment_id' => (int)$authz_att->key));
+check(strpos(json_encode($got), $closed) !== false, 'a co-grantee does not get the attachment', substr(json_encode($got), 0, 200));
+check($as($co_user, 'profile_mailbox_logic', array('open' => $authz_did))->data['open_message'] === null, 'the mailbox page does not open at it for a co-grantee');
+$quoted = '';
+try {
+	(new MailboxSender($co_viewer))->send(array('mode' => 'reply', 'alias_id' => $std_alias, 'source_id' => $authz_did, 'to' => 'a@x.com', 'subject' => 's', 'body_html' => '<p>b</p>'));
+} catch (MailboxSenderException $e) { $quoted = $e->getMessage(); }
+check($quoted === $closed, 'a reply of a co-grantee cannot quote it', $quoted);
+
+// Everyone who opens a message by its number asks the one rule.
+$own_rule = array();
+foreach (glob(PathHelper::getIncludePath('plugins/mailbox/logic') . '/*.php') as $path) {
+	$code = php_strip_whitespace($path);
+	if (preg_match('/InboundEmailMessage\(/', $code) && preg_match('/->(canAccess|isAllAccess)\(/', $code)) { $own_rule[] = basename($path); }
+}
+check(!$own_rule, 'no page decides for itself who may read a message', implode(', ', $own_rule));
 
 // The author retains full access.
 check(!empty($std_drafts->getDraft($authz_did)), 'author can still draft_get their own draft');

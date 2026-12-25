@@ -1341,7 +1341,7 @@ class FileBlob extends SystemBase {
 
 		$name = $this->get('fbb_stored_name');
 		$tmp_dir = sys_get_temp_dir() . '/cloud_resize_' . $this->key . '_' . uniqid();
-		if (!mkdir($tmp_dir, 0777, true)) {
+		if (!mkdir($tmp_dir, 0700, true)) {
 			throw new FileBlobException('Failed to create temp dir for cloud resize: ' . $tmp_dir);
 		}
 		$cleanup = function() use ($tmp_dir) {

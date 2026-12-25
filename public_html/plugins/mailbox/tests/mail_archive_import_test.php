@@ -75,6 +75,7 @@ class MailArchiveImportTest {
 			$this->setUp();
 			$this->testTaskDrivesTheRun();
 			$this->testScanSaysWhatItLeftOut();
+			$this->testUnpacksWhereNobodyElseCanLook();
 			$this->testScanFindsEverythingAndStoresNothing();
 			$this->testSelectionSkipsSpam();
 			$this->testImportStoresAndFiles();
@@ -97,6 +98,8 @@ class MailArchiveImportTest {
 	// ------------------------------------------------------------------ setup
 
 	private function setUp() {
+		// A place of this run's own: the site's folder belongs to the web server's account.
+		MailImportRun::$root_for_tests = sys_get_temp_dir() . '/mail_import_test_' . bin2hex(random_bytes(4));
 		$this->preClean();
 		$this->suffix = substr(md5(uniqid('mai', true)), 0, 8);
 		// Taken before anything imports: an id, not a clock, so no timezone or
@@ -286,6 +289,50 @@ class MailArchiveImportTest {
 		$importer->undo();
 		$run->load();
 		$run->moveTo(MailImportRun::STATE_DONE);
+	}
+
+	/**
+	 * What cannot be read in place is unpacked, and it is somebody's mail: into a
+	 * folder of the run's own that no other account can open or put a file in.
+	 */
+	private function testUnpacksWhereNobodyElseCanLook() {
+		$mbox = file_get_contents($this->fixtures . '/takeout.mbox');
+		$member = 'Takeout/Mail/All mail.mbox';
+		$zip_path = sys_get_temp_dir() . '/' . $this->suffix . '-takeout.zip';
+		$zip = new ZipArchive();
+		$zip->open($zip_path, ZipArchive::CREATE);
+		$zip->addFromString($member, $mbox);
+		$zip->close();
+		$tar_path = sys_get_temp_dir() . '/' . $this->suffix . '-mail.tar';
+		$tar = new PharData($tar_path);
+		$tar->addFromString('mail/Inbox/one.eml', "From: a@example.test\nSubject: one\nMessage-ID: <unpack-one@example.test>\n\nHello.\n");
+		unset($tar);
+
+		foreach (array('a zip holding an mbox' => array($zip_path, 'takeout.zip', 3), 'a tar' => array($tar_path, 'mail.tar', 1)) as $what => list($path, $name, $count)) {
+			$run = $this->makeRun($path, $name);
+			unlink($path);
+			// The guessable folder in the shared temp folder, with a file in it that
+			// would be taken for the archive's.
+			$planted = sys_get_temp_dir() . '/joinery-mail-import-' . intval($run->key);
+			mkdir($planted . '/tree', 0777, true);
+			file_put_contents($planted . '/tree/.joinery-extracted', 'x');
+			file_put_contents($planted . '/' . sha1($member) . '.mbox', "From x\nSubject: planted\n\nplanted\n");
+			$run->writeColumns(array('mir_work_dir' => $planted));
+
+			$importer = new MailArchiveImporter($run);
+			$this->scanToEnd($importer);
+			$run->load();
+			check(intval($run->get('mir_total_entries')) === $count, "unpack: $what is read, and not what was planted for it", $run->get('mir_total_entries') . ' ' . $run->get('mir_error'));
+			$dir = (string)$run->get('mir_work_dir');
+			check(strpos($dir, MailImportRun::workRoot() . '/') === 0 && count(glob($dir . '/*')) > 0, 'unpack: into the folder of the run', $dir);
+			$open = array_filter(array(MailImportRun::workRoot(), $dir), fn($d) => (fileperms($d) & 0077) !== 0);
+			check(!$open, 'unpack: which no other account can open', json_encode(array_values($open)));
+			$importer->cleanup();
+			check(!is_dir($dir), 'unpack: and which goes with the run');
+			MailImportRun::removeTree($planted);
+			$run->moveTo(MailImportRun::STATE_DONE);
+		}
+		check(substr(sprintf('%o', MailImportRun::workRoot() === '' ? 0 : fileperms(MailImportRun::workRoot())), -3) === '700', 'unpack: the folder above is the site\'s own');
 	}
 
 	private function testScanFindsEverythingAndStoresNothing() {
@@ -717,7 +764,8 @@ class MailArchiveImportTest {
 			&& intval($run->get('mir_failed')) === intval($counts['failed'] ?? 0) && intval($run->get('mir_failed')) >= 1,
 			'dead batch: the run counts the entry the dead batch decided, and processed reaches total',
 			'run ' . json_encode(array($run->get('mir_processed'), $run->get('mir_total_entries'), $run->get('mir_failed'))) . ' entries ' . json_encode($counts));
-		check(!isset(MailImportService::describe($run)['attention']['unaccounted']),
+		$service = new MailImportService(MailboxViewer::forUser(User::USER_SYSTEM, Access::staffLevel()));
+		check(!isset($service->describe($run)['attention']['unaccounted']),
 			'dead batch: a finished run whose every entry is decided reports nothing unaccounted');
 
 		// And the tripwire still fires on a real gap: an entry left undecided under DONE.
@@ -726,7 +774,7 @@ class MailArchiveImportTest {
 				WHERE mie_mir_mail_import_run_id = ? AND mie_state = 'stored' LIMIT 1)")->execute(array(intval($run->key)));
 		MailImportRun::recount(intval($run->key));
 		$run->load();
-		$attention = MailImportService::describe($run)['attention'] ?? array();
+		$attention = $service->describe($run)['attention'] ?? array();
 		check(($attention['unaccounted'] ?? 0) === 1, 'dead batch: an entry never decided under a finished run is unaccounted for',
 			json_encode($attention));
 	}
@@ -1007,6 +1055,7 @@ class MailArchiveImportTest {
 					if ($file->key) { $file->permanent_delete(); }
 				} catch (\Throwable $e) {}
 			}
+			@rmdir(MailImportRun::workRoot());
 		} catch (\Throwable $e) {
 			// A teardown that cannot clean up is this suite's OWN failure. Left
 			// silent, its debris reds referential_integrity later with no leaker

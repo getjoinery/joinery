@@ -13,6 +13,7 @@
  * key fingerprint and tells the operator to compare it against what the node's
  * own panel shows.
  *
+ * @version 1.9 - how many may wait at once is WaitingRequests' to say
  * @version 1.8 - ajr_site_domain: the domain the joining machine's site says it is, and ajr_domain_check: whether
  *                that domain's addresses include one of the machine's (check_domains(), run by the AutoApproveJoins task)
  * @version 1.7 - a filter that carries a value binds it (SqlCondition); no value is joined into a condition
@@ -39,9 +40,6 @@ class AgentJoinRequest extends SystemBase {
 
 	/** A pending request older than this is expired, not approvable. */
 	const TTL_SECONDS = 3600;
-
-	/** Ceiling on simultaneously pending rows — bounds what an unauthenticated endpoint can accumulate. */
-	const MAX_PENDING = 20;
 
 	const STATUS_PENDING  = 'pending';
 	const STATUS_APPROVED = 'approved';
@@ -258,15 +256,6 @@ class AgentJoinRequest extends SystemBase {
 		$this->set('ajr_status', self::STATUS_PENDING);
 		$this->set('ajr_create_time', gmdate('Y-m-d H:i:s'));
 		$this->save();
-	}
-
-	/** Count of live pending requests, for the intake ceiling. */
-	public static function pending_count(): int {
-		$cutoff = gmdate('Y-m-d H:i:s', time() - self::TTL_SECONDS);
-		$rows = new MultiAgentJoinRequest(
-			['status' => self::STATUS_PENDING, 'created_after' => $cutoff, 'deleted' => FALSE]
-		);
-		return count($rows);
 	}
 
 	/** The row holding this public key, expired or not, or null. */

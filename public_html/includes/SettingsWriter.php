@@ -17,6 +17,9 @@
  *     A stored one is drawn locked and is not submitted until Reset unlocks
  *     it; one that arrives blank removes the value, one with text replaces it
  *     (FormWriterV2Base::process_secretinput()).
+ *   - The level. A setting that says where a stored credential, or the site's
+ *     mail, is sent declares `access_class`, and changes at that class's write
+ *     level whatever the page asks for.
  *   - The vault gate. A change to a `vault_gated` name needs an open unlock
  *     window; everything else on the page still saves, and the caller is told
  *     what was held back.
@@ -38,6 +41,7 @@
  * settings writes is a circularity nobody wants to debug at 2am. Rollback is
  * reverting the constant.
  *
+ * @version 1.13 - mayChange(): a setting's declared access_class holds here, and a test's signed-in person is asked like a visitor
  * @version 1.12 - numberError() is public: the field says so under a stored value that is no number (B544)
  * @version 1.11 - a number setting takes a number only, whatever rules it declares: '3 months' was saved, and read as 3
  * @version 1.10 - a refused save is kept for the page that answers it (keepTyped(), typed()): it drew the stored values
@@ -77,13 +81,23 @@ class SettingsWriter {
 	 */
 	const SECRET_WRITE_PERMISSION = 10;
 
-	/**
-	 * Whether this request may change a credential. CLI, cron and scheduled
-	 * tasks have no session and are the server's own.
-	 */
+	/** Whether this request may change a credential. */
 	public static function maySetSecrets(): bool {
-		if (PHP_SAPI === 'cli') return true;
-		return Access::permits(self::SECRET_WRITE_PERMISSION);
+		return self::isServersOwn() || Access::permits(self::SECRET_WRITE_PERMISSION);
+	}
+
+	/** Whether this request may change this setting (SettingsDeclarations::writeLevel()). */
+	public static function mayChange(string $name): bool {
+		$level = SettingsDeclarations::writeLevel($name);
+		return $level === 0 || self::isServersOwn() || Access::permits($level);
+	}
+
+	/**
+	 * CLI, cron and scheduled tasks have no session and are the server's own.
+	 * A test that signs a person in asks for that person.
+	 */
+	private static function isServersOwn(): bool {
+		return PHP_SAPI === 'cli' && !(Access::$check_cli_persons && SessionControl::get_instance()->get_user_id());
 	}
 
 	/** @var array<string,string> setting name => what a save refused in this request was given */
@@ -289,10 +303,16 @@ class SettingsWriter {
 
 			if ($current !== null && (string)$value === $current) continue;
 
+			if (!self::mayChange($name)) {
+				$key_refusals[$name] = array('Only a level ' . SettingsDeclarations::writeLevel($name)
+					. ' admin may change this. Nothing was saved.');
+				continue;
+			}
+
 			$changes[$name] = $value;
 		}
 
-		// A refused credential refuses the whole save: dropping just that field
+		// A field above this person's level refuses the whole save: dropping just it
 		// would report the rest as saved and hide the field that was posted.
 		if (!empty($key_refusals)) {
 			$result['errors'] = $key_refusals;

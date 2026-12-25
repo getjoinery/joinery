@@ -16,10 +16,10 @@ class SaveNoteTool implements RecipeToolInterface, QueueableToolInterface {
 
     public function renderProposedAction(array $input): array {
         $lines = ['Save a note (a note with the same title is overwritten)'];
-        $lines[] = 'title: ' . ProposedActionFacts::scalar($input['title'] ?? '');
+        $lines = array_merge($lines, ProposedActionFacts::verbatim('title', $input['title'] ?? ''));
         $lines = array_merge($lines, ProposedActionFacts::verbatim('content', $input['content'] ?? ''));
         if (!empty($input['tags'])) {
-            $lines[] = 'tags: ' . ProposedActionFacts::scalar($input['tags']);
+            $lines = array_merge($lines, ProposedActionFacts::verbatim('tags', $input['tags']));
         }
         return $lines;
     }

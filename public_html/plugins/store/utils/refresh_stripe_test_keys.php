@@ -6,8 +6,15 @@
  * - Deletes existing Stripe test IDs from database
  * - Recreates or refreshes them with current Stripe test account
  * - Only runs in test mode
- * - Requires permission level 10 (superadmin)
+ * - Runs from the command line only, and asks before it clears anything
  */
+
+// It clears stored ids and asks before it does: a question only a terminal can answer.
+if (php_sapi_name() !== 'cli') {
+	http_response_code(403);
+	echo 'This script runs from the command line only.';
+	exit(1);
+}
 
 error_reporting(E_ERROR | E_PARSE);
 
@@ -22,15 +29,6 @@ require_once(PathHelper::getIncludePath('plugins/store/data/product_versions_cla
 require_once(PathHelper::getIncludePath('includes/LibraryFunctions.php'));
 
 $settings = Globalvars::get_instance();
-$session = SessionControl::get_instance();
-
-// Check permission level 10 if running from web
-if (php_sapi_name() !== 'cli') {
-    if (!Access::decide(10, $session)) {
-        echo "ERROR: This script requires permission level 10 (superadmin).\n";
-        exit(1);
-    }
-}
 
 // Ensure we're in test mode
 if (!StripeHelper::isTestMode()) {
@@ -44,13 +42,7 @@ echo "Stripe Test Keys Refresh Utility\n";
 echo "===========================================\n";
 echo "Mode: TEST\n";
 
-// Display user info if available
-if (php_sapi_name() !== 'cli' && $session->get_user_id()) {
-    $user = new User($session->get_user_id(), TRUE);
-    echo "User: " . $user->get('usr_email') . " (Permission: " . $session->get_permission() . ")\n\n";
-} else {
-    echo "Running from: " . (php_sapi_name() === 'cli' ? 'Command Line' : 'Web') . "\n\n";
-}
+echo "\n";
 
 // Initialize Stripe helper
 $stripe_helper = new StripeHelper();
@@ -70,14 +62,12 @@ echo "- Public Key: ..." . substr($test_public_key, -4) . "\n";
 echo "- Secret Key: ..." . substr($test_secret_key, -4) . "\n\n";
 
 // Ask for confirmation
-if (php_sapi_name() === 'cli') {
-    echo "WARNING: This will delete and recreate all Stripe test IDs.\n";
-    echo "Continue? (yes/no): ";
-    $confirmation = trim(fgets(STDIN));
-    if (strtolower($confirmation) !== 'yes') {
-        echo "Aborted.\n";
-        exit(0);
-    }
+echo "WARNING: This will delete and recreate all Stripe test IDs.\n";
+echo "Continue? (yes/no): ";
+$confirmation = trim(fgets(STDIN));
+if (strtolower($confirmation) !== 'yes') {
+    echo "Aborted.\n";
+    exit(0);
 }
 
 $dbconnector = DbConnector::get_instance();

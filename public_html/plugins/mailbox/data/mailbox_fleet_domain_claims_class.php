@@ -6,11 +6,13 @@
  * verification is a SECURITY BOUNDARY, not bookkeeping: without it, tenant A
  * claims tenant B's domain and the fleet delivers B's mail into A's sealed
  * spool. The claim is a DNS TXT challenge (_joinery-fleet-challenge.<domain>
- * = the token) with FLEET-WIDE uniqueness; on success the fleet service
+ * = the token). Several slots may claim one domain; the DNS record decides, and
+ * one slot at a time has it proved. On success the fleet service
  * writes the domain into the tenant's shard-side allowlist (a set-domains
  * job), which the map merge then enforces on every subsequent sync — the
  * claim is checked continuously, not only at enrollment.
  *
+ * @version 1.1 - only a proved claim stands in another slot's way, and the database keeps one proved claim per domain
  * @version 1.0
  */
 
@@ -47,6 +49,11 @@ class MailboxFleetDomainClaim extends SystemBase {
 		'mfd_delete_time'  => array('type'=>'timestamp(6)'),
 	);
 
+	/** One proved claim per domain, whichever of two proofs lands first. */
+	public static $index_specifications = array(
+		array('columns' => array('mfd_domain'), 'unique' => true, 'where' => "mfd_status = 'verified' AND mfd_delete_time IS NULL"),
+	);
+
 	// Row scope: no owner column, so the SystemBase default is staff-only —
 	// correct for the REST surface. The fleet_* actions mediate customer access
 	// (a claim is reachable only through the customer's own slot).
@@ -58,12 +65,13 @@ class MailboxFleetDomainClaim extends SystemBase {
 	}
 
 	/**
-	 * Fleet-wide uniqueness: the live claim (pending or verified) held on a
-	 * domain by any OTHER slot, or null. Both creation and verification check
-	 * this — a domain can only ever be claimed into one tenant's spool.
+	 * The proved claim any OTHER slot holds on a domain, or null. Creating and
+	 * proving a claim both check this: a domain's mail goes into one tenant's
+	 * spool. A claim nobody has proved says only that somebody typed the name,
+	 * so it stops nobody.
 	 */
-	public static function liveClaimByOtherSlot(string $domain, int $slot_id): ?MailboxFleetDomainClaim {
-		$multi = new MultiMailboxFleetDomainClaim(array('domain' => $domain, 'live' => true, 'deleted' => false));
+	public static function provenClaimByOtherSlot(string $domain, int $slot_id): ?MailboxFleetDomainClaim {
+		$multi = new MultiMailboxFleetDomainClaim(array('domain' => $domain, 'status' => self::STATUS_VERIFIED, 'deleted' => false));
 		$multi->load();
 		foreach ($multi as $claim) {
 			if (intval($claim->get('mfd_mft_mailbox_fleet_slot_id')) !== $slot_id) {

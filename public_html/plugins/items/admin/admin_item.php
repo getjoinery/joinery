@@ -56,7 +56,7 @@
 
 	$page->begin_box($options);
 
-	echo '<strong>Title: </strong> '.$item->get('itm_name').'<br />';
+	echo '<strong>Title: </strong> '.htmlspecialchars((string)$item->get('itm_name'), ENT_QUOTES, 'UTF-8').'<br />';
 	echo '<strong>Created:</strong> '.$item->get_local('itm_create_time') .'<br />';
 	if($item->get('itm_delete_time')){
 		echo 'Status: Deleted at '.$item->get_local('itm_delete_time').'<br />';
@@ -68,13 +68,13 @@
 		echo '<strong>UNPUBLISHED</strong><br />';
 	}
 	
-	echo '<strong>Link:</strong> <a href="'.$item->get_url().'">'.$item->get_url('full').'</a><br />';	
+	echo '<strong>Link:</strong> <a href="'.htmlspecialchars($item->get_url(), ENT_QUOTES, 'UTF-8').'">'.htmlspecialchars($item->get_url('full'), ENT_QUOTES, 'UTF-8').'</a><br />';	
 
 	if($item->get('itm_description')){
 		echo '<strong>Short description:</strong> <p>'.htmlspecialchars($item->get('itm_description')).'</p><br />';
 	}
 
-	echo '<div class="jy-ui"><iframe src="'.$item->get_url().'" class="jy-items-preview"></iframe></div>';
+	echo '<div class="jy-ui"><iframe src="'.htmlspecialchars($item->get_url(), ENT_QUOTES, 'UTF-8').'" class="jy-items-preview"></iframe></div>';
 
 	$page->end_box();		
 	

@@ -120,11 +120,7 @@
 		$override_values['pst_is_on_homepage'] = $pst_is_on_homepage;
 	}
 
-	$files = new MultiFile(
-		array('deleted'=>false, 'picture'=>true),
-		array('file_id' => 'DESC'),
-		NULL, NULL);
-	$files->load();
+	$files = MultiFile::pictures_to_pick($post->get('pst_fil_file_id'));
 
 	$formwriter = $page->getFormWriter('form1', [
 		'model' => $post,

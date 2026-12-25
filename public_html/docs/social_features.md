@@ -601,7 +601,9 @@ The header envelope icon points at whichever surface this deployment runs.
 | `/admin/admin_conversation?cnv_conversation_id=N` | `adm/admin_conversation.php` | One conversation + moderation (permission 8) — membership with roles, system messages, attachments, remote senders |
 
 Admin actions: soft-delete individual messages, soft-delete an entire
-conversation. A protected conversation's bodies read as locked here like
+conversation. Deleting a message also takes its words out of the notifications
+that quoted it (`ntf_msg_message_id`); undeleting it leaves them out, and the
+notification says to open Messages. A protected conversation's bodies read as locked here like
 anywhere else — moderation sees that a message exists, not what it says, unless
 a participant is present.
 

@@ -346,6 +346,7 @@ class ProxiedOriginMove {
 			CURLOPT_SSL_VERIFYPEER => $verify_tls,
 			CURLOPT_SSL_VERIFYHOST => $verify_tls ? 2 : 0,
 			CURLOPT_PROTOCOLS      => CURLPROTO_HTTPS,
+			CURLOPT_MAXFILESIZE_LARGE => SameSiteFetch::MAX_BYTES,
 			CURLOPT_HTTPHEADER     => array('Cache-Control: no-cache'),
 			CURLOPT_HEADERFUNCTION => function ($ch, $line) use (&$cookie) {
 				if (stripos($line, 'set-cookie:') === 0) {

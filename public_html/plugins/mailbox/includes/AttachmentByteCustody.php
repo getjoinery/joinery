@@ -18,6 +18,7 @@
  * a bonus on top of dedup, never a condition of it, and a total failure leaves
  * the dedup outcome exactly as it was.
  *
+ * @version 1.6 - the temporary copy of an attachment is its owner's alone, sealed or not
  * @version 1.5
  * @changelog 1.5 - adoptBytes() stores a part that is empty when its caller has read the part and says so
  * @version 1.4
@@ -212,7 +213,7 @@ class AttachmentByteCustody {
 			return false;
 		}
 
-		$tmp = self::newAdoptTemp($sealed);
+		$tmp = self::newAdoptTemp();
 		try {
 			$out = @fopen($tmp, 'wb');
 			if ($out === false) {
@@ -246,7 +247,7 @@ class AttachmentByteCustody {
 		if ($bytes === '' && !$may_be_empty) {
 			return false;
 		}
-		$tmp = self::newAdoptTemp($sealed);
+		$tmp = self::newAdoptTemp();
 		try {
 			if (@file_put_contents($tmp, $bytes) !== strlen($bytes)) {
 				throw new RuntimeException('Could not spool the attachment bytes to a temporary file.');
@@ -257,15 +258,12 @@ class AttachmentByteCustody {
 		}
 	}
 
-	/** A private temp path for plaintext-in-flight; owner-read-only when it will be sealed. */
-	private static function newAdoptTemp(bool $sealed): string {
+	/** A private temp path for plaintext-in-flight: made for its owner alone, and it stays so. */
+	private static function newAdoptTemp(): string {
 		$tmp = tempnam(sys_get_temp_dir(), 'joinery-mail-adopt-');
 		if ($tmp === false) {
 			throw new RuntimeException('Could not create a temporary file for the attachment bytes.');
 		}
-		// Sealed plaintext stays owner-read-only on disk for its short life;
-		// a plaintext spool matches File::createFromBytes' permissions.
-		@chmod($tmp, $sealed ? 0600 : 0666);
 		return $tmp;
 	}
 

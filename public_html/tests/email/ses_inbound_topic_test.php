@@ -19,6 +19,7 @@
  *
  * Run: php tests/run.php --filter=ses_inbound_topic
  *
+ * @version 1.2 - a certificate kept anywhere but on Amazon's SNS service is never fetched
  * @version 1.1 - every recipient of a notification is handed over, with the notification's own id
  * @version 1.0
  */
@@ -123,6 +124,25 @@ check(sit_inbound(sit_envelope(SIT_OURS, 'Notification', '1', function ($m) { $m
 check(sit_inbound(sit_envelope(SIT_OURS, 'Notification', '1', function ($m) {
 	$m['Message'] = str_replace('info@site.example', 'ceo@site.example', $m['Message']); return $m;
 })) === null, 'a notification from our topic altered after signing is refused');
+
+section('The certificate comes from Amazon\'s SNS service, not from a bucket somebody owns');
+
+// The message names the address of the key it is checked with, so a forger who
+// may choose the address signs with a key of their own.
+SesProvider::useTestCertFetcher(function ($url) use ($cert_pem) {
+	$GLOBALS['sit_fetches']++;
+	return $cert_pem;
+});
+foreach (array(
+	'https://sns.s3.amazonaws.com/mine.pem', 'https://sns.s3-us-west-2.amazonaws.com/mine.pem', 'https://sns.s3-accelerate.amazonaws.com/mine.pem',
+	'https://sns.eu-west-2.amazonaws.com:8443/mine.pem', 'https://me@sns.eu-west-2.amazonaws.com/mine.pem',
+	'https://sns.eu-west-2.amazonaws.com\\@evil.example/mine.pem', 'https://sns.eu-west-2.amazonaws.com.evil.example/mine.pem',
+	'https://sns.eu-west-2.amazonaws.com/?Action=GetEndpoint&x=.pem', 'http://sns.eu-west-2.amazonaws.com/mine.pem',
+) as $address) {
+	$forged = sit_envelope(SIT_OURS, 'Notification', '1', function ($m) use ($address) { $m['SigningCertURL'] = $address; return $m; });
+	check(sit_inbound($forged) === null && $GLOBALS['sit_fetches'] === 0, 'refused, and nothing fetched: ' . $address, $GLOBALS['sit_fetches'] . ' fetches');
+}
+check(is_array(sit_inbound(sit_envelope(SIT_OURS))) && $GLOBALS['sit_fetches'] === 1, 'one kept on the service itself is fetched and believed');
 
 section('No topic set: everything is refused');
 

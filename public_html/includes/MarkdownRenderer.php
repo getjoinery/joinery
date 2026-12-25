@@ -5,7 +5,10 @@
  * Renders the admin help documentation viewer's pages, and any other
  * markdown the admin shows.
  *
- * Version: 1.13
+ * Version: 1.14
+ * @changelog 1.14 - Images and links are read before the rules that write markup and
+ *   held as placeholders: code or a mention in an image's description, or emphasis in an
+ *   address, can no longer end an attribute. An address with underscores stays whole.
  * @changelog 1.13 - Header no longer names the removed spec viewer.
  * @changelog 1.12 - Placeholders are expanded only where present (a heading's
  *   slug, a mention's name): the full-map expansion per heading was quadratic.
@@ -39,7 +42,7 @@ class MarkdownRenderer {
      * Changes whenever the same markdown would render differently. A caller that
      * stores rendered HTML stores this beside it, and renders again when it differs.
      */
-    const VERSION = '1.12';
+    const VERSION = '1.14';
 
     /**
      * The renderer's definition of code, shared with MentionParser so both agree
@@ -114,7 +117,7 @@ class MarkdownRenderer {
         // Double-backtick inline code (``...``) — used when content contains a backtick
         $text = self::sub(self::DOUBLE_TICK_PATTERN, function($matches) use (&$placeholders, &$counter) {
             $key = "\x02MDPH" . $counter++ . "\x02";
-            $placeholders[$key] = '<code>' . trim($matches[1]) . '</code>';
+            $placeholders[$key] = '<code>' . trim(strip_tags(self::expand_present($matches[1], $placeholders))) . '</code>';
             return $key;
         }, $text);
 
@@ -122,7 +125,8 @@ class MarkdownRenderer {
         // unclosed backtick can't swallow the rest of the document
         $text = self::sub(self::SINGLE_TICK_PATTERN, function($matches) use (&$placeholders, &$counter) {
             $key = "\x02MDPH" . $counter++ . "\x02";
-            $placeholders[$key] = '<code>' . $matches[1] . '</code>';
+            // Code already found inside this one (``a`` between two single ticks) is its words.
+            $placeholders[$key] = '<code>' . strip_tags(self::expand_present($matches[1], $placeholders)) . '</code>';
             return $key;
         }, $text);
 
@@ -133,6 +137,50 @@ class MarkdownRenderer {
             $key = "\x02MDMN" . $counter++ . "\x02";
             $placeholders[$key] = '<span class="jy-mention" data-user-id="' . (int)$matches[2] . '">@' . self::expand_present($matches[1], $placeholders) . '</span>';
             return $key;
+        }, $text);
+
+        // Images and links come next, before any rule that writes markup, and
+        // what they write is held as a placeholder. So nothing written into an
+        // attribute holds markup, and no later rule reads inside one: an
+        // underscore in an address is not emphasis.
+
+        // Images ![alt](url) — must run before the link rule, which would
+        // otherwise consume the bracket pair and leave a bare '!' beside a link.
+        // Text was escaped up front, so src needs no further escaping; the alt
+        // text loses the markup of any code or mention in it.
+        // Wrapped in a link to itself: shown small in the column, full size on click.
+        // The target is checked first: a scheme that can run script or fetch
+        // something nobody asked for is shown as the alt text instead.
+        $text = self::sub('/!\[([^\]]*)\]\(([^)\s]+)\)/', function($matches) use (&$placeholders, &$counter, $restricted) {
+            // A placeholder (code, a mention) in the target: not an image —
+            // keep the bracket text as written, which the restore fills in.
+            if (strpos($matches[2], self::SENTINEL) !== false) {
+                return $matches[0];
+            }
+            if ($restricted || !self::is_safe_url($matches[2], false)) {
+                return $matches[1];
+            }
+            $key = "\x02MDPH" . $counter++ . "\x02";
+            $placeholders[$key] = '<a href="' . $matches[2] . '" target="_blank" rel="noopener"><img src="' . $matches[2]
+                . '" alt="' . strip_tags(self::expand_present($matches[1], $placeholders)) . '"></a>';
+            return $key;
+        }, $text);
+
+        // Links [text](url). Only http, https, mailto and relative targets
+        // become links; any other scheme leaves the text without the link. The
+        // text stays in the page for the rules below (emphasis, code).
+        $text = self::sub('/\[([^\]]+)\]\(([^)]+)\)/', function($matches) use (&$placeholders, &$counter, $restricted) {
+            // A placeholder in the target: not a link; keep the bracket text.
+            if (strpos($matches[2], self::SENTINEL) !== false) {
+                return $matches[0];
+            }
+            // A mention chip is a person, never the face of a link.
+            if (!self::is_safe_url($matches[2], true) || strpos($matches[1], "\x02MDMN") !== false) {
+                return $matches[1];
+            }
+            $key = "\x02MDLK" . $counter++ . "\x02";
+            $placeholders[$key] = '<a href="' . $matches[2] . '"' . ($restricted ? ' target="_blank" rel="noopener noreferrer nofollow ugc"' : '') . '>';
+            return $key . $matches[1] . '</a>';
         }, $text);
 
         // Headers (# to ######), each carrying the slug its own document's
@@ -167,39 +215,6 @@ class MarkdownRenderer {
 
         // Horizontal rules
         $text = self::sub('/^---+$/m', '<hr>', $text);
-
-        // Images ![alt](url) — must run before the link rule, which would
-        // otherwise consume the bracket pair and leave a bare '!' beside a link.
-        // Text was escaped up front, so alt and src need no further escaping.
-        // Wrapped in a link to itself: shown small in the column, full size on click.
-        // The target is checked first: a scheme that can run script or fetch
-        // something nobody asked for is shown as the alt text instead.
-        $text = self::sub('/!\[([^\]]*)\]\(([^)\s]+)\)/', function($matches) use ($restricted) {
-            // A placeholder (code, a mention) in the target: not an image —
-            // keep the bracket text as written, which the restore fills in.
-            if (strpos($matches[2], self::SENTINEL) !== false) {
-                return $matches[0];
-            }
-            if ($restricted || !self::is_safe_url($matches[2], false)) {
-                return $matches[1];
-            }
-            return '<a href="' . $matches[2] . '" target="_blank" rel="noopener"><img src="' . $matches[2] . '" alt="' . $matches[1] . '"></a>';
-        }, $text);
-
-        // Links [text](url). Only http, https, mailto and relative targets
-        // become links; any other scheme leaves the text without the link.
-        $text = self::sub('/\[([^\]]+)\]\(([^)]+)\)/', function($matches) use ($restricted) {
-            // A placeholder in the target: not a link; keep the bracket text.
-            if (strpos($matches[2], self::SENTINEL) !== false) {
-                return $matches[0];
-            }
-            // A mention chip is a person, never the face of a link.
-            if (!self::is_safe_url($matches[2], true) || strpos($matches[1], "\x02MDMN") !== false) {
-                return $matches[1];
-            }
-            $extra = $restricted ? ' target="_blank" rel="noopener noreferrer nofollow ugc"' : '';
-            return '<a href="' . $matches[2] . '"' . $extra . '>' . $matches[1] . '</a>';
-        }, $text);
 
         // Unordered lists (- item) — each item may span indented continuation lines
         $text = self::sub('/(?:^- .+$(?:\n[ \t]+[^\n]*)*\n?)+/m', function($matches) {

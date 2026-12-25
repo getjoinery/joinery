@@ -18,6 +18,8 @@
  * open. The mechanics live here, in core, alongside the rest of the messaging
  * data layer.
  *
+ * @version 1.2.0 - a file that has lost its end is refused when read, and its recorded length is kept; a sealing
+ *                  taken up again records the length of the bytes it finds
  * @version 1.1.0 - sealAttachment(): what is already sealed is read from the bytes, and the file is
  *                  marked Private only after its bytes are rewritten
  * @version 1.0.0
@@ -62,7 +64,12 @@ class ConversationSealing {
 			}
 		}
 
-		if ($to_seal && !$file->replace_bytes(SealedFileContainer::sealBytes($bytes, $dek))) {
+		if (!$to_seal && $file->is_sealed()
+				&& !in_array((string)$file->get('fil_plain_size_bytes'), array('', (string)$plain_size), true)) {
+			return; // cut short since it was sealed: the recorded length is what its reader refuses it by
+		}
+
+		if (!($to_seal ? $file->replace_bytes(SealedFileContainer::sealBytes($bytes, $dek)) : $file->settle_bytes($bytes))) {
 			throw new ConversationSealingException(
 				'Attachment ' . $file->key . ' could not be sealed.');
 		}
@@ -104,10 +111,12 @@ class ConversationSealing {
 class ConversationAttachmentStream implements FileStreamingDecryptor {
 
 	private $file;
+	private $size_key;
 	private $key = null;
 
-	public function __construct(File $file) {
+	public function __construct(File $file, $size_key = 'original') {
 		$this->file = $file;
+		$this->size_key = $size_key;
 	}
 
 	public function prepare(string $path): void {
@@ -117,6 +126,7 @@ class ConversationAttachmentStream implements FileStreamingDecryptor {
 		if ($this->key === null) {
 			throw new VaultLockedException();
 		}
+		DriveSealed::assertContainerIsWhole($this->file, $path, $this->size_key);
 	}
 
 	public function plainSize(string $path): int {

@@ -70,7 +70,7 @@ function verify_stepup_logic(array $input): LogicResult {
 				'error' => 'That code did not match. Please try again.',
 			));
 		}
-		$session->stamp_second_factor('totp_stepup');
+		$session->stamp_second_factor();
 		return LogicResult::redirect($return);
 	}
 

@@ -32,7 +32,6 @@ final class MailScreenModel: ObservableObject {
         work = FortressWork(fortress: fortress, api: api, ai: ai)
         self.fortress = fortress
         session.addSignOutHook {
-            OpenedFiles.removeAll()
             MailPolling.reset()
             UserDefaults.standard.removeObject(forKey: FortressWork.skipKey)
             UserDefaults.standard.removeObject(forKey: FortressWork.parsingKey)

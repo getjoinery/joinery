@@ -58,7 +58,7 @@ else{
 
 	echo '<fieldset><h4>Confirm</h4>';
 	echo '<div class="fields full">';
-	echo '<p>You are logging the following event ('.EventLog::$event_descriptions[$log_type].') for user: '.$user->display_name() . '.</p>';
+	echo '<p>You are logging the following event ('.EventLog::$event_descriptions[$log_type].') for user: '.htmlspecialchars((string)$user->display_name(), ENT_QUOTES, 'UTF-8') . '.</p>';
 
 	$formwriter->hiddeninput('confirm', '', ['value' => 1]);
 	$formwriter->hiddeninput('usr_user_id', '', ['value' => $usr_user_id]);

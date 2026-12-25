@@ -53,18 +53,14 @@ class CreateCalendarEntryTool implements RecipeToolInterface, QueueableToolInter
      * cannot be opened, not its subject.
      */
     public function renderProposedAction(array $input, ?int $owner_id = null): array {
-        $lines = ['Add to your calendar: ' . ProposedActionFacts::scalar($input['title'] ?? '')];
+        $lines = ProposedActionFacts::titled('Add to your calendar: ', 'Title', $input['title'] ?? '');
         $lines[] = self::whenLine($input, $owner_id);
         $location = trim((string)($input['location'] ?? ''));
-        if ($location !== '') $lines[] = 'Where: ' . ProposedActionFacts::scalar($location);
-        // The link is what the owner will click from the reminder email, so
-        // the card shows all of it — nothing can hide in a truncated tail.
+        if ($location !== '') $lines = array_merge($lines, ProposedActionFacts::verbatim('Where', $location));
         $link = trim((string)($input['link'] ?? ''));
-        if ($link !== '') {
-            foreach (ProposedActionFacts::verbatim('Link', $link) as $l) $lines[] = $l;
-        }
+        if ($link !== '') $lines = array_merge($lines, ProposedActionFacts::verbatim('Link', $link));
         $notes = trim((string)($input['notes'] ?? ''));
-        if ($notes !== '') $lines[] = 'Notes: ' . ProposedActionFacts::scalar($notes);
+        if ($notes !== '') $lines = array_merge($lines, ProposedActionFacts::verbatim('Notes', $notes));
         $source = self::source($input, $owner_id);
         if ($source !== null) $lines[] = $source['line'];
         return $lines;
@@ -72,9 +68,14 @@ class CreateCalendarEntryTool implements RecipeToolInterface, QueueableToolInter
 
     /** The same facts as labelled fields (ProposalFieldsInterface). */
     public function proposalFields(array $input, ?int $owner_id = null): array {
-        $fields = [ProposedActionFacts::field('When', preg_replace('/^When: /', '', self::whenLine($input, $owner_id)))];
+        $fields = [];
+        $title = trim((string)($input['title'] ?? ''));
+        if (count(ProposedActionFacts::titled('', 'Title', $title)) > 1) {
+            $fields[] = ProposedActionFacts::field('Title', ProposedActionFacts::revealed($title));
+        }
+        $fields[] = ProposedActionFacts::field('When', preg_replace('/^When: /', '', self::whenLine($input, $owner_id)));
         $location = trim((string)($input['location'] ?? ''));
-        if ($location !== '') $fields[] = ProposedActionFacts::field('Where', ProposedActionFacts::scalar($location));
+        if ($location !== '') $fields[] = ProposedActionFacts::field('Where', ProposedActionFacts::revealed($location));
         $link = trim((string)($input['link'] ?? ''));
         if ($link !== '') {
             $fields[] = ProposedActionFacts::field('Link', ProposedActionFacts::revealed($link),
@@ -107,8 +108,8 @@ class CreateCalendarEntryTool implements RecipeToolInterface, QueueableToolInter
         if (!preg_match('/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/', $start)) {
             // Malformed input still renders literally — the card never hides
             // what would be attempted.
-            return 'When: ' . ProposedActionFacts::scalar($start)
-                . ($event_tz !== '' ? ' ' . ProposedActionFacts::scalar($event_tz) : '');
+            return 'When: ' . ($start === '' ? '(empty)' : ProposedActionFacts::revealed($start))
+                . ($event_tz !== '' ? ' ' . ProposedActionFacts::revealed($event_tz) : '');
         }
         if ($known_tz === '') $event_tz = self::ownerTimezone($owner_id);
         if (!empty($input['all_day'])) {
@@ -198,7 +199,7 @@ class CreateCalendarEntryTool implements RecipeToolInterface, QueueableToolInter
         $alias_id = (int)$msg->get('iem_iea_inbound_email_alias_id');
         $owner = new User($owner_id, TRUE);
         $viewer = MailboxViewer::forUser($owner_id, (int)$owner->get('usr_permission'));
-        if ($alias_id <= 0 || !$viewer->canAccess($alias_id)) return $unreadable;
+        if ($alias_id <= 0 || !$viewer->canReadMessage($msg)) return $unreadable;
 
         $mailbox = '';
         $alias = new InboundEmailAlias($alias_id, TRUE);

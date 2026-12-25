@@ -124,8 +124,8 @@ class DatabaseErrorLogger implements ErrorLoggerInterface {
             
         } catch (\Throwable $e) {
             // Fallback logging to file if database fails
-            error_log("Database error logging failed: " . $e->getMessage());
-            error_log("Original error: " . $exception->getMessage());
+            error_log("Database error logging failed: " . LogRedactor::errorMessage($e->getMessage()));
+            error_log("Original error: " . LogRedactor::errorMessage($exception->getMessage()));
         }
     }
 }
@@ -140,11 +140,11 @@ class FileErrorLogger implements ErrorLoggerInterface {
                 'unix_time' => time(),
                 'level' => $this->getErrorLevel($exception),
                 'type' => get_class($exception),
-                'message' => $exception->getMessage(),
+                'message' => LogRedactor::errorMessage($exception->getMessage()),
                 'file' => $exception->getFile(),
                 'line' => $exception->getLine(),
                 'user_id' => $context->getUserId() ?? null,
-                'request_uri' => $context->getRequestUri(),
+                'request_uri' => GuardedPdo::addressShown($context->getRequestUri()),
                 'request_method' => $_SERVER['REQUEST_METHOD'] ?? 'UNKNOWN',
                 'ip_address' => $context->getIpAddress(),
                 'user_agent' => $_SERVER['HTTP_USER_AGENT'] ?? '',
@@ -152,7 +152,8 @@ class FileErrorLogger implements ErrorLoggerInterface {
                 'error_id' => $context->getErrorId(),
             ];
             
-            // The context's names, never its values: a query's bound values
+            // The context's names, never its values, the address without what
+            // was typed into it, and the message masked: a query's bound values
             // are whatever the query was about, and this line is read off the
             // machine (the error log is one the management node may be shown).
             if ($exception instanceof BaseException) {
@@ -174,13 +175,13 @@ class FileErrorLogger implements ErrorLoggerInterface {
             }, $trace);
             
             // Log as single-line JSON
-            $jsonLog = json_encode($logEntry, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+            $jsonLog = json_encode($logEntry, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE);
             error_log($jsonLog);
             
         } catch (\Throwable $e) {
             // Fallback to basic error logging if JSON encoding fails
-            error_log("File error logging failed: " . $e->getMessage());
-            error_log("Original error: " . $exception->getMessage());
+            error_log("File error logging failed: " . LogRedactor::errorMessage($e->getMessage()));
+            error_log("Original error: " . LogRedactor::errorMessage($exception->getMessage()));
         }
     }
     
@@ -439,7 +440,7 @@ class ErrorManager {
                 $logger->log($exception, $context);
             } catch (\Throwable $e) {
                 // Don't let logging errors break error handling
-                error_log("Error logger failed: " . $e->getMessage());
+                error_log("Error logger failed: " . LogRedactor::errorMessage($e->getMessage()));
             }
         }
     }
@@ -486,8 +487,8 @@ class ErrorManager {
     }
     
     private function handleFallback(\Throwable $handlerException, \Throwable $originalException): void {
-        error_log("Error handler failed: " . $handlerException->getMessage());
-        error_log("Original error: " . $originalException->getMessage());
+        error_log("Error handler failed: " . LogRedactor::errorMessage($handlerException->getMessage()));
+        error_log("Original error: " . LogRedactor::errorMessage($originalException->getMessage()));
         
         // Ultra-simple fallback
         if (php_sapi_name() === 'cli') {
@@ -543,10 +544,11 @@ class ErrorReference {
 	 * relative to the site's public_html, so two installs in different
 	 * directories group together. Everything in it is stored on the
 	 * err_general_errors row, so a report built later from the row computes
-	 * the same hash (hashForRow()).
+	 * the same hash (hashForRow()). The row holds the message masked
+	 * (LogRedactor::errorMessage()), so the hash is of what the row will hold.
 	 */
 	public static function hash(\Throwable $exception): string {
-		return self::hashFor($exception->getCode(), $exception->getMessage(),
+		return self::hashFor($exception->getCode(), LogRedactor::errorMessage($exception->getMessage()),
 			$exception->getFile(), $exception->getLine());
 	}
 
@@ -559,7 +561,7 @@ class ErrorReference {
 	/** The grouping hash from its four parts. */
 	public static function hashFor($code, string $message, string $file, $line): string {
 		return md5((string)$code . '::'
-			. preg_replace('/\d+/', 'N', $message) . '::'
+			. preg_replace('/\d+/', 'N', LogRedactor::errorMessage($message)) . '::'
 			. self::relativeFile($file) . '::'
 			. (string)$line);
 	}
@@ -601,7 +603,7 @@ class ErrorReference {
 			try {
 				$logger->log($exception, $context);
 			} catch (\Throwable $e) {
-				error_log('Error reference: an error logger failed: ' . $e->getMessage());
+				error_log('Error reference: an error logger failed: ' . LogRedactor::errorMessage($e->getMessage()));
 			}
 		}
 		self::recorded($exception, $context->getErrorId(), $context->getErrorHash());

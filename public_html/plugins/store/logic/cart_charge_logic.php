@@ -1,6 +1,39 @@
 <?php
 
 /**
+ * What an account made at the checkout is mailed, once its order has gone through:
+ * the link that proves its address and, for the buyer ($welcome), the welcome
+ * before it. Never before the payment: anyone can type anyone's address into a
+ * checkout, and a declined card would mail them.
+ *
+ * Asked of the account, not of whether this request made it: a second try with
+ * another card, or the return from the buyer's bank, finds the account the first
+ * try made. So the link goes to an address that is not proven and has no link
+ * still good, and the welcome to an account that never had one and signed up
+ * today or yesterday: an older member who never proved their address is no
+ * newcomer.
+ *
+ * Best-effort: without the mail the person gets in by the password reset.
+ */
+function _cart_charge_account_mail(User $user, bool $welcome = false, bool $has_password = false): void {
+	try {
+		if (!$user->key || !$user->get('usr_email') || $user->get('usr_email_is_verified')
+				|| Activation::CheckForActiveCode($user->key, Activation::EMAIL_VERIFY)) {
+			return;
+		}
+		$is_new = substr((string)$user->get('usr_signup_date'), 0, 10) >= gmdate('Y-m-d', time() - 86400);
+		if ($welcome && $is_new && !Activation::hasHadCode((int)$user->key, Activation::EMAIL_VERIFY)) {
+			EmailSender::sendTemplate('new_account_content', $user->get('usr_email'),
+				array('password_temporary' => !$has_password, 'recipient' => $user->export_as_array()));
+		}
+		Activation::email_activate_send($user);
+	}
+	catch (Throwable $e) {
+		error_log("Account mail after checkout failed for user {$user->key}: " . $e->getMessage());
+	}
+}
+
+/**
  * Save a payment error to session and return a redirect to /cart.
  * This ensures all payment errors show on the checkout page instead of throwing exceptions.
  */
@@ -317,30 +350,103 @@ function _resolve_receipt_template(Product $product, $default_name) {
 }
 
 /**
- * Whether a captured PayPal order paid what this cart asks. The amount PayPal
- * charged is whatever the browser asked it for (the order is created in the
- * page's script), so it is compared with what the checkout would ask for this
- * cart, currency included.
+ * The captures of a PayPal order: each time money was taken for it, with its
+ * own status and amount. A COMPLETED order says only that PayPal is done with
+ * it: its money can be merely held (an authorization), declined or pending.
  */
-function _cart_charge_paypal_amount_matches($paypal, $payment, $cart): bool {
+function _cart_charge_paypal_captures($payment): array {
+	$captures = array();
+	foreach (is_array($payment['purchase_units'] ?? null) ? $payment['purchase_units'] : array() as $unit) {
+		foreach (is_array($unit['payments']['captures'] ?? null) ? $unit['payments']['captures'] : array() as $capture) {
+			$captures[] = is_array($capture) ? $capture : array();
+		}
+	}
+	return $captures;
+}
+
+/**
+ * What stops a PayPal order from being this cart's payment, or null. The page's
+ * script asks PayPal for the order, so everything in it is the browser's word:
+ * what was taken is compared with what the checkout would ask for this cart,
+ * currency included, and it is one payment, since a second unit can be paid to
+ * somebody else.
+ */
+function _cart_charge_paypal_order_mismatch($paypal, $payment, $cart): ?string {
+	if (count($payment['purchase_units']) !== 1) {
+		return 'the payment is split in ' . count($payment['purchase_units']) . ' parts';
+	}
+	$captures = _cart_charge_paypal_captures($payment);
+	foreach ($captures as $capture) {
+		if (($capture['status'] ?? '') !== 'COMPLETED') {
+			return 'PayPal has not finished the payment (' . mb_substr((string)($capture['status'] ?? 'no status'), 0, 40) . ')';
+		}
+	}
 	$expected = $paypal->build_item_array($cart->get_detailed_items());
-	if (!$expected || empty($payment['purchase_units']) || !is_array($payment['purchase_units'])) {
-		return false;
+	if (!$expected) {
+		return 'the amount paid is not the recorded cart\'s';
 	}
 	$want_cents = 0;
-	$want_currency = null;   // a payment unit must name the currency the cart expects
+	$want_currency = null;   // a capture must name the currency the cart expects
 	foreach ($expected['purchase_units'] as $unit) {
 		$want_cents += (int)round((float)$unit['amount']['value'] * 100);
 		$want_currency = strtoupper((string)$unit['amount']['currency_code']);
 	}
 	$paid_cents = 0;
-	foreach ($payment['purchase_units'] as $unit) {
-		if (strtoupper((string)($unit['amount']['currency_code'] ?? '')) !== $want_currency) {
-			return false;
+	foreach ($captures as $capture) {
+		if (strtoupper((string)($capture['amount']['currency_code'] ?? '')) !== $want_currency) {
+			return 'the amount paid is not the recorded cart\'s';
 		}
-		$paid_cents += (int)round((float)($unit['amount']['value'] ?? 0) * 100);
+		$paid_cents += (int)round((float)($capture['amount']['value'] ?? 0) * 100);
 	}
-	return $paid_cents === $want_cents;
+	return $paid_cents === $want_cents ? null : 'the amount paid is not the recorded cart\'s';
+}
+
+/**
+ * A PayPal subscription as PayPal describes it, or null when it cannot be read.
+ * APPROVED is the buyer's word only: PayPal takes the first payment next, and says
+ * ACTIVE once it has, most often within a second or two. So it is asked twice more.
+ */
+function _cart_charge_paypal_subscription($paypal, string $id): ?array {
+	$payment = null;
+	for ($asked = 0; $asked === 0 || ($asked < 3 && ($payment['status'] ?? '') === 'APPROVED'); $asked++) {
+		if ($asked > 0) {
+			$paypal->wait_to_ask_again();
+		}
+		try {
+			$payment = $paypal->subDetails($id);
+		} catch (PaypalHelperException $e) {
+			error_log('cart_charge: ' . $e->getMessage());
+		}
+	}
+	return $payment;
+}
+
+/**
+ * What stops a PayPal subscription from being this cart's payment, or null.
+ * The page's script makes it too, and PayPal lets it change the plan's price,
+ * the quantity and the day the first payment is taken.
+ */
+function _cart_charge_paypal_subscription_mismatch($payment, $cart, $plan_id): ?string {
+	if (($payment['status'] ?? '') !== 'ACTIVE') {
+		return 'PayPal has not started the subscription (' . mb_substr((string)($payment['status'] ?? 'no status'), 0, 40) . ')';
+	}
+	$only_line = (count($cart->items) === 1) ? reset($cart->items) : null;
+	if (!$only_line || (int)$only_line[0] !== 1 || !$only_line[5]->is_subscription()
+		|| empty($plan_id) || (string)($payment['plan_id'] ?? '') !== (string)$plan_id) {
+		return 'not the recorded cart\'s one subscription and plan';
+	}
+	if (!empty($payment['plan_overridden'])) {
+		return 'the plan was changed for this subscription';
+	}
+	if ((string)($payment['quantity'] ?? '1') !== '1') {
+		return 'the quantity is not one';
+	}
+	// PayPal starts it when it is made; ten minutes for clocks that differ.
+	$start = trim((string)($payment['start_time'] ?? ''));
+	if ($start !== '' && (strtotime($start) === false || strtotime($start) > time() + 600)) {
+		return 'its payments start later, on ' . mb_substr($start, 0, 40);
+	}
+	return null;
 }
 
 /**
@@ -433,35 +539,30 @@ function _cart_charge_verify_return($settings) {
 				: 'Your PayPal payment could not be verified. Please try again or use a different payment method.');
 		}
 
-		if ($is_subscription) {
-			// A subscription is paid only once PayPal confirms it.
-			try {
-				$payment = $paypal->subDetails($paypal_id);
-			} catch (PaypalHelperException $e) {
-				error_log('cart_charge: ' . $e->getMessage());
-				$payment = null;
-			}
-			if (!$payment || !in_array($payment['status'] ?? '', ['ACTIVE', 'APPROVED'])) {
-				return _checkout_error('PayPal subscription could not be verified. Please try again.');
-			}
-			$custom_id = (string)($payment['custom_id'] ?? '');
-		}
-		else {
-			$payment = $paypal->validatePayment($paypal_id);
-			if (($payment['status'] ?? '') !== 'COMPLETED' || empty($payment['purchase_units']) || !is_array($payment['purchase_units'])) {
-				return _checkout_error("Your PayPal payment could not be verified. Please try again or use a different payment method.");
-			}
-			$custom_id = (string)($payment['purchase_units'][0]['custom_id'] ?? '');
-		}
+		$payment = $is_subscription ? _cart_charge_paypal_subscription($paypal, $paypal_id) : $paypal->validatePayment($paypal_id);
+		$custom_id = (string)($is_subscription ? ($payment['custom_id'] ?? '') : ($payment['purchase_units'][0]['custom_id'] ?? ''));
 
 		// A PayPal payment pays for one order, however often its URL is
 		// followed: once that order has its lines, the return shows its
-		// receipt. An order the first attempt saved but did not complete is
-		// completed, as a Stripe Checkout session's is.
+		// receipt, whatever became of the payment since (a refund, a cancelled
+		// subscription). An order the first attempt saved but did not complete
+		// is completed, as a Stripe Checkout session's is.
 		foreach (new MultiOrder(array('ord_paypal_order_id' => $paypal_id)) as $used_order) {
 			if ($used_order->is_fulfilled()) {
 				return _cart_charge_show_completed($custom_id);
 			}
+		}
+
+		// Money was taken, or is on its way: an order whose money is only held,
+		// or was declined or given back, is one nobody has paid.
+		if ($is_subscription) {
+			if (!in_array($payment['status'] ?? '', array('ACTIVE', 'APPROVED'), true)) {
+				return _checkout_error('PayPal subscription could not be verified. Please try again.');
+			}
+		}
+		elseif (($payment['status'] ?? '') !== 'COMPLETED' || ($payment['intent'] ?? '') !== 'CAPTURE'
+				|| !array_intersect(array('COMPLETED', 'PENDING'), array_column(_cart_charge_paypal_captures($payment), 'status'))) {
+			return _checkout_error("Your PayPal payment could not be verified. Please try again or use a different payment method.");
 		}
 
 		if (($shown = _cart_charge_show_refused($custom_id)) !== null) {
@@ -500,20 +601,15 @@ function _cart_charge_verify_return($settings) {
 		// line only (the checkout offers it for a cart of one subscription,
 		// quantity one); in a cart with other lines it would leave them unpaid.
 		// A payment that does not match is kept as an order in error.
-		$mismatch = null;
-		if ($is_subscription) {
-			$only_line = (count($record_cart->items) === 1) ? reset($record_cart->items) : null;
-			if (!$only_line || (int)$only_line[0] !== 1 || !$only_line[5]->is_subscription()
-				|| empty($record['plan_id']) || (string)($payment['plan_id'] ?? '') !== (string)$record['plan_id']) {
-				$mismatch = 'not the recorded cart\'s one subscription and plan';
-			}
-		}
-		else if (!_cart_charge_paypal_amount_matches($paypal, $payment, $record_cart)) {
-			$mismatch = 'the amount paid is not the recorded cart\'s';
-		}
+		$mismatch = $is_subscription
+			? _cart_charge_paypal_subscription_mismatch($payment, $record_cart, $record['plan_id'] ?? null)
+			: _cart_charge_paypal_order_mismatch($paypal, $payment, $record_cart);
 		if ($mismatch !== null) {
-			return Order::with_payment_lock($paypal_id, function () use ($paypal_return, $mismatch) {
-				return _cart_charge_refused_after_payment($paypal_return, $mismatch, null);
+			$pending = $is_subscription ? $payment['status'] === 'APPROVED'
+				: in_array('PENDING', array_column(_cart_charge_paypal_captures($payment), 'status'), true);
+			return Order::with_payment_lock($paypal_id, function () use ($paypal_return, $mismatch, $pending) {
+				return _cart_charge_refused_after_payment($paypal_return, $mismatch,
+					$pending ? 'PayPal is still processing your payment, so your order is not complete yet.' : null);
 			});
 		}
 		return $paypal_return;
@@ -937,6 +1033,7 @@ require_once(PathHelper::getIncludePath('includes/LogicResult.php'));
 	//HANDLE THE BILLING USER
 	// On a gateway's return, the billing details are the ones the payment was
 	// recorded with, and "who was signed in" is who was when it was made.
+	$buyer_has_password = ($return === null && !empty($_POST['password']));   // one of their own, typed now
 	$billing_details = ($return !== null) ? (array)($return['record']['billing_user'] ?? array()) : (array)$cart->billing_user;
 	$payer_session_user = ($return !== null) ? ($return['record']['payer_user_id'] ?? null) : $session->get_user_id();
 	$billing_user = User::GetByEmail($billing_details['billing_email'] ?? '');
@@ -967,10 +1064,12 @@ require_once(PathHelper::getIncludePath('includes/LogicResult.php'));
 			'usr_email' => $billing_details['billing_email'] ?? '',
 		);
 		
-		if($return === null && !empty($_POST['password'])){
+		if($buyer_has_password){
 			$user_data['password'] = $_POST['password'];
 		}
-		$billing_user = User::CreateCompleteNew($user_data, true, $in_buyers_session, false);
+		// Without mail: that goes when the order has gone through
+		// (_cart_charge_account_mail()).
+		$billing_user = User::CreateCompleteNew($user_data, false, $in_buyers_session, false);
 		$made_billing_user = true;
 		if(!$billing_user){
 			return $refuse("We couldn't create your account. Please check your information and try again.");
@@ -1014,11 +1113,10 @@ require_once(PathHelper::getIncludePath('includes/LogicResult.php'));
 	//PHASE 1 of cart_charge_atomicity: pre-charge user resolution.
 	//Resolve every per-line recipient user *before* the charge so any user-
 	//creation validation error surfaces to /cart without touching the customer's
-	//card. send_emails=false here defers the activation email to pass 1 of the
-	//post-charge work, gated on $is_newly_created — this prevents declined or
-	//abandoned checkouts from emailing the recipient.
+	//card. send_emails=false here leaves the activation email to the post-charge
+	//work, sent with the receipts (_cart_charge_account_mail()), so a declined or abandoned
+	//checkout never emails the recipient.
 	$resolved_users = array();
-	$is_newly_created = array();
 	foreach($cart->items as $key => $cart_item) {
 		list($quantity, $product, $data, $price, $discount, $product_version) = $cart_item;
 		if(!empty($data['email'])){
@@ -1028,7 +1126,6 @@ require_once(PathHelper::getIncludePath('includes/LogicResult.php'));
 			}
 			if($existing_user){
 				$resolved_users[$key] = $existing_user;
-				$is_newly_created[$key] = false;
 			}
 			else {
 				try {
@@ -1038,7 +1135,6 @@ require_once(PathHelper::getIncludePath('includes/LogicResult.php'));
 						'usr_email' => $data['email'],
 					);
 					$resolved_users[$key] = User::CreateCompleteNew($user_data, false, false, false);
-					$is_newly_created[$key] = true;
 				}
 				catch (Exception $e) {
 					error_log("Pre-charge user resolution failed for cart line {$key} ({$data['email']}): " . $e->getMessage());
@@ -1048,7 +1144,6 @@ require_once(PathHelper::getIncludePath('includes/LogicResult.php'));
 		}
 		else {
 			$resolved_users[$key] = $billing_user;
-			$is_newly_created[$key] = false;
 		}
 	}
 
@@ -1382,8 +1477,16 @@ require_once(PathHelper::getIncludePath('includes/LogicResult.php'));
 	$confirmation_surveys = array();
 	$problems = array();   // sentences for the operator about what was delivered
 
-	$send_r1_r2_r3 = function() use (&$line_summaries, &$applied_coupon_codes, &$billing_user, &$order, &$currency_symbol) {
+	$send_r1_r2_r3 = function() use (&$line_summaries, &$applied_coupon_codes, &$billing_user, &$order, &$currency_symbol, $buyer_has_password, $resolved_users) {
 		$applied_coupon_codes_list = array_keys($applied_coupon_codes);
+
+		// Before the receipts, the accounts this checkout made: the buyer's, and
+		// that of each person a line is for. Here and not earlier, because a mail
+		// server that does not answer must not keep a paid order from its lines.
+		_cart_charge_account_mail($billing_user, true, $buyer_has_password);
+		foreach ($resolved_users as $line_user) {
+			_cart_charge_account_mail($line_user);
+		}
 
 		$build_line_for_template = function($summary, $for_billing_view) {
 			$line = array(
@@ -1497,19 +1600,6 @@ require_once(PathHelper::getIncludePath('includes/LogicResult.php'));
 			//array means user-creation validation errors have already surfaced
 			//to /cart with no Stripe activity.
 			$user = $resolved_users[$key];
-
-			//Fire activation email for newly-created recipient users (deferred
-			//from Phase 1's send_emails=false pre-charge resolution). Best-
-			//effort: a send failure here is non-blocking — the recipient can
-			//set their initial password via forgot-password.
-			if(!empty($is_newly_created[$key])){
-				try {
-					Activation::email_activate_send($user);
-				}
-				catch (Exception $e) {
-					error_log("Activation email send failed for user {$user->key}: " . $e->getMessage());
-				}
-			}
 
 			//CREATE THE ORDER ITEM
 			$order_item = new OrderItem(NULL);
@@ -1710,10 +1800,10 @@ require_once(PathHelper::getIncludePath('includes/LogicResult.php'));
 		//The lines are written: what they took is counted as sold from here.
 		LimitedSupply::release();
 
-		//Delivered, but somebody has to look at it: an event or a product sold
-		//past its limit, by a payment made after the last one was asked about.
-		//The buyer has paid and keeps it. One report for the order.
-		$problems = array_merge($problems, $cart->sold_past_limit());
+		//Delivered, but somebody has to look at it: an event or a product sold,
+		//or a code used, past its limit, by a payment made after the last one was
+		//asked about. The buyer has paid and keeps it. One report for the order.
+		$problems = array_merge($problems, $cart->sold_past_limit(array_map('strval', array_keys($applied_coupon_codes))));
 		if($problems){
 			//After what a line without its provider wrote there, which has no email.
 			$order->set('ord_error', mb_substr(trim($order->get('ord_error') . ' ' . implode(' ', $problems)), 0, 250));

@@ -69,7 +69,7 @@
 	$formwriter->begin_form();
 	$formwriter->hiddeninput('usr_user_id', '', ['value' => $user->key]);
 
-	echo '<fieldset><h4>Change password for '.$user->display_name().'</h4>';
+	echo '<fieldset><h4>Change password for '.htmlspecialchars((string)$user->display_name(), ENT_QUOTES, 'UTF-8').'</h4>';
 		echo '<div class="fields full">';
 
 			if($_POST){

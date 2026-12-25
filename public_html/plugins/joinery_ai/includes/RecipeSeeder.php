@@ -256,6 +256,7 @@ class RecipeSeeder {
             "SELECT usr_user_id FROM usr_users
              WHERE usr_permission >= 10
                AND usr_delete_time IS NULL
+               AND usr_is_disabled IS NOT TRUE
                AND usr_user_id NOT IN (?, ?)
              ORDER BY usr_user_id ASC
              LIMIT 1"

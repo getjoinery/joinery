@@ -1,6 +1,6 @@
 {
     "name": "Support Desk",
-    "version": "0.8.14",
+    "version": "0.8.15",
     "description": "Answers questions from the administrators of the sites that upgrade from this one, from the documentation and FAQ for the release each site runs and, for a site joined to this management node, from what the site is doing now. Install it on a management node that serves sites.",
     "author": "System Developer",
     "license": "PolyForm-Noncommercial-1.0.0",
@@ -109,16 +109,16 @@
             "group": "support_desk",
             "label": "Answer visitors on the public pages",
             "type": "checkbox",
-            "helptext": "Offers the support desk to visitors with no site yet, at /support_desk/ask, with a captcha on the first question and a per-address budget. They get the documentation of the newest release and the public pages; never a site's facts."
+            "helptext": "Offers the support desk to visitors with no site yet, at /support_desk/ask, with a captcha on the first question and a budget for each visitor's network. They get the documentation of the newest release and the public pages; never a site's facts."
         },
         {
             "name": "support_desk_widget_daily_tokens_per_address",
             "default": "60000",
             "group": "support_desk",
-            "label": "Tokens one visitor address may spend in a day",
+            "label": "Tokens one visitor may spend in a day",
             "type": "number",
             "validation": {"number": true, "min": 0},
-            "helptext": "For the public widget only. 0 means no per-address limit."
+            "helptext": "For the public widget only. A visitor is the network they ask from: an IPv4 address, or an IPv6 /64. 0 means no limit for one visitor."
         },
         {
             "name": "support_desk_system_user_id",

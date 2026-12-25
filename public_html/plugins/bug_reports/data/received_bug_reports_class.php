@@ -102,6 +102,9 @@ class ReceivedBugReport extends SystemBase {
 		// The sender's address: the one personal datum kept, for abuse
 		// handling. It goes when the row goes.
 		'rbr_sender_ip'              => array('type' => 'varchar(64)', 'is_nullable' => true),
+		// IpAddress::network() of it, which unverified reports are counted by;
+		// NULL for one this site's own support desk filed, which is not counted.
+		'rbr_sender_network'         => array('type' => 'varchar(64)', 'is_nullable' => true),
 		'rbr_claimed_host'           => array('type' => 'varchar(255)', 'is_nullable' => false),
 		'rbr_claimed_version'        => array('type' => 'varchar(64)', 'is_nullable' => false),
 		'rbr_verdict'                => array('type' => 'varchar(32)', 'is_nullable' => false),
@@ -143,7 +146,7 @@ class ReceivedBugReport extends SystemBase {
 	public static $index_specifications = array(
 		array('columns' => array('rbr_status')),
 		array('columns' => array('rbr_received_time')),
-		array('columns' => array('rbr_sender_ip', 'rbr_received_time')),
+		array('columns' => array('rbr_sender_network', 'rbr_received_time')),
 	);
 
 	protected static $foreign_key_actions = array(

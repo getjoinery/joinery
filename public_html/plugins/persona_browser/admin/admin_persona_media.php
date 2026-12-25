@@ -1,15 +1,13 @@
 <?php
+/** @joinery-admin level=10 */
 /**
  * Persona Browser — media streamer
- * URL: /profile/persona_browser/media?f=<file>
+ * URL: /plugins/persona_browser/admin/admin_persona_media?f=<file>
  *
- * Streams a locally-cached feed image to logged-in members. The bytes live in
+ * Streams a locally-cached feed image to the feed page. The bytes live in
  * {site}/cache/persona_browser (downloaded by FetchFeedTask); served through PHP
- * (not statically) so access stays behind the session.
+ * (not statically) so they open for whoever may open the feed, and nobody else.
  */
-$session = SessionControl::get_instance();
-if (!$session->is_logged_in()) { http_response_code(403); exit; }
-
 $f = basename((string)($_GET['f'] ?? ''));
 if ($f === '' || strpos($f, '..') !== false) { http_response_code(400); exit; }
 

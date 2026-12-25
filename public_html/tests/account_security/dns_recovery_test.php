@@ -28,6 +28,7 @@
 require_once(__DIR__ . '/../lib/harness.php');
 require_once(__DIR__ . '/../lib/tree_walk.php');
 harness_boot();
+require_once(PathHelper::getIncludePath('tests/lib/mail_capture.php'));
 // This suite proves the address rule itself: the strict one, as a web request has it.
 IpAddress::$test_documentation_is_public = false;
 require_once(PathHelper::getIncludePath('tests/lib/vault_fixtures.php'));
@@ -377,10 +378,21 @@ dr_publish($request['value'], array(DR_NS2 => null));
 $r = DnsRecovery::finish($request['address'], $request['secret']);
 check($r['state'] === 'not_proved', 'Finish checks the record again, by the strict rule', $r['state']);
 dr_publish($request['value']);
+$first = DnsRecovery::finish($request['address'], $request['secret']);
+check($first['state'] === 'reset' && strpos($first['url'], '/password-reset-2?act_code=') === 0, 'then it hands over the reset page');
+// Pressed again while the code is good: another in its place, good no longer than it was.
+$held = function () use ($db, $plain): array {
+	$q = $db->prepare('SELECT act_activation_code_id, act_expires_time FROM act_activation_codes WHERE act_activation_code_id = ?');
+	$q->execute(array((int)dr_wait($plain)->get('drw_reset_code_id')));
+	return (array)$q->fetch(PDO::FETCH_NUM);
+};
+$held_before = $held();
 $r = DnsRecovery::finish($request['address'], $request['secret']);
-$again = DnsRecovery::finish($request['address'], $request['secret']);
-check($r['state'] === 'reset' && strpos($r['url'], '/password-reset-2?act_code=') === 0, 'then it hands over the reset page');
-check($again['state'] === 'reset' && $again['url'] === $r['url'], 'a second Finish is handed the same code, not another');
+$opens = function (array $answer): bool {
+	return Activation::checkTempCode(substr((string)$answer['url'], strlen('/password-reset-2?act_code=')), Activation::PASSWORD_RESET);
+};
+check($r['state'] === 'reset' && $opens($r) && !$opens($first), 'a second Finish hands over a link that works, and the first link ends', json_encode(array($r['state'], $opens($first))));
+check($held() === $held_before, 'it is good for as long as the first one was', json_encode(array($held_before, $held())));
 
 // The code opens the password page and nothing else: the email-verify page
 // would sign the account in with the recovery never completed.
@@ -464,9 +476,11 @@ check(DnsRecovery::mayWaiveFactor(dr_reload($moved)), 'after 30 days the address
 // ---------------------------------------------------------------------------
 section('5. What stops a wait, and what does not');
 
-$stops = function (string $label, callable $event, string $reason) use ($holder) {
+$stops = function (string $label, callable $event, string $reason, bool $read_mail = false) use ($holder) {
 	dr_forget($holder);
-	$request = dr_start($holder);
+	$request = array();
+	$start = function () use (&$request, $holder) { $request = dr_start($holder); };
+	if ($read_mail) { $mails = harness_captured_mail($start); $request['mails'] = $mails; } else { $start(); }
 	if ($request['status']['state'] !== 'waiting') {
 		check(false, $label . ': the wait did not start', json_encode($request['status']));
 		return;
@@ -554,14 +568,12 @@ $stops('the account pressing Cancel', function () use ($holder, $session) {
 	$r = dns_recovery_status_logic(array('action' => 'cancel'));
 	check($r->data['cancelled'] === true && $r->data['pending'] === false, 'the status action reports it');
 }, DnsRecovery::REASON_ACCOUNT_CANCELLED);
-$stops('the Cancel link in the warning mail', function () use ($holder, $db) {
-	$q = $db->prepare('SELECT act_code FROM act_activation_codes WHERE act_usr_user_id = ? AND act_purpose = ? AND act_delete_time IS NULL');
-	$q->execute(array((int)$holder->key, Activation::DNS_RECOVERY_CANCEL));
-	$code = (string)$q->fetchColumn();
+$stops('the Cancel link in the warning mail', function (array $request) {
+	$code = preg_match('~/password-reset-dns-cancel\?c=([0-9a-f]+)~', implode("\n", array_column($request['mails'], 'text')), $m) ? $m[1] : '';
 	check(DnsRecovery::cancelByCode('wrong' . $code) === false, 'a wrong code stops nothing');
 	check(password_reset_dns_cancel_logic(array('code' => $code))->data['done'] === true, 'the mailed code stops it');
 	check(DnsRecovery::cancelByCode($code) === false, 'and is spent');
-}, DnsRecovery::REASON_LINK_CANCELLED);
+}, DnsRecovery::REASON_LINK_CANCELLED, true);
 $original_email = (string)$holder->get('usr_email');
 $stops('the account\'s email address changing', function () use (&$holder) {
 	$holder->set('usr_email', 'changed_' . $holder->get('usr_email'));

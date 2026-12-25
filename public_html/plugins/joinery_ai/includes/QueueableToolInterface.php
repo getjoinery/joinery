@@ -11,6 +11,7 @@
  * enqueue, and its call is refused rather than run — an unrenderable action is
  * impossible, not just unlikely.
  *
+ * @version 1.2 - the queue wraps a long line and cuts none
  * @version 1.1
  */
 interface QueueableToolInterface {
@@ -18,7 +19,9 @@ interface QueueableToolInterface {
     /**
      * The card's facts lines, from the LITERAL arguments: first line the
      * headline (what would happen, to what), following lines the argument
-     * details. Plain text; the queue truncates over-long values itself.
+     * details. Plain text; the queue wraps a long line and cuts none. Show
+     * each argument whole (ProposedActionFacts::fieldLines(), verbatim(),
+     * titled()): what a card leaves out is approved unseen.
      *
      * The queue also passes the owner's user id as a second argument. A tool
      * whose facts depend on who is reading them (a time shown in their zone,

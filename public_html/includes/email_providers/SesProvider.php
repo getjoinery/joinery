@@ -18,6 +18,8 @@
  * CREDENTIALS ARE TYPED-IN KEYS ONLY. Both ses_access_key_id and
  * ses_secret_access_key must be set; blank keys mean SES is not configured.
  *
+ * @version 1.13 - inbound: a notification's certificate is fetched from Amazon's SNS address of an AWS region and nowhere
+ *                else: a bucket's address (sns.s3.amazonaws.com) has the same ending
  * @version 1.12 - RefusedAddressSource: the addresses it will not deliver to, and trying one again
  * @version 1.11 - a recipient's display name is quoted as the sender's is (EmailMessage::addressText()), so a comma in
  *   it no longer has the whole send refused
@@ -734,13 +736,14 @@ class SesProvider implements EmailServiceProvider, InboundEmailProvider, ApiSubm
      * Verify an SNS message's cryptographic signature with OpenSSL — the SDK's
      * Aws\Sns\MessageValidator is not present in this build, and the algorithm
      * is self-contained: build the canonical string-to-sign from the documented
-     * fields, fetch the signing certificate (pinned to an amazonaws.com SNS
-     * host), and verify. SignatureVersion 1 = SHA1, 2 = SHA256.
+     * fields, fetch the signing certificate from Amazon's own SNS address
+     * (isAwsSnsUrl(): the message names it, so that address is the whole of the
+     * trust), and verify. SignatureVersion 1 = SHA1, 2 = SHA256.
      */
     private static function verifySnsSignature(array $msg): bool {
         $signature_b64 = (string)($msg['Signature'] ?? '');
         $cert_url      = (string)($msg['SigningCertURL'] ?? '');
-        if ($signature_b64 === '' || $cert_url === '' || !self::isAwsSnsUrl($cert_url)) {
+        if ($signature_b64 === '' || $cert_url === '' || !self::isAwsSnsUrl($cert_url, true)) {
             return false;
         }
 
@@ -795,24 +798,30 @@ class SesProvider implements EmailServiceProvider, InboundEmailProvider, ApiSubm
     }
 
     /**
-     * Pin a URL to an AWS SNS host over HTTPS (anti-SSRF): https and a host of
-     * the form sns.<region>.amazonaws.com or sns.<region>.amazonaws.com.cn.
+     * Whether $url is on Amazon's own SNS service: https://sns.<region>.amazonaws.com/,
+     * or .com.cn for a region in China, with no port, user or password. The
+     * middle has to be a region: anyone can own the name a bucket's address
+     * starts with (sns.s3.amazonaws.com, sns.s3-us-west-2.amazonaws.com). A
+     * signing certificate ($certificate) is a .pem file there.
      */
-    private static function isAwsSnsUrl(string $url): bool {
-        $parts = parse_url($url);
-        if (!$parts || ($parts['scheme'] ?? '') !== 'https' || empty($parts['host'])) {
-            return false;
+    private static function isAwsSnsUrl(string $url, bool $certificate = false): bool {
+        $region = '[a-z]{2}(?:-[a-z]+)+-[0-9]+';
+        if (preg_match('~^https://sns\.(?:(?!cn-)' . $region . '\.amazonaws\.com|cn-[a-z]+-[0-9]+\.amazonaws\.com\.cn)/([^\x00-\x20\x7f\\\\#]*)$~Di', $url, $m)
+                && (!$certificate || preg_match('~^[^?]+\.pem$~D', $m[1]))) {
+            return true;
         }
-        return (bool)preg_match('/^sns\.[a-z0-9-]+\.amazonaws\.com(\.cn)?$/i', $parts['host']);
+        $shown = (string)preg_replace(array('~[?#].*~s', '~[\x00-\x1f\x7f]+~'), array('', ' '), $url);
+        error_log('[SesProvider] refused an address that is not Amazon\'s SNS service: '
+            . LogRedactor::errorMessage(mb_strcut($shown, 0, 200, 'UTF-8')));
+        return false;
     }
 
     /**
      * GET $url over https without following a redirect; the body, or false.
-     * The two SNS fetches are host-pinned to sns.<region>.amazonaws.com and
-     * signature-gated, so they are not a live SSRF, but an open redirect on a
-     * genuine SNS host would escape that pin (specs/safe_http_client.md, SES
-     * hardening). curl, not a file function given an address: web PHP runs
-     * with allow_url_fopen off.
+     * Both SNS fetches go to an address isAwsSnsUrl() took, and a redirect
+     * would leave it. The certificate is fetched before the signature can be
+     * checked; the confirmation after. curl, not a file function given an
+     * address: web PHP runs with allow_url_fopen off.
      */
     private static function fetchNoRedirect(string $url)
     {

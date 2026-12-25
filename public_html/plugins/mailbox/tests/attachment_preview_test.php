@@ -27,12 +27,15 @@
  *
  * Run: php plugins/mailbox/tests/attachment_preview_test.php  (schema synced).
  *
+ * @version 1.3.0 - a download whose sender called it a script goes out as unnamed bytes
  * @version 1.2.0 - the superadmin reads a NULL-alias message only with a second factor and a fresh step-up (mail_access_hardening WP3)
  * @version 1.1.0
  */
 
 require_once(__DIR__ . '/../../../tests/lib/harness.php');
 harness_boot();
+require_once(__DIR__ . '/../../../tests/lib/http.php');
+harness_http_boot($argv);
 require_once(__DIR__ . '/../../../tests/lib/vault_fixtures.php');
 // Before any output: the superadmin's every-mailbox read needs a step-up marker
 // on a browser session (mail_access_hardening WP3).
@@ -297,5 +300,16 @@ check(!empty($r->data['rate_limited']),
 	'and the endpoint says so rather than spawning another subprocess', json_encode($r->data));
 check(isset($r->data['previewable']) && $r->data['previewable'] === false,
 	'a throttled answer draws no text');
+
+section('A download never goes out with a script\'s type');
+// The type is the sender's own word, and a page's script tag naming the address would run it.
+$jar = harness_jar_new();
+harness_web_login($jar, $granted->get('usr_email'), 'TestPassword_PrevGranted');
+foreach (array('text/plain' => 'text/plain', 'text/javascript' => 'application/octet-stream', 'text/plain,text/javascript' => 'application/octet-stream') as $declared => $sent) {
+	$r = harness_request('GET', '/profile/mailbox/attachment?ima_inbound_message_attachment_id=' . $mk_attachment($message_id, 'widget.js', $declared), array('jar' => $jar, 'accept' => null));
+	preg_match('/^Content-Type:\s*([^\s;]+)/mi', $r['header_string'], $m);
+	check($r['status'] == 200 && strpos($r['body'], 'INV-4471') !== false && strtolower($m[1] ?? '') === $sent,
+		"an attachment called $declared is sent as $sent", $r['status'] . ' ' . ($m[1] ?? ''));
+}
 
 harness_finish();

@@ -7,6 +7,7 @@
  *
  * Format: SRS0=HASH=TIMESTAMP=originaldomain=localpart@forwardingdomain
  *
+ * @version 1.2 - ready(): SRS works only with a secret; without one nothing is signed and no address is valid
  * @version 1.1 - an SRS address is recognised whatever the case of its SRS0= prefix, as the relay
  *                and the SMTP-time recipient lookup recognise it
  * @version 1.0
@@ -27,6 +28,20 @@ class SRSRewriter {
 	}
 
 	/**
+	 * Whether this site rewrites and takes back SRS addresses: it is switched on
+	 * and has its secret. A secret that is not set, or that this site can no
+	 * longer open, reads as empty, and anybody can sign with an empty key.
+	 */
+	static function ready(): bool {
+		$settings = Globalvars::get_instance();
+		return (bool)$settings->get_setting('mailbox_srs_enabled') && self::usable($settings->get_setting('mailbox_srs_secret'));
+	}
+
+	private static function usable($secret): bool {
+		return trim((string)$secret) !== '';
+	}
+
+	/**
 	 * Check if an address is an SRS-rewritten address.
 	 */
 	static function isSRSAddress($address) {
@@ -39,11 +54,11 @@ class SRSRewriter {
 	 *
 	 * @param string $sender_address   Original sender (e.g., alice@gmail.com)
 	 * @param string $forwarding_domain Domain doing the forwarding (e.g., example.com)
-	 * @return string SRS-rewritten address
+	 * @return string SRS-rewritten address; the sender unchanged with no secret to sign it
 	 */
 	function rewrite($sender_address, $forwarding_domain) {
 		$parts = explode('@', $sender_address, 2);
-		if (count($parts) !== 2) {
+		if (count($parts) !== 2 || !self::usable($this->secret)) {
 			return $sender_address;
 		}
 
@@ -88,7 +103,7 @@ class SRSRewriter {
 	 */
 	function validate($srs_address) {
 		$parts = explode('@', $srs_address, 2);
-		if (count($parts) !== 2) {
+		if (count($parts) !== 2 || !self::usable($this->secret)) {
 			return false;
 		}
 

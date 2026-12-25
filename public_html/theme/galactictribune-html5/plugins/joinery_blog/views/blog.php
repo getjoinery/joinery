@@ -48,7 +48,7 @@
 				<div class="gt-excerpt">
 					<?php
 					if ($post->get('pst_short_description')) {
-						echo $post->get('pst_short_description');
+						echo htmlspecialchars((string)$post->get('pst_short_description'), ENT_QUOTES, 'UTF-8');
 					} else {
 						echo htmlspecialchars($post->bodyExcerpt(300));
 					}
@@ -79,7 +79,7 @@
 						<p>
 							<?php
 							if ($pinned_post->get('pst_short_description')) {
-								echo $pinned_post->get('pst_short_description');
+								echo htmlspecialchars((string)$pinned_post->get('pst_short_description'), ENT_QUOTES, 'UTF-8');
 							} else {
 								echo htmlspecialchars($pinned_post->bodyExcerpt(300));
 							}

@@ -377,12 +377,17 @@ public final class DeviceVault: ObservableObject {
         keys.forgetDeviceKey()
     }
 
-    /// Wipe the stored and held secret (sign-out, unlink, retirement). The
-    /// device key stays, so the next enrollment approves the same public key.
+    /// Wipe the stored and held secret, and the small ones kept beside it
+    /// (sign-out, unlink, retirement). The device key stays, so the next
+    /// enrollment approves the same public key.
     public func forget() {
         pendingHandover = nil
         held.drop(scope: scope)
         keys.forgetVaultSecret(scope: scope)
+        for name in companions {
+            keys.forgetSecret(name: name)
+            held.holdExtra(Data(), name: name)
+        }
         defaults.removeObject(forKey: publicKeyDefault)
         defaults.removeObject(forKey: handoverDefault)
         refreshStatus()

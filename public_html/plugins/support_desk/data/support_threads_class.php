@@ -109,6 +109,8 @@ class SupportThread extends SystemBase {
 		// kept, for abuse handling. A widget thread also keeps the hash of its
 		// browser session.
 		'sth_sender_ip'           => array('type' => 'varchar(64)', 'is_nullable' => true),
+		// IpAddress::network() of it, which the widget's budget is counted by.
+		'sth_sender_network'      => array('type' => 'varchar(64)', 'is_nullable' => true),
 		'sth_visitor'             => array('type' => 'varchar(64)', 'is_nullable' => true, 'index' => true),
 		// The gap report's close: what answers this thread's question now (a doc
 		// commit, an agent word, a FAQ entry), and when it was said.

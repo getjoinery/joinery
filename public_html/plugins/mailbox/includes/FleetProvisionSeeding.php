@@ -24,6 +24,7 @@
  * The plane already mints this key, holds its hash, and is the API it
  * authenticates TO, so the job row is not a new holder of anything.
  *
+ * @version 2.6 - the key reaches the fleet actions and nothing else (KEY_ACTIONS)
  * @version 2.5 - seededElsewhere() skips a site by the key it holds (its own recorded key), not by what its plan
  *                would grant, so a Managed site seeded with the tier key still holds the tier slot (B11)
  * @version 2.4 - a hosted site whose plan grants it a slot (FleetService::site_plan_grants_slot) gets a key of
@@ -48,6 +49,14 @@ class FleetProvisionSeeding {
 
 	/** read + write, no delete — same axis the provisioning pipeline key uses. */
 	const KEY_PERMISSION = 3;
+
+	/**
+	 * The key's scope: every action a site calls with it (FleetClient). An
+	 * action added for sites goes in here, with a migration that widens the
+	 * keys already made.
+	 */
+	const KEY_ACTIONS = array('mailbox/fleet_claim_domain', 'mailbox/fleet_enroll', 'mailbox/fleet_release',
+		'mailbox/fleet_status', 'mailbox/fleet_verify_domain');
 
 	/** The job type the seeding travels as. */
 	const JOB_TYPE = 'fleet_enroll';
@@ -251,6 +260,7 @@ class FleetProvisionSeeding {
 		$api_key->set('apk_secret_key', ApiKey::GenerateKey($secret_plaintext));
 		$api_key->set('apk_type', ApiKey::TYPE_MACHINE);
 		$api_key->set('apk_permission', self::KEY_PERMISSION);
+		$api_key->set('apk_scope', implode(',', self::KEY_ACTIONS));
 		$api_key->set('apk_is_active', TRUE);
 		$api_key->save();
 

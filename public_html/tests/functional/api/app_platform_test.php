@@ -203,6 +203,32 @@ try {
 	$res = web_request('/app_bridge?token=' . str_repeat('0', 64));
 	check($res['status'] === 410, 'unknown token gets 410', 'status ' . $res['status']);
 
+	// The link opened anywhere but in the app: whoever made it would be signed in there.
+	$mint = AppBridgeToken::Mint($member_key_obj, '/profile', 'apptest');
+	harness_register_row('abt_app_bridge_tokens', 'abt_app_bridge_token_id', $mint['bridge_token']->key);
+	$open_as = function (string $browser, string $sent_from = '') use ($mint) {
+		return harness_request('GET', '/app_bridge?token=' . $mint['token'], array('accept' => null, 'user_agent' => $browser,
+			'headers' => $sent_from === '' ? array() : array('Sec-Fetch-Site: ' . $sent_from)))['status'];
+	};
+	$iphone_view = 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148';
+	$got = array();
+	foreach (array(
+		'Chrome'          => array('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36'),
+		'Safari'          => array($iphone_view . ' Version/18.5 Safari/604.1'),
+		'Firefox'         => array('Mozilla/5.0 (X11; Linux x86_64; rv:142.0) Gecko/20100101 Firefox/142.0'),
+		'another site'    => array($iphone_view, 'cross-site'),
+		'a sibling site'  => array($iphone_view, 'same-site'),
+	) as $what => $how) {
+		$got[$what] = $open_as(...$how);
+	}
+	check(array_unique(array_values($got)) === array(410), 'an ordinary browser, and a click from another site, are not signed in', json_encode($got));
+	check($open_as('Mozilla/5.0 (Linux; Android 16; Pixel 9; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/140.0.0.0 Mobile Safari/537.36', 'none') === 302,
+		'none of them spent the token: an Android webview is let in with it');
+	$mint = AppBridgeToken::Mint($member_key_obj, '/profile', 'apptest');
+	harness_register_row('abt_app_bridge_tokens', 'abt_app_bridge_token_id', $mint['bridge_token']->key);
+	$res = harness_request('GET', '/app_bridge?token=' . $mint['token'], array('accept' => null, 'user_agent' => $iphone_view));
+	check($res['status'] === 302, 'and so is an iPhone\'s', 'status ' . $res['status']);
+
 	// ---- app display mode -----------------------------------------------------
 	section('App display mode: chrome-less bridged session, normal traffic unaffected');
 

@@ -65,7 +65,7 @@ Every response is a JSON object carrying `api_version: "1.0"`. Success and error
 | `validation_errors` | object: field name → message | `ValidationError` only |
 | `error_ref` | object `{id, hash, report_url}` | when the request recorded an error (see [Error references](#error-references)) |
 
-The `errortype` vocabulary is closed: `AuthenticationError`, `TransactionError`, `ActionError`, `ValidationError`, `SecurityError`, `UpgradeRequired`, `RateLimitError`, `NotFound`, `RequestTooLarge`, `RequestBodyIncomplete`. Clients branch on `errortype` plus HTTP status (tables under [Error Handling](#error-handling)); the `error` string is for display and logs, never for matching.
+The `errortype` vocabulary is closed: `AuthenticationError`, `TransactionError`, `ActionError`, `ValidationError`, `SecurityError`, `UpgradeRequired`, `RateLimitError`, `NotFound`, `RequestTooLarge`, `RequestBodyIncomplete`, `VaultLocked`, `ServerError`. Clients branch on `errortype` plus HTTP status (tables under [Error Handling](#error-handling)); the `error` string is for display and logs, never for matching.
 
 ### Pagination
 
@@ -133,7 +133,7 @@ rather than a failure state.
   it has and offers the unlock. Each event is `{time, kind, title, detail,
   meta}` with `time` in UTC `Y-m-d H:i:s` or null for a timeless state line.
 
-The CRUD surface follows the same contract. A single-object GET whose sealed
+The CRUD surface follows the same contract. A single-object GET, PUT, POST or DELETE whose sealed
 content nobody present can open answers **423 `VaultLocked`** — the record
 exists and the caller may read it, so "unlock and retry" is actionable. A
 **collection GET** includes such a row rather than omitting it: its sealed
@@ -891,7 +891,9 @@ revoke are actions, not CRUD writes — see [Passkeys](passkeys.md).
 | Status | Error Type | Meaning |
 |--------|-----------|---------|
 | 400 | AuthenticationError | Missing headers, invalid key, deleted user, missing login fields |
-| 400 | TransactionError | Object not found, validation failure, save error, invalid object name |
+| 400 | TransactionError | Object not found, validation failure, a value the database refused, invalid object name. The message is the model's own refusal, or one fixed sentence for a value the database refused; the database's own text never leaves |
+| 423 | VaultLocked | The record's content is sealed and nobody who can open it is present: unlock, then retry |
+| 500 | ServerError | A fault on this site: recorded, with an [`error_ref`](#error-references) |
 | 400 | RequestBodyIncomplete | The request declared a body (`Content-Length`) that did not arrive in full: the connection stalled or the sender went away. Nothing was changed; send it again |
 | 401 | AuthenticationError | Wrong secret, bad login credentials, IP restricted, inactive/expired/revoked key |
 | 403 | AuthenticationError | Insufficient permission; machine key on `auth/logout`; session key on `management/*` |
@@ -1422,7 +1424,9 @@ The management API is permanently read-only, so a stolen key cannot change a sit
 | Status | Error Type | Meaning |
 |--------|-----------|---------|
 | 400 | AuthenticationError | Missing headers, invalid key, deleted user, missing login fields |
-| 400 | TransactionError | Object not found, validation failure, save error, invalid object name |
+| 400 | TransactionError | Object not found, validation failure, a value the database refused, invalid object name. The message is the model's own refusal, or one fixed sentence for a value the database refused; the database's own text never leaves |
+| 423 | VaultLocked | The record's content is sealed and nobody who can open it is present: unlock, then retry |
+| 500 | ServerError | A fault on this site: recorded, with an [`error_ref`](#error-references) |
 | 401 | AuthenticationError | Wrong secret, bad login credentials, IP restricted, inactive/expired/revoked key |
 | 403 | AuthenticationError | Insufficient permission; machine key on `auth/logout`; session key on `management/*` |
 | 426 | SecurityError | HTTPS required |

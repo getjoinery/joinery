@@ -9,10 +9,13 @@
  * request body: a job id names a job, and a job is answered only by the
  * computer that took it.
  *
- * The credential acts as the admin who paired the computer, and every action
- * asks that they may still change settings (config:write). An admin who loses
- * that loses their computers with it.
+ * A paired computer is sent what people here ask the AI, so choosing one is on
+ * a level with changing where the AI's key and address point (keys:write). The
+ * credential acts as the admin who paired the computer, and every action asks
+ * that they may still do that. An admin who loses it loses their computers
+ * with it.
  *
+ * @version 1.0.1 - asks for the level that may change keys (keys:write)
  * @version 1.0.0
  */
 class AiHostAction {
@@ -23,7 +26,7 @@ class AiHostAction {
 			'requires_session' => true,
 			'requires_setting' => 'joinery_ai_paired_hosts_enabled',
 			'app_purpose'      => AiHost::PURPOSE,
-			'auth'             => array('min_user_permission' => 'config:write'),
+			'auth'             => array('min_user_permission' => 'keys:write'),
 			'description'      => $description,
 			'input'            => $input,
 		);

@@ -4,6 +4,8 @@
  * tier: db
  * env: dev-only
  * needs: []
+ * slow: true
+ * covers: [public_html/plugins/mailbox/includes/RawMessageStore.php, public_html/plugins/mailbox/includes/InboundEmailRouter.php, public_html/plugins/mailbox/includes/protection_ceremony.php, public_html/plugins/mailbox/includes/MailboxProtectionLevel.php, public_html/plugins/mailbox/includes/attachment_retrieval.php, public_html/plugins/mailbox/data/inbound_email_messages_class.php]
  */
 /**
  * Raising a mailbox to Private when its older mail still has a raw copy.
@@ -51,6 +53,7 @@
  *
  * Run: php tests/run.php db --only=raise_raw_copy
  *
+ * @version 1.7 - the pass runs as an admin of level 8, as the pages run it
  * @version 1.6 - copies that may be cut short are sealed whole
  * @version 1.5 - attachments that have files of their own
  * @version 1.4 - copies that may be cut short, on messages not sealed yet
@@ -70,6 +73,19 @@ require_once(PathHelper::getIncludePath('plugins/mailbox/includes/protection_cer
 if (!vault_ensure_session()) {
 	harness_skip('could not start a CLI session');
 	harness_finish();
+}
+
+/** The sealing pass as an admin's page runs it: signed in at the messages' write level, and not the holder. */
+function rrc_pass(InboundEmailDomain $domain): array {
+	static $staff = null;
+	$session = SessionControl::get_instance();
+	if ((int)$session->get_user_id()) {
+		return mailbox_protection_seal_batch($domain, 200);
+	}
+	$staff = $staff ?? make_user('RrcStaff', 8);
+	$session->set_api_user((int)$staff->key, null, 8);
+	try { return mailbox_protection_seal_batch($domain, 200); }
+	finally { $session->clear_api_user(); }
 }
 
 /** Splits the attachments, then fails, as a full disk would half way through. */
@@ -254,7 +270,7 @@ try {
 	// -----------------------------------------------------------------------
 	section('the pass finishes all of them');
 
-	$result = mailbox_protection_seal_batch($domain, 200);
+	$result = rrc_pass($domain);
 	check($result['sealed'] === 4 && $result['remaining'] === 0, 'one pass, nothing left', json_encode($result));
 	check(mailbox_protection_sealed_count(intval($domain->key)) === 5, 'all of them count as sealed');
 	check(!is_file($local_path) && !is_file($half_path), 'no raw copy is left on disk');
@@ -280,7 +296,7 @@ try {
 	check(mailbox_protection_plain_count(intval($alias->key)) === 1 && $waiting() === 1, 'one more waits (precondition)');
 	(new InboundEmailMessage($trashed, TRUE))->soft_delete();
 	check($waiting() === 1 && mailbox_protection_plain_count(intval($alias->key)) === 1, 'moved to Trash, it still waits', $waiting() . ' waiting');
-	$result = mailbox_protection_seal_batch($domain, 200);
+	$result = rrc_pass($domain);
 	$r = $row($trashed);
 	check($result['sealed'] === 1 && $result['remaining'] === 0 && !empty($r['iem_content_sealed'])
 		&& strpos((string)$r['iem_subject'], 'v1.aead.') === 0, 'the pass seals it', json_encode($result));
@@ -299,7 +315,7 @@ try {
 	$before = $files_of($inline);
 	InboundEmailMessage::updateColumns($inline, array('iem_raw_message' => $raw_for('rrc-inline-' . $suffix)));
 	check($waiting() === 1, 'sealed whole but for its raw copy, it waits');
-	$result = mailbox_protection_seal_batch($domain, 200);
+	$result = rrc_pass($domain);
 	check($result['sealed'] === 1 && $result['remaining'] === 0 && (string)$row($inline)['iem_raw_message'] === ''
 		&& $files_of($inline) === $before, 'the raw copy goes, the same files stay', json_encode(array($result, $before, $files_of($inline))));
 
@@ -313,14 +329,14 @@ try {
 		@rmdir(dirname($away_dir));
 	});
 	rename($away_dir, $away_dir . '.away');
-	mailbox_protection_seal_batch($domain, 200);
+	rrc_pass($domain);
 	check(!empty($row($away)['iem_content_sealed']) && count($list($away)) === 2 && $waiting() === 1,
 		'its raw copy out of reach: the text is sealed, the list is kept, and it still waits', $waiting() . ' waiting');
-	$result = mailbox_protection_seal_batch($domain, 200);
+	$result = rrc_pass($domain);
 	check($result['sealed'] === 0 && $result['remaining'] === 1 && count($list($away)) === 2, 'for as long as that lasts', json_encode($result));
 	rename($away_dir . '.away', $away_dir);
 	InboundEmailMessage::updateColumns($away, array('iem_seal_attempt_time' => null));
-	$result = mailbox_protection_seal_batch($domain, 200);
+	$result = rrc_pass($domain);
 	check($result['sealed'] === 1 && $result['remaining'] === 0 && !is_file($away_path), 'and is finished when it can be read', json_encode($result));
 	$all['raw copy away for a while'] = $away;
 	$all['sealed in Trash'] = $trashed;
@@ -329,7 +345,7 @@ try {
 	$again = function () use ($domain, $db) {
 		$db->prepare('UPDATE iem_inbound_email_messages SET iem_seal_attempt_time = NULL WHERE iem_ied_inbound_email_domain_id = ?')
 			->execute(array(intval($domain->key)));
-		return mailbox_protection_seal_batch($domain, 200);
+		return rrc_pass($domain);
 	};
 	/** Finished: sealed, and naming no raw copy anywhere. */
 	$finished = function (int $id) use ($row) {
@@ -344,7 +360,7 @@ try {
 	$cloud = $with_raw('rrc-cloud-' . $suffix, 'cloud');
 	$cloud_key = (string)$row($cloud)['iem_raw_remote_key'];
 	$store->refuse_delete_keys = array($cloud_key);
-	$result = mailbox_protection_seal_batch($domain, 200);
+	$result = rrc_pass($domain);
 	$r = $row($cloud);
 	check(!empty($r['iem_content_sealed']) && isset($store->objects[$cloud_key]) && $r['iem_raw_remote_key'] === $cloud_key
 		&& intval($r['iem_raw_bkt_backup_target_id']) === $store_id && $r['iem_raw_storage_driver'] === 'cloud',
@@ -371,7 +387,7 @@ try {
 	$refused = $with_raw('rrc-refused-' . $suffix, 'cloud');
 	$refused_key = (string)$row($refused)['iem_raw_remote_key'];
 	$store->refuse_keys = array($refused_key);
-	mailbox_protection_seal_batch($domain, 200);
+	rrc_pass($domain);
 	$result = $again();
 	check($result['remaining'] === 1 && $row($refused)['iem_raw_remote_key'] === $refused_key && isset($store->objects[$refused_key]),
 		'the store refuses to hand it over: the message waits, naming it', json_encode($result));
@@ -395,7 +411,7 @@ try {
 	$whole = $store->objects[$lied_key];
 	foreach (array('an empty answer' => '', 'the first half' => substr($whole, 0, intdiv(strlen($whole), 2)), 'as many other bytes' => strrev($whole)) as $what => $wrong) {
 		$store->wrong = array($lied_key => $wrong);
-		$result = $what === 'an empty answer' ? mailbox_protection_seal_batch($domain, 200) : $again();
+		$result = $what === 'an empty answer' ? rrc_pass($domain) : $again();
 		check($result['remaining'] === 1 && !$store->wrong && $store->objects === array($lied_key => $whole) && !$finished($lied),
 			'the store hands over ' . $what . ': the message waits and its copy stays (B594)', json_encode($result));
 	}
@@ -415,7 +431,7 @@ try {
 	}
 	$store->objects = array();
 	check($waiting() === 3, 'three messages whose raw copy is gone wait (precondition)', $waiting() . ' waiting');
-	$result = mailbox_protection_seal_batch($domain, 200);
+	$result = rrc_pass($domain);
 	check($result['remaining'] === 0 && $waiting() === 0, 'one pass finishes them', json_encode($result));
 	foreach ($gone as $where => $id) {
 		$r = $row($id);
@@ -432,13 +448,13 @@ try {
 	$blank = $with_raw('rrc-blank-' . $suffix, 'local');
 	$blank_path = RawMessageStore::localPathForKey((string)$row($blank)['iem_raw_storage_key']);
 	file_put_contents($blank_path, '');
-	mailbox_protection_seal_batch($domain, 200);
+	rrc_pass($domain);
 	check($again()['remaining'] === 0 && $finished($blank) && !is_file($blank_path), 'an empty raw copy does not keep its message waiting');
 
 	$token = 'rrc-empty-' . $suffix;
 	$hollow = $with_raw($token, 'inline', str_replace(base64_encode('attached bytes of ' . $token), '', $raw_for($token)));
 	InboundEmailMessage::sealExistingRow(new InboundEmailMessage($hollow, TRUE), $vault);
-	$result = mailbox_protection_seal_batch($domain, 200);
+	$result = rrc_pass($domain);
 	$atts = $list($hollow);
 	check($result['remaining'] === 0 && $finished($hollow) && intval($atts['data.bin']->get('ima_fil_file_id')) > 0
 		&& intval($atts['data.bin']->get('ima_size_bytes')) === 0,

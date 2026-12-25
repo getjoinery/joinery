@@ -23,7 +23,7 @@ array(
 );
 
 if ($form_error->get('lfe_page')) {
-	echo '<p>Page w/Error: ' . $form_error->get('lfe_page') . '</p>';
+	echo '<p>Page w/Error: ' . htmlspecialchars((string)$form_error->get('lfe_page'), ENT_QUOTES, 'UTF-8') . '</p>';
 }
 
 echo '<pre>'. $form_error->display_time($session) . "\n\n" . 'Errors:<br>-------------------<br>' . htmlspecialchars($form_error->get('lfe_error')).'<br><br>';

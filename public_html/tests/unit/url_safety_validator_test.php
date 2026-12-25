@@ -19,12 +19,13 @@
  *   - hostname resolution + DNS-rebinding (any private address in the set fails)
  *   - fail-closed on resolver failure / no records
  *   - encoded-IP and userinfo obfuscation
+ *   - host names curl would read as another host, whatever DNS says of them
  *   - redirect-hop re-validation
  *
  * Runs offline: DNS is supplied through DnsResolver::setBackend().
  * Run:  php tests/unit/url_safety_validator_test.php
  *
- * @version 2.0
+ * @version 2.1
  */
 
 require_once(__DIR__ . '/../lib/harness.php');
@@ -42,7 +43,7 @@ function throws_unsafe(callable $fn) {
 /** Any-port option — the mode the scan_url page scanner uses. */
 $ANY_PORT = ['allowed_ports' => null];
 
-DnsResolver::setBackend(new FakeDnsBackend([
+$fixed_answers = new FakeDnsBackend([
     'pub.example.com|' . DNS_A         => [['ip' => '93.184.216.34']],
     'pub.example.com|' . DNS_AAAA      => [],
     // Hostname resolving to a private address.
@@ -62,7 +63,8 @@ DnsResolver::setBackend(new FakeDnsBackend([
     // Redirect-target host that resolves private (the redirect-hop case).
     'redirect-internal.example.com|' . DNS_A    => [['ip' => '192.168.1.10']],
     'redirect-internal.example.com|' . DNS_AAAA => [],
-]));
+]);
+DnsResolver::setBackend($fixed_answers);
 
 // ── Return/pin contract ──────────────────────────────────────────────────
 section('Return contract and connection-pin data');
@@ -149,6 +151,33 @@ ok('octal-encoded IP host fails closed',
     throws_unsafe(fn() => UrlSafetyValidator::checkAndResolve('http://0177.0.0.1/')));
 ok('hex-encoded IP host fails closed',
     throws_unsafe(fn() => UrlSafetyValidator::checkAndResolve('http://0x7f.0.0.1/')));
+
+// ── Host names curl reads as another host ────────────────────────────────
+section('A host is an address or a plain name, whatever DNS says');
+// Every name resolves to a public address here, as names under an attacker's own
+// domain can, so only the rule about the host itself refuses.
+DnsResolver::setBackend(new class {
+    public function getRecords($name, $type) { return $type === DNS_A ? [['ip' => '93.184.216.34']] : []; }
+});
+$refused = [
+    '%6cocalhost', '%61.example.com', '127.0.0%2e1', '%31%32%37.0.0.1', 'localhost%2e', 'localhost.',
+    "\u{24D0}.example.com", "m\u{00FC}nchen.example.com", "\u{FF11}\u{FF12}\u{FF17}.0.0.1", "127\u{3002}0\u{3002}0\u{3002}1",
+    "local\u{00AD}host", '2130706433', '017700000001', '0x7f000001', '0x7f.1', '0x7f.0.0.1', '0177.0.0.1', '127.1',
+    '127.0.1', '127.000.000.001', '00', '127.0.0.1.', '1.2.3.4.5', '0x', '[::1%25lo]', '[fe80::1%25eth0]',
+    '-x.example.com', 'a..example.com', '.example.com', 'a\\.example.com', "a\n.example.com", str_repeat('a', 64) . '.example.com',
+];
+$passed = array_filter($refused, fn($h) => !throws_unsafe(fn() => UrlSafetyValidator::checkAndResolve('http://' . $h . '/')));
+ok('each spelling curl reads another way is refused', $passed === [], json_encode(array_values($passed)));
+ok('and so is a control character elsewhere in the URL',
+    throws_unsafe(fn() => UrlSafetyValidator::checkAndResolve("http://example.com/\r\nX: y")));
+$allowed = [
+    'example.com', 'example.com.', 'EXAMPLE.com', 'my_shop.example.com', '_dmarc.example.com', 'xn--mnchen-3ya.example.com',
+    '1.example.com', '123.example.com', '3com.example', 'a-b.example.com', 'host', '93.184.216.34', '[2606:2800:220:1::1]',
+    'user@example.com',
+];
+$stopped = array_filter($allowed, fn($h) => throws_unsafe(fn() => UrlSafetyValidator::checkAndResolve('http://' . $h . '/')));
+ok('an ordinary name is not', $stopped === [], json_encode(array_values($stopped)));
+DnsResolver::setBackend($fixed_answers);
 
 // ── checkIp() and check() surfaces ───────────────────────────────────────
 section('checkIp and check wrappers');

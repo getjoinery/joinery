@@ -41,6 +41,8 @@
  * data object itself, so a node cannot hand the plane a payload the plane will
  * store verbatim and later parse as its own.
  *
+ * @version 1.76 - how many joins may wait is counted by where they came from (WaitingRequests), for a new request and
+ *                for one that is asked again after it ran out, which is then recorded as asked from where it was
  * @version 1.75 - a result moves the staged rollout its job belongs to on now, as it does a site copy
  * @version 1.74 - forgetAgent()'s own note says what a disconnect means: no job runs until the agent pairs again
  * @version 1.73 - the claim takes the release the node's site runs (site_release, agent 1.156.0) and keeps it as the
@@ -677,8 +679,8 @@ class AgentChannelEndpoint {
 	 * and nothing here grants anything: a pending row only becomes an identity
 	 * when a superadmin approves it after comparing fingerprints across the
 	 * two panels. The endpoint is bounded three ways: the agent-channel rate
-	 * bucket, the request TTL, and a hard ceiling on simultaneously pending
-	 * rows.
+	 * bucket, the request TTL, and how many may wait at once, counted by where
+	 * they came from (WaitingRequests).
 	 *
 	 * Repeating a request with the same public key is idempotent — the agent
 	 * retries while it waits, and each retry finds its own row.
@@ -717,36 +719,33 @@ class AgentChannelEndpoint {
 			api_error('The agent public key is not a valid Ed25519 public key.', 'ValidationError', 400);
 		}
 
-		$existing = AgentJoinRequest::find_by_public_key($in['agent_public_key']);
-		if ($existing) {
-			if ($existing->get('ajr_status') === AgentJoinRequest::STATUS_PENDING && $existing->is_expired()) {
-				// A retry renews its own expired request — same key, same row,
-				// fresh clock. The human never sees two rows for one node.
-				$existing->set('ajr_create_time', gmdate('Y-m-d H:i:s'));
-				$existing->set('ajr_claimed_name', $in['claimed_name']);
-				$existing->set('ajr_web_root', ManagedNode::valid_web_root($in['web_root'] ?? null));
-				$existing->set('ajr_container', !empty($in['container']));
-				$existing->set('ajr_site_domain', AgentJoinRequest::valid_site_domain($in['site_domain'] ?? null));
-				$existing->set('ajr_domain_check', null);
-				$existing->save();
-			}
-			api_success(self::join_status_payload($existing), '', 200);
+		$request = AgentJoinRequest::find_by_public_key($in['agent_public_key']);
+		if ($request && !($request->get('ajr_status') === AgentJoinRequest::STATUS_PENDING && $request->is_expired())) {
+			api_success(self::join_status_payload($request), '', 200);
 		}
 
-		if (AgentJoinRequest::pending_count() >= AgentJoinRequest::MAX_PENDING) {
-			api_error('This management node already has the maximum number of join requests waiting. '
-				. 'Approve or reject some before sending another.', 'ActionError', 429);
-		}
-
-		$request = new AgentJoinRequest();
-		$request->set('ajr_claimed_name', $in['claimed_name']);
-		$request->set('ajr_public_key', $in['agent_public_key']);
-		$request->set('ajr_fingerprint', AgentJoinRequest::fingerprint($public_key));
+		// From here it waits as a new one does, and says all it says anew. A
+		// retry of a request that ran out keeps its row, with a fresh clock:
+		// the human never sees two rows for one node.
+		//
 		// The address approval compares against the provider's record of the
 		// machine, so it has to be one this plane can vouch for: behind
 		// Cloudflare REMOTE_ADDR is an edge, and the client header is trusted
 		// only when the TCP peer is a verified edge (the for-auth mode).
-		$request->set('ajr_source_ip', substr((string)SessionControl::get_client_ip(true), 0, 64));
+		$source = substr((string)SessionControl::get_client_ip(true), 0, 64);
+		$waiting = array_map(function ($r) { return (string)$r->get('ajr_source_ip'); }, AgentJoinRequest::pending());
+		if (!WaitingRequests::has_room($source, $waiting)) {
+			api_error(WaitingRequests::REFUSAL, 'ActionError', 429);
+		}
+
+		if (!$request) {
+			$request = new AgentJoinRequest();
+			$request->set('ajr_public_key', $in['agent_public_key']);
+			$request->set('ajr_fingerprint', AgentJoinRequest::fingerprint($public_key));
+		}
+		$request->set('ajr_create_time', gmdate('Y-m-d H:i:s'));
+		$request->set('ajr_claimed_name', $in['claimed_name']);
+		$request->set('ajr_source_ip', $source);
 		$request->set('ajr_addresses', self::reported_addresses($body));
 		$request->set('ajr_agent_version', (string)($in['agent_version'] ?? ''));
 		// Not a web root is no web root: the join still stands, and the node
@@ -756,6 +755,7 @@ class AgentChannelEndpoint {
 		// Not a domain is no domain; where it points is looked up by the
 		// AutoApproveJoins task, never here.
 		$request->set('ajr_site_domain', AgentJoinRequest::valid_site_domain($in['site_domain'] ?? null));
+		$request->set('ajr_domain_check', null);
 		$request->set('ajr_status', AgentJoinRequest::STATUS_PENDING);
 		$request->save();
 
@@ -907,6 +907,11 @@ class AgentChannelEndpoint {
 		$host_addr = $host_of_provision ? trim((string)$host_of_provision->get('cvp_instance_ip')) : '';
 		$node->set('mgn_host', $self && $own_host !== '' ? $own_host : ($host_addr !== '' ? $host_addr : self::node_address_for_join($request, $ip)));
 		$node->set('mgn_site_url', $self ? $own_url : null);
+		// Whose it is comes before where it stands: a server a member added is
+		// placed only with that member's own (ManagedHost::account()).
+		if ((int)$request->get('ajr_usr_user_id') > 0) {
+			$node->set('mgn_owner_usr_user_id', (int)$request->get('ajr_usr_user_id'));
+		}
 		$node->set('mgn_enabled', true);
 		$node->set('mgn_skip_joinery_checks', false);
 		$node->set('mgn_uptime_enabled', false);
@@ -964,12 +969,21 @@ class AgentChannelEndpoint {
 	 * IPv4 the machine reported, not a private, reserved or shared-range one
 	 * (the convention placement records are keyed
 	 * by); otherwise the address the join came from.
+	 *
+	 * A request claimed from an account is approved with nobody looking, and
+	 * the addresses in it are the machine's own word: they find that account's
+	 * own record and nothing else, and the node is keyed by where the join came
+	 * from.
 	 */
 	public static function node_address_for_join($request, string $source): string {
 		$addresses = $request->addresses();
-		$placement = ManagedHost::placement_for_addresses($addresses);
+		$account = (int)$request->get('ajr_usr_user_id');
+		$placement = ManagedHost::placement_for_addresses($addresses, $account);
 		if ($placement) {
 			return trim((string)$placement->get('mgh_host'));
+		}
+		if ($account > 0) {
+			return $source;
 		}
 		foreach ($addresses as $a) {
 			if (filter_var($a, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4) !== false && IpAddress::isPublic($a)) {

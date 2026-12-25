@@ -13,6 +13,7 @@ require_once(PathHelper::getIncludePath('includes/Globalvars.php'));
  * An uncaught exception our own handler caught (FileErrorLogger) is a JSON object
  * where PHP's words would stand.
  *
+ * @version 2.1 - the apache_error_log setting names an error log and no other file (isErrorLog())
  * @version 2.0 - PHP-FPM's lines and our handler's entries in them, every level in the recent list, logPath(), problem()
  */
 class ErrorLogParser {
@@ -23,6 +24,7 @@ class ErrorLogParser {
     const TYPES = 'PHP (?:(?:Recoverable fatal|Catchable fatal|Fatal|Parse|Core|Compile) error|(?:Core |Compile |User )?Warning|Notice|Deprecated|Strict Standards)';
 
     private $logFile;
+    private $named_by_setting = false;
     private $tailBytes;
     private static $readFrom = null;
     private $cacheDuration = 60; // Cache parsed results for 60 seconds
@@ -35,6 +37,7 @@ class ErrorLogParser {
             $this->logFile = $logFile;
         } else {
             $this->logFile = self::logPath();
+            $this->named_by_setting = trim((string)Globalvars::get_instance()->get_setting('apache_error_log')) !== '';
         }
         $this->tailBytes = $tailBytes;
     }
@@ -45,8 +48,35 @@ class ErrorLogParser {
         return $path !== '' ? $path : PathHelper::getSiteRoot() . '/logs/error.log';
     }
 
+    /**
+     * Whether a path given in the settings is one the error pages may show: a
+     * file named as an error log, really in the site's logs folder or under
+     * /var/log. The pages print what the file holds, so any other would be read
+     * out to whoever can change the setting: the site's config, or an access
+     * log with the one-time codes of the addresses in it.
+     */
+    public static function isErrorLog(string $path): bool {
+        $real = realpath($path);
+        if ($real === false) { // not there: judged by the folder it would be in
+            $real = (realpath(dirname($path)) ?: dirname($path)) . '/' . basename($path);
+        }
+        if (stripos(basename($real), 'error') === false) {
+            return false;
+        }
+        foreach (array(PathHelper::getSiteRoot() . '/logs', '/var/log') as $folder) {
+            $folder = realpath($folder) ?: $folder;
+            if (strpos($real, $folder . '/') === 0) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     /** Why the log cannot be read, for the person looking; null when it can. */
     public function problem(): ?string {
+        if ($this->named_by_setting && !self::isErrorLog($this->logFile)) {
+            return 'The error log setting has to name an error log in the site\'s logs folder or under /var/log.';
+        }
         if (!file_exists($this->logFile)) {
             return 'There is no error log at ' . $this->logFile . '.';
         }

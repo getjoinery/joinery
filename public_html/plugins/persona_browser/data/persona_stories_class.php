@@ -23,7 +23,7 @@ class PersonaStoryException extends SystemBaseException {}
 class PersonaStory extends SystemBase {
     public static $prefix = 'pss';
     public static $tablename = 'pss_persona_stories';
-    public static $access_class = 'content';
+    public static $access_class = 'keys';   // the owner's own social account
     public static $pkey_column = 'pss_persona_story_id';
 
     public static $field_specifications = array(

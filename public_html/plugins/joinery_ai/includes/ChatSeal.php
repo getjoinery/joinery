@@ -380,8 +380,11 @@ class ChatSeal {
                     throw new RuntimeException('ChatSeal: attachment ' . (int)$link->key . ' could not be read to seal.');
                 }
                 // Bytes a pass already sealed (it stopped before the link) are not
-                // sealed a second time.
+                // sealed a second time; their length may still be missing.
                 if (strpos($bytes, 'v1.aead.') === 0) {
+                    if (!$file->settle_bytes($bytes)) {
+                        throw new RuntimeException('ChatSeal: attachment ' . (int)$link->key . ' could not be sealed.');
+                    }
                     $bytes = null;
                 }
             }
@@ -415,20 +418,20 @@ class ChatSeal {
             if ($file->key) {
                 $cipher = $file->read_bytes('original');
                 // Bytes still sealed are opened and written back plain; bytes already
-                // plain (a pass that wrote them and stopped before the link) are done.
+                // plain (a pass that wrote them and stopped before the link) are done
+                // once their length is recorded.
                 // A read that fails, or any other failure, throws with the link still
                 // marked sealed: the message keeps its DEK and stays in the backlog,
                 // rather than claiming plaintext it does not hold.
                 if (!is_string($cipher)) {
                     throw new RuntimeException('ChatSeal: attachment ' . (int)$link->key . ' could not be read to open.');
                 }
-                if (strpos($cipher, 'v1.aead.') === 0) {
-                    $plain_bytes = self::openAttachmentBytes($msg, (int)$link->key, $cipher);
-                    // replace_bytes() writes through the blob (cloud-aware) and
-                    // splits a shared blob first, mirroring the seal path.
-                    if (!$file->replace_bytes($plain_bytes)) {
-                        throw new RuntimeException('ChatSeal: attachment ' . (int)$link->key . ' could not be written back.');
-                    }
+                // replace_bytes() writes through the blob (cloud-aware) and
+                // splits a shared blob first, mirroring the seal path.
+                if (!(strpos($cipher, 'v1.aead.') === 0
+                        ? $file->replace_bytes(self::openAttachmentBytes($msg, (int)$link->key, $cipher))
+                        : $file->settle_bytes($cipher))) {
+                    throw new RuntimeException('ChatSeal: attachment ' . (int)$link->key . ' could not be written back.');
                 }
             }
             AiMessageAttachment::updateColumns((int)$link->key, [

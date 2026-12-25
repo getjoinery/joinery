@@ -178,6 +178,10 @@ class NodeHealthProbe {
 			CURLOPT_SSL_VERIFYHOST => $node->get('mgn_tls_insecure') ? 0 : 2,
 		];
 
+		if ($read_body) {
+			$opts[CURLOPT_MAXFILESIZE_LARGE] = SameSiteFetch::MAX_BYTES;
+		}
+
 		// Pin the request to THIS node's own IP while preserving SNI/Host, so a node
 		// behind a shared or round-robin hostname (e.g. dual-A-record DNS servers) is
 		// checked as itself rather than whichever A record DNS happens to return.

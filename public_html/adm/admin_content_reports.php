@@ -3,7 +3,7 @@
 /**
  * Admin: Content Reports. See adm/logic/admin_content_reports_logic.php.
  *
- * @version 1.0.1
+ * @version 1.0.2
  */
 require_once(PathHelper::getIncludePath('adm/logic/admin_content_reports_logic.php'));
 
@@ -41,7 +41,7 @@ foreach ($page_vars['rows'] as $row) {
 		$url = (string)($preview['url'] ?? '');
 		$title = (string)($preview['title'] ?? '') !== '' ? (string)$preview['title'] : 'Open';
 		$content_parts = array(Markup::format('<strong>%s:</strong> %s', $row['label'],
-			preg_match('~^/(?![/\\\\])~', $url)
+			SessionControl::is_local_path($url)
 				? Markup::format('<a href="%s" target="_blank" rel="noopener">%s</a>', $url, $title)
 				: $title));
 		if ((string)$preview['excerpt'] !== '') {

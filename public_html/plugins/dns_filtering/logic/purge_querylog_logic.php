@@ -7,6 +7,7 @@
  * The web editor's page JS calls
  * POST /api/v1/action/dns_filtering/purge_querylog.
  *
+ * @version 1.1 - asks for the right to change the device
  * @version 1.0
  */
 
@@ -28,7 +29,9 @@ function purge_querylog_logic(array $input): LogicResult{
 
 	try {
 		$device = new SdDevice($device_id, TRUE);
-		$device->assert_can_read($session);
+		// Emptying the log cannot be undone: it takes the right to change the
+		// device, not the right to look at it.
+		$device->assert_can_write($session);
 	} catch (Exception $e) {
 		return LogicResult::error('Device not found or access denied');
 	}

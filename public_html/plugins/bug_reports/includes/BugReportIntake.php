@@ -10,10 +10,12 @@
  *   2. ask the claimed site whether the report came from it, naming the
  *      one-time code the report carried (support_origin_confirm), and record
  *      the verdict — verified, version_mismatch or unverified;
- *   3. refuse, instead of storing, an unverified report from an address that
- *      already sent UNVERIFIED_PER_HOUR unverified reports in the hour;
+ *   3. refuse, instead of storing, an unverified report from a network (an
+ *      IPv4 address, an IPv6 /64) that already sent UNVERIFIED_PER_HOUR
+ *      unverified reports in the hour;
  *   4. an automatic report (bundle scope "automatic") of a fault already
- *      stored as an automatic report for the same site and version is not
+ *      stored as an automatic report for the same site and version, and
+ *      confirmed by that site as this one is or not as this one is not, is not
  *      stored again: its count is added to that report, which is new again if
  *      it was resolved (specs/implemented/bug_reports.md, Part 2, D12);
  *      a new automatic report of a snoozed fault is filed snoozed, and of an
@@ -28,6 +30,8 @@
  * claimed host is used for exactly one thing, the callback, and that goes
  * through SafeHttpClient, which refuses private and internal addresses.
  *
+ * @version 1.10.0 - unverified reports are counted by the network they came from; one never merges with a report its site
+ *                   confirmed, nor the other way round; this site's own support desk is not counted
  * @version 1.9.0 - a report with no code is unverified, whatever release it claims
  * @version 1.8.0 - the claimed site is asked about the report's one-time code: it must have sent this report, not only run the claimed version
  * @version 1.7.1 - the new-problem email is plain text whatever a site claims (sendText())
@@ -87,9 +91,11 @@ class BugReportIntake {
 	 * @param string      $sender_ip   the address the report came from
 	 * @param string|null $image_problem why an attached image could not be read, when it could not
 	 * @param string      $nonce       the one-time code the sending site issued for this report ('' from an older site)
+	 * @param bool        $own_desk    this site's own support desk files it, for a site it has confirmed itself: not one of the
+	 *                                 strangers whose reports are counted (every customer of a data center may share a network)
 	 * @throws BugReportRefusal
 	 */
-	public static function receive(string $bundle_json, string $comment, ?string $image_bytes, string $sender_ip, ?string $image_problem = null, string $nonce = ''): ReceivedBugReport {
+	public static function receive(string $bundle_json, string $comment, ?string $image_bytes, string $sender_ip, ?string $image_problem = null, string $nonce = '', bool $own_desk = false): ReceivedBugReport {
 		if (strlen($bundle_json) > self::BUNDLE_MAX) {
 			throw new BugReportRefusal('The report is larger than ' . self::BUNDLE_MAX . ' bytes.', 413);
 		}
@@ -114,9 +120,10 @@ class BugReportIntake {
 
 		list($verdict, $reason) = self::callback($host, $version, $nonce);
 
-		if ($verdict === ReceivedBugReport::VERDICT_UNVERIFIED
-				&& self::unverifiedFrom($sender_ip) >= self::UNVERIFIED_PER_HOUR) {
-			throw new BugReportRefusal('Too many reports from this address could not be traced to a Joinery site. Try again in an hour.', 429);
+		$proven = $verdict !== ReceivedBugReport::VERDICT_UNVERIFIED;
+
+		if (!$proven && !$own_desk && self::unverifiedFrom($sender_ip) >= self::UNVERIFIED_PER_HOUR) {
+			throw new BugReportRefusal('Too many reports from this network could not be traced to a Joinery site. Try again in an hour.', 429);
 		}
 
 		// An idea for the software's maker: a person's, about no error, so it
@@ -126,7 +133,7 @@ class BugReportIntake {
 		$fingerprint = ProblemReportBundle::fingerprint($error);
 		$occurrences = self::occurrences($bundle);
 		if ($automatic && $fingerprint !== null) {
-			$stored = self::addToStored($fingerprint, $host, $version, $occurrences);
+			$stored = self::addToStored($fingerprint, $host, $version, $occurrences, $proven);
 			if ($stored !== null) {
 				return $stored;
 			}
@@ -151,6 +158,7 @@ class BugReportIntake {
 
 		$report = new ReceivedBugReport(NULL);
 		$report->set('rbr_sender_ip', mb_substr($sender_ip, 0, 64));
+		$report->set('rbr_sender_network', $own_desk ? null : IpAddress::network($sender_ip));
 		$report->set('rbr_claimed_host', $host);
 		$report->set('rbr_claimed_version', $version);
 		$report->set('rbr_verdict', $verdict);
@@ -196,9 +204,9 @@ class BugReportIntake {
 		// Where the fault is followed hears what a person wrote about it, and
 		// that a fix did not hold.
 		if (!$automatic && $standing['status'] === ReceivedBugReport::STATUS_TRACKED) {
-			Tracking::note(BugReportTracking::FAULT, $group, 'Reported by a member of ' . $host . ' on ' . $version . ': ' . mb_substr($comment, 0, 1500));
+			Tracking::note(BugReportTracking::FAULT, $group, 'Reported by a member of ' . self::said_by($host, $proven || $own_desk) . ' on ' . $version . ': ' . mb_substr($comment, 0, 1500));
 		} elseif ($standing['recurred_after'] !== null) {
-			self::noteRecurred($group, $host, $version, (string)$standing['recurred_after']);
+			self::noteRecurred($group, self::said_by($host, $proven || $own_desk), $version, (string)$standing['recurred_after']);
 		}
 		return $report;
 	}
@@ -212,6 +220,11 @@ class BugReportIntake {
 		return max(1, min(self::OCCURRENCES_MAX, (int)$n));
 	}
 
+	/** The site a report names, and that it did not confirm the report when it did not. */
+	private static function said_by(string $host, bool $proven): string {
+		return $host . ($proven ? '' : ' (which did not confirm it)');
+	}
+
 	/** Tell where a fault is followed that it happened again on a version that has its fix. */
 	private static function noteRecurred(string $group, string $host, string $version, string $fixed_in): void {
 		Tracking::note(BugReportTracking::FAULT, $group, 'Reported again by ' . $host . ' on ' . $version . ', after the fix in ' . $fixed_in . '.');
@@ -223,13 +236,18 @@ class BugReportIntake {
 	 * and ignored stay). A report resolved by a fix newer than its own version
 	 * stays resolved: its site does not have the fix yet. One UPDATE, so two
 	 * count updates arriving together both land. NULL when there is none.
+	 *
+	 * Only a stored report of the same standing: anyone can send one naming any
+	 * site, so what the site confirmed ($proven) and what it did not are two
+	 * reports, and neither hides in the other.
 	 */
-	public static function addToStored(string $fingerprint, string $host, string $version, int $occurrences): ?ReceivedBugReport {
+	public static function addToStored(string $fingerprint, string $host, string $version, int $occurrences, bool $proven): ?ReceivedBugReport {
+		$same_standing = $proven ? "rbr_verdict <> 'unverified'" : "rbr_verdict = 'unverified'";
 		// The stored report's fix, if a release resolved it. The same site and
 		// version always compare the same way, so this is decided before the UPDATE.
 		$fixed = DbConnector::get_instance()->get_db_link()->prepare(
 			"SELECT rbr_fixed_in FROM rbr_received_bug_reports
-			  WHERE rbr_automatic AND rbr_fingerprint = ? AND rbr_claimed_host = ? AND rbr_claimed_version = ? AND rbr_status = 'resolved'
+			  WHERE rbr_automatic AND rbr_fingerprint = ? AND rbr_claimed_host = ? AND rbr_claimed_version = ? AND " . $same_standing . " AND rbr_status = 'resolved'
 			  ORDER BY rbr_received_bug_report_id ASC LIMIT 1");
 		$fixed->execute(array($fingerprint, $host, $version));
 		$fixed_in = (string)$fixed->fetchColumn();
@@ -246,7 +264,7 @@ class BugReportIntake {
 			        rbr_closed_time = CASE WHEN " . $flips . " THEN NULL ELSE rbr_closed_time END
 			  WHERE rbr_received_bug_report_id = (
 			        SELECT rbr_received_bug_report_id FROM rbr_received_bug_reports
-			         WHERE rbr_automatic AND rbr_fingerprint = :fp AND rbr_claimed_host = :host AND rbr_claimed_version = :version
+			         WHERE rbr_automatic AND rbr_fingerprint = :fp AND rbr_claimed_host = :host AND rbr_claimed_version = :version AND " . $same_standing . "
 			         ORDER BY rbr_received_bug_report_id ASC LIMIT 1)
 			RETURNING rbr_received_bug_report_id");
 		$stmt->bindValue(':n', $occurrences, PDO::PARAM_INT);
@@ -256,7 +274,7 @@ class BugReportIntake {
 		$stmt->execute();
 		$id = $stmt->fetchColumn();
 		if ($id !== false && $fixed_in !== '' && !$quiet) {
-			self::noteRecurred($fingerprint, $host, $version, $fixed_in);
+			self::noteRecurred($fingerprint, self::said_by($host, $proven), $version, $fixed_in);
 		}
 		return $id === false ? null : new ReceivedBugReport((int)$id, TRUE);
 	}
@@ -306,13 +324,13 @@ class BugReportIntake {
 		));
 	}
 
-	/** Unverified reports from this address in the last hour. */
+	/** Unverified reports from this address's network in the last hour. */
 	public static function unverifiedFrom(string $ip): int {
 		$stmt = DbConnector::get_instance()->get_db_link()->prepare(
 			"SELECT COUNT(*) FROM rbr_received_bug_reports
-			  WHERE rbr_sender_ip = ? AND rbr_verdict = 'unverified'
+			  WHERE rbr_sender_network = ? AND rbr_verdict = 'unverified'
 			    AND rbr_received_time > now() - INTERVAL '1 hour'");
-		$stmt->execute(array($ip));
+		$stmt->execute(array(IpAddress::network($ip)));
 		return (int)$stmt->fetchColumn();
 	}
 

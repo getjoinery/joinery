@@ -32,6 +32,7 @@
  * mailbox whose whole promise is that it does not. The protection ceremony
  * checks both at the raise; this is what holds them afterwards.
  *
+ * @version 1.12 - level 8, which gives access to a mailbox, also takes it away
  * @version 1.11 - a new grant puts the mail its mailbox already holds in the person's search index
  * @version 1.10 - a protected mailbox in the trash says so when it keeps its last member
  * @version 1.9
@@ -63,6 +64,9 @@ class InboundEmailMailboxGrant extends SystemBase {
 	public static $prefix = 'ieg';
 	public static $tablename = 'ieg_inbound_email_mailbox_grants';
 	public static $access_class = 'config';
+	// A person comes off a mailbox at the level that puts them on it: a grant is
+	// deleted for good, there is no trash for one.
+	public static $permanent_delete_permission = 8;
 	public static $owner_column = false;
 	public static $pkey_column = 'ieg_inbound_email_mailbox_grant_id';
 

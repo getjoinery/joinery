@@ -15,6 +15,7 @@
  * secret key. The secret is read through SecretBox::open(), so a value the
  * reconciler has sealed and a plaintext one both work.
  *
+ * @version 1.4 - a secret goes to an https address only (mayCarrySecret)
  * @version 1.3 - a call that reaches nothing throws ServiceUnreachableException, a ServiceClientException
  * @version 1.2 - authHeaders(): the key pair as headers, for a caller with its own HTTP client
  * @version 1.1 - secretKey() answers on a deployment with no secret_box_key instead of throwing
@@ -117,12 +118,23 @@ class ServiceClient {
 	}
 
 	/**
+	 * Whether a request holding a secret may go to $url: over https, where the
+	 * certificate says who answers, or to this machine itself.
+	 */
+	public static function mayCarrySecret(string $url): bool {
+		return preg_match('#^(https://[^/]|http://(localhost|127(\.\d{1,3}){3}|\[::1\])(:\d+)?(/|$))#i', trim($url)) === 1;
+	}
+
+	/**
 	 * One service API call. Returns the response's data array; throws
 	 * ServiceClientException with a user-facing message on any failure.
 	 */
 	public function call(string $action, array $payload): array {
 		if (!$this->configured()) {
 			throw new ServiceClientException($this->notConfiguredMessage());
+		}
+		if (!self::mayCarrySecret($this->serviceUrl())) {
+			throw new ServiceClientException($this->label() . ' was not called: its address must begin with https://, because the call carries a key.');
 		}
 		$url = $this->serviceUrl() . '/api/v1/action/' . $this->segment . '/' . rawurlencode($action);
 		$headers = array('Content-Type: application/json');

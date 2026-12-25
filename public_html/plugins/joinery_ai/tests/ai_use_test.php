@@ -123,12 +123,14 @@ check(isset(AiUse::computers()[(int)$made['api_key']->key]), 'an admin may, and 
 check(strpos(AiUse::address($pw), 'http') === 0 && substr(AiUse::address($pw), -strlen($pc)) === $pc, 'and its address is the whole of it');
 
 // The pretend computer that runs AI.
-$made = ApiKey::CreateAppPassword($uid, AiHost::PURPOSE, 'Pretend Mac');
+// The computer that runs the AI is paired by a 10; the one that uses it may be added by an 8.
+$boss = make_user('aiuseboss', 10);
+$made = ApiKey::CreateAppPassword((int)$boss->key, AiHost::PURPOSE, 'Pretend Mac');
 harness_register_model('ApiKey', (int)$made['api_key']->key);
 $H = array('X-Joinery-App-Secret: ' . $made['password']);
 $host = new AiHost(NULL);
 $host->set('aih_name', 'Pretend Mac');
-$host->set('aih_usr_user_id', $uid);
+$host->set('aih_usr_user_id', (int)$boss->key);
 $host->set('aih_apk_api_key_id', (int)$made['api_key']->key);
 $host->save();
 $host_id = (int)$host->key;

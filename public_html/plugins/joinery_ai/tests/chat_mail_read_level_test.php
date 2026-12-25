@@ -102,7 +102,7 @@ check($query_mail(new ChatTurnContext($conversation_for($admin), (int)$admin->ke
 $marker = new PasskeyCeremony(NULL);
 $marker->set('pks_session_id', $sid);
 $marker->set('pks_kind', 'stepup');
-$marker->set('pks_purpose', 'stepup_verified');
+$marker->set('pks_purpose', (string)(int)$admin->key);
 $marker->set('pks_expires_time', gmdate('Y-m-d H:i:s', time() + 3600));
 $marker->save();
 harness_register_row('pks_passkey_ceremonies', 'pks_passkey_ceremony_id', (int)$marker->key);

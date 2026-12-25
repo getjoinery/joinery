@@ -17,6 +17,7 @@
  *   - The relay reconcile scheduled task (cron, operator context) dispatches
  *     the flagged jobs, reconciles finished ones, and re-checks entitlement.
  *
+ * @version 1.14 - a claim nobody has proved blocks no other slot; of two proofs at once one wins
  * @version 1.13 - moving a shard's tenants to another: moveShardTenants(), finishMove(), moveStep(),
  *                noteCoordinatesServed(); coordinates() carries the shard a moved slot still collects from
  * @version 1.12 - the shard allowlist is shardDomains(): empty for a suspended or released slot; release
@@ -680,15 +681,15 @@ class FleetService {
 	// ----------------------------------------------------------- domain claims
 
 	/**
-	 * Create (or return) the slot's claim on a domain, with fleet-wide
-	 * uniqueness. Returns the claim carrying the TXT challenge.
+	 * Create (or return) the slot's claim on a domain no other slot has proved.
+	 * Returns the claim carrying the TXT challenge.
 	 */
 	public static function claimDomain(MailboxFleetSlot $slot, string $domain): MailboxFleetDomainClaim {
 		$domain = strtolower(trim($domain));
 		if (!preg_match('/^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$/', $domain)) {
 			throw new FleetServiceException('That is not a valid domain name.');
 		}
-		if (MailboxFleetDomainClaim::liveClaimByOtherSlot($domain, intval($slot->key)) !== null) {
+		if (MailboxFleetDomainClaim::provenClaimByOtherSlot($domain, intval($slot->key)) !== null) {
 			throw new FleetServiceException('That domain is already claimed on this fleet.');
 		}
 
@@ -731,9 +732,9 @@ class FleetService {
 		if ((string)$claim->get('mfd_status') === MailboxFleetDomainClaim::STATUS_VERIFIED) {
 			return array('verified' => true, 'message' => 'Domain already verified.');
 		}
-		// Uniqueness is re-checked at verification, not only at claim creation.
+		// Asked again here: another slot may have proved it since this claim was made.
 		$domain = (string)$claim->get('mfd_domain');
-		if (MailboxFleetDomainClaim::liveClaimByOtherSlot($domain, intval($slot->key)) !== null) {
+		if (MailboxFleetDomainClaim::provenClaimByOtherSlot($domain, intval($slot->key)) !== null) {
 			throw new FleetServiceException('That domain is already claimed on this fleet.');
 		}
 
@@ -753,14 +754,25 @@ class FleetService {
 				. ' with the value ' . $expected . ' and try again (DNS changes can take a few minutes).');
 		}
 
+		self::recordProof($slot, $claim);
+		return array('verified' => true, 'message' => 'Domain verified. The fleet will accept mail for it within a few minutes.');
+	}
+
+	/** Keep a proof that was found. Two slots may prove one domain at one moment; the database takes the first. */
+	private static function recordProof(MailboxFleetSlot $slot, MailboxFleetDomainClaim $claim): void {
 		$claim->set('mfd_status', MailboxFleetDomainClaim::STATUS_VERIFIED);
 		$claim->set('mfd_verify_time', gmdate('Y-m-d H:i:s'));
-		$claim->save();
+		try {
+			$claim->save();
+		} catch (Throwable $e) {
+			if (strpos($e->getMessage(), '23505') === false) {
+				throw $e;
+			}
+			throw new FleetServiceException('That domain is already claimed on this fleet.');
+		}
 
 		$slot->set('mft_needs_domain_sync', true);
 		$slot->save();
-
-		return array('verified' => true, 'message' => 'Domain verified. The fleet will accept mail for it within a few minutes.');
 	}
 
 	// ---------------------------------------- tenant lifecycle (cron only)

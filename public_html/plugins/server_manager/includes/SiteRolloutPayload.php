@@ -32,6 +32,7 @@
  * A run's own values (sro_fields): provision_id, and first_boot (the script's
  * fields, none of them secret).
  *
+ * @version 1.4 - pinRelease(): only a release this node's own keys signed is pinned (ReleasePin)
  * @version 1.3 - the first boot is handed no BETA_ROOT_ACCESS: no root password is kept (specs/remove_emergency_root_access.md)
  * @version 1.2 - the class comment says a retry re-images or replaces the server
  * @version 1.1 - the fields are refused past FIELDS_MAX, so the first boot fits every provider's limit
@@ -51,8 +52,6 @@ class SiteRolloutPayload implements RolloutPayload {
 	 */
 	const FIELDS_MAX = 6144;
 	const SCRIPT_MAX = 17000;
-	/** Release archive hashes this node has worked out, by archive URL, under the run directory. */
-	const RELEASE_HASH_CACHE = 'release_sha256.json';
 
 	/** @var callable|null fn(string $stream_url, string $version): array{0:string,1:string} - test seam for pinRelease() */
 	public static $release_pin = null;
@@ -312,11 +311,11 @@ class SiteRolloutPayload implements RolloutPayload {
 
 	/**
 	 * The release archive the server installs, and its sha256: [url, sha256].
-	 * This node's own archive when it publishes releases (hashed from disk),
-	 * else the one its release stream's utils/latest_release leads to, hashed
-	 * once as it is read and remembered by its address.
+	 * This node's own archive when it publishes releases, else the one its
+	 * release stream's utils/latest_release leads to. Either is checked against
+	 * the release keys this node trusts before its hash is given out (ReleasePin).
 	 *
-	 * @throws RuntimeException when no archive can be found or read
+	 * @throws RuntimeException when no archive can be found, or it is not a release this node trusts
 	 */
 	public static function pinRelease(string $stream_url, string $version = ''): array {
 		if (self::$release_pin !== null) {
@@ -333,75 +332,13 @@ class SiteRolloutPayload implements RolloutPayload {
 			foreach (new MultiUpgrade($filters, array('upg_upgrade_id' => 'DESC'), 10) as $upgrade) {
 				$name = (string)$upgrade->get('upg_name');
 				if ($name !== '' && basename($name) === $name && is_file($static_dir . $name)) {
-					return array($stream_url . '/static_files/' . $name, (string)hash_file('sha256', $static_dir . $name));
+					return array($stream_url . '/static_files/' . $name, ReleasePin::ofFile($static_dir . $name, $version));
 				}
 			}
 			throw new RuntimeException('This management node publishes releases but has no archive on disk for '
 				. ($version !== '' ? 'release ' . $version : 'its newest release') . '.');
 		}
-		$entry = $stream_url . '/utils/latest_release' . ($version !== '' ? '?version=' . rawurlencode($version) : '');
-		$archive = self::finalUrl($entry);
-		$cache = self::hashCache();
-		if (isset($cache[$archive]) && preg_match('/^[0-9a-f]{64}$/', (string)$cache[$archive])) {
-			return array($archive, (string)$cache[$archive]);
-		}
-		$sha = self::hashUrl($archive);
-		$cache[$archive] = $sha;
-		self::saveHashCache($cache);
-		return array($archive, $sha);
-	}
-
-	/** Where a release URL leads, its redirects followed. */
-	private static function finalUrl(string $url): string {
-		$ch = curl_init($url);
-		curl_setopt_array($ch, array(CURLOPT_NOBODY => true, CURLOPT_FOLLOWLOCATION => true, CURLOPT_MAXREDIRS => 5,
-			CURLOPT_RETURNTRANSFER => true, CURLOPT_TIMEOUT => 30, CURLOPT_PROTOCOLS => CURLPROTO_HTTPS,
-			CURLOPT_REDIR_PROTOCOLS => CURLPROTO_HTTPS));
-		curl_exec($ch);
-		$code = (int)curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
-		$final = (string)curl_getinfo($ch, CURLINFO_EFFECTIVE_URL);
-		$err = curl_error($ch);
-		if ($code !== 200 || stripos($final, 'https://') !== 0) {
-			throw new RuntimeException('The release at ' . $url . ' could not be found (HTTP ' . $code . ($err !== '' ? ', ' . $err : '') . ').');
-		}
-		return $final;
-	}
-
-	/** The sha256 of what a URL serves, read through once. */
-	private static function hashUrl(string $url): string {
-		$ctx = hash_init('sha256');
-		$ch = curl_init($url);
-		curl_setopt_array($ch, array(CURLOPT_FOLLOWLOCATION => false, CURLOPT_TIMEOUT => 600, CURLOPT_PROTOCOLS => CURLPROTO_HTTPS,
-			CURLOPT_WRITEFUNCTION => function ($ch, $data) use ($ctx) {
-				hash_update($ctx, $data);
-				return strlen($data);
-			}));
-		$ok = curl_exec($ch);
-		$code = (int)curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
-		$err = curl_error($ch);
-		if ($ok === false || $code !== 200) {
-			throw new RuntimeException('The release at ' . $url . ' could not be read to pin it (HTTP ' . $code . ($err !== '' ? ', ' . $err : '') . ').');
-		}
-		return hash_final($ctx);
-	}
-
-	private static function hashCachePath(): string {
-		return PathHelper::getSiteRoot() . '/' . ServerRollout::RUN_DIR . '/' . self::RELEASE_HASH_CACHE;
-	}
-
-	private static function hashCache(): array {
-		$raw = @file_get_contents(self::hashCachePath());
-		$cache = $raw !== false ? json_decode($raw, true) : null;
-		return is_array($cache) ? $cache : array();
-	}
-
-	private static function saveHashCache(array $cache): void {
-		$path = self::hashCachePath();
-		if (!is_dir(dirname($path))) {
-			@mkdir(dirname($path), 0750, true);
-		}
-		// The newest few: one per release a server was installed from.
-		@file_put_contents($path, json_encode(array_slice($cache, -20, null, true), JSON_UNESCAPED_SLASHES), LOCK_EX);
+		return ReleasePin::ofAddress($stream_url . '/utils/latest_release' . ($version !== '' ? '?version=' . rawurlencode($version) : ''), $version);
 	}
 
 	// --------------------------------------------------- the payload contract

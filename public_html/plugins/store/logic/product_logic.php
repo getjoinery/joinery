@@ -1,5 +1,6 @@
 <?php
 /**
+ * @version 1.9 - a line is edited only on its own product's page, whose questions its answers are
  * @version 1.8 - a refused product, companion line or donation leaves the cart as it was
  * @version 1.7 - a donation typed while editing a line is added like one typed on a new line, unless the cart holds that
  *                amount already
@@ -89,11 +90,19 @@ function product_logic(array $input): LogicResult {
 	$page_vars['already_owned'] = ($ownership_tag !== '' && $user && !Ownership::is_each_tag($ownership_tag)
 		&& Ownership::user_owns($user->key, $ownership_tag));
 
+	// The line a request edits, when it is a line of this page's product. What the
+	// buyer answers here are this product's questions, so another product's line
+	// is never written from them; and a line's number is used again once it is
+	// gone, so an old tab can name one honestly.
+	$own_line = function ($index) use ($product) {
+		$line = $index === null ? null : ShoppingCart::current()->get_item(intval($index));
+		return $line !== null && (int)$line[1]->key === (int)$product->key ? $line : null;
+	};
+
 	// Handle edit_item mode: pre-fill form with existing cart item data
 	$edit_item_index = isset($input['edit_item']) ? intval($input['edit_item']) : null;
 	if ($edit_item_index !== null && empty($_POST)) {
-		$cart = ShoppingCart::current();
-		$cart_item = $cart->get_item($edit_item_index);
+		$cart_item = $own_line($edit_item_index);
 		if ($cart_item) {
 			$page_vars['edit_item_index'] = $edit_item_index;
 			$page_vars['prefill_data'] = $cart_item[2]; // form_data is element [2]
@@ -103,11 +112,11 @@ function product_logic(array $input): LogicResult {
 	// A refused form comes back to this page with the reason above the form
 	// and what the buyer typed still in it, never as an error page that loses
 	// the form. The reason is the store's or a requirement's own sentence.
-	$refused = function (string $message, bool $is_html = false) use (&$page_vars, $input): LogicResult {
+	$refused = function (string $message, bool $is_html = false) use (&$page_vars, $input, $own_line): LogicResult {
 		$page_vars['form_error'] = $message;
 		$page_vars['form_error_is_html'] = $is_html;
 		$page_vars['prefill_data'] = $_POST;
-		if (isset($input['edit_item_index'])) {
+		if ($own_line($input['edit_item_index'] ?? null) !== null) {
 			$page_vars['edit_item_index'] = intval($input['edit_item_index']);
 		}
 		$page_vars['cart'] = ShoppingCart::current();
@@ -195,10 +204,11 @@ function product_logic(array $input): LogicResult {
 
 			// The product, its companion lines and the donation go in together:
 			// a refusal of any one leaves the cart as the buyer had it.
-			$cart->all_or_nothing(function () use ($cart, $product, $form_data, $input, $companion_lines, $add_donation) {
-				// Check if we're updating an existing cart item
+			$cart->all_or_nothing(function () use ($cart, $product, $form_data, $input, $companion_lines, $add_donation, $own_line) {
+				// An edit of a line that is there and is this product's; any other
+				// is a new line, with all that adding one asks.
 				$edit_index = isset($input['edit_item_index']) ? intval($input['edit_item_index']) : null;
-				if ($edit_index !== null && $cart->get_item($edit_index) !== null) {
+				if ($own_line($edit_index) !== null) {
 					// The companion lines this item contributed were priced from the
 					// answers being replaced. Editing the parent without them would
 					// leave the cart charging for the buyer's previous answer — a

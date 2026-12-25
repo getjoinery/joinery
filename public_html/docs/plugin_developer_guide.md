@@ -1535,7 +1535,7 @@ A contract may name one field whose value a single plugin holds (`unique`), such
 |---|---|---|
 | `signal_subscriber` | `name`, `class`, `method`, `signals` | [Plugin Signals & Subscribers](#plugin-signals--subscribers-declarative) |
 | `direct_kind` | `kind`, `class` (a `DirectKindHandler`), optional `gate`, `recipient` | [Joinery Direct](joinery_direct.md#serving-a-kind-the-plugin-surface) |
-| `file_source` | `tag`, `label`, optional `internal`, `default_view` | [File Origin Tags](#file-origin-tags-declarative) |
+| `file_source` | `tag`, `label`, optional `internal`, `default_view`, `owner_only` | [File Origin Tags](#file-origin-tags-declarative) |
 | `provisioner` | `key`, `label`, `check`, optional `details`, `fixed_by_installer`, `fleet_report` | [Declaring host provisioners](#declaration) |
 | `rollout_payload` (internal) | `key`, `class` (a `RolloutPayload`) | [Server Rollouts](server_rollouts.md#writing-a-payload) |
 | `mailbox.inbound_handler` (Mailbox's, internal) | `key`, `class` (an `InboundAddressHandler`), optional `label` | [Mailbox: email handlers](../plugins/mailbox/docs/overview.md#email-handlers-and-personal-addresses) |
@@ -1673,6 +1673,7 @@ Every file row carries an origin tag (`fil_source`) naming what created it, and 
 | `label` | Required. The human name listing filters and pickers show. |
 | `internal` | Optional, default `false`. A file the system made for its own use; no browse surface lists it. Not a permission — `File::is_viewable()` alone decides who may read a file. |
 | `default_view` | Optional, default `false`. Included when a listing opens with no filter chosen. |
+| `owner_only` | Optional, default `false`. The file is as private as what it belongs to (a mail attachment, a person's old mail, a file sent in a conversation): only its owner opens or changes it by its own address, at no staff level can anyone else, and neither the admin Files page nor an AI read of files names it. The feature shows it on its own pages to whoever its own rule lets in. |
 
 - **Keep the tag string as a constant on one of the plugin's own classes**, e.g. `BoardsUploads::FILE_SOURCE = 'boards_attachment'`, and stamp it when the file is created: `File::createFromUpload($tmp, $name, $mime, $user_id, array('fil_source' => BoardsUploads::FILE_SOURCE, ...))`. Core's `File::SOURCE_*` constants are core's own tags only.
 - **Declarations are read off disk, active or not** (`FileSourceDeclarations`, cached per request), so a deactivated plugin's files keep their name and an internal tag stays unlisted while its plugin is off.

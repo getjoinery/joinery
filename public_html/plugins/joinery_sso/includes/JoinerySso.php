@@ -262,7 +262,7 @@ class JoinerySso {
 			$response = $client->post(
 				$home . '/api/v1/action/joinery_sso/redeem',
 				(string)json_encode(array('code' => $code, 'proof' => $proof, 'site' => $own)),
-				array('Content-Type: application/json', 'Accept: application/json')
+				array('Content-Type' => 'application/json', 'Accept' => 'application/json')
 			);
 		} catch (Throwable $e) {
 			error_log('JoinerySso: could not reach ' . $home . ' to redeem a code: ' . $e->getMessage());

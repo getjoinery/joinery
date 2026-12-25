@@ -40,7 +40,7 @@ Career Area
                                 <img src="assets/img/normal/career-logo7.png" alt="Image">
                             </div>-->
                             <div class="author-info">
-                                <h2 class="sec-title page-title mb-10"><?php echo $product->get('pro_name'); ?></h2>
+                                <h2 class="sec-title page-title mb-10"><?php echo htmlspecialchars((string)$product->get('pro_name'), ENT_QUOTES, 'UTF-8'); ?></h2>
                             </div>
                         </div>
                         <div class="job-description mb-40">

@@ -29,6 +29,7 @@
  *
  * See specs/mail_archive_import.md.
  *
+ * @version 1.14 - the working area is the run's own (MailImportRun::workDir())
  * @version 1.13 - a scan passes on what it left out of the archive (left_out, left_out_names)
  * @version 1.12 - the run's counters are recounted from the entries after each batch (B68)
  * @version 1.11 - the plugin's file origin tag is its own constant, declared in plugin.json "fileSources"
@@ -133,9 +134,10 @@ class MailArchiveImporter {
 	 * was actually put in it.
 	 */
 	public function workDir(): string {
-		$dir = (string)$this->run->get('mir_work_dir');
-		if ($dir === '') {
-			$dir = sys_get_temp_dir() . '/joinery-mail-import-' . intval($this->run->key);
+		// A run that began in another folder starts over in this one: only what is
+		// unpacked here is known to be the archive's.
+		$dir = $this->run->workDir();
+		if ((string)$this->run->get('mir_work_dir') !== $dir) {
 			$this->run->writeColumns(array('mir_work_dir' => $dir));
 		}
 		return $dir;
@@ -785,20 +787,8 @@ class MailArchiveImporter {
 
 	/** Remove the working area. The source file itself is not ours to delete. */
 	public function cleanup(): void {
-		$dir = (string)$this->run->get('mir_work_dir');
-		if ($dir === '' || !is_dir($dir) || strpos($dir, 'joinery-mail-import-') === false) {
-			return;
-		}
-		try {
-			$items = new RecursiveIteratorIterator(
-				new RecursiveDirectoryIterator($dir, FilesystemIterator::SKIP_DOTS),
-				RecursiveIteratorIterator::CHILD_FIRST);
-			foreach ($items as $item) {
-				$item->isDir() ? @rmdir($item->getPathname()) : @unlink($item->getPathname());
-			}
-			@rmdir($dir);
-		} catch (Throwable $e) {
-			error_log('MailArchiveImporter: could not clear the working area ' . $dir . ' — ' . $e->getMessage());
+		if (is_dir($this->run->workDir())) {
+			MailImportRun::removeTree($this->run->workDir());
 		}
 	}
 

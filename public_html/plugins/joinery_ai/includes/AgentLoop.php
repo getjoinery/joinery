@@ -466,6 +466,13 @@ class AgentLoop {
             $msg = get_class($e) . ': ' . $e->getMessage();
             $finish($msg, true);
             return ['type' => 'tool_result', 'tool_use_id' => $id, 'content' => $msg, 'is_error' => true];
+        } catch (Error $e) {
+            // A fault in the tool's own code ends this call, not the run. What it
+            // says names files and types, which are the log's to hold.
+            error_log("AgentLoop: tool '$name' failed: " . get_class($e) . ': ' . $e->getMessage() . ' at ' . $e->getFile() . ':' . $e->getLine());
+            $msg = "The tool '$name' failed with an internal error, which is logged on this site.";
+            $finish($msg, true);
+            return ['type' => 'tool_result', 'tool_use_id' => $id, 'content' => $msg, 'is_error' => true];
         }
 
         // A tool result is normally text, but a tool may return content BLOCKS

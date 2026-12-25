@@ -63,7 +63,7 @@
 
 		$registrant = new User($event_registrant->get('evr_usr_user_id'), TRUE);
 
-		$registrant_emails .= $registrant->display_name() . ' &lt;'.htmlspecialchars($registrant->login_label()). '&gt;, ';
+		$registrant_emails .= htmlspecialchars((string)$registrant->display_name(), ENT_QUOTES, 'UTF-8') . ' &lt;'.htmlspecialchars($registrant->login_label()). '&gt;, ';
 	}
 	echo '<p>'.$registrant_emails. '</p>';
 	$page->end_box();
@@ -74,7 +74,7 @@
 
 		$registrant = new User($waiting_list->get('ewl_usr_user_id'), TRUE);
 
-		$registrant_emails .= $registrant->display_name() . ' &lt;'.htmlspecialchars($registrant->login_label()). '&gt;, ';
+		$registrant_emails .= htmlspecialchars((string)$registrant->display_name(), ENT_QUOTES, 'UTF-8') . ' &lt;'.htmlspecialchars($registrant->login_label()). '&gt;, ';
 	}
 	$page->begin_box($pageoptions);
 	echo '<p>'.$registrant_emails. '</p>';

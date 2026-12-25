@@ -1,7 +1,7 @@
 {
     "name": "Mailbox",
     "description": "Self-hosted email: receiving, forwarding, local mailboxes, webmail reader, IMAP sync, DKIM/SRS",
-    "version": "1.0.44",
+    "version": "1.0.45",
     "author": "Joinery",
     "license": "PolyForm-Noncommercial-1.0.0",
     "status": "stable",
@@ -52,8 +52,8 @@
             {"kind": "mail", "class": "MailDirectHandler", "gate": "contacts", "recipient": "email_store"}
         ],
         "file_source": [
-            {"tag": "email_attachment", "label": "Mail attachments", "internal": false, "default_view": false},
-            {"tag": "mail_import_archive", "label": "Mail import archives", "internal": false, "default_view": false},
+            {"tag": "email_attachment", "label": "Mail attachments", "internal": false, "default_view": false, "owner_only": true},
+            {"tag": "mail_import_archive", "label": "Mail import archives", "internal": false, "default_view": false, "owner_only": true},
             {"tag": "mailbox_search_index", "label": "Search index", "internal": true, "default_view": false}
         ],
         "provisioner": [
@@ -479,6 +479,7 @@
         },
         {
             "name": "mailbox_forwarding_smtp_host",
+            "access_class": "keys",
             "default": "",
             "group": "forwarding",
             "label": "Forwarding SMTP Host",
@@ -486,6 +487,7 @@
         },
         {
             "name": "mailbox_forwarding_smtp_port",
+            "access_class": "keys",
             "default": "",
             "group": "forwarding",
             "label": "Forwarding SMTP Port",
@@ -609,11 +611,16 @@
         },
         {
             "name": "mailbox_fleet_service_url",
+            "access_class": "keys",
             "default": "",
             "group": "fleet",
             "label": "Relay service URL",
             "type": "text",
-            "helptext": "The service this deployment rents its relay spot from. Enrolment itself happens on the Setup tab."
+            "helptext": "The service this deployment rents its relay spot from. Enrolment itself happens on the Setup tab.",
+            "validation": {
+              "pattern": "/^https:\\/\\/([A-Za-z0-9.-]+|\\[[0-9A-Fa-f:.]+\\])(:[0-9]+)?\\/?$/",
+              "messages": { "pattern": "An https URL with a host name or address and optional port, and nothing after it (https://example.com or https://[2001:db8::1])." }
+            }
         },
         {
             "name": "mailbox_fleet_api_public_key",

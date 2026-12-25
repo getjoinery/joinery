@@ -35,6 +35,7 @@
  *
  * Run: php tests/run.php --only=plugins/mailbox/tests/recipient_lookup_test.php
  *
+ * @version 1.4 - an SRS bounce address: no secret, no notice; and only a delivery report gets one, in fixed words
  * @version 1.3 - unmatched_policy(): the one word the router routes by; the Setup tab's row for the machine's own mail to root
  * @version 1.2 - reads the restrictions through postconf_set, the installer's only writer of main.cf settings
  * @version 1.1 - the pull routes transport mail through the router: a dropped postmaster
@@ -191,8 +192,42 @@ $srs = 'SRS0=h=TT=x.com=y@' . $fwd;
 check($router->processEmail($raw($srs), $srs) === 0,
 	'an SRS bounce address with SRS off is dropped, never refused');
 harness_set_setting_mem('mailbox_srs_enabled', '1');
+harness_set_setting_mem('mailbox_srs_secret', 'a-secret-of-this-test');
 check($router->processEmail($raw($srs), $srs) === 0,
 	'an SRS bounce address with SRS on goes to the SRS handling (an invalid one is dropped)');
+
+/** What is mailed when $type, saying $words, arrives for $address. */
+$bounced = function (string $address, string $type) use ($router): array {
+	$mail = "Return-Path: <>\r\nFrom: Mail Delivery <mailer-daemon@far.example>\r\nTo: <" . $address . ">\r\nSubject: Buy my words\r\n"
+		. "Message-ID: <" . bin2hex(random_bytes(8)) . "@far.example>\r\nDate: " . gmdate('D, d M Y H:i:s') . " +0000\r\nMIME-Version: 1.0\r\n"
+		. "Content-Type: " . $type . "\r\n\r\n--b\r\nContent-Type: text/plain\r\n\r\nbuy at https://words.example\r\n--b--\r\n";
+	$mails = array();
+	EmailSender::$capture = function ($template, $to, $vars, $message) use (&$mails) {
+		$mails[] = array('to' => (string)$to, 'all' => $message->getSubject() . "\n" . $message->getTextBody());
+		return true;
+	};
+	try { $router->processEmail($mail, $address); } finally { EmailSender::$capture = null; }
+	return $mails;
+};
+harness_set_setting_mem('email_dry_run', '0');
+$report = "multipart/report; report-type=delivery-status;\r\n\tboundary=\"b\"";
+$good = (new SRSRewriter())->rewrite('writer@far.example', $fwd);
+$sent = $bounced($good, $report);
+check(count($sent) === 1 && $sent[0]['to'] === 'writer@far.example', 'a delivery report to a good SRS address tells the original sender', json_encode($sent));
+check(count($sent) === 1 && stripos($sent[0]['all'], 'words') === false && strpos($sent[0]['all'], $fwd) !== false, 'in our own words, with nothing of the report in them', json_encode($sent));
+foreach (array('text/plain' => 'a person\'s mail', 'multipart/report; report-type=disposition-notification; boundary="b"' => 'a read receipt') as $type => $what) {
+	check($bounced($good, $type) === array(), $what . ' to that address goes no further');
+}
+// A secret that is not set, or that this site cannot open, reads as empty.
+$forged = 'SRS0=' . substr(base64_encode(hex2bin(substr(hash_hmac('sha256', ($day = base_convert((string)intdiv(time(), 86400), 10, 36)) . '=far.example=victim', ''), 0, 8))), 0, 6)
+	. '=' . $day . '=far.example=victim@' . $fwd;
+foreach (array('', '  ') as $secret) {
+	$with = new SRSRewriter($secret);
+	check(!$with->validate($forged) && $with->rewrite('a@b.example', $fwd) === 'a@b.example', 'with ' . ($secret === '' ? 'no' : 'a blank') . ' secret an address signed with no key is not valid, and a forward keeps its sender');
+}
+harness_set_setting_mem('mailbox_srs_secret', '  ');   // an empty one in memory would be read from the table
+check(!SRSRewriter::ready() && $bounced($forged, $report) === array(), 'and with the switch on and no secret, nothing is sent for it');
+harness_set_setting_mem('email_dry_run', '1');
 check(SRSRewriter::isSRSAddress('srs0=h=tt=x.com=y@' . $fwd), 'an SRS address is recognised in any case, as the lookup does');
 
 section('What an unclaimed address gets is one answer (InboundEmailDomain::unmatched_policy())');

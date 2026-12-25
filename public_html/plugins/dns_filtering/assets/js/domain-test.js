@@ -5,6 +5,7 @@
  * #domain-test-config: { device_id, can_add_rules, held }. held: the device's lock is
  * closed today, so a domain may be blocked and not allowed.
  *
+ * @version 1.3 - escHtml() escapes quotes: a scanned page's text goes into attributes too
  * @version 1.2 - on a locked day Block is offered and Allow is not
  * @version 1.1 - the result shows by the hidden property: it starts [hidden], which beats
  *   style.display, so a test's answer never appeared
@@ -25,9 +26,9 @@
 	};
 
 	function escHtml(s) {
-		var div = document.createElement('div');
-		div.appendChild(document.createTextNode(String(s)));
-		return div.innerHTML;
+		return String(s).replace(/[&<>"']/g, function (c) {
+			return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+		});
 	}
 
 	function detectMode(input) {

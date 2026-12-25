@@ -34,6 +34,10 @@ A site that has posts and `blog_active` on, but not the plugin, has it installed
 
 Posts and the feed once answered at `/post/{slug}` and `/rss20_feed`. When the plugin is active, `PluginAddressMoves` writes a 301 row in `url_urls` from each of those to its address under the blog word, once, for the posts there were then, and switches `urls_active` on. A row an admin already made for one of those addresses is left alone.
 
+## Comments
+
+Members may comment while `comments_active` is on, and visitors too while `comments_unregistered_users` is; a visitor answers the anti-spam question and, where the site has captcha keys, a captcha. A member's account, or a visitor's network (an IPv4 address, an IPv6 /64), may leave three comments in a minute (`Comment::LIMIT`, `LIMIT_SECONDS`); a fourth is refused in its form, with the text still there. The name on a comment is the one typed with it, so the comment admin pages show the account it was sent from beside it.
+
 ## How it plugs into core
 
 | Core page or moment | Extension point | Registered in |
@@ -55,4 +59,4 @@ A theme with its own blog pages keeps them at `theme/{theme}/plugins/joinery_blo
 
 - `tests/blog_wiring_test.php`: core has none of the blog; with the plugin on, the four addresses route to its views, posts and tags link under the word, the registries and menu rows are there, and the listing is offered as a homepage; with it off, nothing answers and the homepage is the welcome page.
 - `tests/blog_forwarding_test.php`: the forwarding rows for old post and feed addresses, written once, leaving an admin's row alone.
-- `tests/blog_text_test.php`: comments and names are kept as typed and escaped on every post page, a refused comment comes back in its form with the message and what was typed, and the feed is well-formed XML whatever is typed.
+- `tests/blog_text_test.php`: comments and names are kept as typed and escaped on every post page, a refused comment comes back in its form with the message and what was typed, a fourth comment in a minute is refused, the admin pages show the account behind a name, and the feed is well-formed XML whatever is typed.

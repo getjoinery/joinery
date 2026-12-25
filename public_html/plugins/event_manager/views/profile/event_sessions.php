@@ -72,7 +72,7 @@
 
                 <?php if($page_vars['event']->get('evt_short_description')): ?>
                 <div class="jy-panel">
-                    <?php echo $page_vars['event']->get('evt_short_description'); ?>
+                    <?php echo htmlspecialchars((string)$page_vars['event']->get('evt_short_description'), ENT_QUOTES, 'UTF-8'); ?>
                 </div>
                 <?php endif; ?>
 

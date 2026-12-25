@@ -20,6 +20,7 @@
  * "unverified". A second mode sends to any external address for a manual
  * deliverability spot-check.
  *
+ * @version 2.6 - the wait finds only a message this page sent; a failed send shows only what was logged since it began
  * @version 2.5 - the recipient starts empty
  * @version 2.4 - the loopback wait is assets/js/email-send-test.js (no inline script)
  * @version 2.3 - works on a site without the mailbox plugin: loopback is offered only when it is active
@@ -45,7 +46,17 @@ $session->check_permission(5);
 $settings = Globalvars::get_instance();
 $db = DbConnector::get_instance()->get_db_link();
 
+// The word in each test message, by which the wait finds it again.
+const EST_TOKEN = '/^est[0-9a-f]{10}$/D';
+
 // ---------------------------------------------------------------- helpers
+
+/** The site's error log, and how long it is now. */
+function est_error_log(): array {
+    $log = realpath(__DIR__ . '/../../logs/error.log');
+    clearstatcache();
+    return [$log ?: '', $log ? (int)@filesize($log) : 0];
+}
 
 /**
  * Pick an enabled inbound domain for the loopback, preferring a store catch-all.
@@ -64,14 +75,15 @@ function est_pick_loopback_domain($db) {
 }
 
 /**
- * Pull the most recent provider "Send failed: <reason>" lines from the error
- * log so a failed send can show what the provider actually said (e.g. Mailgun's
- * "Mailgun rejected the API key."), instead of a generic message. Read-only,
- * guarded; returns up to 3 recent reasons or null.
+ * The provider's "Send failed: <reason>" lines written to the error log since
+ * it was $from bytes long, so a failed send can show what the provider actually
+ * said (e.g. Mailgun's "Mailgun rejected the API key."), instead of a generic
+ * message. What the log held before the send is the site's other mail and not
+ * shown. Read-only, guarded; returns up to 3 reasons or null.
  */
-function est_recent_send_error() {
-    $log = realpath(__DIR__ . '/../../logs/error.log');
-    if (!$log || !is_readable($log)) {
+function est_recent_send_error(int $from) {
+    [$log, $size] = est_error_log();
+    if ($log === '' || $size <= $from || !is_readable($log)) {
         return null;
     }
     // Read only the tail — the error log can be enormous, so never file() it.
@@ -79,11 +91,8 @@ function est_recent_send_error() {
     if (!$fh) {
         return null;
     }
-    $size = @filesize($log);
-    $want = 65536;
-    if ($size && $size > $want) {
-        @fseek($fh, -$want, SEEK_END);
-    }
+    $want = min(65536, $size - $from);
+    @fseek($fh, $size - $want);
     $chunk = @fread($fh, $want);
     @fclose($fh);
     if ($chunk === false || $chunk === '') {
@@ -127,13 +136,15 @@ function est_dkim_info($raw) {
 
 if (isset($_GET['check']) && $_GET['check'] !== '') {
     header('Content-Type: application/json');
-    $token = preg_replace('/[^a-z0-9]/i', '', (string)$_GET['check']);
-    if ($token === '' || !class_exists('InboundEmailMessage')) { echo json_encode(['found' => false]); exit; }
+    // Only a test message is looked for: any other word would search the mail
+    // of every mailbox on the site.
+    $token = (string)$_GET['check'];
+    if (!preg_match(EST_TOKEN, $token) || !class_exists('InboundEmailMessage')) { echo json_encode(['found' => false]); exit; }
 
     $like = '%' . $token . '%';
     $stmt = $db->prepare(
         "SELECT iem_inbound_email_message_id, iem_sender, iem_subject, iem_received_time,
-                iem_dkim_result, iem_spf_result, iem_dmarc_result, iem_auth_source, iem_raw_message
+                iem_dkim_result, iem_spf_result, iem_dmarc_result, iem_auth_source, iem_raw_headers, iem_raw_message
          FROM iem_inbound_email_messages
          WHERE iem_recipient ILIKE ? OR iem_subject ILIKE ?
          ORDER BY iem_received_time DESC LIMIT 1"
@@ -157,7 +168,7 @@ if (isset($_GET['check']) && $_GET['check'] !== '') {
         'sender'      => $row['iem_sender'],
         'subject'     => $row['iem_subject'],
         'received'    => $row['iem_received_time'],
-        'dkim'        => est_dkim_info($row['iem_raw_message']),
+        'dkim'        => est_dkim_info($row['iem_raw_headers'] ?: $row['iem_raw_message']),
         'auth'        => [
             'spf'    => $row['iem_spf_result'],
             'dkim'   => $row['iem_dkim_result'],
@@ -197,6 +208,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $subject = 'Joinery email self-test ' . $token;
         $body = "Automated email self-test.\nMode: $mode\nToken: $token\nSent (UTC): " . gmdate('c') . "\n";
         $ok = false; $err = null;
+        [, $logged_before] = est_error_log();
         // Buffer the send so any stray provider output can't trip a later
         // "headers already sent" when admin_header runs.
         ob_start();
@@ -212,7 +224,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         ob_end_clean();
 
         if (!$ok && !$err) {
-            $log_errs = est_recent_send_error();
+            $log_errs = est_recent_send_error($logged_before);
             $err = $log_errs ? implode("\n", $log_errs) : 'The configured provider rejected the message (no detail captured).';
         }
         $result = ['mode' => $mode, 'ok' => $ok, 'error' => $err, 'to' => $to, 'token' => $token, 'subject' => $subject];

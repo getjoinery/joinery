@@ -93,6 +93,7 @@ before declarations are loadable.
 | `show_when` | `{ "other_setting": "value" }`, or a list of values any one of which shows the field. Compiles to FormWriter `visibility_rules`. |
 | `secret` | A credential: never emits its stored value; a stored one is a locked field with Reset (see Credentials below). |
 | `vault_gated` | Changing it requires an open vault unlock window. |
+| `access_class` | A class of `permissions.json` whose write level a change needs, on top of the page's own. `keys` (10) for a setting that says where a stored credential, or the site's mail, is sent: a server address, the email service, the address test mail is redirected to. `SettingsWriter` refuses a change below it, and the field is drawn locked. |
 | `managed` | Machine-written. Never rendered on a form. Mutually exclusive with `label`. |
 | `rows` | Rows for a `textarea`. |
 | `helptext` | Explanation shown under the field. |

@@ -807,8 +807,16 @@ abstract class SystemBase {
 	
 	function set($key, $value, $check_existance=TRUE) {
 		if ($check_existance && !array_key_exists($key, static::$field_specifications)) {
-			$display_value = is_array($value) || is_object($value) ? json_encode($value) : $value;
-			error_log('EXCEPTION: Attempting to set the non-defined field ' . $key . ' of ' . get_class($this) . ' to ' . $display_value . '. Trace:' . print_r(debug_backtrace(FALSE), TRUE));
+			// The value's type and the line that set it, never the value or a
+			// caller's arguments: they are whatever the record is about. The
+			// name can come from a request, so it is cut to one.
+			$at = '?';
+			foreach (debug_backtrace(DEBUG_BACKTRACE_IGNORE_ARGS, 5) as $frame) {
+				if ($frame['function'] !== 'set') break;
+				$at = ($frame['file'] ?? '?') . ':' . ($frame['line'] ?? '?');
+			}
+			error_log('EXCEPTION: Attempting to set the non-defined field ' . substr(preg_replace('/[^A-Za-z0-9_.\-]/', '', (string)$key), 0, 64)
+				. ' of ' . get_class($this) . ' (' . get_debug_type($value) . ') at ' . $at);
 		}
 		if (!empty(static::$sealed_fields) && in_array($key, static::$sealed_fields, true)) {
 			$this->sealed_dirty[$key] = true;
@@ -2989,7 +2997,7 @@ abstract class SystemBase {
 				return true;				
 			}
 		}
-		throw new Exception(
+		throw new SystemBaseException(
 			'This '.static::$tablename.' column ('.static::$prefix.'_delete_time) does not exist');
 	}
 	
@@ -3005,7 +3013,7 @@ abstract class SystemBase {
 				return true;			
 			}
 		}
-		throw new Exception(
+		throw new SystemBaseException(
 			'This '.static::$tablename.' column ('.static::$prefix.'_delete_time) does not exist');
 	}
 	
@@ -3456,7 +3464,7 @@ abstract class SystemBase {
 		if ($_SERVER['REQUEST_METHOD'] !== 'GET')                      return;
 
 		$msg = "GET-request mutation ({$op} on " . static::class . ') at '
-		     . ($_SERVER['REQUEST_URI'] ?? '?') . ' — a GET must not persist data. '
+		     . GuardedPdo::addressShown((string)($_SERVER['REQUEST_URI'] ?? '?')) . ' — a GET must not persist data. '
 		     . 'Guard the save with LibraryFunctions::isFormSubmission(): what a person asks for is a POST. '
 		     . 'Only a write the server makes for itself goes through SystemBase::server_initiated_write().';
 		error_log('[GET_MUTATION] ' . $msg . "\n" . (new Exception())->getTraceAsString());

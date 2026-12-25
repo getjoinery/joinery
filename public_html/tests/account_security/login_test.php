@@ -163,6 +163,18 @@ $known->check_password('wrong password');
 $real = microtime(true) - $t0;
 check($spent > 0.25 * $real, 'an unknown email spends a password check\'s time',
 	sprintf('dummy %.0f ms vs real %.0f ms', $spent * 1000, $real * 1000));
+// So does an account whose stored hash is not one PHP makes: one brought from
+// an older system, or one that has set no password. Set on the object, never saved.
+require_once(PathHelper::getIncludePath('includes/PasswordHash.php'));
+foreach (array('an older hash' => (new PasswordHash(8, TRUE))->HashPassword('something else'), 'no password' => '', 'a password switched off' => '*0') as $what => $hash) {
+	$old = new User($user->key, TRUE);
+	$old->set('usr_password', $hash);
+	$t0 = microtime(true);
+	$ok = $old->check_password('wrong password');
+	$took = microtime(true) - $t0;
+	check($ok === false && $took > 0.5 * $spent, "an account with $what spends it too",
+		sprintf('%.1f ms vs %.1f ms', $took * 1000, $spent * 1000));
+}
 // That timing ran on this test process's fast parameters; the hash a real
 // sign-in spends must carry PHP's own Argon2id defaults, what every real
 // password is hashed with.
@@ -389,7 +401,36 @@ foreach (array(
 		($admitted ? 'admitted: ' : 'refused: ') . $v6_ip, 'redirect: ' . var_export($res->redirect, true));
 }
 
+// A list that cannot be used is refused as it is saved, by any way of saving.
+foreach (array(
+	'one address that is no list' => '"198.51.100.7"',
+	'a named entry'               => '{"home": "198.51.100.7"}',
+	'an address with a typo'      => json_encode(array('198.51.100.7', '198.51.100.777')),
+	'an entry that is a number'   => '[7]',
+	'text that is not JSON'       => 'everyone',
+) as $what => $value) {
+	$bad = new User($restricted->key, TRUE);
+	$bad->set('usr_allowed_ips', $value);
+	$said = '';
+	try { $bad->save(); } catch (DisplayableUserException $e) { $said = $e->getMessage(); }
+	check(strpos($said, 'Allowed Login IPs') === 0, "refused on save: $what", $said);
+}
+// One that is there all the same is a limit that cannot be read, not no limit.
+$store = DbConnector::get_instance()->get_db_link()->prepare('UPDATE usr_users SET usr_allowed_ips = ?::jsonb WHERE usr_user_id = ?');
+foreach (array('"198.51.100.7"' => false, '{"home": "198.51.100.7"}' => false, '7' => false,
+	'null' => true, '[]' => true, '{}' => true) as $value => $admitted) {
+	$store->execute(array($value, (int)$restricted->key));
+	check((new User($restricted->key, TRUE))->is_ip_allowed('203.0.113.55') === $admitted,
+		'stored as ' . $value . ': ' . ($admitted ? 'no limit' : 'nobody is let in'));
+}
+$other = new User($restricted->key, TRUE);
+$store->execute(array('"198.51.100.7"', (int)$restricted->key));
+$other->set('usr_first_name', 'Renamed');
+$other->save();
+check((new User($restricted->key, TRUE))->get('usr_first_name') === 'Renamed', 'and an unrelated save of that account still goes through');
+
 // An empty allowlist means unrestricted, not locked out.
+$restricted = new User($restricted->key, TRUE);
 $restricted->set('usr_allowed_ips', null);
 $restricted->save();
 login_set_ip('192.0.2.31');

@@ -18,7 +18,10 @@
  *     domain's when there is one;
  *   - a context the loop never told its endpoint reads as cloud;
  *   - AgentLoop tells the context its resolution's trust.
+ * A mail attachment's name is mail too: no AI read of files returns it, nor
+ * any other file that is its owner's alone (File::ai_travel_filter()).
  *
+ * @version 1.1 - files that are their owner's alone
  * @version 1.0
  */
 
@@ -33,7 +36,7 @@ class MailConsentReadContext implements ToolContext {
 	public function untrustedNonce(): string { return 'testnonce'; }
 	public function endpointTrust(): string { return $this->trust ?? 'cloud'; }
 	public function setEndpointTrust(string $trust): void { $this->trust = $trust; }
-	public function allowedModels(): array { return array('InboundEmailMessage'); }
+	public function allowedModels(): array { return array('InboundEmailMessage', 'File'); }
 	public function allowedActions(): array { return array(); }
 	public function queuesWrites(): bool { return false; }
 	public function executesInline(string $tool_name): bool { return true; }
@@ -107,6 +110,18 @@ check(qmc_readable('cloud', $domains) === array('cloud'), 'a cloud model reads c
 	json_encode(qmc_readable('cloud', $domains)));
 check(qmc_readable(null, $domains) === array('cloud'), 'a context never told its endpoint reads as cloud',
 	json_encode(qmc_readable(null, $domains)));
+
+section('No AI read of files names one that is its owner\'s alone');
+$holder = make_user('QmcHolder', 0);
+foreach (array('email_attachment', 'mail_import_archive', 'ai_chat_upload', 'messenger_attachment', File::SOURCE_USER_UPLOAD) as $source) {
+	$file = File::createFromBytes('kept ' . $source . ' ' . $tag, $source . '-' . $tag . '.txt', 'text/plain', (int)$holder->key,
+		array('fil_private' => true, 'fil_source' => $source));
+	harness_register_model('File', (int)$file->key);
+}
+foreach (array('local', 'cloud') as $trust) {
+	$rows = ModelQueryExecutor::query('File', array('fil_usr_user_id' => (int)$holder->key), array(), 10, array('fil_source'), new MailConsentReadContext($trust));
+	check(array_column($rows, 'fil_source') === array(File::SOURCE_USER_UPLOAD), "a $trust model is told of the upload and of none of the other four", json_encode($rows));
+}
 
 section('A consent value nobody recognises reads as local');
 $db = DbConnector::get_instance()->get_db_link();

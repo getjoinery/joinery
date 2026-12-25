@@ -4,6 +4,7 @@
  * credential is revoked, so its next check-in is refused and the app offers
  * to pair again or uninstall; any job it was running fails at once.
  *
+ * @version 1.0.1 - asks for the level that may change keys (keys:write)
  * @version 1.0.0
  */
 
@@ -19,7 +20,7 @@ function ai_host_remove_logic(array $input): LogicResult {
 function ai_host_remove_logic_descriptor(): array {
 	return array(
 		'requires_session' => true,
-		'auth'             => array('min_user_permission' => 'config:write', 'requires_browser_session' => true),
+		'auth'             => array('min_user_permission' => 'keys:write', 'requires_browser_session' => true),
 		'description'      => 'Remove a computer paired with this site for AI work; its credential is revoked',
 		'input'            => array(
 			'host_id' => array('type' => 'int', 'required' => true, 'label' => 'Computer'),

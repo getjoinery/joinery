@@ -9,6 +9,7 @@
  *
  * Loaded deferred, after passkeys.js, vault-crypto.js and recovery-readiness.js.
  *
+ * @version 1.9 - the page to return to is tested with joinerySameSitePath(), like every other
  * @version 1.8 - an account whose keys can only be touched sets up an authenticator app with its password and a touch, is
  *   told so when it adds the key, and is not asked for a confirmation its key cannot give
  * @version 1.7 - renaming a passkey redraws the vault's unlocker table, and leaves recovery codes on screen
@@ -79,10 +80,11 @@ document.addEventListener('DOMContentLoaded', function () {
 // ── Guided-flow return ────────────────────────────────────────────────────
 // Guided-flow return (specs/mailbox_protection_ceremony.md): a page that
 // sent the user here to set up a vault or passkey passes ?return=<path>;
-// completing that setup navigates straight back. Same-origin paths only.
+// completing that setup navigates straight back. A path on this site only
+// (joinerySameSitePath() in base.js, the one test for it).
 window.jyMaybeReturn = function () {
     var target = new URLSearchParams(window.location.search).get('return') || '';
-    if (target.charAt(0) !== '/' || target.charAt(1) === '/' || target.indexOf(':') !== -1) {
+    if (typeof window.joinerySameSitePath !== 'function' || !window.joinerySameSitePath(target)) {
         return false;
     }
     window.location.assign(target);

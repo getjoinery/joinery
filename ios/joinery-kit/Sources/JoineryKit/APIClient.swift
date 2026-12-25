@@ -98,12 +98,19 @@ public final class APIClient: @unchecked Sendable {
         let data: Data
         let response: URLResponse
         do {
-            (data, response) = try await urlSession.data(for: request)
+            (data, response) = try await urlSession.data(for: request, delegate: NoRedirects.shared)
         } catch {
             throw JoineryAPIError.network(underlying: error)
         }
         guard let http = response as? HTTPURLResponse else {
             throw JoineryAPIError.malformedResponse
+        }
+        // The API answers at its own address: a redirect is no answer of its,
+        // and it is not followed, because the session key would go with it.
+        if (300..<400).contains(http.statusCode) {
+            throw JoineryAPIError.server(errortype: "Redirected",
+                                         message: "The site sent the app to another address, which it does not follow. Check the site's address, or try again later.",
+                                         status: http.statusCode)
         }
 
         let json: JSONValue

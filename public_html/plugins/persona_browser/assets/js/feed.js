@@ -1,5 +1,5 @@
 /*
- * The persona feed (views/profile/feed.php). #persona-feed-config: { review }.
+ * The persona feed (admin/admin_persona_feed.php). #persona-feed-config: { review }.
  *
  * @version 1.1 - calls go through joineryApi.post
  */

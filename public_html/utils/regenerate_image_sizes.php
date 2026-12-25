@@ -6,8 +6,10 @@
  * registered sizes from ImageSizeRegistry. Safe to run multiple times.
  *
  * Usage: php utils/regenerate_image_sizes.php
- * Or via browser: https://yoursite.com/admin/regenerate_image_sizes
+ * Or with the button on the admin Utilities page, for a site with few pictures:
+ * a web request ends at PHP's time limit, and each run starts from the first one.
  *
+ * @version 1.2.0 - from the web it needs the Utilities page's level and its button (a POST)
  * @version 1.1.0 - clears a blob's recorded refusal before trying, and counts the ones refused again
  * @version 1.0.0
  */
@@ -27,9 +29,16 @@ $is_cli = (php_sapi_name() === 'cli');
 if (!$is_cli) {
 	// Web mode - require admin login
 	$session = SessionControl::get_instance();
-	if (!$session->is_logged_in() || !Access::decide(Access::staffLevel(), $session)) {
+	if (!$session->is_logged_in() || !Access::decide(8, $session)) {
 		http_response_code(403);
 		echo "Permission denied. Admin access required.";
+		exit;
+	}
+	// A button on the Utilities page (POST), never a link: a link is a GET any
+	// other site can make the browser follow.
+	if (!LibraryFunctions::isFormSubmission()) {
+		http_response_code(405);
+		echo "<p>Run this with its button on the <a href='/admin/admin_utilities'>Utilities</a> page.</p>";
 		exit;
 	}
 	echo "<pre>";

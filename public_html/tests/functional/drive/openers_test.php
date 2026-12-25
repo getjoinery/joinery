@@ -28,8 +28,7 @@ $made_files = array();
 harness_defer(function () use (&$made_files) {
 	foreach ($made_files as $fid) {
 		// The user's own cleanup may have purged them already.
-		$f = DriveHelper::load_file((int)$fid);
-		if ($f) { $f->permanent_delete(); }
+		if (File::check_if_exists((int)$fid)) { (new File((int)$fid, TRUE))->permanent_delete(); }
 	}
 });
 

@@ -9,6 +9,7 @@
  * or the HTTP status with the API's own error, so a caller can name the
  * failure instead of guessing at credentials.
  *
+ * @version 1.4 - the key pair goes to an https address, or this machine, only
  * @version 1.3 - last_status: the HTTP status of the last call, 0 when nothing answered
  * @version 1.2 - last_error (B21)
  * @version 1.1
@@ -52,6 +53,11 @@ class GetJoineryApiClient {
 	}
 
 	private function _request($method, $url, array $post_data = []) {
+		if (!ServiceClient::mayCarrySecret((string)$url)) {
+			$this->last_status = 0;
+			$this->last_error = 'not called: the address must begin with https://, because the call carries a key';
+			return null;
+		}
 		$ch = curl_init($url);
 		$opts = [
 			CURLOPT_RETURNTRANSFER => true,

@@ -15,9 +15,10 @@
  * require_recent_second_factor first, and a thief holding only the cookie cannot
  * mint the marker those actions demand.
  *
- * The marker is deliberately session-bound and short-lived, so three properties
- * carry the whole design: it must belong to exactly one session, it must go
- * stale on a clock rather than lasting the session, and the return URL the gate
+ * The marker is deliberately session-bound and short-lived, so four properties
+ * carry the whole design: it must belong to exactly one session, it must confirm
+ * for the account that gave it and no other, it must go stale on a clock rather
+ * than lasting the session, and the return URL the gate
  * redirects through must never leave the site — that parameter is attacker-
  * supplied on every call.
  *
@@ -26,8 +27,8 @@
  * satisfied would lock such an account out of its own settings. Enrollment
  * rules, not this gate, decide whether a factor must exist.
  *
- * Sections: factor detection; stamping and TTL; session binding; the gate's
- * decisions; and the open-redirect guard.
+ * Sections: factor detection; stamping and TTL; session binding; account
+ * binding; the gate's decisions; and the open-redirect guard.
  *
  * Run: php tests/account_security/stepup_test.php
  */
@@ -73,12 +74,12 @@ function su_age_markers($sid, $age) {
 	$q->execute(array((int)$age, $sid));
 }
 
-/** Write a step-up marker directly against an arbitrary session id. */
-function su_stamp_for_session($sid, $purpose = 'stepup_verified') {
+/** Write $user's step-up marker directly against an arbitrary session id. */
+function su_stamp_for_session($sid, User $user) {
 	$marker = new PasskeyCeremony(NULL);
 	$marker->set('pks_session_id', $sid);
 	$marker->set('pks_kind', 'stepup');
-	$marker->set('pks_purpose', $purpose);
+	$marker->set('pks_purpose', (string)(int)$user->key);
 	$marker->set('pks_expires_time', gmdate('Y-m-d H:i:s', time() + 3600));
 	$marker->save();
 	return $marker;
@@ -110,6 +111,9 @@ check(!$session->user_has_second_factor($unsaved),
 // ---------------------------------------------------------------------------
 section('Stamping and TTL');
 
+$sign_in = function (User $user) { $_SESSION['usr_user_id'] = $user->key; $_SESSION['loggedin'] = true; };
+$sign_in($totp_user);
+
 $db = DbConnector::get_instance()->get_db_link();
 $q = $db->prepare("DELETE FROM pks_passkey_ceremonies WHERE pks_session_id = ?");
 $q->execute(array($sid));
@@ -138,7 +142,7 @@ $q->execute(array($sid));
 $other_kind = new PasskeyCeremony(NULL);
 $other_kind->set('pks_session_id', $sid);
 $other_kind->set('pks_kind', 'auth');
-$other_kind->set('pks_purpose', 'login');
+$other_kind->set('pks_purpose', (string)(int)$totp_user->key);
 $other_kind->set('pks_expires_time', gmdate('Y-m-d H:i:s', time() + 3600));
 $other_kind->save();
 check(!$session->has_recent_second_factor(300),
@@ -154,7 +158,7 @@ $q->execute(array($sid));
 // a session an attacker holds a stolen cookie for.
 $foreign_sid = 'stepuptest_foreign_' . bin2hex(random_bytes(8));
 su_cleanup_session($foreign_sid);
-su_stamp_for_session($foreign_sid);
+su_stamp_for_session($foreign_sid, $totp_user);
 
 check(!$session->has_recent_second_factor(300),
 	'a confirmation stamped for another session does not satisfy this one');
@@ -170,6 +174,42 @@ foreach ($markers as $m) { $foreign_count++; }
 check($foreign_count === 1,
 	'stamping this session did not touch the other session\'s marker',
 	'foreign markers: ' . $foreign_count);
+
+// ---------------------------------------------------------------------------
+section('Account binding');
+
+// One session can act as two accounts: an API key's request runs as the key's
+// owner in the session of whichever browser sent it. Each reader of the marker
+// is asked for the account that did not confirm; its own is the control.
+$q->execute(array($sid));
+$second = make_user('StepupSecond', 10);
+$second->enable_totp('JBSWY3DPEHPK3PXP');
+$second->load();
+
+$sign_in($totp_user);
+$session->stamp_second_factor();
+$sign_in($second);
+check(!$session->has_recent_second_factor(300), 'one account\'s confirmation does not confirm for another in the same session');
+check($session->step_up_outstanding($second, 300), 'which still owes its own');
+$fresh = new ReflectionMethod('PackageAcknowledgement', 'freshMarker');
+$marker = $fresh->invoke(null, $sid, (int)$totp_user->key, 300);
+check($marker !== null && $fresh->invoke(null, $sid, (int)$second->key, 300) === null,
+	'an unsigned package is not acknowledged on another account\'s confirmation');
+$acknowledged = function (PasskeyCeremony $m) use ($sid, $second) {
+	return PackageAcknowledgement::check(array('marker' => (int)$m->key, 'session' => hash('sha256', $sid),
+		'user_id' => (int)$second->key, 'ip' => '', 'at' => time()), (int)$second->key);
+};
+check($acknowledged($marker) === 'the second-factor confirmation named belongs to another account', 'and root refuses one that names it',
+	$acknowledged($marker));
+check($acknowledged(su_stamp_for_session($sid, $second)) === '', 'the account\'s own confirmation stands');
+
+// Nobody signed in: nobody confirmed, and no marker of "account 0" is written or read.
+$q->execute(array($sid));
+$_SESSION = array();
+$session->stamp_second_factor();
+check(count(new MultiPasskeyCeremony(array('session_id' => $sid, 'kind' => 'stepup'))) === 0, 'with nobody signed in, nothing is stamped');
+su_stamp_for_session($sid, new User(NULL));
+check(!$session->has_recent_second_factor(300), 'and a marker of no account confirms for nobody');
 
 // ---------------------------------------------------------------------------
 section('The gate');

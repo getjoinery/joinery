@@ -113,17 +113,27 @@ function get_discount($full_price){
 
 		//CHECK NUMBER OF USES 
 
-		if($max_uses = $this->get('ccd_max_num_uses')){
-			$searches = array('coupon_code_id' => $this->key);	
-			$coupon_code_uses = new MultiCouponCodeUse($searches);
-			$num_uses = $coupon_code_uses->count_all();
+		return $this->uses_left() !== 0;
+	}
 
-			if($num_uses >= $max_uses){
-				return false;
-			}
+	/** How many uses are left (a use is written for each order line it is used on), or null with no limit. */
+	function uses_left(): ?int {
+		$max = (int)$this->get('ccd_max_num_uses');
+		if($max === 0){
+			return null;
 		}
-		
-		return true;
+		return max(0, $max - (int)(new MultiCouponCodeUse(array('coupon_code_id' => $this->key)))->count_all());
+	}
+
+	/** Whether this code is one for such a line, whatever its dates and the uses it has left. */
+	function is_for(Product $product, $product_version): bool {
+		switch((string)$this->get('ccd_applies_to')){
+			case '0': return true;
+			case '1': return (bool)$product_version->is_subscription();
+			case '2': return !$product_version->is_subscription();
+			case '3': return (new MultiCouponCodeProduct(array('product_id' => $product->key, 'coupon_code_id' => $this->key)))->count_all() > 0;
+		}
+		return false;
 	}
 
 	function prepare() {

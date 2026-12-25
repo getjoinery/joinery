@@ -70,6 +70,14 @@ list($status, , $err) = ppa_child($child, array('route', 'drive', 'drive_active=
 check($status === 404, '/drive with drive_active off answers 404, not views/drive.php found again with no gate',
 	"status $status\n" . substr($err, -500));
 
+// ── /views/ ─────────────────────────────────────────────────────────────────
+section('A core page answers at its own address, not a second time under /views/');
+foreach (array('views/pricing', 'views/login', 'views/profile/security', 'content_staging/pricing.html') as $second) {
+	$m = ppa_match('/' . $second);
+	list($status) = ppa_child($child, array('route', $second));
+	check(empty($m['matched']) && $status === 404, "/$second is no address", "status $status " . json_encode($m));
+}
+
 // ── B2 ──────────────────────────────────────────────────────────────────────
 section('B2: a plugin view a route serves answers only at that route');
 ppa_match('/');

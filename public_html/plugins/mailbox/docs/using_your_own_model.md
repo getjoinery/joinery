@@ -113,7 +113,11 @@ call from a secure page; the `https://` route avoids that.
   no other. Changing it asks you to confirm it is you again. Removing it never
   asks: it can only narrow where your mail goes.
 - The rest of the address, the key and the model name are kept in each browser
-  you enter them in. They never reach Joinery.
+  you enter them in. They never reach Joinery. **Remove** deletes them from the
+  browser you press it in, and signing out deletes an entry that holds a key, so
+  the next person at that browser cannot read it: you type the key again after
+  signing in. A session that only runs out deletes nothing, so sign out on a
+  computer you share.
 - The site grades your model by its name. When it grades below what the
   security scan asks for, the panel says so, and the verdicts may be less
   reliable.

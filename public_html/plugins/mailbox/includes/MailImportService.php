@@ -22,7 +22,8 @@
  *   (the counters are recounted from the entries, so the old sum check could not fire) (B68)
  * @changelog 1.5 - FILE_SOURCE: the mail_import_archive origin tag lives here, declared
  *   in the plugin's manifest (plugin.json contracts "file_source", specs/community_shared_components.md C6a).
- * @version 1.4
+ * @version 1.5 - maySteer(): a run is steered by who started it, or staff who may change it;
+ *   an archive is the caller's own file at every level
  * @changelog 1.4 - nextBatch(): when the next batch lands and how big it is,
  *   from the runner's own observed cadence — what the page's countdown shows —
  *   plus a stall verdict when the worker has not reported for too long.
@@ -371,9 +372,9 @@ class MailImportService {
 		if (!$file->key) {
 			throw new RuntimeException('That file could not be found.');
 		}
-		// A Drive file the caller does not own is not theirs to import; an operator
-		// still cannot reach into someone else's Drive, only into any mailbox.
-		if (intval($file->get('fil_usr_user_id')) !== $this->viewer->getUserId() && !$this->isOperator()) {
+		// A Drive file the caller does not own is not theirs to import, whatever
+		// their level: an operator reaches any mailbox, never someone else's Drive.
+		if (!$file->is_owned_by($this->viewer->getUserId())) {
 			throw new RuntimeException('That file is not yours.');
 		}
 		if ($file->is_encrypted()) {
@@ -426,6 +427,20 @@ class MailImportService {
 		return $run;
 	}
 
+	/**
+	 * May this caller steer the run: say what to bring in, reverse it, throw its
+	 * archive away, or see the folders in it? The person who started it, or staff
+	 * who may change its row. Holding the mailbox shows that a run exists, how far
+	 * it is and what it counted, not what is in somebody else's archive.
+	 */
+	public function maySteer(MailImportRun $run): bool {
+		return $run->access_owner_is($this->viewer->getUserId())
+			|| Access::allows(MailImportRun::access_level('write'), (int)$this->viewer->getPermission());
+	}
+
+	/** What a caller who may not steer a run is told. */
+	const NOT_YOURS = 'Only the person who started this import can do that.';
+
 	/** One run the caller is allowed to see, or null. */
 	public function loadRun(int $runId): ?MailImportRun {
 		if ($runId <= 0) {
@@ -468,24 +483,26 @@ class MailImportService {
 
 		$out = array();
 		foreach ($runs as $run) {
-			$out[] = self::describe($run);
+			$out[] = $this->describe($run);
 		}
 		return $out;
 	}
 
 	/**
 	 * One run as the page shows it. Deliberately free of anything that needs the
-	 * archive to be readable, so a run whose source has gone still reports.
+	 * archive to be readable, so a run whose source has gone still reports. The
+	 * can_ answers are this caller's (maySteer()).
 	 */
-	public static function describe(MailImportRun $run): array {
+	public function describe(MailImportRun $run): array {
 		$state = (string)$run->get('mir_state');
+		$steers = $this->maySteer($run);
 		return array(
 			'id'          => intval($run->key),
 			'alias_id'    => intval($run->get('mir_iea_inbound_email_alias_id')),
 			'source'      => (string)$run->get('mir_source_name'),
 			'format'      => (string)$run->get('mir_format'),
 			'state'       => $state,
-			'state_label' => self::stateLabel($state),
+			'state_label' => self::stateLabel($state, $steers),
 			'total'       => intval($run->get('mir_total_entries')),
 			'processed'   => intval($run->get('mir_processed')),
 			'stored'      => intval($run->get('mir_stored')),
@@ -496,11 +513,11 @@ class MailImportService {
 			'error'       => (string)$run->get('mir_error'),
 			'created'     => (string)$run->get('mir_create_time'),
 			'finished'    => (string)$run->get('mir_finish_time'),
-			'can_undo'    => ($state === MailImportRun::STATE_DONE && intval($run->get('mir_stored')) > 0),
-			'can_choose'  => ($state === MailImportRun::STATE_SCANNED),
+			'can_undo'    => ($steers && $state === MailImportRun::STATE_DONE && intval($run->get('mir_stored')) > 0),
+			'can_choose'  => ($steers && $state === MailImportRun::STATE_SCANNED),
 			// Only offered when the run is over AND still holds an archive — there
 			// is nothing to reclaim once it has been discarded or swept.
-			'can_discard' => ($run->isFinished() && intval($run->get('mir_fil_file_id')) > 0),
+			'can_discard' => ($steers && $run->isFinished() && intval($run->get('mir_fil_file_id')) > 0),
 			// The numbers that mean "look here" (specs/mail_import_loss_proof.md).
 			// Only for a finished run: mid-run they are just work not done yet.
 			'attention'   => $run->isFinished() ? self::attention($run) : array(),
@@ -556,8 +573,14 @@ class MailImportService {
 		return $out;
 	}
 
-	/** What each state means, in words the user asked their question in. */
-	public static function stateLabel(string $state): string {
+	/**
+	 * What each state means, in words the user asked their question in. A run that
+	 * waits for an answer asks it only of someone who may give it ($steers).
+	 */
+	public static function stateLabel(string $state, bool $steers = true): string {
+		if (!$steers && $state === MailImportRun::STATE_SCANNED) {
+			return 'Waiting for the person who started it';
+		}
 		$labels = array(
 			MailImportRun::STATE_QUEUED    => 'Waiting to start',
 			MailImportRun::STATE_SCANNING  => 'Reading the archive',
@@ -597,7 +620,7 @@ class MailImportService {
 		), array('mir_mail_import_run_id' => 'DESC'), 1);
 		$runs->load();
 		foreach ($runs as $run) {
-			return self::describe($run);
+			return $this->describe($run);
 		}
 		return null;
 	}

@@ -293,7 +293,7 @@ $permitted = array(
 	// No person behind the request: a credential, signature or token is the
 	// authority, so the model write-path check (declared_permissions 3.2) does
 	// not apply either. Each is a POST.
-	'data/users_class.php'                                    => 'a password hash upgraded by check_password(), and a two-factor code or backup code spent by verify_totp()/verify_backup_code(), before anyone is signed in: the credential just proved is the authority',
+	'data/users_class.php'                                    => 'a password hash upgraded by check_password(), before anyone is signed in: the credential just proved is the authority',
 	'includes/ApiAuthEndpoint.php'                            => 'auth/login and device_link: the issued key and the ceremony\'s state, before anyone is signed in; the proved credential is the authority',
 	'includes/ApiLogicEndpoint.php'                           => 'the idempotency claim and outcome: the API layer\'s own bookkeeping',
 	'data/drive_usage_class.php'                              => 'a user\'s Drive total recomputed from the files it counts, whoever\'s request moved them',
@@ -304,6 +304,8 @@ $permitted = array(
 	'includes/server_rollout/ServerRolloutEndpoint.php'       => 'the server rollout channel: the run\'s one-time token, and the server\'s own address, are the authority',
 	'plugins/mailbox/ajax/inbound_email_webhook.php'          => 'inbound mail a provider delivered, after its signature is verified',
 	'plugins/server_manager/ajax/smtp2go_webhook.php'         => 'SMTP2GO delivery events, after the webhook secret is checked',
+	'plugins/store/utils/stripe_charges_synchronize.php'        => 'the run\'s own log row (EventLog), beside the orders it writes as the person who pressed Sync Orders',
+	'plugins/store/utils/admin_stripe_invoices_synchronize.php' => 'the run\'s own log row (EventLog), beside the invoices it writes as the person who pressed Sync Invoices',
 	'plugins/store/ajax/stripe_webhook.php'                   => 'Stripe events, after the signature is verified',
 	'plugins/store/ajax/paypal_subscription_webhook.php'      => 'PayPal subscription events, after the signature is verified',
 	'plugins/store/ajax/app_store_webhook.php'                => 'App Store notifications, after Apple\'s signature is verified',
@@ -361,6 +363,7 @@ section('Writes past the model check are a rule that already decided');
 // list above: it is a decision, not a way to quiet a [WRITE_AUTH] line.
 $rule_permitted = array(
 	'data/conversations_class.php' => 'the messenger: the sender\'s place in the room was checked; the message, the conversation\'s update time and the other participants\' resurfacing are its writes',
+	'data/messages_class.php' => 'the photos and files of a message deleted for everyone, or brought back, and the words its notifications quoted, after the message\'s own rule admitted the caller',
 	'data/notifications_class.php' => 'a notification to another person, which the platform writes whoever\'s request caused it',
 	'data/file_blobs_class.php'    => 'a stored blob and its variant key: the store\'s bookkeeping under bytes the caller\'s Drive access admitted',
 	'data/file_changes_class.php'  => 'the change feed recording a mutation its caller already made; the row is the file owner\'s',
@@ -412,6 +415,7 @@ $rule_permitted = array(
 	'plugins/office_editor/includes/OfficeEditorWopi.php' => 'the document editor saving a member\'s edit (PutFile): the signed token, the proof and can_write() admit it; the file, its versions and the change feed are the owner\'s',
 	'plugins/mailbox/data/inbound_email_filters_class.php' => 'a device-run rule\'s match log and forward bookkeeping (confirmation request and its queued email, attempt record), the mailbox\'s own records, for a message its callers checked the caller holds',
 	'plugins/mailbox/data/inbound_email_messages_class.php' => 'a raise: the attachment\'s file in the clear goes with the sealed copy that takes its place, once the pass admitted its caller at the messages\' write level',
+	'plugins/mailbox/includes/protection_ceremony.php' => 'a raise\'s sealing pass over a holder\'s mail, its attachment files and lists: seal_batch asks the messages\' write level, the domain and mailbox editors\' pages ask config and keys',
 	'plugins/mailbox/includes/ForwardConfirmation.php' => 'the person at a forwarding destination agrees to it, signed out: the mailed token is the authority',
 	'plugins/mailbox/includes/MailboxDrafts.php' => 'a draft\'s own purges after the grant and authorship checks (loadDraftInScope, canAccess)',
 	'plugins/mailbox/includes/MailboxFortressParse.php' => 'a refused device parse removes the part Files it made; standing() checked the sealed owner',
@@ -420,11 +424,11 @@ $rule_permitted = array(
 	'plugins/mailbox/includes/MailboxSender.php' => 'deleting a sent Fortress draft after loadDraftInScope checked grant and author',
 	'plugins/mailbox/includes/MailboxService.php' => 'Delete forever in Trash, limited to the viewer\'s mailboxes by trashMutationScopeSql',
 	'plugins/mailbox/logic/mail_export_delete_logic.php' => 'a member deletes their own mail download after the run is checked as theirs',
-	'plugins/mailbox/logic/mail_import_discard_logic.php' => 'discarding an import archive after loadRun checked the caller holds the mailbox',
-	'plugins/mailbox/logic/mail_import_select_logic.php' => 'writing an import selection after loadRun checked the caller holds the mailbox',
+	'plugins/mailbox/logic/mail_import_discard_logic.php' => 'discarding an import archive after maySteer checked the caller started the run, or may change it',
+	'plugins/mailbox/logic/mail_import_select_logic.php' => 'writing an import selection after maySteer checked the caller started the run, or may change it',
 	'plugins/sign/data/sign_requests_class.php' => 'a request\'s permanent delete removes its two stored documents, after the request\'s own permanent-delete rule admitted the caller',
 	'plugins/sign/includes/SignAction.php' => 'a signer with no account opens, consents, signs, declines or downloads: the link\'s token was looked up and checked first (SignSigning::resolve)',
-	'plugins/mailbox/logic/mail_import_undo_logic.php' => 'reversing an import after loadRun checked the caller holds the mailbox',
+	'plugins/mailbox/logic/mail_import_undo_logic.php' => 'reversing an import after maySteer checked the caller started the run, or may change it',
 	'plugins/joinery_calls/includes/Calls.php' => 'a call\'s rooms, participants and handshake messages, after the link\'s code, the tab\'s token or the room\'s starter was checked; a guest has no identity for the model check to read',
 	'plugins/messenger/includes/MessengerUploads.php' => 'a member\'s own upload that no message carries, deleted as they take it out of the composer (owner, source and use checked)',
 	'plugins/messenger/logic/messenger_action_logic.php' => 'opening a conversation; a member\'s reaction toggle; the sender\'s delete-for-everyone',
@@ -456,7 +460,7 @@ $rule_permitted = array(
 	'includes/DriveSealed.php' => 'a sealed file\'s own blob re-typed as ciphertext, under the level change the owner made',
 	'logic/drive_device_link_deny_logic.php' => 'a member answering a device code actionable_by() proved is theirs',
 	'logic/drive_device_link_approve_logic.php' => 'a member approving a device code actionable_by() proved is theirs: the save binds the link to them',
-	'plugins/joinery_ai/logic/ai_host_link_approve_logic.php' => 'an admin who may change settings approving a computer\'s pairing code: the save binds the link to them and parks its credential for one collection',
+	'plugins/joinery_ai/logic/ai_host_link_approve_logic.php' => 'an admin who may change keys approving a computer\'s pairing code: the save binds the link to them and parks its credential for one collection',
 	'plugins/mailbox/logic/device_ai_host_logic.php' => 'a member clearing their own device AI address removes their own row',
 	'data/content_versions_class.php' => 'a version of a row being saved, after that save\'s own write rule decided',
 	'data/entity_photos_class.php' => 'the photo links of a record deleted for good, after that delete\'s own rule decided',

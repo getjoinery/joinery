@@ -144,7 +144,11 @@ class ManagementApiRouter {
 		try {
 			$result = call_user_func($function_base, $request);
 		} catch (Exception $e) {
-			api_error($e->getMessage(), 'TransactionError', 500);
+			$told = ErrorStatus::callerMessage($e);
+			if ($told === null) {
+				throw $e;   // a fault: recorded, and answered with an error_ref
+			}
+			api_error($told, 'TransactionError', 500);
 		}
 
 		api_success($result, '', 200);

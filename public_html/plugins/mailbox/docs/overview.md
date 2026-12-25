@@ -458,8 +458,8 @@ their `dmarc` reads `none`.
 **Trust model.** Provider verdicts are trusted only because they ride that
 provider's authenticated delivery path: Mailgun's HMAC-signed POST (verified in
 `MailgunProvider::handleInbound()`), SES's SNS message signature (verified
-against AWS's signing certificate, pinned to an `sns.<region>.amazonaws.com`
-host) on a notification from the operator's own topic (`ses_inbound_topic_arn`:
+against AWS's signing certificate, taken only from `https://sns.<region>.amazonaws.com/`
+with a real region name: a storage bucket's address ends the same way) on a notification from the operator's own topic (`ses_inbound_topic_arn`:
 Amazon signs every customer's topics with one certificate per region, so the
 signature alone does not say whose mail it is; a blank setting rejects all
 inbound, and only that topic's subscription is confirmed), and a shared secret on the Destination URL for SendGrid Inbound Parse
@@ -904,7 +904,7 @@ live on the **Server** tab.
 | `mailbox_mail_hostname` | (empty) | FQDN of this mail server — MX target, HELO, PTR (set on the Server tab) |
 | `mailbox_public_ip` | (empty) | Optional public-IP override; empty = autodetect |
 | `mailbox_srs_enabled` | `0` | SRS envelope rewriting for forwarded mail; the Server tab asks for it only once something forwards (a forwarding mailbox, a forwarding catch-all, or a filter with Forward to) |
-| `mailbox_srs_secret` | (empty) | Required before SRS can be enabled |
+| `mailbox_srs_secret` | (empty) | Signs the rewritten addresses. While it is empty, or cannot be opened, SRS is off whatever the switch says (`SRSRewriter::ready()`) |
 | `mailbox_forwarding_max_destinations` | `10` | Max destinations per alias |
 | `mailbox_forwarding_rate_limit_per_alias` | `50` | Per-alias limit per window |
 | `mailbox_forwarding_rate_limit_per_domain` | `200` | Per-domain limit per window |
@@ -1249,7 +1249,11 @@ it; without that it reads the raw the row keeps, or its retained header block
 
 The **SRS bounce notification** (`handleSRSBounce`) is not a relay — it is a
 freshly generated delivery-failure message, sent through the normal provider
-send path (`EmailSender`), which also reuses the provider credential.
+send path (`EmailSender`), which also reuses the provider credential. It is sent
+only for a real delivery report (`multipart/report` with
+`report-type=delivery-status`) and says the same words every time: nothing of
+the incoming mail is in it, since anybody can write to an SRS address they have
+seen. Anything else sent to such an address is discarded and logged.
 
 **SRS, per path.** On the **SMTP fallback** path the SRS-rewritten envelope
 sender is honored as `MAIL FROM` (we are the MTA and own the return-path), so
@@ -1599,18 +1603,19 @@ guessed at, because attaching the wrong bytes to a row is worse than leaving a
 working reference alone. Identity columns are never rewritten; `ima_size_bytes`
 becomes the decoded size, which is what it means on every file-backed row.
 
-**Attachment access has two doors, one rule each.** The member download endpoint
-(`/profile/mailbox/attachment`) authorizes by **mailbox grant** for both
-backings: the viewer may access the alias of the attachment's message
+**Attachment access has one rule.** The member download endpoint
+(`/profile/mailbox/attachment`) and the admin one authorize by **mailbox grant**
+for both backings: the viewer may access the alias of the attachment's message
 (`MailboxViewer`; a NULL-alias catch-all message is superadmin-only) — an
 attachment is exactly as private as its message, so every grantee of a mailbox,
 including permission-0 members and shared-mailbox teammates, downloads its
-attachments. The admin endpoint keeps the File-level posture for file-backed
-rows: each attachment `File` carries `fil_private`, so `File::is_viewable()`
-admits the file's owner (the single grantee of an individual mailbox; a shared
-or catch-all alias is owned by `User::USER_SYSTEM`) or any admin (≥ 5) — the
-same algorithm serve.php's `/uploads/*` path uses. No image variants are
-generated — attachments are served as their original.
+attachments. In the site's file library an attachment `File`, and an uploaded
+mail archive, is its owner's alone (`owner_only` in `contracts.file_source`):
+its `/uploads/` address opens for the file's owner (the single grantee of an
+individual mailbox; a shared or catch-all alias is owned by
+`User::USER_SYSTEM`) and at no staff level, and the admin Files page does not
+name it. No image variants are generated — attachments are served as their
+original.
 
 **Ingest is all-or-nothing per message.** Every non-text part is minted as a `File` via
 `File::createFromBytes()` and linked in the manifest; the text bodies are extracted as
@@ -1711,7 +1716,7 @@ that message only** — a Content-ID can never reach another message's parts.
 Signed URLs are required, not optional: the body renders inside a sandboxed
 `srcdoc` iframe whose opaque origin attaches no cookies to subresource
 requests, and mailbox visibility is a grant decision (`MailboxViewer`) that
-`File::is_viewable()`'s owner-or-admin rule cannot express — so a session-gated
+`File::is_viewable()`'s owner rule cannot express — so a session-gated
 `/uploads` URL can never authorize inline images for any reader. Minting is the
 authorization statement: the resolver runs only on messages the caller has
 already scope-checked (the viewer's grant scope, or the admin permission gate).
@@ -2832,7 +2837,10 @@ mail sent to it; the Fortress promise is not loosened by the platform, only
 by a choice the person makes with that said.
 
 **What stays in the browser.** `localStorage` `jy_device_ai:{user_id}` holds
-`{origin, path, key, model}`. A saved entry for a different origin is not used
+`{origin, path, key, model}`; an entry with a key in it is named
+`jy_key:jy_device_ai:{user_id}`. Every sign-out page loads
+`assets/js/signed-out.js`, which deletes each entry whose name starts with
+`jy_key:`, and Remove deletes this one (`MailboxDeviceAi.store()`). A saved entry for a different origin is not used
 against the registered one. The platform's own provider keys never reach a
 browser.
 
@@ -4021,7 +4029,9 @@ row (`mrl_is_hosted`) — after which every relay consumer runs exactly as
 against a self-hosted relay. Hosted vs self-hosted differs only in where the
 coordinates came from. Each domain must pass a **DNS TXT ownership proof**
 (`_joinery-fleet-challenge.<domain>`) before the fleet accepts a single
-message for it, with fleet-wide uniqueness; verification writes the domain
+message for it, and one slot at a time can have proved a domain (a partial
+unique index). A claim that is not proved blocks nobody: several slots may hold
+one, and the DNS record decides. Verification writes the domain
 into the tenant's shard-side allowlist, which the map merge enforces on every
 subsequent sync. The proof is fully automated on the tenant side: challenges
 are filed at enrollment and at domain registration
@@ -4141,6 +4151,9 @@ Settings tab.
   holds the slot (re-seeding that same site is a key rotation). A site that
   has been decommissioned holds nothing — its node row is soft-deleted — so
   the slot is free for the account's next site.
+
+Either key's scope is `FleetProvisionSeeding::KEY_ACTIONS`, the five fleet
+actions `FleetClient` calls, so it reaches nothing else of the buyer's account.
 
 A site's own domain then needs an MX naming its slot's mail name and the
 ownership TXT while its claim is pending (`FleetService::site_inbound_records()`);
@@ -4771,7 +4784,8 @@ and on `beforeunload`); the first save creates the row, later saves update it.
 **A draft is personal compose state, owned by its author** (`iem_draft_author_user_id`):
 every read/write is scoped to that user, so a co-grantee of a shared mailbox and an
 all-access superadmin can neither see the draft in the Drafts rail/count nor open, edit,
-send, or delete it. The author column is cleared when the draft morphs to an outbound row.
+send, or delete it, nor read its source, timeline or attachments by its number
+(`MailboxViewer::canReadMessage()`). The author column is cleared when the draft morphs to an outbound row.
 
 The compose panel closes two ways: the **× is save-and-close** (the panel is always safe
 to close — it persists and keeps the draft), and a separate **🗑 discards** after a
@@ -6252,7 +6266,8 @@ type), built from the `ima_inbound_message_attachments` manifest. For **IMAP
 (`remote`) mail the bytes stay on the server** — clicking one fetches exactly that
 MIME part on demand (`FETCH BODY[<section>]`), decodes it, and streams it
 pass-through with `Content-Disposition:
-attachment` + `X-Content-Type-Options: nosniff`. For **push (Postfix/Mailgun) mail
+attachment` + `X-Content-Type-Options: nosniff`, and never with a script's type
+(`File::served_type()`). For **push (Postfix/Mailgun) mail
 the part is a private `File`** streamed the same way. Inline (`cid:`) parts belong to
 the HTML body and are excluded from the list. The locator is checked before it is
 used (`ImapIngestor::locate()`): its UIDVALIDITY must match and its UID must still
@@ -6586,8 +6601,9 @@ Saved messages inside a zip are read **in place** through `zip://` — a 50GB ar
 small messages is never expanded, which would otherwise double the disk this feature
 needs. An mbox member is the exception: splitting one means seeking inside it and zip
 streams cannot seek, so an mbox member is expanded into the run's working area once. A
-tar is sequential-access only and is expanded whole. Working areas are removed when the
-run finishes.
+tar is sequential-access only and is expanded whole. A working area is
+`{site root}/cache/mail_imports/{run id}`, which no other account on the server can
+open, and it is removed when the run finishes.
 
 A container inside a container is **reported, not followed** — that way lies a zip
 bomb, and no real export tool produces one. Files that are not messages are counted,
@@ -6980,11 +6996,17 @@ mailbox.
 
 Both render the same panel and call the same logic; the only difference is which
 mailboxes are offered, decided by `MailImportService`. A member must hold a live grant
-on the target mailbox; permission 5+ may target any. That check lives in the service,
-not in a view, so calling the API directly cannot bypass it.
+on the target mailbox; permission 5+ may target any. The archive is always the caller's
+own file, whatever their level. That check lives in the service, not in a view, so
+calling the API directly cannot bypass it.
 
-Actions are `mailbox/mail_import_start`, `mail_import_status`, `mail_import_select` and
-`mail_import_undo` on `/api/v1`, with the browser-session credential. The start action
+Everyone who holds the mailbox sees that a run exists, its state and its counts. The
+folders in the archive, the choice of what to bring in, undo and discard belong to the
+person who started the run and to staff at the level that may change it
+(`MailImportService::maySteer()`, 8).
+
+Actions are `mailbox/mail_import_start`, `mail_import_status`, `mail_import_select`,
+`mail_import_undo` and `mail_import_discard` on `/api/v1`, with the browser-session credential. The start action
 accepts `multipart/form-data` so an archive uploads in the same request that starts the
 run.
 

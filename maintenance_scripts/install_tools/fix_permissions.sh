@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+#VERSION 4.20 - config/code_check and config/disk_allowance stay root's: the config/ data sweep handed them to the
+#              web user, who could then write that changed code was fine (security_inventory S106)
 #VERSION 4.19 - colours only on a terminal: captured output carries no escape codes
 #VERSION 4.18 - config/backup-ledger is made when missing: every backup runs as the web user, which cannot
 #               create it in config/ (shell_command_audit D3, reviewer2 B12)
@@ -282,6 +284,10 @@ PINNED=(
     "$SITE_ROOT/config/transparency_log_keys"
     "$SITE_ROOT/config/release_log_required"
     "$SITE_ROOT/config/release_log_optional"
+    # What root found of this site's code, and the disk space its host gives
+    # it: written by root and read by the pool, which must not answer for it.
+    "$SITE_ROOT/config/code_check"
+    "$SITE_ROOT/config/disk_allowance"
     "$SITE_ROOT/config/relay_pull_key"
     "$SITE_ROOT/config/backup_site_key"
     "$SITE_ROOT/config/agent_signing_key"
@@ -570,8 +576,10 @@ fi
 # The release log's keys, and the switch that requires it (release_transparency
 # D5, D6): root's for the same reason. A statement or log key file anyone else
 # can write is a file anyone else can add a key to, and the verifier ignores an
-# opt-out it cannot trust to be root's.
-for LOG_FILE in release_statement_keys release_trust transparency_log_keys release_log_required release_log_optional; do
+# opt-out it cannot trust to be root's. The code check and the disk allowance
+# are root's word on this site, so they are root's too.
+for LOG_FILE in release_statement_keys release_trust transparency_log_keys release_log_required release_log_optional \
+        code_check disk_allowance; do
     if [ -f "$SITE_ROOT/config/$LOG_FILE" ]; then
         echo "  Pinning $SITE_ROOT/config/$LOG_FILE to 644 root:root..."
         chown root:root "$SITE_ROOT/config/$LOG_FILE" 2>/dev/null || true

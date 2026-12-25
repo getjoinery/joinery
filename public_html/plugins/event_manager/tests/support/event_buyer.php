@@ -1,11 +1,12 @@
 <?php
 /**
  * One buyer at the checkout's card form, with Stripe stood in for:
- * event_last_place_test.php buys with it, and runs it as a process of its own
- * for the buyer who pays at the same moment. A process, since that is what two
- * buyers are: each request has its own database connection.
+ * event_last_place_test.php and the store's coupon_limit_test.php buy with it,
+ * and run it as a process of its own for the buyer who pays at the same moment.
+ * A process, since that is what two buyers are: each request has its own
+ * database connection.
  *
- * Usage: php event_buyer.php <product id>
+ * Usage: php event_buyer.php <product id>[,<product id>] [<coupon code>]
  * Prints "SAID " and what eb_pay() answered, as JSON, then clears its rows
  * away: the place it bought is free again when it ends.
  */
@@ -15,30 +16,38 @@ if (php_sapi_name() !== 'cli') { exit(1); }
 require_once(dirname(__DIR__, 4) . '/tests/lib/harness.php');
 require_once(dirname(__DIR__, 4) . '/tests/lib/logic.php');
 
-/** Stripe's card calls, answered here. Each hook runs inside its call, as Stripe would be working. */
-function eb_stripe(array $hooks = array(), string $authorized_as = 'requires_capture') {
+/**
+ * Stripe's card calls, answered here, for the payment $id. Each hook runs inside its call, as Stripe
+ * would be working. $amounts is what each authorization was for.
+ */
+function eb_stripe(array $hooks = array(), string $authorized_as = 'requires_capture', string $id = 'pi_eb') {
 	$stripe = new class extends StripeHelper {
 		public $calls = array();
 		public $hooks = array();
 		public $authorized_as = '';
+		public $id = '';
+		public $amounts = array();
+		public $read_as = 'requires_capture';
 		public function __construct() { $this->test_mode = true; }
 		private function answer(string $call, string $status) {
 			$this->calls[] = $call;
 			if (isset($this->hooks[$call])) { ($this->hooks[$call])(); }
-			return (object)array('id' => 'pi_eb', 'status' => $status, 'client_secret' => 'pi_eb_secret',
+			return (object)array('id' => $this->id, 'status' => $status, 'client_secret' => $this->id . '_secret',
 				'latest_charge' => $status === 'succeeded' ? 'ch_eb' : null);
 		}
 		public function get_or_create_stripe_customer($user) { return 'cus_eb'; }
 		public function attach_card($payment_method_id, $stripe_customer_id): string { $this->answer('attach', ''); return 'pm_eb'; }
 		public function authorize_card_payment($amount, $stripe_customer_id, $payment_method_id, $description, $order, $billing_user, bool $for_later) {
+			$this->amounts[] = (float)$amount;
 			return $this->answer('authorize', $this->authorized_as);
 		}
-		public function get_card_payment($intent_id) { return $this->answer('read', 'requires_capture'); }
+		public function get_card_payment($intent_id) { return $this->answer('read', $this->read_as); }
 		public function capture_card_payment($intent_id) { return $this->answer('capture', 'succeeded'); }
 		public function undo_card_payment($intent): int { $this->answer('undo', 'canceled'); return 0; }
 	};
 	$stripe->hooks = $hooks;
 	$stripe->authorized_as = $authorized_as;
+	$stripe->id = $id;
 	return $stripe;
 }
 
@@ -110,10 +119,10 @@ function eb_pay(User $user, $stripe, array $post = array('stripePaymentMethod' =
 	);
 }
 
-/** Another buyer, in another process, buys one of $product_id: what eb_pay() answered there. */
-function eb_other_buyer(int $product_id): array {
+/** Another buyer, in another process, buys one of each product ("12" or "12,13"), with a coupon code or none: what eb_pay() answered there. */
+function eb_other_buyer(string $product_ids, string $coupon = ''): array {
 	$out = array();
-	exec(escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg(__FILE__) . ' ' . $product_id . ' 2>&1', $out, $code);
+	exec(escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg(__FILE__) . ' ' . escapeshellarg($product_ids) . ' ' . escapeshellarg($coupon) . ' 2>&1', $out, $code);
 	// It ends with 0 only when its rows are gone too.
 	foreach ($code === 0 ? $out : array() as $line) {
 		if (strpos($line, 'SAID ') === 0) { return (array)json_decode(substr($line, 5), true); }
@@ -127,8 +136,10 @@ if (realpath($_SERVER['SCRIPT_FILENAME'] ?? '') === __FILE__) {
 	harness_test_mode();
 	eb_settings();
 	$buyer = make_user('EbOther' . bin2hex(random_bytes(3)));
-	eb_cart($buyer, array((int)($argv[1] ?? 0)));
-	$said = eb_pay($buyer, eb_stripe());
+	eb_cart($buyer, array_map('intval', explode(',', (string)($argv[1] ?? '0'))));
+	$took = ($argv[2] ?? '') === '' ? null : ShoppingCart::current()->add_coupon($argv[2]);
+	$total = ShoppingCart::current()->get_total();
+	$said = eb_pay($buyer, eb_stripe()) + array('code' => $took, 'total' => $total);
 	echo 'SAID ' . json_encode($said) . "\n";
 	check(true, 'asked');
 	harness_finish();

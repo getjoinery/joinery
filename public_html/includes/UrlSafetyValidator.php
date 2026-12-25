@@ -3,18 +3,21 @@
  * SSRF guard for any server-side URL fetch — the single place the platform
  * decides whether a URL is safe to reach out to.
  *
- * Two subsystems fetch URLs on the server's behalf and must both pass every
- * candidate URL (and every redirect hop) through this guard before any network
- * is touched: the joinery_ai fetch_url tool and the dns_filtering scan_url
- * action. One validator, and one rule for which addresses are the open
- * internet: IpAddress::isPublic(), which the DNS lookups and every other
+ * Every address a person supplies passes through this guard before any network
+ * is touched, and so does every redirect hop. One validator, and one rule for
+ * which addresses are the open internet: IpAddress::isPublic(), which the DNS lookups and every other
  * check in the platform ask too.
  *
  * Defenses (in order):
  *   1. Scheme allowlist (http/https only)
  *   2. Port policy (default: 80, 443 only; callers may opt into any port)
  *   3. Hostname-literal rejection (localhost, etc.)
- *   4. DNS resolution to ALL A/AAAA records, each address checked with
+ *   4. Plain host names only: ASCII letters, digits, hyphens and underscores,
+ *      no name that reads as a number. curl decodes %-escapes, folds Unicode
+ *      characters and reads 127.1 or 0x7f.1 as an address, so for any other
+ *      spelling it could go somewhere else than the address checked and pinned
+ *      here. An international name is written in its xn-- form.
+ *   5. DNS resolution to ALL A/AAAA records, each address checked with
  *      IpAddress::isPublic(). Catches DNS rebinding where
  *      one record is public and another points inward (e.g. cloud metadata
  *      169.254.169.254).
@@ -25,11 +28,13 @@
  * the resolve->fetch DNS-rebinding window. Redirect handling is the caller's
  * responsibility: walk redirects manually and re-run this guard on every hop.
  *
- * Most callers should NOT wire this up by hand: SafeHttpClient wraps this
- * validator, does the pinning and the redirect walk, and is the default safe
- * outbound path (specs/safe_http_client.md). Reach for SafeHttpClient first;
- * touch this validator directly only in the two canonical setups that predate it
- * (FetchUrlTool and scan_url_logic).
+ * A page fetch does NOT wire this up by hand: SafeHttpClient wraps this
+ * validator, does the pinning and the redirect walk, and is the safe outbound
+ * path. Only a connection that is no web request (IMAP), or one that has to look
+ * at the certificate itself, asks this class directly.
+ *
+ * @version 1.2 - isPlainHostName() public
+ * @version 1.1 - a host is an address or a plain ASCII name that curl reads the same way
  */
 
 require_once(PathHelper::getIncludePath('includes/DnsResolver.php'));
@@ -70,6 +75,10 @@ class UrlSafetyValidator {
             ? $opts['allowed_ports']
             : self::$default_allowed_ports;
 
+        // parse_url() turns a control character into "_"; curl does not.
+        if (preg_match('/[\x00-\x1f\x7f]/', $url)) {
+            throw new UnsafeUrlException('URL holds a control character.');
+        }
         $parts = parse_url($url);
         if ($parts === false || empty($parts['scheme']) || empty($parts['host'])) {
             throw new UnsafeUrlException('URL is malformed or missing scheme/host: ' . $url);
@@ -86,7 +95,7 @@ class UrlSafetyValidator {
         }
 
         $host = strtolower($parts['host']);
-        if (in_array($host, self::$blocked_hostnames, true)) {
+        if (in_array(rtrim($host, '.'), self::$blocked_hostnames, true)) {
             throw new UnsafeUrlException("Hostname '$host' is blocked.");
         }
 
@@ -99,6 +108,8 @@ class UrlSafetyValidator {
             return ['host' => $host, 'port' => $port, 'ips' => []];
         }
 
+        self::checkHostName($host);
+
         // Hostname: resolve once, validate every A/AAAA address, and return
         // that exact set for the caller to pin the connection to.
         $ips = self::resolveAll($host);
@@ -109,6 +120,26 @@ class UrlSafetyValidator {
             self::checkIp($ip);
         }
         return ['host' => $host, 'port' => $port, 'ips' => $ips];
+    }
+
+    /**
+     * Whether $host (lower case) is a name curl resolves as it is written, so
+     * that the pin made for it (CURLOPT_RESOLVE) holds: labels of a-z, 0-9, -
+     * and _, one final dot at most, no leading hyphen (which in a pin takes one
+     * away) and no last label that is a number, decimal or hex, as every short
+     * spelling of an IPv4 address has. An IP address is not a name.
+     */
+    public static function isPlainHostName(string $host): bool {
+        $name = substr($host, -1) === '.' ? substr($host, 0, -1) : $host;
+        return strlen($name) <= 253
+            && preg_match('/^(?!-)[a-z0-9_-]{1,63}(?:\.[a-z0-9_-]{1,63})*$/D', $name) === 1
+            && !preg_match('/(?:^|\.)(?:[0-9]+|0x[0-9a-f]*)$/D', $name);
+    }
+
+    private static function checkHostName(string $host): void {
+        if (!self::isPlainHostName($host)) {
+            throw new UnsafeUrlException("Hostname '$host' is not a plain host name.");
+        }
     }
 
     /**

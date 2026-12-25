@@ -81,8 +81,8 @@ $page->public_header([
                             ?>
                             <tr>
                                 <td class="jy-cc-cell">
-                                    <strong><?php echo $receipt['pname']; ?></strong><br>
-                                    <small class="jy-muted"><?php echo $receipt['name']; ?></small>
+                                    <strong><?php echo htmlspecialchars((string)$receipt['pname'], ENT_QUOTES, 'UTF-8'); ?></strong><br>
+                                    <small class="jy-muted"><?php echo htmlspecialchars((string)$receipt['name'], ENT_QUOTES, 'UTF-8'); ?></small>
                                     <?php if (!empty($receipt['after_purchase_message'])): ?>
                                     <div class="jy-cc-after-msg"><?php echo $receipt['after_purchase_message']; ?></div>
                                     <?php endif; ?>
@@ -171,7 +171,7 @@ $page->public_header([
                 <?php $defaultemail = $settings->get_setting('defaultemail'); if ($defaultemail): ?>
                 <div class="alert alert-info jy-cc-alert">
                     <strong>Need Help?</strong> If you think something is wrong, please contact us at
-                    <a href="mailto:<?php echo $defaultemail; ?>"><?php echo $defaultemail; ?></a>
+                    <a href="mailto:<?php echo htmlspecialchars((string)$defaultemail, ENT_QUOTES, 'UTF-8'); ?>"><?php echo htmlspecialchars((string)$defaultemail, ENT_QUOTES, 'UTF-8'); ?></a>
                 </div>
                 <?php endif; ?>
 

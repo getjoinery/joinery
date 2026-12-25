@@ -49,6 +49,7 @@ tag *is*:
 | `label` | Human name. Listing filters and pickers show this. |
 | `internal` | A file the system made for its own use. Browse surfaces must not list it. |
 | `default_view` | Included when a listing opens with nothing picked. |
+| `owner_only` | Its owner's alone: no staff level opens or changes it, and the admin Files page and every AI read leave it out. |
 
 The helpers read from it: `File::internal_sources()` (feed to `MultiFile`'s
 `sources_not`), `File::default_view_sources()`, `File::source_label()`,
@@ -426,8 +427,11 @@ grantee's breadcrumb is cut at the topmost folder that carries a direct grant
 for them, so the owner's private ancestor names are never exposed.
 
 Grant management is a full-set reconcile: `drive_share_sync` takes `grants` (a
-JSON object mapping each grantee — a user id **or** an email, resolved
-server-side — to a role) and `FileAccessGrant::sync_for_entity` inserts new
+JSON object mapping each grantee to a role). A new grantee is named by email,
+resolved server-side; a user id names only someone the item is already shared
+with. Any other id, an unknown email or a closed account comes back in
+`skipped`, the same whether or not an account has it, so a number never shares
+an item with whoever holds it. `FileAccessGrant::sync_for_entity` inserts new
 grants, updates changed roles, and hard-deletes ones no longer in the set
 (revocation is a row deletion; there is no `delete_time`). Each member it removes
 is told through a change-feed row addressed to them (see Change feed).

@@ -25,6 +25,16 @@ request. For each error it:
 
 Recording comes first, so the response can refer to the row it was saved as.
 
+**What a record holds.** The kind of error, its file and line, the stack without
+arguments, and names: the session's keys, the request's field names and the names a
+query's values were bound under (`BaseException::namesOf()`), never a value, since a
+mailed code or a person's name is on no list of secrets. The address keeps its path and
+the names in its query, with every value but a plain number as `…`
+(`GuardedPdo::addressShown()`, which every log line that names an address uses). The
+message passes through `LogRedactor::text()`, in the row, in the log line and in the
+grouping hash. `SystemBase::set()` with a field the model lacks logs the name, the
+value's type and the line that set it; the record API passes such a name over.
+
 **The status** comes from one rule for every handler (`ErrorStatus::of()`). A request
 the server refused answers 4xx; only a fault answers 500:
 
@@ -41,12 +51,18 @@ the server refused answers 4xx; only a fault answers 500:
 records nothing.
 
 What a person is told: a `Displayable*` exception's own message, a displayable
-`BaseException`'s user message, the raw message when the `show_errors` setting is on,
-and a generic sentence otherwise. The page never claims that anyone was notified.
+`BaseException`'s user message, the raw message (through `LogRedactor::text()`) when the
+`show_errors` setting is on, and a generic sentence otherwise. The page never claims that anyone was notified.
 
 An exception that escapes an API action's logic file is caught by `ApiLogicEndpoint`,
 recorded the same way (`ErrorReference::log()`), and answered with the same user-safe
 message rules. An exception marked `NoLog` is an expected refusal and is not recorded.
+
+The API's record endpoints, the management API and app passkey sign-in ask
+`ErrorStatus::callerMessage()`: a model's refusal or a displayable error keeps its words, a
+value the database refused (SQLSTATE class 22 or 23) gets one fixed sentence, and `null`
+means a fault, which is thrown on. PostgreSQL's own text quotes the stored row
+("Failing row contains ..."), so it is never the answer.
 
 A fatal error (out of memory, a parse error) reaches the handler from PHP's shutdown,
 and is recorded and rendered the same way. The handler does not exit there, so shutdown
@@ -166,12 +182,15 @@ sealed content: settings are compared as stored, never decrypted.
 
 **Masking.** Every text value passes through `LogRedactor::text()` and has the site's own
 directory stripped from paths. `LogRedactor` (`includes/LogRedactor.php`) is the PHP copy
-of the agent's `redact` package, rule for rule: credential values by key name and shape,
-URL passwords, bearer tokens, the personal half of email addresses (`<email>@domain`),
-IP literals (`<ip>`) and opaque tokens (`<token>`). It masks shapes, so a name inside an
-exception message passes; that is why the reporter sees everything first.
-`tests/unit/agent_redactor_parity_test.php` holds its key list equal to the agent's, and
-`tests/unit/log_redactor_test.php` runs the agent's own test cases against it.
+of the agent's `redact` package, rule for rule: credential values by name and shape
+(headers and quoted JSON included), URL passwords, bearer tokens, keys with a provider's
+prefix, every query value in a page address but a plain number, the values a database
+error quotes, the personal half of email addresses (`<email>@domain`), IP literals
+(`<ip>`) and opaque tokens (`<token>`). It masks shapes, so a name inside an exception
+message passes; that is why the reporter sees everything first.
+`tests/unit/fixtures/redaction_cases.json` holds the cases both languages are tested on;
+the agent keeps a copy, and `tests/unit/agent_redactor_parity_test.php` holds the copy and
+the key list equal.
 `SmSecretRedactor` (server manager) masks with `LogRedactor::secrets()`.
 
 ### Sending

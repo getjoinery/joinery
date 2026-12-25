@@ -61,6 +61,8 @@ $db = DbConnector::get_instance()->get_db_link();
 $router = new InboundEmailRouter();
 // Pieces go under a folder of this test's own: storage/ belongs to the web server.
 MailExportRun::$root_for_tests = sys_get_temp_dir() . '/mail_export_test_' . bin2hex(random_bytes(4));
+MailImportRun::$root_for_tests = MailExportRun::$root_for_tests . '_back';
+harness_defer(function () { MailImportRun::removeTree(MailImportRun::workRoot()); });
 harness_defer(function () {
 	foreach (glob(MailExportRun::$root_for_tests . '/*', GLOB_ONLYDIR) ?: array() as $d) { MailExportRun::removeDir($d); }
 	@rmdir(MailExportRun::$root_for_tests);

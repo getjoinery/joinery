@@ -597,12 +597,37 @@ check(InboundEmailMessage::openSealedAttachment($msg_s, $ms[0],
 		$sealed_file->read_bytes('original'), $sealed_file) === $pdf,
 	'opener with the File passed: same plaintext, one less load');
 
+// A file that lost whole pieces off its end opens without an error, shorter
+// than the length on its row: that is refused, not handed on.
+$short = new File((int)$sealed_file->key, TRUE);
+$short->set('fil_plain_size_bytes', strlen($pdf) + 4096);
+$refused = false;
+try { InboundEmailMessage::openSealedAttachment($msg_s, $ms[0], $short->read_bytes('original'), $short); }
+catch (DriveSealedException $e) { $refused = true; }
+check($refused, 'an attachment shorter than the length recorded when it was sealed is refused');
+
 // The forward re-attach path, driven directly. This is the site where a leaked
 // container would end up as ciphertext inside a real outgoing email, so it is
 // checked against the method itself rather than by inspection.
 $sender = new MailboxSender(MailboxViewer::forUser($uid, (int)$user->get('usr_permission')));
 $read_part = new ReflectionMethod('MailboxSender', 'readOriginalPartBytes');
 $ingestor = null;
+$db = DbConnector::get_instance()->get_db_link();
+$length = $db->prepare('UPDATE fil_files SET fil_plain_size_bytes = ? WHERE fil_file_id = ?');
+$length->execute(array(strlen($pdf) + 4096, (int)$sealed_file->key));
+$said = array();
+foreach (array(
+	'download' => function () use ($ms, $msg_s) { $r = mailbox_retrieve_attachment_bytes($ms[0], $msg_s); return array($r['ok'], $r['error']); },
+	'forward'  => function () use ($read_part, $sender, $ms, $msg_s, &$ingestor) { return $read_part->invokeArgs($sender, array($ms[0], $msg_s, &$ingestor)); },
+	'rebuild'  => function () use ($msg_s) { $r = MessageRebuild::build($msg_s, true); return strlen($r['bytes']) === $r['size']; },
+) as $who => $ask) {
+	try { $said[$who] = $ask(); } catch (Throwable $e) { $said[$who] = 'threw ' . get_class($e); }
+}
+$length->execute(array(strlen($pdf), (int)$sealed_file->key));
+check($said['download'] === array(false, 'This attachment is damaged and cannot be opened.'), 'the download says that it is damaged', json_encode($said['download']));
+check($said['forward'] === null, 'a forward treats it as one that is no longer there', json_encode($said['forward']));
+check($said['rebuild'] === true, 'a message fetched by a mail program or an export is built without it, at the length it told', json_encode($said['rebuild']));
+
 check($read_part->invokeArgs($sender, array($ms[0], $msg_s, &$ingestor)) === $pdf,
 	'forward re-attach: the original bytes, never the container');
 

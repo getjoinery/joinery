@@ -47,7 +47,7 @@ foreach (array('restore_database', 'restore_chain', 'delete_node', 'purge_node',
 check(SmActionLevels::level('node_detail', 'no_such_action') === 10, 'an action not placed needs 10');
 
 section('every page action is placed');
-foreach (array('index', 'job_detail', 'publish_upgrade', 'incident', 'incidents', 'fleet_security') as $page) {
+foreach (array('index', 'job_detail', 'publish_upgrade', 'incident', 'incidents', 'fleet_security', 'host_add') as $page) {
 	$src = (string)file_get_contents(PathHelper::getIncludePath("plugins/server_manager/views/admin/$page.php"));
 	// What a request asks for; a stored job's own action (a hold's stop or start) is none.
 	preg_match_all("/(?:\\\$_POST\\['action'\\] \\?\\? ''\\) === |post_action === |\\\$action === )'([a-z_]+)'/", $src, $m);

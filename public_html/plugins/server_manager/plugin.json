@@ -1,6 +1,6 @@
 {
   "name": "Server Manager",
-  "version": "1.0.107",
+  "version": "1.0.108",
   "description": "Remote server management for Joinery instances",
   "author": "Joinery",
   "license": "PolyForm-Noncommercial-1.0.0",
@@ -194,6 +194,7 @@
   "settings": [
     {
       "name": "server_manager_getjoinery_api_url",
+      "access_class": "keys",
       "default": "",
       "group": "service",
       "label": "Joinery service API URL",

@@ -42,7 +42,7 @@
 		if($email->is_service_notice()){
 			echo '<p>Service notice: it goes to everyone chosen, with no unsubscribe button.</p>';
 		}
-		echo '<iframe src="/plugins/email_lists/admin/admin_email_preview?eml_email_id='.$email->key.'" width="100%" height="300" style="border:1px solid gray;"></iframe>';
+		echo EmailPreview::frame('/plugins/email_lists/admin/admin_email_preview?eml_email_id='.(int)$email->key, 300);
 		$page->end_box();
 
 		$headers = array("Recipients", "Count", "Action");
@@ -137,14 +137,13 @@
 			$time = 'Scheduled: '. LibraryFunctions::convert_time($email->get('eml_scheduled_time'), "UTC", $session->get_timezone());
 		}
 		echo '<b>'.$time.'</b><br /><br />';
-		echo '<iframe src="/plugins/email_lists/admin/admin_email_preview?eml_email_id='.$email->key.'" width="100%" height="300" style="border:1px solid gray;"></iframe>';
+		echo EmailPreview::frame('/plugins/email_lists/admin/admin_email_preview?eml_email_id='.(int)$email->key, 300);
 		$page->end_box();
 
 		$headers = array("Recipient", "Recipient Email", "Status");
 
 		$altlinks = array();
 
-		$pager = new Pager(array('numrecords'=>$numrecords, 'numperpage'=> $numperpage));
 		$table_options = array(
 			//'sortoptions'=>array("User ID"=>"user_id", "Last Name"=>"last_name", "First Name"=>"first_name"),
 			'altlinks' => $altlinks,

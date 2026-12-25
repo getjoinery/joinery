@@ -28,6 +28,7 @@
  *
  * Run: php tests/functional/conversation_pages_test.php
  *
+ * @version 1.4 - composing to a closed or disabled account ends as an unknown number does
  * @version 1.3 - the thread action's newest page, and paging back from a message
  * @version 1.2 - the admin's delete buttons delete, and a link does not
  * @version 1.1 - the unread marks
@@ -94,6 +95,36 @@ try { $talk->add_message($alice->key, " \0 "); } catch (ConversationException $e
 check($refused, 'one of nothing but space still is, and is refused');
 
 // =====================================================================
+section('A closed account is answered as a number nobody has');
+
+$compose = function (int $to) use ($as, $alice): array {
+	$as($alice);
+	$page = harness_call_logic('logic/conversation_logic.php', 'conversation_logic', array('new' => '1', 'to' => (string)$to), 'GET');
+	$call = harness_call_logic('logic/conversation_thread_logic.php', 'conversation_thread_logic', array('to' => $to));
+	return array('page' => (string)($page->redirect ?? 'the form'), 'action' => (string)($call->error ?? json_encode($call->data)));
+};
+$nobody = $compose((int)$db->query("SELECT nextval(pg_get_serial_sequence('usr_users', 'usr_user_id'))")->fetchColumn());
+check($nobody['page'] === '/profile/conversations' && $nobody['action'] !== '' && $nobody['action'][0] !== '{', 'a number nobody has: back to the inbox, and refused', json_encode($nobody));
+$closed = make_user('PagesClosed' . $run);
+$old_talk = $room($alice, $closed);
+$disabled = make_user('PagesDisabled' . $run);
+$open_one = $compose((int)$disabled->key);
+check($open_one['page'] === 'the form' && strpos($open_one['action'], 'PagesDisabled') !== false, 'a member who can be written to: the form, with their name', json_encode($open_one));
+$disabled->set('usr_is_disabled', true);
+$disabled->save();
+check($compose((int)$disabled->key) === $nobody, 'a disabled account: the same as nobody, with no name in it', json_encode($compose((int)$disabled->key)));
+$gone = make_user('PagesGone' . $run);
+$gone->soft_delete();
+check($compose((int)$gone->key) === $nobody, 'a deleted account: the same', json_encode($compose((int)$gone->key)));
+$closed->set('usr_is_disabled', true);
+$closed->save();
+$as($alice);
+$r = harness_call_logic('logic/conversation_logic.php', 'conversation_logic', array('new' => '1', 'to' => (string)$closed->key), 'GET');
+check($r->redirect === '/profile/conversation?id=' . $old_talk->key, 'an old conversation with an account since closed still opens', var_export($r->redirect, true));
+$r = harness_call_logic('logic/conversation_thread_logic.php', 'conversation_thread_logic', array('to' => (int)$closed->key));
+check($r->error === null && (int)($r->data['conversation_id'] ?? 0) === (int)$old_talk->key, 'from the action too', var_export($r->error, true));
+
+// =====================================================================
 section('Every page that shows it writes it as text');
 
 $raw = "<script>alert('$run')";
@@ -111,6 +142,11 @@ foreach ($pages as $what => $p) {
 	$html = $page($p[0], $p[1], $p[2]);
 	check(strpos($html, 'if 2 &lt; 3 ' . $escaped) !== false && strpos($html, $raw) === false, $what . ' shows the words and runs nothing',
 		strlen($html) . ' bytes; ' . substr((string)strstr($html, 'if 2'), 0, 120));
+}
+
+foreach (array('admin_conversations', 'admin_conversation', 'admin_message') as $name) {
+	$needs = AdminPageAccess::headerLevel('adm/' . $name . '.php');
+	check($needs === Message::access_level('read'), "/admin/$name opens at the level that may read other people's messages", json_encode(array($needs, Message::access_level('read'))));
 }
 
 $as($bob);

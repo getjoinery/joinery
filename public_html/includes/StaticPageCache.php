@@ -6,6 +6,7 @@
  * It works in conjunction with RouteHelper to cache and serve static HTML versions
  * of public pages, dramatically improving performance for anonymous users.
  *
+ * @version 2.12 - serve() sends a header the router has already sent once, not twice
  * @version 2.11 - a mark a person set (markAsNostatic() with $by_admin) stays until deleteEntry(); listEntries();
  *                splitAddress() reads every address, /schedule/10:30 too; serve() builds a page whose copy has just gone
  * @version 2.10 - a page asked for by another spelling of its address is served the copy and never makes it
@@ -772,11 +773,14 @@ class StaticPageCache {
             return false;
         }
         $headers = array_map('strval', $entry['headers']);
+        $sent = array();
         foreach ($headers as $line) {
             $name = strtolower(trim(strtok($line, ':')));
             if (in_array($name, self::TRANSPORT_HEADERS, true)) {
-                // Not replacing: two CSP headers of one name are two policies.
-                header($line, false);
+                // The first of a name takes the place of what the router already
+                // sent; the next is added: two CSP headers are two policies.
+                header($line, !isset($sent[$name]));
+                $sent[$name] = true;
             }
         }
         if ($secure && (string)$entry['hsts'] !== '') {

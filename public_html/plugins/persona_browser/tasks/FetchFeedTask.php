@@ -30,8 +30,28 @@ class FetchFeedTask implements ScheduledTaskInterface {
         return self::fetchResult($persona)['message'];
     }
 
-    /** Fetch + upsert, returning the count of new posts and a summary line. */
+    /**
+     * Fetch + upsert, returning the count of new posts and a summary line. One
+     * at a time: a read drives the one real browser for half a minute, so the
+     * hourly run and any press of Refresh that finds one running leave it to it.
+     */
     public static function fetchResult(string $persona = 'facebook'): array {
+        $db = DbConnector::get_instance()->get_db_link();
+        $lock = 'persona_browser_fetch:' . $persona;
+        $q = $db->prepare('SELECT pg_try_advisory_lock(hashtextextended(?, 0))');
+        $q->execute([$lock]);
+        if (!$q->fetchColumn()) {
+            return ['new' => 0, 'message' => 'persona_browser: skipped (a fetch is already running)'];
+        }
+        try {
+            return self::fetchLocked($persona);
+        } finally {
+            $db->prepare('SELECT pg_advisory_unlock(hashtextextended(?, 0))')->execute([$lock]);
+        }
+    }
+
+    /** fetchResult(), once this run is the only one. */
+    private static function fetchLocked(string $persona): array {
         $client = new PersonaBrowserClient();
         $feed = $client->get_feed($persona);
 

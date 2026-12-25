@@ -4,6 +4,7 @@
  * tier: db
  * env: dev-only
  * needs: []
+ * covers: [public_html/data/files_class.php, public_html/includes/RouteHelper.php]
  */
 /**
  * Signed URL functional test (docs/file_signed_urls.md).
@@ -12,13 +13,15 @@
  * no session: valid signature serves, expired/tampered/size-swapped fall back
  * to the ownership gate (404 for a stranger), and signed responses carry
  * Cache-Control: private, no-store. Owner access is asserted at the model
- * layer (is_viewable). Self-cleaning: the fixture file is permanently
+ * layer (is_viewable). An uploaded script never goes out with a script's type,
+ * by whatever address: a page's <script> tag would run it. Self-cleaning: the fixture file is permanently
  * deleted in the finally block.
  *
  * Usage: php signed_urls_test.php [base_url] [origin_ip]
  * Defaults target the site this code serves, pinned to its origin IP (bypasses
  * Cloudflare so headers/status are the app's own).
  *
+ * @version 1.2.1 - the type stored bytes are sent with
  * @version 1.2.0 - an original whose stored length is not the recorded one is not served (S101)
  * @version 1.1.1
  */
@@ -46,6 +49,7 @@ function http_get($path) {
 }
 
 $file = null;
+$scripts = array();
 try {
 	// ---- Fixture: a private file owned by user 1 -------------------------
 	$bytes = 'signed-url-test-' . bin2hex(random_bytes(8));
@@ -153,7 +157,40 @@ try {
 	} else {
 		echo "NOTE - fixture stored in the cloud; the length check is the same call after the fetch\n";
 	}
+	// ---- A stored script is sent as unnamed bytes, by every address ---------
+	$type_of = function (string $url): string {
+		$r = http_get($url);
+		preg_match('/^Content-Type:\s*(.+?)\s*$/mi', $r['headers'], $m);
+		return $r['status'] . ' ' . strtolower($m[1] ?? 'none') . (stripos($r['headers'], 'X-Content-Type-Options: nosniff') !== false ? '' : ' (sniffed)');
+	};
+	$js = "\"use strict\";\n(function () { window.harness_" . bin2hex(random_bytes(6)) . " = 1; })();\n";
+	$make = function (array $columns) use ($js, &$scripts): File {
+		$f = File::createFromBytes($js, 'widget_' . bin2hex(random_bytes(5)) . '.js', 'text/javascript', 1, $columns);
+		$scripts[] = $f;
+		return $f;
+	};
+	$private = $make(array('fil_private' => true));
+	$public = $make(array());
+	$second = $make(array());   // the same bytes again: a name with no file of its own
+	ok('fixture: the bytes are known for a script', strpos((string)$public->get('fil_type'), 'javascript') !== false, (string)$public->get('fil_type'));
+	foreach (array('a signed link' => $private->mintSignedUrl('original', 120), 'a public file' => '/uploads/original/' . $public->get('fil_name'),
+			'a second upload of the same bytes' => '/uploads/' . $second->get('fil_name')) as $what => $url) {
+		ok("$what is not sent as a script", $type_of($url) === '200 application/octet-stream', $type_of($url));
+	}
+	foreach (array('text/javascript', 'APPLICATION/x-JavaScript', 'text/ecmascript', 'text/jscript', 'text/livescript', 'text/javascript1.5', 'text/javascript; charset=utf-8',
+			'text/plain,text/javascript', "text/javascript\n", '', null, 'nonsense') as $type) {
+		ok('the type ' . json_encode($type) . ' goes out as unnamed bytes', File::served_type($type) === 'application/octet-stream', File::served_type($type));
+	}
+	foreach (array('image/png', 'image/svg+xml', 'application/pdf', 'video/mp4', 'text/plain',
+			'application/vnd.openxmlformats-officedocument.wordprocessingml.document') as $type) {
+		ok("$type goes out as it is", File::served_type($type) === $type);
+	}
+	$robots = http_get('/robots.txt');
+	ok('a page the settings write is sent with sniffing off', $robots['status'] == 200 && stripos($robots['headers'], 'X-Content-Type-Options: nosniff') !== false, $robots['headers']);
 } finally {
+	foreach ($scripts as $script) {
+		if ($script->key) $script->permanent_delete();
+	}
 	if ($file && $file->key) {
 		$file->permanent_delete();
 		echo "cleanup: fixture file removed\n";

@@ -259,6 +259,43 @@ foreach (array(
 }
 
 // ---------------------------------------------------------------------------
+section('A connected site\'s key speaks for a live account');
+
+$holder = make_user('SdeHolder');
+$made = make_machine_key($holder->key, 'support desk services key', 1);
+$key = $made['api_key'];
+if (class_exists('ServiceTenant')) {
+	$tenant = new ServiceTenant(NULL);
+	$tenant->set('svt_usr_user_id', (int)$holder->key);
+	$tenant->set('svt_apk_api_key_id', (int)$key->key);
+	$tenant->set('svt_service', ServiceTenant::SERVICE_SHELF);
+	$tenant->set('svt_host', SDE_HOST);
+	$tenant->save();
+	harness_register_row('svt_service_tenants', 'svt_service_tenant_id', $tenant->key);
+}
+$signed = array('Public-Key' => $key->get('apk_public_key'), 'Secret-Key' => $made['secret_key']);
+$answers = function () use ($signed) {
+	try {
+		return SupportIntake::presentedKey($signed, SDE_HOST)['user_id'] ?? null;
+	} catch (SupportRefusal $e) {
+		return $e->reason;
+	}
+};
+check($answers() === (int)$holder->key, 'the key of a live account is taken', json_encode($answers()));
+foreach (array(
+	'a disabled account' => array('usr_is_disabled' => true),
+	'a deleted account'  => array('usr_delete_time' => gmdate('Y-m-d H:i:s')),
+) as $who => $columns) {
+	User::updateColumns((int)$holder->key, $columns);
+	check($answers() === 'bad_key', 'the key of ' . $who . ' is refused', json_encode($answers()));
+	User::updateColumns((int)$holder->key, array_map(function ($v) { return $v === true ? false : null; }, $columns));
+}
+ApiKey::updateColumns((int)$key->key, array('apk_expires_time' => gmdate('Y-m-d H:i:s', time() - 60)));
+check($answers() === 'bad_key', 'and so is one past its end', json_encode($answers()));
+ApiKey::updateColumns((int)$key->key, array('apk_expires_time' => gmdate('Y-m-d H:i:s', time() + 3600)));
+check($answers() === (int)$holder->key, 'with its end ahead it is taken again', json_encode($answers()));
+
+// ---------------------------------------------------------------------------
 section('The prompt, in three layers');
 
 $second = SupportIntake::ask(array_merge($ask, array('message' => 'Another thread', 'origin_nonce' => str_repeat('m', 24))), array(), '203.0.113.9');

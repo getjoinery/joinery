@@ -205,10 +205,7 @@ check(SessionControl::get_client_ip(true) === '203.0.113.7',
 $_SERVER['REMOTE_ADDR'] = '104.16.1.1';
 check(SessionControl::get_client_ip(true) === '198.51.100.5',
 	'From a verified Cloudflare edge the client header is the address');
-$_SERVER = $saved_server;
-$endpoint_src = file_get_contents(PathHelper::getIncludePath('plugins/server_manager/includes/AgentChannelEndpoint.php'));
-check(preg_match("/ajr_source_ip'.*get_client_ip\(true\)/", $endpoint_src) === 1,
-	'The join endpoint records exactly that address');
+$_SERVER = $saved_server;   // that a join is recorded at exactly that address: waiting_requests
 
 // ---------------------------------------------------------------------------
 section('The canonical signed message matches the agent byte for byte');

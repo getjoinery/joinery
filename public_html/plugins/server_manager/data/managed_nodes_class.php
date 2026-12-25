@@ -2,6 +2,7 @@
 /**
  * ManagedNode - A remote Joinery server or container managed by the management node.
  *
+ * @version 1.98 - while an API key is stored, where it is sent changes only at the key's level (authenticate_columns)
  * @version 1.97.1 - a slug is judged among live nodes only: a hidden node whose name a newer one took can still be saved
  * @version 1.97 - whether a site's hosting still bills is asked of the line that pays for it now, which a plan change moves
  * @version 1.96 - mgn_backups_resumed_time: when backups of this node last became possible again
@@ -866,6 +867,34 @@ class ManagedNode extends SystemBase {
 			CloudAccounts::stamp_new($this, 'mgn_cloud_account');
 		}
 		return parent::save($debug);
+	}
+
+	/**
+	 * With an API key stored, the site's address says who is sent it, and the
+	 * certificate switch whether anyone checks: both change at the key's own
+	 * level, whichever page or call saves them. The same host over another
+	 * path is no change. Asked here and not in authenticate_columns():
+	 * updateColumns() asks that only for a column with a class of its own.
+	 */
+	function authenticate_write($data) {
+		parent::authenticate_write($data);
+		if ($this->key === NULL || (string)$this->access_stored('mgn_api_secret_key') === ''
+				|| Access::allows(static::column_access_level('mgn_api_secret_key', 'write'), (int)($data['current_user_permission'] ?? 0))) {
+			return;
+		}
+		if (self::address_host((string)$this->access_stored('mgn_site_url')) !== self::address_host((string)$this->get('mgn_site_url'))) {
+			throw new SystemAuthenticationError("This site has an API key, which is sent to its address. Changing the address to another host needs level "
+				. static::column_access_level('mgn_api_secret_key', 'write') . '; nothing was saved.');
+		}
+		if ((bool)$this->access_stored('mgn_tls_insecure') !== (bool)$this->get('mgn_tls_insecure')) {
+			throw new SystemAuthenticationError('Changing whether the certificate is checked needs level '
+				. static::column_access_level('mgn_api_secret_key', 'write') . ' while an API key is stored; nothing was saved.');
+		}
+	}
+
+	/** An address's host and port, or the whole text when it is not a plain web address. */
+	private static function address_host(string $url): string {
+		return strtolower(preg_match('#^https?://([A-Za-z0-9.-]+|\[[0-9A-Fa-f:.]+\])(:\d+)?(?=/|$)#i', trim($url), $m) ? $m[1] . ($m[2] ?? '') : trim($url));
 	}
 
 	/**

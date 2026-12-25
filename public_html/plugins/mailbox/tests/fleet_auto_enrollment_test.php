@@ -111,6 +111,26 @@ check(strpos($first['secret_key'], 'secret_') === 0, 'secret has the secret_ pre
 check((bool)preg_match('/^[a-z0-9_]+$/', $first['secret_key']),
 	'secret charset is the quote-free set the remote heredoc assumes');
 
+$minted = new ApiKey((int)$first['api_key_id'], TRUE);
+$called = array();
+foreach (scandir(PathHelper::getIncludePath('plugins/mailbox/logic')) as $file) {
+	if (preg_match('/^fleet_\w+_logic\.php$/', $file)) $called[] = 'mailbox/' . substr($file, 0, -strlen('_logic.php'));
+}
+$scope = $minted->scope();
+sort($scope); sort($called);
+check($scope === $called && count($called) === 5, 'the key reaches every fleet action a site calls and nothing else', json_encode($scope));
+// In a transaction rolled back: the migration writes every fleet key there is.
+$db_link = DbConnector::get_instance()->get_db_link();
+$db_link->beginTransaction();
+$db_link->prepare('UPDATE apk_api_keys SET apk_scope = NULL WHERE apk_api_key_id = ?')->execute(array((int)$minted->key));
+$migrations = include PathHelper::getIncludePath('plugins/mailbox/migrations/migrations.php');
+$scoping = array_values(array_filter($migrations, function ($m) { return $m['id'] === 'fleet_001_scope_fleet_keys'; }))[0]['up'] ?? function () {};
+ob_start(); $scoping(DbConnector::get_instance()); ob_end_clean();
+$again = (new ApiKey((int)$minted->key, TRUE))->scope();
+$db_link->rollBack();
+sort($again);
+check($again === $called, 'the migration gives the scope to one made without', json_encode($again));
+
 $second = FleetProvisionSeeding::mintTenantKey($buyer->key);
 $keys = new MultiApiKey(array('user_id' => $buyer->key));
 $keys->load();
@@ -591,7 +611,7 @@ if ($slot_a && $slot_b) {
 	check((string)$slot_b->get('mft_status') === MailboxFleetSlot::STATUS_RELEASED
 		&& (string)$claim_b->get('mfd_status') === MailboxFleetDomainClaim::STATUS_REVOKED,
 		'its slot is released and its claim revoked');
-	check(MailboxFleetDomainClaim::liveClaimByOtherSlot($domain_b, 0) === null,
+	check(MailboxFleetDomainClaim::provenClaimByOtherSlot($domain_b, 0) === null,
 		'so the buyer\'s next site can claim the same domain');
 	check(!$kb_now->get('apk_is_active') && $ka_now->get('apk_is_active'),
 		'the removed site\'s key is retired; the live site\'s is not');

@@ -272,6 +272,22 @@ check((bool)$local_message->get('msg_delete_time'),
 	'but they can delete their own, and it becomes a tombstone');
 
 // =====================================================================
+section('a message deleted while it waits for the other site is never sent');
+
+$waiting = $conversation->add_message((int)$bob->key, 'never mind');
+$copy = new Message((int)$waiting->key, TRUE); // as a queue run holds it, loaded before the delete
+$waiting->set('msg_delivery_state', Message::DELIVERY_QUEUED);
+$waiting->set('msg_delivery_next_try', gmdate('Y-m-d H:i:s', time() - 60));
+$waiting->save();
+$waiting->set('msg_delete_time', gmdate('Y-m-d H:i:s'));
+$waiting->save();
+check(MessengerFederation::sendMessage($conversation, $copy) === Message::DELIVERY_LOCAL, 'the send stops before anything goes out',
+	(string)(new Message((int)$waiting->key, TRUE))->get('msg_delivery_state'));
+$waiting->load();
+check($waiting->get('msg_delivery_state') === Message::DELIVERY_LOCAL && !$waiting->get('msg_delivery_next_try'),
+	'and the message is out of the queue', json_encode(array($waiting->get('msg_delivery_state'), $waiting->get('msg_delivery_next_try'))));
+
+// =====================================================================
 section('what goes on the wire says everything in its parts');
 
 $outbound_header = MessengerFederation::messageHeader($conversation, $bob_message);

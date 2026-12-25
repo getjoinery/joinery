@@ -20,6 +20,7 @@
  *
  * Run: php tests/unit/agent_redactor_parity_test.php
  *
+ * @version 1.2 - and the shared cases, which both are tested on
  * @version 1.1 - compares against core LogRedactor, which holds the list
  * @version 1.0
  */
@@ -58,6 +59,9 @@ check($missing_in_go === array(), 'every key LogRedactor masks is in the agent\'
 check($missing_in_php === array(), 'every key the agent masks is in LogRedactor\'s list', 'missing in PHP: ' . implode(', ', $missing_in_php));
 check(count($go_keys) > 5, 'the Go list is not empty (' . count($go_keys) . ' keys)');
 check($go_keys === $php_keys, 'the two lists are in the same order (longer names before their prefixes)');
+$ours = (string)file_get_contents(__DIR__ . '/fixtures/redaction_cases.json');
+$theirs = (string)@file_get_contents(dirname($keys_go) . '/testdata/redaction_cases.json');
+check($ours !== '' && $ours === $theirs, 'the agent is tested on the same cases (its redact/testdata/redaction_cases.json is a copy of tests/unit/fixtures/redaction_cases.json)');
 check(SmSecretRedactor::redact("'password' => 'x'") === "'password' => '" . LogRedactor::MASK . "'",
 	'the plane\'s SmSecretRedactor masks with LogRedactor\'s list');
 

@@ -304,6 +304,29 @@ try {
 		'A, in neither message, is shown none and told of none', 'status ' . $r['status'] . ' num_results ' . json_encode($r['json']['num_results'] ?? null));
 	$r = api_request('GET', '/api/v1/Messages?numperpage=50&user_id_recipient=' . $user_b->key, $hs);
 	check(($r['json']['num_results'] ?? -1) >= 2, 'staff at the read level get the whole count', 'got ' . json_encode($r['json']['num_results'] ?? null));
+
+	// Deleted for everyone: its text is read back by nobody in the room, not
+	// one at a time and not by asking the list for the deleted ones.
+	$room = SystemBase::rule_checked_write(function () use ($user_a, $user_b) {
+		return Conversation::get_or_create_conversation($user_a->key, $user_b->key);
+	});
+	harness_register_row('cnv_conversations', 'cnv_conversation_id', $room->key);
+	$said = SystemBase::rule_checked_write(function () use ($room, $user_a, $suffix) {
+		return $room->add_message((int)$user_a->key, 'taken back ' . $suffix);
+	});
+	$kb = make_machine_key($user_b->key, 'crud-b-' . $suffix, 4);
+	$hb = key_headers($kb['api_key']->get('apk_public_key'), $kb['secret_key']);
+	$reads = function (array $h, string $extra = '') use ($said, $room, $suffix) {
+		$one = api_request('GET', '/api/v1/Message/' . $said->key, $h);
+		$list = api_request('GET', '/api/v1/Messages?numperpage=50&conversation_id=' . $room->key . $extra, $h);
+		return array(strpos($one['raw'], 'taken back ' . $suffix) !== false, strpos($list['raw'], 'taken back ' . $suffix) !== false);
+	};
+	check($reads($hb) === array(true, true) && $reads($ha) === array(true, true), 'a message is read by the room it was sent to');
+	$said->set('msg_delete_time', gmdate('Y-m-d H:i:s'));
+	SystemBase::rule_checked_write(function () use ($said) { $said->save(); });
+	check($reads($hb, '&deleted=true') === array(false, false), 'deleted, the others in the room read it no more', json_encode($reads($hb, '&deleted=true')));
+	check($reads($ha, '&deleted=true') === array(false, false), 'nor does the person who took it back', json_encode($reads($ha, '&deleted=true')));
+	check($reads($hs)[0], 'staff at the read level still can: a report has to be judged');
 	// The same for an address: a member cannot learn whether another person
 	// has an account by asking for it. The answer is the same for an address
 	// that has one and an address that has none.
@@ -311,6 +334,24 @@ try {
 	$free = api_request('GET', '/api/v1/Users?usr_email=' . rawurlencode('nobody-' . $suffix . '@example.invalid'), $ha);
 	check($taken['status'] === $free['status'] && $taken['raw'] === $free['raw'],
 		'asking for a registered address answers exactly as for an unknown one', $taken['status'] . ' / ' . $free['status']);
+
+	// ------------------------------------------------------------------
+	section('A save the database refuses never answers with the stored row');
+	$row_words = 'count scoping ' . $suffix;
+	$told_nothing = function (array $r) use ($row_words): bool {
+		return !preg_match('~SQLSTATE|Failing row|DETAIL|violates|syntax for type~i', $r['raw']) && strpos($r['raw'], $row_words) === false;
+	};
+	$r = api_request('PUT', '/api/v1/Message/' . $msgs[0]->key, $hs, array('msg_key_generation' => null));
+	check($r['status'] === 400 && ($r['json']['errortype'] ?? '') === 'TransactionError', 'an empty value for a column that needs one → 400', $r['raw']);
+	check($told_nothing($r) && strpos($r['raw'], 'the database refused a value') !== false, '  in one fixed sentence, with nothing of the row', substr($r['raw'], 0, 300));
+	$r = api_request('GET', '/api/v1/User/99999999999999999999', $hs);
+	check($r['status'] === 400 && $told_nothing($r), 'a number no key can be → 400, and not the database\'s words', $r['raw']);
+	$note = DbConnector::get_instance()->get_db_link()->prepare("SELECT rql_note FROM rql_request_logs WHERE rql_usr_user_id = ? AND rql_was_success = false ORDER BY rql_request_log_id DESC LIMIT 2");
+	$note->execute([(int)$staff->key]);
+	$notes = $note->fetchAll(PDO::FETCH_COLUMN);
+	check(count($notes) === 2 && $told_nothing(array('raw' => implode(' ', $notes))), 'nor does the request log keep them', json_encode($notes));
+	$r = api_request('PUT', '/api/v1/Address/' . $addr_b1->key, $ha, array('usa_city' => 'Mine'));
+	check($r['status'] === 400 && strpos($r['raw'], 'needs level 8.') !== false, 'a refusal of the model\'s own keeps its words', $r['raw']);
 
 	// ------------------------------------------------------------------
 	section('Layer 3 — write floor (privileged + credential columns dropped)');
@@ -345,11 +386,46 @@ try {
 	}
 	check($r['status'] === 200 && $held === array(), 'a member\'s PUT changes none of the account\'s sign-in or standing columns', json_encode($held));
 	check($after2->get('usr_nickname') === 'OwnDetail', 'and does set their own details');
+	// A name the model does not have is passed over, and writes nothing: a
+	// caller chooses how many there are.
+	$site_log = PathHelper::getSiteRoot() . '/logs/error.log';
+	clearstatcache();
+	$logged_before = is_file($site_log) ? (int)filesize($site_log) : 0;
+	$unknown = array('usa_city' => 'Named ' . $suffix);
+	for ($i = 0; $i < 50; $i++) {
+		$unknown['usa_nosuch_' . $suffix . '_' . $i] = 'x';
+	}
+	$r = api_request('PUT', '/api/v1/Address/' . $addr_a1->key, $ha, $unknown);
+	clearstatcache();
+	$logged = is_file($site_log) ? (string)file_get_contents($site_log, false, null, $logged_before) : '';
+	check($r['status'] === 200 && ($r['json']['data']['usa_city'] ?? '') === 'Named ' . $suffix, 'PUT with 50 names the model does not have sets the one it has', $r['raw']);
+	check(strpos($logged, 'usa_nosuch_' . $suffix) === false, '  and writes none of them to the error log', strlen($logged) . ' bytes: ' . substr($logged, 0, 200));
+	// A record type with no trash is refused in its own words, and is no fault of the site's.
+	$errors_before = (int)DbConnector::get_instance()->get_db_link()->query('SELECT COALESCE(MAX(err_general_error_id), 0) FROM err_general_errors')->fetchColumn();
+	$r = api_request('DELETE', '/api/v1/Address/' . $addr_a1->key, $ha);
+	$recorded = array();
+	foreach (new MultiGeneralError(array(), array('err_general_error_id' => 'DESC'), 20) as $row) {
+		if ((int)$row->key > $errors_before && strpos((string)$row->get('err_message'), 'usa_delete_time') !== false) { $recorded[] = (int)$row->key; }
+	}
+	check($r['status'] === 400 && $recorded === array(), 'DELETE of a record that has no trash is a 400 and records nothing', $r['status'] . ' ' . json_encode($recorded));
+	// Nor may staff at the write level, on a member's row or their own: a new
+	// recovery address is a way in, and each of the three is changed on its own
+	// page behind a check no API update makes.
+	foreach (array('a member\'s' => $user_a->key, 'their own' => $staff->key) as $whose => $id) {
+		$was = new User($id, TRUE);
+		$r = api_request('PUT', '/api/v1/User/' . $id
+			. '?usr_recovery_email=' . rawurlencode(harness_fixture_email('crud_way_in_' . $suffix))
+			. '&usr_2fa_cadence=sensitive_only&usr_private_ai_consent=any&usr_nickname=ByStaff', $hs);
+		$is = new User($id, TRUE);
+		$changed = array_values(array_filter(array('usr_recovery_email', 'usr_2fa_cadence', 'usr_private_ai_consent'),
+			function ($col) use ($was, $is) { return (string)$was->get($col) !== (string)$is->get($col); }));
+		check($r['status'] === 200 && $is->get('usr_nickname') === 'ByStaff' && $changed === array(),
+			'staff\'s PUT on ' . $whose . ' row changes neither recovery address, cadence nor AI consent', $r['status'] . ' ' . json_encode($changed));
+	}
 	// Every user column is placed: the owner's, staff's at the write level, or
 	// no one's here. A new column fails this until someone decides which.
 	$staff_only = array('usr_terms_accepted_time', 'usr_setup_dismissed_time', 'usr_setup_reviewed_time',
-		'usr_setup_seen_steps', 'usr_contact_preference_last_changed', 'usr_allowed_ips', 'usr_force_password_change',
-		'usr_2fa_cadence', 'usr_recovery_email', 'usr_private_ai_consent');
+		'usr_setup_seen_steps', 'usr_contact_preference_last_changed', 'usr_allowed_ips', 'usr_force_password_change');
 	$unplaced = array();
 	foreach (array_keys(User::$field_specifications) as $col) {
 		$places = (int)in_array($col, User::$api_owner_writable_fields, true) + (int)in_array($col, $staff_only, true)

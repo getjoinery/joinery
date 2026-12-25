@@ -82,9 +82,12 @@ refunded Play purchase answers for itself.
 **Apple** (`plugins/store/includes/AppStoreHelper.php`): StoreKit 2
 transactions and App Store Server Notifications V2 are JWS payloads carrying
 their x5c certificate chain. `verifySignedPayload()` validates every chain
-link, certificate validity windows, and that the chain anchors at the pinned
-Apple Root CA - G3 (`plugins/store/includes/certs/AppleRootCA-G3.pem`), then
-verifies the ES256 signature — all offline. The App Store Server API client
+link, certificate validity windows, that the chain anchors at the pinned
+Apple Root CA - G3 (`plugins/store/includes/certs/AppleRootCA-G3.pem`), and that
+it is the App Store's: three certificates, the first carrying Apple's marker for
+signing receipts and the second its marker for the intermediate over them. (Any
+paid Apple developer holds certificates under the same root, for other uses.)
+It then verifies the ES256 signature — all offline. The App Store Server API client
 (ES256 JWT auth) backs `update_subscription_in_order_item()` for lazy status
 refresh.
 
@@ -92,8 +95,10 @@ refresh.
 are never trusted from the client — the server fetches the authoritative
 purchase from the Play Developer API (`subscriptionsv2`, service-account
 OAuth2 from `store_play_service_account_json`). RTDN push requests authenticate
-with a Google OIDC bearer token verified against Google's signing keys and
-the `store_play_rtdn_audience` setting.
+with a Google OIDC bearer token verified against Google's signing keys, the
+`store_play_rtdn_audience` setting and the sender: the token's verified email is
+that of the service account in `store_play_service_account_json`. Set the Pub/Sub
+push subscription to sign in as that same service account.
 
 ## Webhooks
 
@@ -127,7 +132,7 @@ Event handling lives in `plugins/store/includes/MobileBilling.php`
 | Auto-renew off (DID_CHANGE_RENEWAL_STATUS / state CANCELED) | `odi_subscription_cancel_at_period_end`, entitled until expiry |
 | Billing failure (DID_FAIL_TO_RENEW / ON_HOLD) | `grace_period`/`past_due` + `subscription.payment_failed` signal; grace period stays entitled |
 | Expiry (EXPIRED / RTDN 13) | order item cancelled + `TierBilling::settleTier()` leaves the member the tier their other plans pay for, or none |
-| Refund (REFUND, REVOKE / RTDN 12) | refund fields recorded + same revocation path |
+| Refund (REFUND, REVOKE / RTDN 12 once Google's state for the purchase is expired) | refund fields recorded + same revocation path |
 | Plan change | order item moved to the new store product's plan and price, and the member to its tier, higher or lower, unless something else they bought grants a higher one (`TierBilling::settlePlanChange()`) |
 
 Google forgets a purchase some time after it ends. A refresh of a line whose
@@ -156,7 +161,7 @@ them.
 | `store_app_store_issuer_id`, `store_app_store_key_id`, `store_app_store_private_key` | App Store Server API credentials (the .p8 key contents) |
 | `store_app_store_bundle_ids` | Comma-separated bundle IDs allowed to bill here |
 | `store_play_package_names` | Comma-separated Android package names allowed to bill here |
-| `store_play_service_account_json` | Play Developer API service-account key (JSON) |
+| `store_play_service_account_json` | Play Developer API service-account key (JSON); RTDN is accepted only from this account |
 | `store_play_rtdn_audience` | Expected `aud` on RTDN push OIDC tokens; RTDN is refused while empty |
 
 All default empty — mobile billing is inert until configured.

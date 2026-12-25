@@ -31,6 +31,7 @@ require_once(PathHelper::getIncludePath('plugins/joinery_ai/includes/RiskHeurist
  *   { tainted_capable: bool, write_tools: string[], untrusted_models: string[],
  *     untrusted_web: string[], workspace_present: bool }
  *
+ * @version 2.1 - the calendar entry and joinery_site's sends count as writes
  * @version 2.0 - memory and note writes count as writes, web tools as an
  *   untrusted source; the agent-mode consequence is queuing, not a gate (S16)
  */
@@ -38,14 +39,16 @@ class TaintGate {
 
     /**
      * The tools whose writes reach somewhere other than the recipe itself:
-     * the generic model writes and actions, and the memory and note writes
-     * the next conversation reads. set_workspace is left out on purpose — the
+     * the generic model writes and actions, the memory and note writes the
+     * next conversation reads, the owner's calendar, and joinery_site, two of
+     * whose actions send text off the site (RiskHeuristic::isMutating() tells
+     * those from its reads, call by call). set_workspace is left out on purpose — the
      * workspace is the recipe's own scratchpad, read only by that recipe and
      * always wrapped as untrusted (RecipeRunContext::OWN_STATE_TOOLS).
      */
     public static function writeTools(): array {
         return array_values(array_unique(array_diff(
-            array_merge(ModelWriteExecutor::WRITE_TOOL_NAMES, RiskHeuristic::STATE_WRITE_TOOLS),
+            array_merge(ModelWriteExecutor::WRITE_TOOL_NAMES, RiskHeuristic::STATE_WRITE_TOOLS, ['joinery_site']),
             RecipeRunContext::OWN_STATE_TOOLS
         )));
     }

@@ -4,6 +4,7 @@
  * form; on success shows a confirmation. The booking type and host come from the
  * plugin's book_logic.
  *
+ * @version 1.2 - credential_in_address: the confirmation's manage code goes nowhere from this page
  * @version 1.1 - links from the book area (BookingType::page_url(), Booking::manage_url())
  */
 require_once(PathHelper::getIncludePath('includes/LibraryFunctions.php'));
@@ -17,7 +18,8 @@ extract($page_vars);
 $page = new PublicPage();
 $valid = !isset($is_valid_page) || $is_valid_page;
 $title = ($valid && $type) ? $type->get('bty_name') : 'Booking';
-$page->public_header(array('is_valid_page' => $valid, 'title' => $title), NULL);
+// The confirmation's address carries the code that manages the booking.
+$page->public_header(array('is_valid_page' => $valid, 'title' => $title, 'credential_in_address' => !empty($_GET['confirmed'])), NULL);
 echo PublicPage::BeginPage($title, array());
 ?>
 <div class="jy-ui jy-book-wrap">

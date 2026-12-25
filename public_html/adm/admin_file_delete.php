@@ -31,15 +31,15 @@
 	if($file->is_image()){
 		echo '<div style="float:left; margin-right:30px; margin-bottom:30px;"><img src="'.htmlspecialchars($file->get_url('profile_card')).'"/></div>';
 	}
-	echo '<strong>Name:</strong> '.$file->get('fil_name') .'<br />';
-	echo '<strong>Title:</strong> '.$file->get('fil_title') .'<br />';
+	echo '<strong>Name:</strong> '.htmlspecialchars((string)$file->get('fil_name'), ENT_QUOTES, 'UTF-8') .'<br />';
+	echo '<strong>Title:</strong> '.htmlspecialchars((string)$file->get('fil_title'), ENT_QUOTES, 'UTF-8') .'<br />';
 
 	if($file->get('fil_delete_time')) {
 		echo '<br /><span class="badge bg-danger">Soft Deleted</span>';
 	}
 
 	echo '<br /><br />';
-	echo '<p>WARNING: This will permanently delete this file ('.$file->get('fil_name').').</p>';
+	echo '<p>WARNING: This will permanently delete this file ('.htmlspecialchars((string)$file->get('fil_name'), ENT_QUOTES, 'UTF-8').').</p>';
 
 	$formwriter->hiddeninput('confirm', '', ['value' => 1]);
 	$formwriter->hiddeninput('fil_file_id', '', ['value' => $fil_file_id]);

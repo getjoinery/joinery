@@ -46,7 +46,7 @@
  * implementation, used by every reader (web and native alike). It always mints
  * signed URLs: the sandbox="" reader iframe has an opaque origin that sends no
  * cookies, and mailbox-grant visibility is not expressible in
- * File::is_viewable() (owner-or-admin), so a session-gated /uploads URL can
+ * File::is_viewable() (its owner alone), so a session-gated /uploads URL can
  * never authorize this content.
  *
  * @version 1.76 - purgeFromTrash() ends the drain of a lowered mailbox whose last sealed message it deleted

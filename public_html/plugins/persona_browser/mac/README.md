@@ -26,7 +26,7 @@ The script installs a self-contained Node, the service, and Playwright's
 Firefox, writes a config with a generated token, and starts a launchd agent that
 keeps the service running (and restarts it on reboot). It finishes by printing
 the **Service Endpoint** and **Service Token** to paste into the plugin's
-settings in Joinery (`/profile/persona_browser/feed` → the plugin's settings).
+settings in Joinery (`/plugins/persona_browser/admin/admin_persona_feed` → the plugin's settings).
 
 Re-running `./install.sh` is safe — it keeps the existing token.
 

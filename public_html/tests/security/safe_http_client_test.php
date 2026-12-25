@@ -23,12 +23,14 @@
  * never actually reached — a URL that must be refused is refused during
  * validation, which is the whole point.
  *
+ * @version 1.2 - the size limit, redirect addresses, headers by name
  * @version 1.1 - every address in tests/fixtures/outbound_address_cases.json, the list the Go
  *   guard in the relay is tested against too
  * @version 1.0
  */
 
 require_once(__DIR__ . '/../lib/harness.php');
+require_once(PathHelper::getIncludePath('tests/lib/tree_walk.php'));
 harness_boot();
 // This suite proves the address rule itself: the strict one, as a web request has it.
 IpAddress::$test_documentation_is_public = false;
@@ -187,6 +189,50 @@ check(strpos($source, 'CURLOPT_RESOLVE') !== false,
 	'the connection is pinned to the validated IPs, closing the resolve-to-connect rebinding window');
 check(strpos($source, 'checkAndResolve') !== false,
 	'and every request runs through the shared validator rather than a bespoke guard');
+
+$next = new ReflectionMethod('SafeHttpClient', 'resolveRelative');
+foreach (array('//www.example.com/x' => 'https://www.example.com/x', '/x' => 'https://example.com:8443/x', 'y' => 'https://example.com:8443/a/y', '?p=2' => 'https://example.com:8443/a/b?p=2',
+	'http://other.example/' => 'http://other.example/', 'ftp://other.example/' => 'ftp://other.example/') as $location => $to) {
+	check($next->invoke(null, 'https://example.com:8443/a/b?p=1', $location) === $to, 'a redirect to ' . $location . ' goes to ' . $to, (string)$next->invoke(null, 'https://example.com:8443/a/b?p=1', $location));
+}
+
+// ---------------------------------------------------------------------------
+section('A long answer stops at the limit');
+// ---------------------------------------------------------------------------
+
+$feed = function (SafeHttpBody $body, int $chunks): int {
+	for ($i = 0; $i < $chunks; $i++) { if ($body->take(str_repeat('x', 1000)) !== 1000) { return $i; } }
+	return $chunks;
+};
+$start = new SafeHttpBody(2500, true);
+check($feed($start, 100) === 2 && strlen($start->text()) === 2500 && $start->over, 'a page reader keeps exactly the first bytes, and the transfer stops there', strlen($start->text()));
+$whole = new SafeHttpBody(3000, true);
+check($feed($whole, 3) === 3 && strlen($whole->text()) === 3000 && !$whole->over, 'an answer of exactly the limit is whole');
+$strict = new SafeHttpBody(2500, false);
+check($feed($strict, 100) === 2 && $strict->over, 'any other caller stops there too, and gets an error for it');
+check($policy['keep_partial'] === false && $policy['unpack'] === false, 'keeping the start, and unpacking, are asked for by name');
+foreach (array('plugins/joinery_ai/recipe_tools/FetchUrlTool.php', 'plugins/dns_filtering/logic/scan_url_logic.php') as $reader) {
+	$code = php_strip_whitespace(PathHelper::getIncludePath($reader));
+	check(strpos($code, 'new SafeHttpClient(') !== false && strpos($code, "'keep_partial'") !== false && strpos($code, "'unpack'") !== false
+		&& !preg_match('/new Client\(|curl_exec\(/', $code), basename($reader) . ' fetches a page through the client, with both');
+}
+
+// ---------------------------------------------------------------------------
+section('Headers are given by name');
+// ---------------------------------------------------------------------------
+
+$said = '';
+try { $direct->get('https://127.0.0.1/', array('Accept: text/html')); } catch (Throwable $e) { $said = get_class($e); }
+check($said === 'InvalidArgumentException', 'a plain list of lines is refused, since it would send no such header', $said);
+$lists = array();
+foreach (array('includes', 'data', 'logic', 'plugins') as $folder) {
+	foreach (tree_walk(PathHelper::getIncludePath($folder)) as $file) {
+		if ($file->getExtension() !== 'php' || strpos($file->getPathname(), '/tests/') !== false) { continue; }
+		$code = (string)file_get_contents($file->getPathname());
+		if (strpos($code, 'SafeHttpClient') !== false && preg_match('/->(?:get|head|post)\([^;]*array\(\s*[\'"][A-Za-z-]+: /', $code)) { $lists[] = $file->getFilename(); }
+	}
+}
+check($lists === array(), 'and no caller gives one', implode(', ', $lists));
 
 // ---------------------------------------------------------------------------
 section('The static-cache diagnostic fetches through the client, not a bare curl');

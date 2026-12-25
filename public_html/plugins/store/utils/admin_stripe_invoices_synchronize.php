@@ -14,7 +14,8 @@
 	require_once(PathHelper::getIncludePath('data/event_logs_class.php'));
 	
 	$session = SessionControl::get_instance();
-	$session->check_permission(5);
+	// Every row this writes (orders, addresses, people, invoices) is personal.
+	$session->check_permission('personal:write');
 	// A button on the Orders page (POST), never a link: a link is a GET any
 	// other site can make the browser follow.
 	if (PHP_SAPI !== 'cli' && !LibraryFunctions::isFormSubmission()) {
@@ -24,7 +25,8 @@
 	$event_log = new EventLog(NULL);
 	$event_log->set('evl_event', 'stripe_invoice_synchronize');
 	$event_log->set('evl_usr_user_id', User::USER_SYSTEM);
-	$event_log->save();
+	// The run's own log row is the site's record, not the person's edit.
+	SystemBase::server_initiated_write(function () use ($event_log) { $event_log->save(); });
 	$event_log->load();
 	
 	$settings = Globalvars::get_instance();
@@ -244,5 +246,5 @@
 	
 	$event_log->set('evl_was_success', 1);
 	$event_log->set('evl_note', 'Invoices processed: '.$num_processed);
-	$event_log->save();	
+	SystemBase::server_initiated_write(function () use ($event_log) { $event_log->save(); });
 ?>

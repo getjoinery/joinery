@@ -23,6 +23,7 @@ require_once(PathHelper::getThemeFilePath('PublicPage.php', 'includes'));
 	<?php
 	//echo PublicPage::EndPanel();
 	echo PublicPage::EndPage();
+	echo PageScript::src('assets/js/signed-out.js');
 	$page->public_footer($foptions=array('track'=>TRUE, 'fbconnect'=>TRUE));
 
 ?>

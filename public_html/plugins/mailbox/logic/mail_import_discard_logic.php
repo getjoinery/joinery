@@ -13,6 +13,7 @@
  * it is their file, it counts against their quota, and they may well want it. The
  * importer only reclaims what the importer created.
  *
+ * @version 1.2 - only who started the run, or staff who may change it (MailImportService::maySteer())
  * @version 1.1 - discarding runs as rule_checked_write(): loadRun() checked the caller holds the mailbox
  * @version 1.0
  */
@@ -32,6 +33,9 @@ function mail_import_discard_logic(array $input): LogicResult {
 	if ($run === null) {
 		return LogicResult::error('That import could not be found.');
 	}
+	if (!$service->maySteer($run)) {
+		return LogicResult::error(MailImportService::NOT_YOURS);
+	}
 
 	// Refused while the run is live: the archive is the only copy of what is being
 	// imported, and removing it mid-run strands the run with nothing to read.
@@ -39,7 +43,7 @@ function mail_import_discard_logic(array $input): LogicResult {
 		return LogicResult::error('Wait for the import to finish before discarding its archive.');
 	}
 
-	// loadRun() above admitted the caller: an operator, or a holder of the run's mailbox (canTarget).
+	// maySteer() above admitted the caller: who started the run, or staff who may change it.
 	$result = SystemBase::rule_checked_write(function () use ($run) {
 		return (new MailArchiveImporter($run))->discardArchive();
 	});
@@ -49,7 +53,7 @@ function mail_import_discard_logic(array $input): LogicResult {
 
 	$run->load();
 	return LogicResult::render(array(
-		'run'     => MailImportService::describe($run),
+		'run'     => $service->describe($run),
 		'freed'   => intval($result['freed']),
 		'message' => $result['message'],
 	));

@@ -99,13 +99,16 @@ section('a fresh step-up stamp restarts the count from the stamp');
 $marker = new PasskeyCeremony(NULL);
 $marker->set('pks_session_id', $sid);
 $marker->set('pks_kind', 'stepup');
-$marker->set('pks_purpose', 'stepup_verified');
+$marker->set('pks_purpose', (string)((int)$uid + 1)); // somebody else's, at first
 $marker->set('pks_expires_time', gmdate('Y-m-d H:i:s', time() + 3600));
 $marker->save();
 harness_register_row('pks_passkey_ceremonies', 'pks_passkey_ceremony_id', (int)$marker->key);
 // The stamp must be newer than the three rows above.
 $db->prepare('UPDATE pks_passkey_ceremonies SET pks_create_time = now() WHERE pks_passkey_ceremony_id = ?')->execute(array((int)$marker->key));
 $db->prepare("UPDATE mrb_mail_read_ledger SET mrb_create_time = now() - interval '2 seconds' WHERE mrb_usr_user_id = ?")->execute(array($uid));
+$s5 = MailReadBudget::messages($uid, array($ids[3]), $B, $sid);
+check($s5['paused'], 'another account\'s confirmation in this session restarts nothing', json_encode($s5));
+$db->prepare('UPDATE pks_passkey_ceremonies SET pks_purpose = ? WHERE pks_passkey_ceremony_id = ?')->execute(array((string)$uid, (int)$marker->key));
 $s5 = MailReadBudget::messages($uid, array($ids[3]), $B, $sid);
 check(!$s5['paused'] && $s5['count'] === 1, 'the fifth read goes through, counted from the stamp', json_encode($s5));
 check($ledger_rows() === 4, 'the earlier rows stay');

@@ -5,6 +5,7 @@
  * request). One reader and one writer for the setup wizard's Help from
  * Joinery step and the Management Node page, so the two never disagree.
  *
+ * @version 1.6 - a management node is asked over https; over http only at a private IP address
  * @version 1.5 - manager_name(): what the management node that manages this site is called on its pages
  * @version 1.4 - emergency root access is gone: no management node keeps a root password
  *                (specs/remove_emergency_root_access.md)
@@ -41,7 +42,8 @@ class BetaPermissions {
 	/**
 	 * Why this address cannot be asked to manage the site, or null when it can.
 	 * The address is a management node's site address: https (http only for a
-	 * private test network), a host and an optional port, nothing else.
+	 * private IP address, a test network's), a host and an optional port, nothing
+	 * else. The agent holds an ask to the same rule (joinAddressRefusal()).
 	 */
 	public static function join_url_refusal(string $url): ?string {
 		if ($url === '') {
@@ -55,7 +57,16 @@ class BetaPermissions {
 			return 'That is not a full URL. Enter it as https://example.com';
 		}
 		if (!in_array(strtolower($parts['scheme']), ['https', 'http'], true)) {
-			return 'The URL must start with https:// (or http:// for a private test network).';
+			return 'The URL must start with https://.';
+		}
+		// What a management node answers runs as root on this machine, so the
+		// connection has to say who is speaking. A name is not enough for http:
+		// whoever sits on the path also answers for the name.
+		$host = trim($parts['host'], '[]');
+		if (strtolower($parts['scheme']) === 'http' && strtolower($host) !== 'localhost'
+				&& (filter_var($host, FILTER_VALIDATE_IP) === false || IpAddress::isPublic($host))) {
+			return 'The URL must start with https://. Over http anybody on the way could answer in the management node\'s place; '
+				. 'http is accepted only for a private IP address on a test network.';
 		}
 		if (!empty($parts['path']) && rtrim($parts['path'], '/') !== '') {
 			return 'Enter just the management node\'s address, without a path — the agent knows where to knock.';

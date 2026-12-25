@@ -15,8 +15,9 @@
  *
  * The endpoints run in a web process of this test's own on a loopback port,
  * which trusts this test's root certificate and signing key in place of Apple's
- * and Google's. Nothing is asked of either store: with no service account set,
- * fetching a Play purchase fails here, which is the failure under test.
+ * and Google's. Nothing is asked of either store: the service account set there
+ * has no key to sign with, so fetching a Play purchase fails here, which is the
+ * failure under test.
  * mobile_billing covers the verification and what each event does.
  *
  * Run: php plugins/store/tests/app_store_endpoints_test.php
@@ -25,23 +26,17 @@
 if (php_sapi_name() !== 'cli') { echo "This test must be run from the command line.\n"; exit(1); }
 
 require_once(__DIR__ . '/../../../tests/lib/http.php');
+require_once(__DIR__ . '/support/app_store_chain.php');
 harness_boot();
 
 $run = substr(md5(uniqid('ase', true)), 0, 8);
 $b64 = function (string $raw): string { return AppStoreHelper::b64url_encode($raw); };
 
-// A root and a leaf it signs, as Apple's chain is.
-$cnf = array('digest_alg' => 'sha256', 'x509_extensions' => 'v3_ca');
-$root_key = openssl_pkey_new(array('private_key_type' => OPENSSL_KEYTYPE_EC, 'curve_name' => 'prime256v1'));
-$root = openssl_csr_sign(openssl_csr_new(array('commonName' => 'ASE root ' . $run), $root_key, $cnf), null, $root_key, 30, $cnf);
-$leaf_key = openssl_pkey_new(array('private_key_type' => OPENSSL_KEYTYPE_EC, 'curve_name' => 'prime256v1'));
-$leaf = openssl_csr_sign(openssl_csr_new(array('commonName' => 'ASE leaf ' . $run), $leaf_key, array('digest_alg' => 'sha256')), $root, $root_key, 30, array('digest_alg' => 'sha256'));
-openssl_x509_export($root, $root_pem);
-openssl_x509_export($leaf, $leaf_pem);
-$der = function (string $pem): string { return preg_replace('/-----[^-]+-----|\s+/', '', $pem); };
-$jws = function (array $payload) use ($b64, $der, $leaf_key, $leaf_pem, $root_pem): string {
-	$input = $b64(json_encode(array('alg' => 'ES256', 'x5c' => array($der($leaf_pem), $der($root_pem))))) . '.' . $b64(json_encode($payload));
-	openssl_sign($input, $signature, $leaf_key, OPENSSL_ALGO_SHA256);
+$chain = asc_chain();
+$root_pem = $chain['root_pem'];
+$jws = function (array $payload) use ($b64, $chain): string {
+	$input = $b64(json_encode(array('alg' => 'ES256', 'x5c' => $chain['x5c']))) . '.' . $b64(json_encode($payload));
+	openssl_sign($input, $signature, $chain['leaf_key'], OPENSSL_ALGO_SHA256);
 	return $input . '.' . $b64(AppStoreHelper::es256DerToRaw($signature));
 };
 $rsa = openssl_pkey_new(array('digest_alg' => 'sha256', 'private_key_type' => OPENSSL_KEYTYPE_RSA, 'private_key_bits' => 2048));
@@ -71,7 +66,8 @@ $settings->get_setting("debug");
 $held = new ReflectionProperty("Globalvars", "settings");
 $held->setValue($settings, array(
 	"store_app_store_bundle_ids" => "test.ase", "store_play_package_names" => "test.ase",
-	"store_play_rtdn_audience" => "https://ase.invalid/play", "store_play_service_account_json" => "",
+	"store_play_rtdn_audience" => "https://ase.invalid/play",
+	"store_play_service_account_json" => json_encode(array("client_email" => "ase@example.com", "private_key" => "none")),
 ) + (array)$held->getValue($settings));
 require($root . "/serve.php");
 ');
@@ -100,7 +96,7 @@ harness_http_configure('http://127.0.0.1:' . $port);
 
 harness_defer(function () use ($run) {
 	$ids = array('ase-one-', 'ase-two-', 'ase-three-', 'ase-late-', 'ase-again-', 'ase-old-', 'rtdn:ase-one-', 'rtdn:ase-two-');
-	foreach (array('gone', 'unknown', 'app', 'page', 'down', 'refused') as $name) { $ids[] = 'rtdn:ase-' . $name . '-'; }
+	foreach (array('gone', 'unknown', 'app', 'page', 'down', 'refused', 'else') as $name) { $ids[] = 'rtdn:ase-' . $name . '-'; }
 	foreach ($ids as $id) {
 		foreach (new MultiWebhookLog(array('wbh_event_id' => $id . $run)) as $row) { $row->permanent_delete(); }
 	}
@@ -182,10 +178,11 @@ check($status === 200 && $state() === 'active', 'and an expiry signed before tha
 // ---------------------------------------------------------------------------
 section('So does a Google Play one');
 
-$claims = $b64(json_encode(array('alg' => 'RS256', 'typ' => 'JWT', 'kid' => 'ase'))) . '.' . $b64(json_encode(array('iss' => 'https://accounts.google.com',
-	'aud' => 'https://ase.invalid/play', 'exp' => time() + 300, 'email' => 'ase@example.com')));
-openssl_sign($claims, $signature, $rsa, OPENSSL_ALGO_SHA256);
-$play = function (string $id, array $notification) use ($post, $claims, $signature, $b64, $run): int {
+/** A notification with a token Google signed for $sender. */
+$play = function (string $id, array $notification, string $sender = 'ase@example.com') use ($post, $rsa, $b64, $run): int {
+	$claims = $b64(json_encode(array('alg' => 'RS256', 'typ' => 'JWT', 'kid' => 'ase'))) . '.' . $b64(json_encode(array('iss' => 'https://accounts.google.com',
+		'aud' => 'https://ase.invalid/play', 'exp' => time() + 300, 'email' => $sender, 'email_verified' => true)));
+	openssl_sign($claims, $signature, $rsa, OPENSSL_ALGO_SHA256);
 	return $post('/ajax/play_rtdn_webhook', array('message' => array('messageId' => 'ase-' . $id . '-' . $run,
 		'data' => base64_encode(json_encode($notification + array('packageName' => 'test.ase'))))), array('Authorization: Bearer ' . $claims . '.' . $b64($signature)));
 };
@@ -196,6 +193,8 @@ $status = $play('one', $renewed);
 check($status === 500 && $logged('rtdn:ase-one-' . $run) === array(false), 'and tried again when it comes again, on the same row', $status . ' ' . json_encode($logged('rtdn:ase-one-' . $run)));
 $status = $play('two', array('testNotification' => array('version' => '1.0')));
 check($status === 200 && $logged('rtdn:ase-two-' . $run) === array(true), 'one that is handled is answered 200', (string)$status);
+$status = $play('else', array('testNotification' => array('version' => '1.0')), 'ase@stranger.example.com');
+check($status === 401 && $logged('rtdn:ase-else-' . $run) === array(), 'one Google signed for somebody else\'s service account is answered 401, and not logged', (string)$status);
 
 // ---------------------------------------------------------------------------
 section('A purchase Google no longer knows is not asked for again');

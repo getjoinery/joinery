@@ -59,6 +59,7 @@
   "settings": [
     {
       "name": "data_root_encryption_offered",
+      "access_class": "keys",
       "default": "0",
       "group": "backups",
       "label": "Offer data root encryption",
@@ -67,6 +68,7 @@
     },
     {
       "name": "backup_recovery_public_key",
+      "access_class": "keys",
       "default": "",
       "group": "backups",
       "label": "Backup recovery public key",
@@ -90,6 +92,7 @@
     },
     {
       "name": "backup_target_id",
+      "access_class": "keys",
       "default": "0",
       "group": "backups",
       "label": "Backup target",
@@ -100,6 +103,7 @@
     },
     {
       "name": "backup_type",
+      "access_class": "keys",
       "default": "project",
       "group": "backups",
       "label": "What to back up",
@@ -112,6 +116,7 @@
     },
     {
       "name": "backup_mode",
+      "access_class": "keys",
       "default": "chain",
       "group": "backups",
       "label": "How backups are taken",
@@ -124,6 +129,7 @@
     },
     {
       "name": "backup_full_interval_days",
+      "access_class": "keys",
       "default": "7",
       "group": "backups",
       "label": "Days before a fresh full backup",
@@ -133,6 +139,7 @@
     },
     {
       "name": "backup_verify_every_days",
+      "access_class": "keys",
       "default": "7",
       "group": "backups",
       "label": "Days between backup verifications (0 = never)",
@@ -142,6 +149,7 @@
     },
     {
       "name": "backup_retention_days",
+      "access_class": "keys",
       "default": "28",
       "group": "backups",
       "label": "Days of backups to keep offsite",
@@ -151,6 +159,7 @@
     },
     {
       "name": "backup_exclude",
+      "access_class": "keys",
       "default": "",
       "group": "backups",
       "label": "Also leave out of backups",
@@ -159,6 +168,7 @@
     },
     {
       "name": "backup_local_retention_days",
+      "access_class": "keys",
       "default": "7",
       "group": "backups",
       "label": "Days to keep backups on this machine",
@@ -168,6 +178,7 @@
     },
     {
       "name": "backup_delete_local_after_upload",
+      "access_class": "keys",
       "default": "1",
       "group": "backups",
       "label": "Delete the local copy once uploaded",
@@ -180,6 +191,7 @@
     },
     {
       "name": "backup_path_slug",
+      "access_class": "keys",
       "default": "",
       "group": "backups",
       "label": "Name this site files backups under",
@@ -487,6 +499,7 @@
     },
     {
       "name": "smtp_auth",
+      "access_class": "keys",
       "default": "1",
       "group": "email_provider_smtp",
       "label": "Authentication required",
@@ -618,6 +631,7 @@
     },
     {
       "name": "email_test_mode",
+      "access_class": "keys",
       "default": "0",
       "group": "email_testing",
       "label": "Redirect all mail to one address",
@@ -1166,6 +1180,7 @@
     },
     {
       "name": "email_fallback_service",
+      "access_class": "keys",
       "default": "",
       "group": "email_delivery",
       "label": "Fallback email service",
@@ -1178,6 +1193,7 @@
     {
       "_comment": "Empty by default, and deliberately so. A new site has no mail credentials of any kind, so any preselected provider would be configured-but-useless: the site would look set up, and a failed send would report that provider's authentication error rather than the truth, which is that nobody has chosen a provider yet. Empty is representable here and EmailSender reports it as unconfigured. Existing sites carry a value in stg_settings and are unaffected, since a declared default only applies when the row is absent.",
       "name": "email_service",
+      "access_class": "keys",
       "default": "",
       "group": "email_delivery",
       "label": "Primary email service",
@@ -1674,6 +1690,7 @@
     },
     {
       "name": "mailgun_eu_api_link",
+      "access_class": "keys",
       "default": "",
       "group": "email_provider_mailgun",
       "label": "Mailgun EU API URL",
@@ -2000,6 +2017,7 @@
     },
     {
       "name": "smtp_host",
+      "access_class": "keys",
       "default": "",
       "group": "email_provider_smtp",
       "label": "SMTP host",
@@ -2024,6 +2042,7 @@
     },
     {
       "name": "smtp_port",
+      "access_class": "keys",
       "default": "",
       "group": "email_provider_smtp",
       "label": "SMTP port",
@@ -2141,6 +2160,7 @@
     },
     {
       "name": "email_test_recipient",
+      "access_class": "keys",
       "default": "",
       "group": "email_testing",
       "label": "Address that receives the redirected mail",
@@ -2733,7 +2753,7 @@
       "group": "paths",
       "label": "Apache Error Log Path",
       "type": "text",
-      "helptext": "Read by the admin log viewer. Empty means logs/error.log in the site folder. Must be a readable file — an unreadable path makes the settings page refuse every save. Plain path characters only.",
+      "helptext": "Read by the admin log viewer. Empty means logs/error.log in the site folder. Must be a readable error log in the site's logs folder or under /var/log, with \"error\" in its name — any other path makes the settings page refuse every save. Plain path characters only.",
       "validation": {
         "pattern": "/^(?:\\\/[A-Za-z0-9._-]+)+\\\/?$/",
         "messages": { "pattern": "An absolute path made of letters, digits, dots, _ and -." }
@@ -2946,6 +2966,7 @@
     },
     {
       "name": "connected_account_id",
+      "access_class": "keys",
       "default": "",
       "group": "email_provider_connected_account",
       "label": "Account to send through",
@@ -3017,11 +3038,16 @@
     },
     {
       "name": "services_url",
+      "access_class": "keys",
       "default": "https://getjoinery.com",
       "group": "services",
       "label": "Services URL",
       "type": "text",
-      "helptext": "The Joinery deployment this site rents outbound email and its backup storage from. The Connect button on the setup wizard's Email and Backups steps links this site to an account there; nothing here is typed by hand."
+      "helptext": "The Joinery deployment this site rents outbound email and its backup storage from. The Connect button on the setup wizard's Email and Backups steps links this site to an account there; nothing here is typed by hand.",
+      "validation": {
+        "pattern": "/^https:\\/\\/([A-Za-z0-9.-]+|\\[[0-9A-Fa-f:.]+\\])(:[0-9]+)?\\/?$/",
+        "messages": { "pattern": "An https URL with a host name or address and optional port, and nothing after it (https://example.com or https://[2001:db8::1])." }
+      }
     },
     {
       "name": "services_api_public_key",

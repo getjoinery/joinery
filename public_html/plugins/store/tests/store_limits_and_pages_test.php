@@ -4,7 +4,7 @@
  * tier: db
  * env: dev-only
  * needs: []
- * covers: [plugins/items/admin/admin_item.php, plugins/store/admin/admin_orders.php, plugins/store/views/profile/orders.php]
+ * covers: [plugins/store/includes/ShoppingCart.php, theme/scrolldaddy/plugins/store/views/checkout.php, plugins/items/admin/admin_item.php, plugins/store/admin/admin_orders.php, plugins/store/views/profile/orders.php]
  */
 /**
  * What the store sells, and what its pages show of it.
@@ -17,6 +17,8 @@
  *    the order bills are the pages' buttons, which are POSTs.
  *  - **A subscription a coupon made free is paid and active** (B218), and is
  *    listed on the member's Subscriptions page.
+ *  - **Codes cannot be found by trying them**: twenty wrong ones from one
+ *    network, typed or in a link, and none is looked up for a while.
  *  - **The coupon form can clear** a percent, a start and an end, and refuses a
  *    date with no hour (B220).
  *  - **Date ranges are whole days, both ends** on the Orders page (B222) and the
@@ -224,6 +226,29 @@ $html = (function () {
 check(preg_match('#<form id="jy-cart-act" method="post"#', $html) === 1
 	&& preg_match('#<button type="submit" form="jy-cart-act" name="use_current_user" value="1"[^>]*>Bill your own account</button>#', $html) === 1,
 	'the checkout page offers "Bill your own account" as a button of its POST form');
+// The ScrollDaddy theme has a checkout of its own.
+$own_checkout = function (): string {
+	$kept = $_SERVER;
+	$_SERVER['REQUEST_METHOD'] = 'GET';
+	$_SERVER['REQUEST_URI'] = '/checkout';
+	$_GET = $_POST = array();
+	$is_valid_page = false;
+	ob_start();
+	try { include(PathHelper::getIncludePath('theme/scrolldaddy/plugins/store/views/checkout.php')); }
+	catch (Throwable $e) { echo 'CRASHED: ' . $e->getMessage(); }
+	finally { $html = (string)ob_get_clean(); $_SERVER = $kept; }
+	return $html;
+};
+ShoppingCart::current()->billing_user = $someone;
+$html = $own_checkout();
+check(strpos($html, 'CRASHED') === false && strpos($html, 'already exists in our system') !== false && strpos($html, 'name="complete_order"') === false,
+	'ScrollDaddy\'s own checkout asks a buyer with another\'s address to sign in, and offers no payment', substr(strstr($html, 'CRASHED') ?: '', 0, 200));
+ShoppingCart::current()->billing_user = null;
+unset($_SESSION['loggedin'], $_SESSION['usr_user_id'], $_SESSION['permission']);
+$html = $own_checkout();
+check(strpos($html, 'name="billing_email"') !== false && strpos($html, 'name="password"') === false,
+	'it asks a guest who they are and for no password: a new account sets its own from the welcome mail', substr(strstr($html, 'CRASHED') ?: '', 0, 200));
+$as($admin, 10);
 ShoppingCart::current()->clear_cart();
 
 // ---------------------------------------------------------------------------
@@ -237,6 +262,9 @@ $said = $add($plan, $plan_versions[0]);
 $cart = ShoppingCart::current();
 $cart->add_coupon('all' . $run);
 $total = $cart->get_total();
+$html = $own_checkout();
+check(preg_match('#<form[^>]*action="[^"]*charge"[^>]*>(?:(?!</form>).)*name="complete_order"[^>]*value="1"(?:(?!</form>).)*Complete Order#s', $html) === 1,
+	'ScrollDaddy\'s own checkout has a button that completes it', substr(strstr($html, 'CRASHED') ?: '', 0, 200));
 list($paid, $told) = $pay($buyer);
 $line = null;
 foreach (new MultiOrderItem(array('odi_pro_product_id' => (int)$plan->key), array('order_item_id' => 'DESC')) as $l) {
@@ -254,6 +282,42 @@ if ($line) {
 	$due = SubscriptionEmails::remind_due(3650, true, (int)$line->get('odi_ord_order_id'));
 	check($due['due'] === array(), 'with no renewal to be reminded of', json_encode($due));
 }
+
+// ---------------------------------------------------------------------------
+section('Trying codes');
+
+$kept_from = $_SERVER['REMOTE_ADDR'] ?? null;
+$from = function (string $address) { $_SERVER['REMOTE_ADDR'] = $address; };
+$clear_tries = function () { DbConnector::get_instance()->get_db_link()->exec("DELETE FROM rql_request_logs WHERE rql_feature = 'coupon_code' AND rql_ip_network IN ('203.0.113.41', '203.0.113.42')"); };
+$clear_tries();
+harness_defer($clear_tries);
+$coupon('real', array('ccd_percent_discount' => 10));
+$by_link = function (string $code) {
+	unset($_SESSION[ShoppingCart::COUPON_PENDING_KEY], $_SESSION[ShoppingCart::COUPON_FLASH_KEY]);
+	$_GET['coupon'] = $code;
+	ShoppingCart::capture_coupon_word($code);
+	unset($_GET['coupon']);
+	return $_SESSION[ShoppingCart::COUPON_PENDING_KEY] ?? null;
+};
+$as($buyer, 0);
+$cart = ShoppingCart::current();
+$cart->clear_cart();
+$from('203.0.113.41');
+$said = array();
+for ($i = 0; $i < 10; $i++) {
+	$said[] = $cart->add_coupon('wrong' . $i . $run);
+	$by_link('wronglink' . $i . $run);
+}
+check(array_unique($said) === array('Coupon code not found.'), 'a wrong code is said to be wrong', json_encode(array_unique($said)));
+check(strpos((string)$cart->add_coupon('real' . $run), 'Too many coupon codes') === 0 && $cart->coupon_codes === array(),
+	'after twenty, ten typed and ten in links, even a right one is not looked up', json_encode($cart->coupon_codes));
+check($by_link('real' . $run) === null, 'nor one in a link');
+$from('203.0.113.42');
+check($by_link('real' . $run) === 'real' . $run, 'a visitor from elsewhere is not kept from theirs');
+check($cart->add_coupon('real' . $run) === 1, 'typed as well', json_encode($cart->coupon_codes));
+if ($kept_from === null) { unset($_SERVER['REMOTE_ADDR']); } else { $from($kept_from); }
+unset($_SESSION[ShoppingCart::COUPON_PENDING_KEY], $_SESSION[ShoppingCart::COUPON_FLASH_KEY]);
+$cart->clear_cart();
 
 // ---------------------------------------------------------------------------
 section('The coupon form');

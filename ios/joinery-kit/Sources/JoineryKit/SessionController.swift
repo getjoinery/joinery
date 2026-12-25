@@ -39,6 +39,8 @@ public final class SessionController: ObservableObject {
         self.deviceKeys = DeviceKeyStore(service: keychainService)
         self.heldKeys = HeldKeys()
         wireClient()
+        // What a closed app left behind: no sheet can be open yet.
+        OpenedFiles.removeAll()
     }
 
     /// Test seam: inject a prepared client/keychain.
@@ -212,7 +214,9 @@ public final class SessionController: ObservableObject {
         // unless the session was revoked, which unlinks the phone: then the
         // device key goes too.
         heldKeys.dropAll()
+        deviceKeys.forgetSecrets()
         if revoked { deviceKeys.forgetDeviceKey() }
+        OpenedFiles.removeAll()
         signOutHooks.forEach { $0() }
         onSignOut?()
         state = .loggedOut

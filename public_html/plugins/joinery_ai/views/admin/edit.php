@@ -92,6 +92,7 @@ $owner_q = $db->prepare("SELECT usr_user_id, usr_first_name, usr_last_name, usr_
                          FROM usr_users
                          WHERE usr_permission >= 10
                            AND usr_delete_time IS NULL
+                           AND usr_is_disabled IS NOT TRUE
                          ORDER BY usr_first_name, usr_last_name, usr_email");
 $owner_q->execute();
 $owner_options = ['' => '— select an owner —'];

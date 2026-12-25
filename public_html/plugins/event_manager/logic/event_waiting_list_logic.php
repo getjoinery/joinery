@@ -113,7 +113,7 @@ function event_waiting_list_logic(array $input): LogicResult {
 		$waiting_list->set('ewl_evt_event_id', $event->key);
 		$result = WaitingList::CheckIfExists($waiting_list->get('ewl_usr_user_id'), $waiting_list->get('ewl_evt_event_id'));
 		if($result){
-			$page_vars['display_message'] = 'You are already on the '.$event->get('evt_name').' waiting list.';
+			$page_vars['display_message'] = 'You are already on the '.htmlspecialchars((string)$event->get('evt_name'), ENT_QUOTES, 'UTF-8').' waiting list.';
 			$page_vars['message_type'] = 'success';
 		}
 		else{
@@ -132,7 +132,7 @@ function event_waiting_list_logic(array $input): LogicResult {
 				'source_user_id' => $user->key,
 			));
 
-			$page_vars['display_message'] = 'You have been added to the '.$event->get('evt_name').' waiting list.';
+			$page_vars['display_message'] = 'You have been added to the '.htmlspecialchars((string)$event->get('evt_name'), ENT_QUOTES, 'UTF-8').' waiting list.';
 			$page_vars['message_type'] = 'success';
 		}
 

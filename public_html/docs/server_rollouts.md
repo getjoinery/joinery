@@ -201,6 +201,12 @@ is not is refused and nothing is created.
 The runner adds `PLANE` (this site's https address), `RUN_ID` and `RUN_TOKEN`, and `BUNDLE_SHA256`
 and `AGENT_SHA256` when the payload asked for the bundle. A payload may not set those names.
 
+A script that installs a Joinery release is handed the archive's address and its sha256 by
+`ReleasePin` (`ofAddress()`, or `ofFile()` for an archive this site serves itself), and checks the
+hash before it unpacks anything. The hash is given out only after this site has unpacked the archive
+and found it a whole release signed by a release key it trusts, and the version asked for; otherwise
+the run does not start, and says why.
+
 The script stores the token in a root-only file, sends it in the `X-Joinery-Rollout-Token` header,
 and erases what it fetched before it exits.
 

@@ -151,7 +151,8 @@ the key if one is presented; for a new thread, the budgets and then the origin;
 for a later one, the token; then the budgets again before a turn starts
 (`SupportBudget`: Joinery AI's monthly cap, `support_desk_daily_tokens_total`,
 `support_desk_daily_tokens_per_host`, and for the widget
-`support_desk_widget_daily_tokens_per_address`). A call that holds a thread
+`support_desk_widget_daily_tokens_per_address`, counted by the visitor's network:
+an IPv4 address, or an IPv6 /64). A call that holds a thread
 is not otherwise counted: polls, which a panel sends about once a second while
 an answer is written, are not even logged.
 

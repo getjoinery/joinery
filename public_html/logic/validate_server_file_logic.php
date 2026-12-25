@@ -5,8 +5,10 @@
  * Backs the FormWriter `remote` validator on three admin settings paths. Field
  * whitelist is strict by design: this is an admin-only file-existence oracle, so
  * it never accepts an arbitrary path key. Returns {valid: bool} (true = the path
- * exists and is readable, or is empty).
+ * exists and is readable, or is empty). For the error log it says whether an
+ * error log is there (ErrorLogParser::isErrorLog()), and nothing of other files.
  *
+ * @version 1.1.0 - the error log field answers for error logs only
  * @version 1.0.0
  */
 
@@ -23,6 +25,9 @@ function validate_server_file_logic(array $input): LogicResult {
 	}
 
 	$file_path = $value;
+	if ($field === 'apache_error_log' && !ErrorLogParser::isErrorLog($file_path)) {
+		return LogicResult::render(['valid' => false]);
+	}
 	if ($field === 'logo_link') {
 		// logo_link is a site-relative URL: must start with '/', then map to the
 		// filesystem under the site root.

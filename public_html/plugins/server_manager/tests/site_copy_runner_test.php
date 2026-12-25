@@ -4,6 +4,7 @@
  * tier: db
  * env: dev-only
  * needs: []
+ * covers: [public_html/plugins/server_manager/provisioning/site_first_boot.sh, public_html/plugins/server_manager/includes/node_detail_tabs/copy.php]
  */
 
 /**

@@ -17,6 +17,11 @@
  * alone, because a redactor that eats the diagnosis is as useless as one that
  * leaks it.
  *
+ * fixtures/redaction_cases.json holds the cases both languages read from one
+ * file: the agent keeps a copy, and agent_redactor_parity_test.php compares them.
+ * A made-up provider key is written there with one character escaped (sk\u005flive_...),
+ * so a push is not refused for holding a key.
+ *
  * Runs offline, no DB.
  * Run: php tests/unit/log_redactor_test.php
  */
@@ -88,6 +93,17 @@ lr_cases('Opaque tokens are masked', array(
 	"key='QWxhZGRpbjpvcGVuIHNlc2FtZTEyMzQ1Njc4OTA=' end"                        => "key='<token>' end",
 ));
 
+section('The cases shared with the agent');
+$shared = json_decode((string)file_get_contents(__DIR__ . '/fixtures/redaction_cases.json'), true);
+check(is_array($shared) && count($shared) >= 80, 'the shared cases are readable', (string)json_last_error_msg());
+foreach ((array)$shared as $c) {
+	$got = LogRedactor::text($c['in']);
+	check($got === $c['out'], str_replace("\n", '\n', $c['in']), 'got ' . var_export($got, true) . ', want ' . var_export($c['out'], true));
+}
+$long = str_repeat('Ab3xY7q9', 250000);
+$got = LogRedactor::text("{\"password\":\"$long\",\"data\":\"" . str_repeat('not a secret. ', 100000));
+check(is_string($got) && strlen($got) > 1000000 && strpos($got, 'Ab3xY7q9') === false, 'two million characters of value are masked, not lost to a pattern limit', is_string($got) ? (string)strlen($got) : gettype($got));
+
 section('What is not masked');
 $keep = array(
 	'upgraded to 0.8.408 at 2026-09-17 23:10:00',
@@ -134,5 +150,7 @@ section('secrets() masks credentials only');
 check(LogRedactor::secrets("'password' => 'x' jane@example.com 10.0.0.1")
 		=== "'password' => '$M' jane@example.com 10.0.0.1",
 	'secrets() leaves email addresses and IPs; text() is the full pass');
+check(LogRedactor::secrets("GET /list?tab=mine [smtp_password] => x\n") === "GET /list?tab=mine [smtp_password] => $M\n",
+	'  and a page address, but no value under a credential\'s name in any shape');
 
 harness_finish();

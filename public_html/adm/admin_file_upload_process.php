@@ -21,7 +21,7 @@
 		));
 
 		echo '<h3>File upload</h3>';
-		echo '<p>'.$file->get('fil_name'). ' uploaded successfully.</p>';
+		echo '<p>'.htmlspecialchars((string)$file->get('fil_name'), ENT_QUOTES, 'UTF-8'). ' uploaded successfully.</p>';
 
 		$page->admin_footer();
 	}

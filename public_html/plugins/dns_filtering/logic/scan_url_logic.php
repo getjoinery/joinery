@@ -9,18 +9,17 @@
  * The web editor's page JS calls
  * POST /api/v1/action/dns_filtering/scan_url.
  *
- * SECURITY: UrlSafetyValidator is the SSRF boundary for this server-side URL
- * fetch. Every fetch target — the initial URL and each redirect hop — must pass
- * through UrlSafetyValidator::checkAndResolve(), and the connection must be
- * pinned to the IPs it validated (CURLOPT_RESOLVE). The page scanner opts into
- * any port (allowed_ports => null) since it legitimately scans dev sites on
- * non-standard ports. Covered by tests/unit/url_safety_validator_test.php.
+ * SECURITY: the page is fetched with SafeHttpClient: every hop is checked and
+ * pinned, and no more than its limit is ever held. What the page names is a
+ * stranger's text: only plain host names go into the answer.
  *
+ * @version 1.5 - the page is fetched with SafeHttpClient, up to a limit; only plain host names are listed
  * @version 1.4 - the fetched page opens in the parser jail (ScanUrlPageResources)
  * @version 1.3
  */
 
-require_once(PathHelper::getIncludePath('includes/UrlSafetyValidator.php'));
+// Its file also declares the two exceptions caught below.
+require_once(PathHelper::getIncludePath('includes/SafeHttpClient.php'));
 
 /**
  * Returns the registrable domain (last two labels, or three for known SLD TLDs).
@@ -55,6 +54,9 @@ function add_url_to_domains($url, $page_scheme, $page_registrable, &$found_domai
 	$url_host = parse_url($url, PHP_URL_HOST);
 	if (!$url_host) return;
 	$url_host = strtolower($url_host);
+	// The page chose this text. No rule can name a bare address either, and no
+	// DNS lookup happens for one.
+	if (!UrlSafetyValidator::isPlainHostName($url_host)) return;
 	// Skip same registrable domain as the scanned page (includes its subdomains)
 	if (get_registrable_domain($url_host) === $page_registrable) return;
 	$found_domains[$url_host] = true;
@@ -100,59 +102,31 @@ function scan_url_logic(array $input): LogicResult{
 		return LogicResult::error('Device has not been activated yet.');
 	}
 
-	// Fetch the page. Redirects are walked manually (curl's own FOLLOWLOCATION is
-	// off) so every hop — the initial URL and each redirect target — is run
-	// through UrlSafetyValidator and the connection is pinned to the IPs it just
-	// validated. This closes both DNS rebinding and redirect-to-internal SSRF:
-	// curl never re-resolves a host on its own.
-	$current_url   = $raw_url;
-	$final_url     = $raw_url;
-	$html          = false;
-	$http_code     = 0;
-	$max_redirects = 5;
-
-	for ($hop = 0; $hop <= $max_redirects; $hop++) {
-		try {
-			// Any port is permitted — a page scanner legitimately hits dev sites
-			// on non-standard ports. The message is kept generic on purpose so it
-			// does not disclose a target's resolved internal address.
-			$target = UrlSafetyValidator::checkAndResolve($current_url, array('allowed_ports' => null));
-		} catch (UnsafeUrlException $e) {
-			return LogicResult::error('This URL cannot be scanned. It must be an http(s) address that does not resolve to a private or reserved network.');
-		}
-		$final_url = $current_url;
-
-		$curl_opts = array(
-			CURLOPT_RETURNTRANSFER => true,
-			CURLOPT_TIMEOUT        => 15,
-			CURLOPT_FOLLOWLOCATION => false, // walk redirects manually — see above
-			CURLOPT_USERAGENT      => 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
-			CURLOPT_HTTPHEADER     => array('Accept: text/html,application/xhtml+xml'),
-		);
-		if (!empty($target['ips'])) {
-			$curl_opts[CURLOPT_RESOLVE] = array(
-				$target['host'] . ':' . $target['port'] . ':' . implode(',', $target['ips']),
-			);
-		}
-
-		$ch = curl_init($current_url);
-		curl_setopt_array($ch, $curl_opts);
-		$body        = curl_exec($ch);
-		$http_code   = curl_getinfo($ch, CURLINFO_HTTP_CODE);
-		$redirect_to = curl_getinfo($ch, CURLINFO_REDIRECT_URL);
-
-		if ($body === false) {
-			return LogicResult::error('Could not fetch the page. The server may be unavailable or blocking automated requests.');
-		}
-		if ($http_code >= 300 && $http_code < 400 && $redirect_to) {
-			$current_url = $redirect_to;
-			continue;
-		}
-		$html = $body;
-		break;
+	// Any port is permitted: a page scanner legitimately hits dev sites on
+	// non-standard ports. A longer page is read as far as the limit, and its
+	// transfer stops there.
+	$client = new SafeHttpClient(array(
+		'allowed_ports'      => null,
+		'allow_redirects'    => true,
+		'max_redirects'      => 5,
+		'timeout'            => 15,
+		'max_response_bytes' => 5000000,
+		'keep_partial'       => true,
+		'unpack'             => true,
+		'user_agent'         => 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+	));
+	try {
+		$response = $client->get($raw_url, array('Accept' => 'text/html,application/xhtml+xml'));
+	} catch (UnsafeUrlException $e) {
+		// Kept generic, so it does not disclose a target's internal address.
+		return LogicResult::error('This URL cannot be scanned. It must be an http(s) address that does not resolve to a private or reserved network.');
+	} catch (SafeHttpException $e) {
+		return LogicResult::error('Could not fetch the page. The server may be unavailable or blocking automated requests.');
 	}
+	$final_url = $response->final_url;
+	$html      = $response->body;
 
-	if ($html === false || $http_code < 200 || $http_code >= 300) {
+	if (!$response->isSuccess()) {
 		return LogicResult::error('Could not fetch the page. The server may be unavailable or blocking automated requests.');
 	}
 

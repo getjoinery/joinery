@@ -971,7 +971,7 @@ class ApiLogicEndpoint {
 		}
 		try {
 			if (Globalvars::get_instance()->get_setting('show_errors')) {
-				return $e->getMessage();
+				return ErrorStatus::shownText($e);
 			}
 		} catch (\Throwable $ignored) {
 			// No settings: fall through to the generic message.

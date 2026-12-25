@@ -110,7 +110,8 @@
    "class": "personal"
   },
   "/admin/admin_email_preview": {
-   "class": "content"
+   "class": "personal",
+   "note": "sent-mail archive (Q12)"
   },
   "/admin/admin_email_recipients_modify": {
    "class": "personal"

@@ -27,12 +27,13 @@ class RiskHeuristic {
      *  exfiltration channel, so these calls stop flowing inline. */
     const WEB_EGRESS_TOOLS = ['fetch_url', 'web_search', 'get_stock_data'];
 
-    /** Tools that write state. The generic model writes, and the four that
-     *  write somewhere the next conversation reads from: a stored memory, a
-     *  note, the recipe workspace. A message the model just read can steer
-     *  any of them, so on a queuing surface none runs without the owner. */
+    /** Tools that write state. The generic model writes, the four that
+     *  write somewhere the next conversation reads from (a stored memory, a
+     *  note, the recipe workspace), and the entry on the owner's calendar. A
+     *  message the model just read can steer any of them, so on a queuing
+     *  surface none runs without the owner. */
     const STATE_WRITE_TOOLS = ['create_model', 'update_model', 'delete_model',
-        'remember', 'forget', 'save_note', 'set_workspace'];
+        'remember', 'forget', 'save_note', 'set_workspace', 'create_calendar_entry'];
 
     /**
      * Is this call web egress that must be gated? True when the tool sends its

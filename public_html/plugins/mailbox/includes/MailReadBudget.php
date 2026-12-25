@@ -31,7 +31,7 @@
  *   mailbox_read_budget_pages_hard  500  thread-list pages/hour on the browser: the same pause
  *
  * A fresh second factor (SessionControl::stamp_second_factor(), a PasskeyCeremony
- * `stepup` marker keyed by the browser session, alive one hour) is a reset: the
+ * `stepup` marker keyed by the browser session and the account, alive one hour) is a reset: the
  * ledger rows stay and the count restarts from the stamp. The marker lives one
  * hour, which is why the window is an hour and not longer. An account with no
  * second factor cannot step up, so for it the hard threshold pauses for the
@@ -44,6 +44,7 @@
  * rebuild, the AI pipeline jobs). A download is counted once, as its message
  * count, when it is started.
  *
+ * @version 1.3 - only the reader's own step-up restarts the count
  * @version 1.2 - credentialKind() asks ApiAuth::requestCredentialClass(): only ApiAuth names the credential kinds
  * @version 1.1 - reviewer2: a download is judged on the count before it (B1); a pause within the ceremony's bounce
  *                window waits instead of asking again (B2); the notice counts messages alone (B4);
@@ -178,7 +179,7 @@ final class MailReadBudget {
 			$bucket = gmdate('Y-m-d H:00:00', $now);
 			$window_start = gmdate('Y-m-d H:00:00', $now - self::WINDOW_SECONDS);
 			// A fresh second factor restarts the count from its stamp.
-			$since = $browser ? self::stampTime($session_id ?? (string)session_id(), $now) : null;
+			$since = $browser ? self::stampTime($session_id ?? (string)session_id(), $user_id, $now) : null;
 
 			$db = DbConnector::get_instance()->get_db_link();
 			$before = self::count($db, $user_id, $credential, $kinds, $window_start, $since);
@@ -245,19 +246,19 @@ final class MailReadBudget {
 	}
 
 	/**
-	 * The newest step-up stamp on this browser session younger than the
-	 * window, as a UTC timestamp string, or null. The marker is the one
+	 * The reader's newest step-up stamp on this browser session younger than
+	 * the window, as a UTC timestamp string, or null. The marker is the one
 	 * SessionControl::stamp_second_factor() and PasskeyService::verifyStepUp()
 	 * write; it lives one hour, the window's length.
 	 */
-	private static function stampTime(string $session_id, int $now): ?string {
-		if ($session_id === '') {
+	private static function stampTime(string $session_id, int $user_id, int $now): ?string {
+		if ($session_id === '' || $user_id <= 0) {
 			return null;
 		}
 		$q = DbConnector::get_instance()->get_db_link()->prepare(
 			"SELECT MAX(pks_create_time) FROM pks_passkey_ceremonies WHERE pks_session_id = ? AND pks_kind = 'stepup'
-			 AND pks_create_time > ?");
-		$q->execute(array($session_id, gmdate('Y-m-d H:i:s', $now - self::WINDOW_SECONDS)));
+			 AND pks_purpose = ? AND pks_create_time > ?");
+		$q->execute(array($session_id, (string)$user_id, gmdate('Y-m-d H:i:s', $now - self::WINDOW_SECONDS)));
 		$t = $q->fetchColumn();
 		return ($t === false || $t === null) ? null : (string)$t;
 	}

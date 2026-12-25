@@ -18,6 +18,8 @@
  * A store sends an event again when the webhook could not handle it, so each
  * can run twice: what it writes is written before anything is announced.
  *
+ * @version 1.0.10 — one claim of a purchase at a time, so the app's claim and the store's notice make one order
+ * @version 1.0.9 — a Google notification that says revoked ends a plan only when Google's own state says it is over
  * @version 1.0.8 — an App Store refund of an earlier period leaves the plan that has been paid for since
  * @version 1.0.7 — a receipt from before the purchase was refunded no longer brings the plan back
  * @version 1.0.6 — a plan the store changed leaves the member the higher tier something else they bought grants; a line
@@ -338,8 +340,12 @@ class MobileBilling {
 			return array('processed' => false, 'message' => 'No order item for purchase token');
 		}
 
-		// SUBSCRIPTION_REVOKED (12): refund + immediate revoke.
-		if ((int)$notification_type === 12) {
+		$state = $purchase['subscriptionState'] ?? '';
+		$status = GooglePlayHelper::mapSubscriptionState($state);
+
+		// SUBSCRIPTION_REVOKED (12): refund + immediate revoke. Google's own state
+		// says the purchase is over; the notification only says why.
+		if ((int)$notification_type === 12 && $status === 'expired') {
 			$order_item->set('odi_refund_time', gmdate('Y-m-d H:i:s'));
 			if ($order_item->get('odi_price')) {
 				$order_item->set('odi_refund_amount', $order_item->get('odi_price'));
@@ -348,9 +354,6 @@ class MobileBilling {
 			self::expireStoreItem($order_item);
 			return array('processed' => true, 'message' => 'Revoked and refunded');
 		}
-
-		$state = $purchase['subscriptionState'] ?? '';
-		$status = GooglePlayHelper::mapSubscriptionState($state);
 
 		if ($status === 'expired') {
 			self::expireStoreItem($order_item);
@@ -414,8 +417,18 @@ class MobileBilling {
 	 * grant the mapped tier. Shared by both stores' claim paths.
 	 * $details['said_time'] is when the store said what the others hold (Unix
 	 * seconds).
+	 *
+	 * The app's claim and the store's notice can arrive together: the one that
+	 * holds the purchase's lock looks for its order and makes it, and the
+	 * other then finds it.
 	 */
 	private static function claimStorePurchase($user_id, $source, MobileStoreProduct $mapping, array $details) {
+		return Order::with_payment_lock($source . ':' . $details['provider_reference'],
+			fn() => self::claimStorePurchaseHeld($user_id, $source, $mapping, $details));
+	}
+
+	/** claimStorePurchase(), with the purchase's lock held. */
+	private static function claimStorePurchaseHeld($user_id, $source, MobileStoreProduct $mapping, array $details) {
 		$user = new User($user_id, TRUE);
 		if (!$user->key) {
 			throw new MobileBillingException('Unknown user.');

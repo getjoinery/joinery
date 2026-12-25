@@ -16,6 +16,8 @@
  *    their forms open with.
  *  - **Editing a cart line shows the buyer's own answers**; the cart and the
  *    order show the readable ones.
+ *  - **A line is edited only through its own product's page**, whose questions it
+ *    answers.
  *  - **A donation typed while editing a line** is added once.
  *  - **Money is in the site's currency**, a Stripe charge in its own.
  *  - **Payment Settings keeps a refused save's reasons** on its own page.
@@ -213,6 +215,41 @@ check($survey->validate((array)$line[2], $shirt) === array(), 'a survey asking t
 list($also) = $survey->process((array)$line[2], $shirt, null, null);
 check(!isset($also[$field('days')]) && ($also['survey_q_' . $questions['days']->key]['answer'] ?? '') === 'Friday(fri), Sunday(sun)',
 	'and leaves the line\'s own record of it as it is', json_encode($also));
+
+// ---------------------------------------------------------------------------
+section('A line is edited only through its own product\'s page');
+
+$mug = $product('mug');
+$mug_version = $version($mug, 'single', '4.00');
+$held = function (): array {
+	$lines = array();
+	foreach (ShoppingCart::current()->items as $i) { $lines[] = array((int)$i[1]->key, $i[2]); }
+	return $lines;
+};
+$opened = function (Product $p): array {
+	return harness_call_logic('plugins/store/logic/product_logic.php', 'product_logic', array('product_id' => (string)$p->key, 'edit_item' => '0'), 'GET')->data;
+};
+ShoppingCart::current()->clear_cart();
+$product_page($post);
+$agreed = ShoppingCart::current()->get_item(0)[2];
+check(($agreed[$field('agree')] ?? null) !== null && $opened($shirt)['prefill_data'] === $agreed, 'the line\'s own page opens with its answers', json_encode($agreed));
+$shown = $opened($mug);
+check(!isset($shown['prefill_data']) && !isset($shown['edit_item_index']), 'another product\'s page opens as it is, not as an edit of that line', json_encode($shown['prefill_data'] ?? null));
+
+$mug_post = array('product_id' => (string)$mug->key, 'cart' => '1', 'edit_item_index' => '0');
+$said = $product_page($mug_post + array('product_version' => (string)$shirt_version->key));
+check(($held()[0] ?? null) === array((int)$shirt->key, $agreed), 'nor does posting that page change the line: what was agreed to stands', $said->error . json_encode($held()[0] ?? null));
+ShoppingCart::current()->clear_cart();
+$product_page($post);
+$said = $product_page($mug_post + array('product_version' => (string)$mug_version->key));
+$lines = $held();
+check(count($lines) === 2 && $lines[0] === array((int)$shirt->key, $agreed) && $lines[1][0] === (int)$mug->key,
+	'an old tab whose line number is another product\'s by now adds its own product', get_class($said) . $said->error . ($said->data['form_error'] ?? '') . json_encode(array_column($lines, 0)));
+$said = $product_page(array($field('agree') => '', $field('colour') => 'r', 'edit_item_index' => '0') + $post);
+check($held()[0] === array((int)$shirt->key, $agreed) && ($said->data['edit_item_index'] ?? null) === 0, 'an edit on its own page that leaves the box empty is refused, and the page stays an edit', json_encode($said->data['form_error'] ?? null));
+$product_page(array($field('colour') => 'r', 'edit_item_index' => '0') + $post);
+check(count($held()) === 2 && ($held()[0][1][$field('colour')]['answer'] ?? '') === 'Red(r)', 'and one that answers is taken', json_encode($held()[0][1]));
+ShoppingCart::current()->clear_cart();
 
 // ---------------------------------------------------------------------------
 section('The cart shows the phone number and the birth date asked for');

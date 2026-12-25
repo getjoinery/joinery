@@ -16,6 +16,7 @@ function admin_file_logic(array $input): LogicResult {
 	if (!$file->key) {
 		return LogicResult::error('That file does not exist.');
 	}
+	$file->assert_can_read($session);
 	// Not every file has an owner (legacy rows predate the column being filled).
 	$user = $file->get('fil_usr_user_id') ? new User((int)$file->get('fil_usr_user_id'), TRUE) : null;
 	if ($user && !$user->key) {

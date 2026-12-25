@@ -27,6 +27,16 @@ class Activation {
 	/** Minutes after an activation link is mailed during which pressing its button also signs the person in. */
 	const SIGN_IN_MINUTES = 60;
 
+	/**
+	 * What act_code holds for a mailed code: its sha256. The code itself is only
+	 * in the mail, so a read of the table, or of a backup of it, opens no
+	 * account. Letters count the same in either case. (A DNS recovery's code is a
+	 * digest already: putCode().)
+	 */
+	private static function stored($act_code): string {
+		return hash('sha256', strtolower((string)$act_code));
+	}
+
 	/** @var callable[] Where a member belongs once their address is proved, named in code (registerLanding). */
 	private static $landings = array();
 
@@ -80,7 +90,7 @@ class Activation {
 			"SELECT 1 FROM act_activation_codes WHERE act_delete_time IS NULL AND act_code = :code
 			 AND act_expires_time > NOW() AND act_purpose = :purpose
 			 AND act_create_time > NOW() - (:minutes * INTERVAL '1 minute')");
-		$statement->bindValue(':code', strtolower((string)$act_code), PDO::PARAM_STR);
+		$statement->bindValue(':code', self::stored($act_code), PDO::PARAM_STR);
 		$statement->bindValue(':purpose', self::EMAIL_VERIFY, PDO::PARAM_INT);
 		$statement->bindValue(':minutes', self::SIGN_IN_MINUTES, PDO::PARAM_INT);
 		$statement->execute();
@@ -100,7 +110,7 @@ class Activation {
 		// A reset takes only a reset code, and the Verify button only a
 		// signup code: a 30-day signup link never sets a password.
 		$purpose = $method === 'password_reset' ? Activation::PASSWORD_RESET : Activation::EMAIL_VERIFY;
-		$code = self::getTempCodeInfo(strtolower($act_code), $purpose);
+		$code = self::getTempCodeInfo($act_code, $purpose);
 		if ($code) {
 			$user = new User($code->act_usr_user_id, TRUE);
 		} else {
@@ -140,7 +150,7 @@ class Activation {
 	 * since the change was asked for; the code is spent either way.
 	 */
 	static function ChangeEmailUser($act_code) {
-		$act_record = self::getTempCodeInfo(strtolower($act_code), Activation::EMAIL_CHANGE);
+		$act_record = self::getTempCodeInfo($act_code, Activation::EMAIL_CHANGE);
 
 		if (!$act_record) {
 			return FALSE;
@@ -174,6 +184,13 @@ class Activation {
 		return $user;
 	}
 
+	/** Whether this account was ever given a code for $purpose, used, ended or still good. */
+	static function hasHadCode(int $user_id, int $purpose): bool {
+		$q = DbConnector::get_instance()->get_db_link()->prepare('SELECT 1 FROM act_activation_codes WHERE act_usr_user_id = ? AND act_purpose = ? LIMIT 1');
+		$q->execute(array($user_id, $purpose));
+		return $q->fetchColumn() !== false;
+	}
+
 	static function CheckForActiveCode($user_id, $purpose, $email=NULL) {
 		$dbhelper = DbConnector::get_instance();
 		$dblink = $dbhelper->get_db_link();
@@ -201,29 +218,23 @@ class Activation {
 		return $result;
 	}
 
-	//timeinterval is pear date formatted interval
-	static function getTempCode($usr_user_id, $time_interval='30 days', $purpose=Activation::NONE, $phn_phone_number_id=NULL, $email=NULL, $length=12){
+	/**
+	 * Make a code for this account and purpose and return it, for the mail or
+	 * the address it goes into: this is the one time it can be read (stored()).
+	 * $time_interval is how long it lives, in words ('24 hours').
+	 */
+	static function getTempCode($usr_user_id, $time_interval='30 days', $purpose=Activation::NONE, $phn_phone_number_id=NULL, $email=NULL){
 		$expires_time = new DateTime();
 		$expires_time->add(DateInterval::createFromDateString($time_interval));
 
-		while(1) {
-			$act_code = trim(LibraryFunctions::str_rand($length));
-
-			$q = DbConnector::GetPreparedStatement(
-				'SELECT 1 FROM act_activation_codes WHERE act_code = ?');
-			$q->bindValue(1, $act_code, PDO::PARAM_STR);
-			$q->execute();
-			if ($q->fetch() === FALSE) {
-				break;
-			}
-		}
+		$act_code = self::newCode();
 		$expires_time_formatted = $expires_time->format(DATE_ATOM);
 		$statement = DbConnector::GetPreparedStatement(
 			'INSERT INTO act_activation_codes (act_usr_email, act_usr_user_id,act_code,act_expires_time, act_purpose, act_phn_phone_number_id)
 			VALUES (:act_usr_email, :usr_user_id,:act_code,:act_expires_time, :act_purpose, :act_phn_phone_number_id)');
 		$statement->bindParam(':act_usr_email', $email, PDO::PARAM_STR);
 		$statement->bindParam(':usr_user_id', $usr_user_id, PDO::PARAM_INT);
-		$statement->bindValue(':act_code', strtolower($act_code), PDO::PARAM_STR);
+		$statement->bindValue(':act_code', self::stored($act_code), PDO::PARAM_STR);
 		$statement->bindParam(':act_expires_time', $expires_time_formatted, PDO::PARAM_STR);
 		$statement->bindParam(':act_purpose', $purpose, PDO::PARAM_INT);
 		$statement->bindParam(':act_phn_phone_number_id', $phn_phone_number_id, PDO::PARAM_INT);
@@ -232,10 +243,46 @@ class Activation {
 		return $act_code;
 	}
 
+	/** 128 bits, so its digest cannot be worked back to it. */
+	private static function newCode(): string {
+		return LibraryFunctions::str_rand(32);
+	}
+
+	/** The row of a code that is still good, by the code, or null. */
+	static function codeRowId($act_code, $purpose): ?int {
+		$row = self::getTempCodeInfo($act_code, $purpose);
+		return $row === FALSE ? null : (int)$row->act_activation_code_id;
+	}
+
+	/** Whether the code in this row is still good. */
+	static function codeRowLives(int $row_id, $purpose): bool {
+		$statement = DbConnector::GetPreparedStatement(
+			'SELECT 1 FROM act_activation_codes WHERE act_activation_code_id = :id AND act_purpose = :purpose
+			 AND act_delete_time IS NULL AND act_expires_time > NOW()');
+		$statement->execute(array(':id' => $row_id, ':purpose' => (int)$purpose));
+		return $statement->fetch() !== FALSE;
+	}
+
+	/**
+	 * A new code in the place of the one this row holds, for a caller asked for
+	 * the same link again: no stored code can be handed out twice. It lives as
+	 * long as the old one had left, and the old one ends. Null when that one
+	 * is no longer good.
+	 */
+	static function renewCode(int $row_id, $purpose): ?string {
+		$act_code = self::newCode();
+		$statement = DbConnector::GetPreparedStatement(
+			'UPDATE act_activation_codes SET act_code = :code WHERE act_activation_code_id = :id AND act_purpose = :purpose
+			 AND act_delete_time IS NULL AND act_expires_time > NOW()');
+		$statement->execute(array(':code' => self::stored($act_code), ':id' => $row_id, ':purpose' => (int)$purpose));
+		return $statement->rowCount() === 1 ? $act_code : null;
+	}
+
 	/**
 	 * Keep a code the caller made itself (getTempCode() makes its own): for a
 	 * purpose whose code is derived from something the person holds, as a DNS
-	 * account recovery's is from its secret. Returns the new row's id.
+	 * account recovery's is from its secret. It is kept as given, so the caller
+	 * gives a digest, never the secret. Returns the new row's id.
 	 */
 	static function putCode($usr_user_id, $act_code, $time_interval, $purpose, $email=NULL): int {
 		$expires_time = new DateTime();
@@ -255,7 +302,7 @@ class Activation {
 	static function deleteTempCode($act_code){
 		$statement = DbConnector::GetPreparedStatement(
 			"UPDATE act_activation_codes SET act_delete_time = now() WHERE act_code = :act_code AND act_delete_time IS NULL");
-		$statement->bindValue(':act_code', strtolower($act_code), PDO::PARAM_STR);
+		$statement->bindValue(':act_code', self::stored($act_code), PDO::PARAM_STR);
 		$statement->execute();
 	}
 
@@ -293,8 +340,7 @@ class Activation {
 			'SELECT act_usr_user_id FROM act_activation_codes WHERE act_delete_time IS NULL AND
 			act_code = :act_code AND act_expires_time > NOW() AND act_purpose = :act_purpose');
 
-		$act_code_lower = strtolower($act_code);
-		$statement->bindParam(':act_code', $act_code_lower, PDO::PARAM_STR);
+		$statement->bindValue(':act_code', self::stored($act_code), PDO::PARAM_STR);
 		$statement->bindParam(':act_purpose', $act_purpose, PDO::PARAM_INT);
 		$statement->execute();
 		$statement->setFetchMode(PDO::FETCH_OBJ);
@@ -311,8 +357,7 @@ class Activation {
 	static function getTempCodeInfo($act_code, $act_purpose){
 		$statement = DbConnector::GetPreparedStatement(
 			'SELECT * FROM act_activation_codes WHERE act_delete_time IS NULL AND act_code = :act_code AND act_expires_time > NOW() AND act_purpose = :act_purpose');
-		$act_code_lower = strtolower($act_code);
-		$statement->bindParam(':act_code', $act_code_lower, PDO::PARAM_STR);
+		$statement->bindValue(':act_code', self::stored($act_code), PDO::PARAM_STR);
 		$statement->bindParam(':act_purpose', $act_purpose, PDO::PARAM_INT);
 		$statement->execute();
 		$statement->setFetchMode(PDO::FETCH_OBJ);
@@ -322,7 +367,7 @@ class Activation {
 	static function checkTempCode($code, $purpose){
 		$statement = DbConnector::GetPreparedStatement('
 			SELECT 1 FROM act_activation_codes WHERE act_delete_time IS NULL AND act_code = :code AND act_expires_time > NOW() AND act_purpose = :act_purpose');
-		$statement->bindValue(':code', strtolower($code), PDO::PARAM_STR);
+		$statement->bindValue(':code', self::stored($code), PDO::PARAM_STR);
 		$statement->bindParam(':act_purpose', $purpose, PDO::PARAM_INT);
 		$statement->execute();
 		return $statement->fetch() !== FALSE;

@@ -1,5 +1,6 @@
 <?php
 /**
+ * @version 1.14 - connect(): a login setting missing from the config file is named, not asked of the database being opened
  * @version 1.13 - set_test_mode() holds the test database (TestDatabaseHelper::hold()), so no rebuild replaces it underneath
  * @version 1.12 - a link a web request opens carries PostgreSQL time limits (WEB_LIMITS); lift_time_limits() and
  *                without_time_limits() are for a page whose work, or whose wait, is long on purpose
@@ -160,10 +161,19 @@ class DbConnector {
 	private static function connect($suffix) {
 		$settings = Globalvars::get_instance();
 		$class = self::$link_class;
-		$database = ' port=5432 dbname=' . $settings->get_setting('dbname' . $suffix)
-			. self::dsn_options(self::time_limits());
-		$username = $settings->get_setting('dbusername' . $suffix);
-		$password = $settings->get_setting('dbpassword' . $suffix);
+		// Never get_setting(): it asks the database, which is what is being opened.
+		$login = array();
+		foreach (array('dbname', 'dbusername', 'dbpassword') as $name) {
+			$value = $settings->held_setting($name . $suffix);
+			// A blank password is PostgreSQL's to judge: a sign-in by peer needs none.
+			if ($value === null || ($value === '' && $name !== 'dbpassword')) {
+				throw new RuntimeException("The site's config file (config/Globalvars_site.php) does not set '" . $name . $suffix . "', so the database cannot be opened.");
+			}
+			$login[$name] = (string)$value;
+		}
+		$database = ' port=5432 dbname=' . $login['dbname'] . self::dsn_options(self::time_limits());
+		$username = $login['dbusername'];
+		$password = $login['dbpassword'];
 		$link = null;
 		$socket_dir = self::socket_dir();
 		if ($socket_dir !== '') {
@@ -456,7 +466,7 @@ class DbConnector {
 			return false;
 		}
 		if (isset($_SERVER['REQUEST_URI'])) {
-			$request = ($_SERVER['REQUEST_METHOD'] ?? 'GET') . ' ' . $_SERVER['REQUEST_URI'];
+			$request = ($_SERVER['REQUEST_METHOD'] ?? 'GET') . ' ' . GuardedPdo::addressShown((string)$_SERVER['REQUEST_URI']);
 		} else {
 			$request = implode(' ', array_slice($_SERVER['argv'] ?? [], 0, 2));
 		}

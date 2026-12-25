@@ -18,6 +18,9 @@
  *    correcting its text does not take it off the site;
  *  - a refused comment (a wrong anti-spam word) comes back in the form it was
  *    sent from, with the message and what was typed;
+ *  - a member, and a visitor's network, may leave three comments a minute: the
+ *    fourth comes back in its form;
+ *  - an admin sees the account behind the name that was typed;
  *  - the feed is well-formed XML whatever a title, a short description or the
  *    site's name holds, and a reader gets back what was typed.
  *
@@ -26,6 +29,7 @@
  *
  * Run: php plugins/joinery_blog/tests/blog_text_test.php
  *
+ * @version 1.4 - three comments a minute
  * @version 1.3 - a refused comment keeps what was typed
  * @version 1.2 - a NUL in a comment
  * @version 1.1 - the comment's admin form
@@ -138,9 +142,11 @@ section('A comment that is refused is still in the form');
 $comment->set('cmt_is_approved', true);
 $comment->save();
 $count = function () use ($on): int { return (new MultiComment(array('post_id' => $on->key)))->count_all(); };
-$send = function (string $theme, array $form) use ($on): array {
+$visitor = '2001:db8:' . dechex(random_int(1, 65535)) . ':' . dechex(random_int(1, 65535));
+$from = $visitor . 'a::1';
+$send = function (string $theme, array $form) use ($on, &$from): array {
 	return harness_page_in_child(($theme === 'default' ? '' : "theme/$theme/") . 'plugins/joinery_blog/views/post.php', array(
-		'uri' => $on->get_url(), 'get' => array('slug' => $on->get('pst_link')), 'post' => $form,
+		'uri' => $on->get_url(), 'get' => array('slug' => $on->get('pst_link')), 'post' => $form, 'server' => array('REMOTE_ADDR' => $from),
 		'settings' => array('blog_active' => '1', 'comments_active' => '1', 'show_comments' => '1', 'comments_unregistered_users' => '1',
 			'anti_spam_answer' => 'zen', 'use_captcha_comments' => '0', 'theme_template' => $theme)));
 };
@@ -190,12 +196,53 @@ list(, $code) = $send('default', array('antispam_question' => 'Zen') + $form);
 $new = (new MultiComment(array('post_id' => $on->key), array('comment_id' => 'DESC')))->first();
 if ($new && $new->get('cmt_body') === $long) { harness_register_model('Comment', $new->key); }
 check($count() === $before + 1 && $new->get('cmt_body') === $long && $code === 302, 'the right word stores it and goes back to the post', $code . ' ' . $count());
+$from = '198.51.100.' . random_int(1, 250);
 foreach (array('on this post' => array((string)$comment->key, (int)$comment->key), 'gone by now' => array('999999999', 0), 'sent as a list' => array(array('5'), 0)) as $what => list($parent, $under)) {
 	list(, $code) = $send('default', array('antispam_question' => 'zen', 'cmt' => "$long $what", 'cmt_comment_id_parent' => $parent) + $form);
 	$new = (new MultiComment(array('post_id' => $on->key), array('comment_id' => 'DESC')))->first();
 	$mine = $new && $new->get('cmt_body') === "$long $what";
 	if ($mine) { harness_register_model('Comment', $new->key); }
 	check($mine && $code === 302 && (int)$new->get('cmt_comment_id_parent') === $under, "a reply to a comment $what is stored " . ($under ? 'under it' : 'as one on the post'), $code . ' ' . ($mine ? (int)$new->get('cmt_comment_id_parent') : 'not stored'));
+}
+
+section('Three comments a minute');
+$left = function (string $text) use ($on): bool {
+	$new = (new MultiComment(array('post_id' => $on->key), array('comment_id' => 'DESC')))->first();
+	if (!$new || $new->get('cmt_body') !== $text) { return false; }
+	harness_register_model('Comment', $new->key);
+	return true;
+};
+$stored = array();
+foreach (array('::1', '::2', ':9:9:9:9', '::4') as $n => $host) {
+	$from = $visitor . $host;
+	list($html, $code) = $send('default', array('name' => 'Vic', 'cmt' => "Visit $n $run", 'antispam_question' => 'zen'));
+	$stored[] = $left("Visit $n $run");
+}
+check($stored === array(true, true, true, false), 'three from the addresses of one visitor\'s IPv6 network are stored, the fourth is not', json_encode($stored));
+check($code === 200 && strpos($html, 'You are commenting quickly.') !== false && strpos($html, "Visit 3 $run") !== false, 'they are told so, with their text still in the form', (string)$code);
+$from = '2001:db8:dddd:' . dechex(random_int(1, 65535)) . '::1';
+$send('default', array('name' => 'Vic', 'cmt' => "Elsewhere $run", 'antispam_question' => 'zen'));
+check($left("Elsewhere $run"), 'another network\'s is');
+$fast = make_user('BtFast');
+$_SESSION = array('usr_user_id' => (int)$fast->key, 'loggedin' => true, 'permission' => 0);
+$stored = 0;
+$told = '';
+for ($n = 0; $n < 5; $n++) {
+	try {
+		$new = Comment::add_comment($on->key, SessionControl::get_instance(), array('cmt' => "Fast $n $run", 'name' => 'Somebody Else'));
+		harness_register_model('Comment', $new->key);
+		$stored++;
+	} catch (CommentRefused $e) { $told = $e->getMessage(); }
+}
+$_SESSION = array();
+check($stored === 3 && preg_match('/Try again in \d+ seconds/', $told) === 1, 'a member may leave three', $stored . ' ' . $told);
+
+section('An admin sees who wrote it');
+$admin = (int)make_user('BtLook', 10)->key;
+foreach (array('admin_comment' => array('cmt_comment_id' => (string)$new->key), 'admin_comments' => array('offset' => '0')) as $page => $get) {
+	list($html) = harness_page_in_child("plugins/joinery_blog/admin/$page.php", array('get' => $get, 'user' => $admin, 'level' => 10));
+	check(preg_match('~Somebody Else \(<a href=.\?/admin/admin_user\?usr_user_id=' . $fast->key . '~', str_replace('"/admin', '"?/admin', str_replace("'/admin", "'?/admin", $html))) === 1,
+		"$page: the account beside the name that was typed", strlen($html) . ' bytes');
 }
 
 section('The feed is well-formed whatever is typed');

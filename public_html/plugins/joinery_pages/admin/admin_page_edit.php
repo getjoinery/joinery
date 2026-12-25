@@ -108,11 +108,7 @@
 		'pag_is_published' => $is_published
 	];
 
-	$files = new MultiFile(
-		array('deleted'=>false, 'picture'=>true),
-		array('file_id' => 'DESC'),
-		NULL, NULL);
-	$files->load();
+	$files = MultiFile::pictures_to_pick($page->get('pag_fil_file_id'));
 
 	$formwriter = $paget->getFormWriter('form1', [
 		'model' => $page,

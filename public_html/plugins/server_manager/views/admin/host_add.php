@@ -5,6 +5,7 @@
  * URL: /admin/server_manager/host_add
  *      /admin/server_manager/host_add?mgh_managed_host_id=N  (edit mode)
  *
+ * @version 1.6 - Delete Host needs level 10 (SmActionLevels)
  * @version 1.5 - Hosted at offers every place a server runs (CloudAccounts::HOSTED_AT): offering only the tabs saved
  *               Elsewhere back as main
  * @version 1.4 - a Tier field (general or starter): a starter host takes sold Starter sites only (starter_tier.md)
@@ -22,6 +23,8 @@ $is_edit = isset($_GET['mgh_managed_host_id']) && (int)$_GET['mgh_managed_host_i
 $host = $is_edit ? new ManagedHost((int)$_GET['mgh_managed_host_id'], TRUE) : new ManagedHost(NULL);
 
 $error = null;
+
+SmActionLevels::refuse_post('host_add', $session, '/admin/server_manager/host_add?mgh_managed_host_id=' . (int)$host->key);
 
 // Delete action — handled before the generic save path, and returns from it.
 // A host is deleted last: never while container sites still name it as their
@@ -233,8 +236,7 @@ if ($is_edit && $host->key) {
 		echo '<p class="text-muted">Removes this placement record from the dashboard. The machine itself is untouched.</p>';
 		echo AdminPage::action_button('Delete Host', '/admin/server_manager/host_add?mgh_managed_host_id=' . $host->key, [
 			'hidden'  => ['action' => 'delete_host'],
-			'model'   => $host,
-			'verb'    => 'soft_delete',
+			'requires' => SmActionLevels::level('host_add', 'delete_host'),
 			'confirm' => 'Delete this host record?',
 			'class'   => 'btn btn-danger btn-sm',
 		]);

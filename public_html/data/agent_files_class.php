@@ -286,7 +286,6 @@ class AgentFile extends SystemBase {
 			// copy alongside it as <filename>.old so the edits aren't lost.
 			if ($force && isset($drifted_set[$filename]) && file_exists($full_path)) {
 				@copy($full_path, $full_path . '.old');
-				@chmod($full_path . '.old', 0666);
 			}
 
 			if (file_put_contents($tmp_path, $content) === false) {
@@ -296,7 +295,6 @@ class AgentFile extends SystemBase {
 				@unlink($tmp_path);
 				throw new AgentFileException('Failed to rename temp file to "'.$filename.'".');
 			}
-			@chmod($full_path, 0666);
 		}
 
 		$this->set('agf_last_written_time', 'now()');

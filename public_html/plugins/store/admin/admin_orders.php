@@ -94,8 +94,8 @@
 	
 	$headers = array('Order ID', 'User', 'Order Time', 'Products', 'Total');
 	$altlinks = array(
-		'Sync Invoices' => array('post' => '/utils/admin_stripe_invoices_synchronize', 'hidden' => array('html-format' => 1)),
-		'Sync Orders' => array('post' => '/utils/stripe_charges_synchronize', 'hidden' => array('html-format' => 1)),
+		'Sync Invoices' => array('post' => '/utils/admin_stripe_invoices_synchronize', 'hidden' => array('html-format' => 1), 'requires' => 'personal:write'),
+		'Sync Orders' => array('post' => '/utils/stripe_charges_synchronize', 'hidden' => array('html-format' => 1), 'requires' => 'personal:write'),
 		'New Order' => '/plugins/store/admin/admin_order_edit');
 	$pager = new Pager(array('numrecords'=>$numrecords, 'numperpage'=> $numperpage));
 	$table_options = array(

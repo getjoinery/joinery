@@ -8,6 +8,7 @@
  * the POST here first. Each fix writes through a model or the settings table
  * and redirects, so the next render reads fresh state.
  *
+ * @version 1.7 - enable_srs writes the secret before the switch
  * @version 1.6 - add_domain: the domain is created keeping mail for addresses nobody created (a storing catch-all)
  * @version 1.5 - run_mail_setup: the hostname and verification rows run this site's mail setup again as a root
  *                request, the Plugins page's Run setup again for Mailbox (B11)
@@ -53,12 +54,12 @@ function mailbox_setup_fix_action(array $posted, $session, string $redirect_url)
 	}
 
 	if ($action === 'enable_srs') {
-		mailbox_setup_write_setting('mailbox_srs_enabled', '1');
-		// Generate a signing secret only if one is not already set, so
-		// re-running the fix never rotates a live secret.
+		// The secret first: the switch does nothing without it. Made only if none
+		// is set, so re-running the fix never rotates a live secret.
 		if (trim((string)$settings->get_setting('mailbox_srs_secret')) === '') {
 			mailbox_setup_write_setting('mailbox_srs_secret', bin2hex(random_bytes(24)));
 		}
+		mailbox_setup_write_setting('mailbox_srs_enabled', '1');
 		$announce('SRS is now enabled with a signing secret.', 'Enabled');
 		return LogicResult::redirect($redirect_url);
 	}

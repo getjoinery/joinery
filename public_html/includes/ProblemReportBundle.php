@@ -292,20 +292,8 @@ class ProblemReportBundle {
 	 */
 	public static function request(string $from): array {
 		$path = (string)parse_url($from, PHP_URL_PATH);
-		$query = (string)parse_url($from, PHP_URL_QUERY);
-		$masked = array();
-		if ($query !== '') {
-			foreach (explode('&', $query) as $pair) {
-				if ($pair === '') {
-					continue;
-				}
-				$parts = explode('=', $pair, 2);
-				$key = urldecode($parts[0]);
-				$value = isset($parts[1]) ? urldecode($parts[1]) : '';
-				$masked[] = $key . '=' . (preg_match('/^\d{1,12}$/', $value) ? $value : '…');
-			}
-		}
-		$shown = $path . ($masked ? '?' . implode('&', $masked) : '');
+		$query = GuardedPdo::queryShown((string)parse_url($from, PHP_URL_QUERY));
+		$shown = $path . ($query === '' ? '' : '?' . $query);
 
 		$surface = 'web';
 		if (strpos($path, '/admin') === 0 || strpos($path, '/adm/') === 0) {

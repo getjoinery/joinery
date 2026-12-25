@@ -347,6 +347,29 @@ if (!$window_ok) {
 		&& empty(clc_row((int)$turn->key)['aim_level_attempt_time']),
 		'in window the drain finishes the attachment under the turn\'s own DEK, and clears the stamp');
 
+	// A pass that wrote the bytes and stopped before their length and the link:
+	// taken up again, either way, the length on record is that of the bytes.
+	$stopped = function (int $length, bool $sealed) use ($db, $a) {
+		$db->prepare('UPDATE fbb_file_blobs SET fbb_size_bytes = ? WHERE fbb_file_blob_id = ?')
+			->execute(array($length, (int)(new File((int)$a['file']->key, true))->get('fil_fbb_file_blob_id')));
+		AiMessageAttachment::updateColumns($a['link_id'], array('aia_sealed' => $sealed));
+	};
+	$stopped(strlen('attached figures 42'), false);
+	ChatSeal::sealExistingAttachments(new AiConversationMessage((int)$turn->key, true));
+	$settled = new File((int)$a['file']->key, true);
+	check(clc_link_sealed($a['link_id']) && $settled->size_bytes() === strlen($sealed_bytes) && $settled->read_bytes('original') === $sealed_bytes,
+		'a sealing that stopped before the new length was recorded is finished with it', $settled->size_bytes() . ' of ' . strlen($sealed_bytes));
+
+	$settled->replace_bytes('attached figures 42');
+	$stopped(strlen($sealed_bytes), true);
+	ChatSeal::unsealExistingAttachments(new AiConversationMessage((int)$turn->key, true));
+	$settled = new File((int)$a['file']->key, true);
+	check(!clc_link_sealed($a['link_id']) && $settled->size_bytes() === strlen('attached figures 42')
+		&& $settled->read_bytes('original') === 'attached figures 42',
+		'and so is an opening', $settled->size_bytes() . ' of ' . strlen('attached figures 42'));
+	ChatSeal::sealExistingAttachments(new AiConversationMessage((int)$turn->key, true));
+	check(clc_link_sealed($a['link_id']), 'fixture: sealed again');
+
 	// A second driver holding a stale copy from before the seal mints nothing.
 	$key_before = (string)clc_row((int)$turn->key)['aim_sealed_key'];
 	$stale_chat = clc_chat((int)$att_owner->key, 1);

@@ -56,14 +56,14 @@ if (count($recipes)) {
     }
 
     // Owner lookup: name + active status. Same predicate the runner uses
-    // (exists, not soft-deleted, permission >= 10) so the badge here matches
+    // (exists, not deleted, not disabled, permission >= 10) so the badge here matches
     // what the runner will accept.
     if (!empty($owner_ids)) {
         $oid_list = array_keys($owner_ids);
         $oph = implode(',', array_fill(0, count($oid_list), '?'));
         $oq = $db->prepare(
             "SELECT usr_user_id, usr_first_name, usr_last_name, usr_email, usr_username,
-                    usr_permission, usr_delete_time
+                    usr_permission, usr_delete_time, usr_is_disabled
              FROM usr_users WHERE usr_user_id IN ($oph)"
         );
         $oq->execute($oid_list);
@@ -72,7 +72,7 @@ if (count($recipes)) {
             $name = trim(($orow['usr_first_name'] ?? '') . ' ' . ($orow['usr_last_name'] ?? ''));
             $owner_names[$oid] = $name !== '' ? $name
                 : ((string)$orow['usr_email'] !== '' ? (string)$orow['usr_email'] : '@' . $orow['usr_username']);
-            $active = !$orow['usr_delete_time'] && (int)$orow['usr_permission'] >= 10;
+            $active = !$orow['usr_delete_time'] && !$orow['usr_is_disabled'] && (int)$orow['usr_permission'] >= 10;
             $owner_status[$oid] = $active ? 'active' : 'inactive';
         }
         // Owners that exist in rcp_owner_user_id but not in usr_users (deleted

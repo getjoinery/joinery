@@ -28,6 +28,7 @@
  * returned: deferred past the queue lifetime, Postfix bounces it
  * (InboundDeferralExpiry).
  *
+ * @version 1.8 - refuses a web request
  * @version 1.7 - starts with PCRE's JIT off: executable memory is refused where Postfix runs it
  * @version 1.6 - a message arriving while the mailbox is switched off is deferred (and, on its last retry,
  *               dropped and logged like any deferral), not accepted with nothing stored
@@ -36,6 +37,12 @@
  * @version 1.4 - logs a 67 as a lookup/router mismatch; drops a deferral that would expire into a bounce
  * @version 1.3
  */
+
+// Postfix runs this from the command line; the router would run it for a browser.
+if (php_sapi_name() !== 'cli') {
+	http_response_code(404);
+	exit(1);
+}
 
 // Postfix runs this where executable memory is refused, so PCRE's JIT cannot
 // allocate and PHP warns on every delivery before falling back to the

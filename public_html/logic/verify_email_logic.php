@@ -4,7 +4,7 @@
  * points at /login?act_code=; /login, /profile and the ScrollDaddy profile send
  * any act_code here) opens this page, which asks for one click: "Verify my
  * email". The click (a POST) verifies the address and continues as the link
- * used to: a member with no password signs in and sets one, and a signed-in
+ * used to: a member with no password is signed in, once, and sets one, and a signed-in
  * member returns to where the link pointed. Anyone else is signed in by it
  * when the link was mailed within Activation::SIGN_IN_MINUTES (the code is
  * spent, and a second factor the account holds is still asked for), and sent
@@ -19,6 +19,8 @@
  * scanner fetching it cannot verify the address, or confirm what verifying it
  * confirms (account.email_verified, method activation), on the person's behalf.
  *
+ * @version 1.6 - the button's form token is checked (another site's page cannot press it), and a member with no
+ *                password is signed in once, from an address they allow, with the second factor they owe
  * @version 1.5 - with nowhere claimed, a member lands where RouteHelper::memberHomepage() says
  * @version 1.4 - a DNS account recovery's reset code is refused here (it opens the password page only)
  * @version 1.3 - the button's sign-in is Login2fa::signInVouched(), the step every vouched sign-in shares
@@ -43,11 +45,16 @@ function verify_email_logic(array $input): LogicResult {
 	if ($act_code === '' || !Activation::checkTempCode($act_code, Activation::EMAIL_VERIFY)
 			|| DnsRecovery::waitForResetCode($act_code) !== null) {
 		$page_vars['state'] = 'invalid';
-		$page_vars['message'] = 'This link has expired or has already been used. Sign in to send yourself a new one.';
+		$page_vars['message'] = 'This link has expired or has already been used. Sign in to send yourself a new one. '
+			. 'If you have not set a password yet, use "Forgot password" on the sign-in page.';
 		return LogicResult::render($page_vars);
 	}
 
-	if (!LibraryFunctions::isFormSubmission()) {
+	// The button can sign its visitor in, and a sign-in needs no cookie, so
+	// SameSite cannot stop another site's page from pressing it with a code of
+	// its own: the form's token must be one this session issued. One that is
+	// not (an old tab) shows the button again.
+	if (!LibraryFunctions::isFormSubmission() || !SessionControl::form_token_issued($input['_csrf_token'] ?? '')) {
 		$page_vars['state'] = 'confirm';
 		return LogicResult::render($page_vars);
 	}
@@ -78,13 +85,15 @@ function verify_email_logic(array $input): LogicResult {
 		return LogicResult::redirect('/profile');
 	}
 
-	// Not signed in and no password yet: sign them in so they can set one.
+	// Not signed in and no password yet: sign them in so they can set one,
+	// whatever the link's age, for they cannot sign in any other way. The code
+	// is spent by it as below; after that "Forgot password" is the way in.
 	if (!$activated_user->get('usr_password')) {
-		$session->store_session_variables($activated_user);
-		if ($session->get_initial_user_id() == $session->get_user_id()) {
-			Login::record($activated_user->key, Login::LOGIN_FORM);
+		if (!Login2fa::mayBeVouched($activated_user)) {
+			return LogicResult::redirect('/login?msgtext=email_verified');
 		}
-		return LogicResult::redirect('/password-set');
+		Activation::deleteTempCode($act_code);
+		return LogicResult::redirect(Login2fa::signInVouched($activated_user, '/password-set', 'activation link'));
 	}
 
 	// Not signed in, on a link mailed a short while ago: the button signs them

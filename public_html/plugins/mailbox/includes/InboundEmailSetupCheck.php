@@ -3393,7 +3393,7 @@ class InboundEmailSetupCheck {
 			}
 		} elseif ($srsSecret === '') {
 			$out[] = $this->r('plugin.srs_secret', '', 'plugin', $srsLabel, self::REQUIRED, self::FAIL,
-				'SRS is on but no signing secret is set — SRS addresses cannot be signed.',
+				'SRS is switched on but has no signing secret this site can read, so it does nothing.',
 				$srsWhat,
 				array('text' => 'Press the button below to generate the SRS signing secret.',
 				      'action' => array('action' => 'enable_srs', 'label' => 'Generate SRS secret')));

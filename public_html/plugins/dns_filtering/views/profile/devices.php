@@ -68,7 +68,7 @@ else{
 									<div class="job-post_date">
 										<span class="date"><svg xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="dnsf-icon"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>Deleted</span>
 									</div>
-									<h3 class="box-title">'.$deleted_device->get_readable_name().'</h3>
+									<h3 class="box-title">'.htmlspecialchars((string)$deleted_device->get_readable_name(), ENT_QUOTES, 'UTF-8').'</h3>
 								</div>
 								<div class="job-post_author">
 									<div class="job-wrapp">
@@ -77,7 +77,7 @@ else{
 										</div>
 										<div class="author-info">
 											<h3 class="company-name">Deactivation Pin</h3>
-											<h5 class="price">'.$deleted_device->get('sbk_deactivation_pin').'</h5>
+											<h5 class="price">'.htmlspecialchars((string)$deleted_device->get('sbk_deactivation_pin'), ENT_QUOTES, 'UTF-8').'</h5>
 
 										</div>
 									</div>
@@ -119,7 +119,7 @@ else{
 									<span class="date"><svg xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="dnsf-icon"><polyline points="20,6 9,17 4,12"/></svg>Active'.$seen_label.'</span>
 									<div class="scd-actions-wrap"><button class="scd-actions-btn" aria-expanded="false" aria-label="Device actions"><svg xmlns="http://www.w3.org/2000/svg" width="1.2em" height="1.2em" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" class="dnsf-icon"><circle cx="12" cy="5" r="1.5"/><circle cx="12" cy="12" r="1.5"/><circle cx="12" cy="19" r="1.5"/></svg></button><div class="scd-actions-menu" role="menu"><a href="/profile/dns_filtering/activation?device_id='.$device->key.'" role="menuitem">Connection Details</a><a href="/profile/dns_filtering/device_edit?device_id='.$device->key.'" role="menuitem">Edit Device</a><a href="/profile/dns_filtering/test?device_id='.$device->key.'" role="menuitem">Test a Domain/Page</a>'.($device->get('sdd_log_queries') ? '<a href="/profile/dns_filtering/querylog?device_id='.$device->key.'" role="menuitem">View Query Log</a>' : '').'</div></div>
 								</div>
-								<h3 class="box-title">'.$device->get_readable_name().'</h3>
+								<h3 class="box-title">'.htmlspecialchars((string)$device->get_readable_name(), ENT_QUOTES, 'UTF-8').'</h3>
 								'.($held ? '<p class="dnsf-note">'.htmlspecialchars(DeviceLock::MESSAGE).'</p>' : '').'
 							</div>
 							<div class="job-post_author">
@@ -204,7 +204,7 @@ else{
 									<a href="/profile/dns_filtering/activation?device_id='.$device->key.'"><span class="date"><svg xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="dnsf-icon"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>Needs Activation</span></a>
 									<div class="icon"><a href="/profile/dns_filtering/device_edit?device_id='.$device->key.'">Edit Device</a></div>
 								</div>
-								<h3 class="box-title">'.$device->get_readable_name().'</h3>
+								<h3 class="box-title">'.htmlspecialchars((string)$device->get_readable_name(), ENT_QUOTES, 'UTF-8').'</h3>
 							</div>
 							<div class="job-post_author">
 								<div class="job-wrapp">

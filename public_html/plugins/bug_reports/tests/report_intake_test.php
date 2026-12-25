@@ -162,6 +162,34 @@ $client->fail = false;
 $r = bri_receive(bri_bundle(), $ip);
 check($r->get('rbr_verdict') === ReceivedBugReport::VERDICT_VERIFIED, 'a verified report from the same address is still taken');
 
+// Three an hour is for a network: one IPv6 customer holds a /64 of addresses.
+$client->fail = true;
+$v6 = '2001:db8:' . dechex(random_int(1, 65535)) . ':' . dechex(random_int(1, 65535));
+$taken = function (array $ips): int {
+	$taken = 0;
+	foreach ($ips as $from) { $taken += bri_refused(function () use ($from) { bri_receive(bri_bundle(), $from); }, 429) ? 0 : 1; }
+	return $taken;
+};
+check($taken(array("$v6::1", "$v6::2", "$v6:9:9:9:9", "$v6::4", "$v6::1")) === 3, 'three from the addresses of one IPv6 network, then no more');
+check($taken(array($v6 . '1::1')) === 1 || $taken(array('2001:db8:aaaa:' . dechex(random_int(1, 65535)) . '::1')) === 1, 'the next network is taken');
+$one = '2001:db8:' . dechex(random_int(1, 65535)) . ':' . dechex(random_int(1, 65535)) . '::7';
+check($taken(array_fill(0, 5, $one)) === 3, 'and one IPv6 address on its own is held to three as well');
+$desk_files = function (string $from): int {
+	$filed = 0;
+	for ($i = 0; $i < 4; $i++) {
+		try {
+			$r = BugReportIntake::receive(bri_bundle(), 'From support thread #1: it broke.', null, $from, null, '', true);
+			harness_register_row('rbr_received_bug_reports', 'rbr_received_bug_report_id', $r->key);
+			$filed++;
+		} catch (BugReportRefusal $e) { }
+	}
+	return $filed;
+};
+check($desk_files("$v6::8") === 4, 'this site\'s own support desk files past it, for a customer of that same network');
+$fresh = '2001:db8:bbbb:' . dechex(random_int(1, 65535)) . '::1';
+check($desk_files($fresh) === 4 && BugReportIntake::unverifiedFrom($fresh) === 0, 'and what it files is not counted against that network');
+$client->fail = false;
+
 // -------------------------------------------------------------------- shapes
 
 section('What is not a report is refused');
@@ -283,6 +311,35 @@ $client->version = '0.8.436';
 $newer = $auto_receive($auto_bundle(2, '0.8.436'));
 check((int)$newer->key !== (int)$first->key && (int)$newer->get('rbr_occurrences') === 2, 'a newer version is a new report');
 $client->version = '0.8.435';
+
+// Anyone can send a report that names any site. What a site confirmed and what
+// it did not are two reports, whichever came first.
+$standing_host = 'standing-' . $auto_host;
+$standing_error = array('file' => 'includes/Standing.php') + $auto_error;
+$standing_filed = array();
+$standing_send = function (int $n, bool $proven, string $ip) use (&$standing_host, &$standing_filed, $standing_error, $bri_code): ReceivedBugReport {
+	$r = BugReportIntake::receive(json_encode(array('format' => 1, 'scope' => 'automatic', 'occurrences' => $n,
+		'site' => array('host' => $standing_host, 'version' => '0.8.435'), 'error' => $standing_error)), '', null, $ip, null, $proven ? $bri_code : '');
+	if (!isset($standing_filed[$r->key])) { harness_register_row('rbr_received_bug_reports', 'rbr_received_bug_report_id', $r->key); }
+	$standing_filed[$r->key] = true;
+	return new ReceivedBugReport($r->key, TRUE);
+};
+$own = $standing_send(5, true, '198.51.100.41');
+$own->triage(ReceivedBugReport::STATUS_RESOLVED, 1);
+$forged = $standing_send(1000000, false, '203.0.113.41');
+$own = new ReceivedBugReport($own->key, TRUE);
+check((int)$forged->key !== (int)$own->key && (int)$own->get('rbr_occurrences') === 5 && $own->get('rbr_status') === ReceivedBugReport::STATUS_RESOLVED,
+	'an unconfirmed report naming a site leaves the one that site sent as it was', $own->get('rbr_occurrences') . ' ' . $own->get('rbr_status'));
+$allowlisted = $standing_send(2, false, '203.0.113.42');
+check((int)$allowlisted->key === (int)$forged->key && (int)$allowlisted->get('rbr_occurrences') === 1000002, 'a second unconfirmed one adds to the first: a site behind an allowlist is one row, not one an hour');
+$client->version = '0.8.400';
+$mismatch = $standing_send(1, true, '198.51.100.41');
+$client->version = '0.8.435';
+check((int)$mismatch->key === (int)$own->key && (int)$mismatch->get('rbr_occurrences') === 6, 'a site that upgraded before it sent has confirmed it too', (string)$mismatch->get('rbr_occurrences'));
+$standing_host = 'standing-two-' . $auto_host;
+$first_in = array($standing_send(1, false, '203.0.113.43'), $standing_send(1, true, '198.51.100.41'));
+check((int)$first_in[0]->key !== (int)$first_in[1]->key && $first_in[1]->get('rbr_verdict') === ReceivedBugReport::VERDICT_VERIFIED,
+	'a site\'s own report is filed as its own, though a stranger named the fault first', $first_in[1]->get('rbr_verdict'));
 
 $by_member = BugReportIntake::receive(json_encode(array('format' => 1, 'site' => array('host' => $auto_host, 'version' => '0.8.435'),
 	'error' => $auto_error)), 'It broke for me too.', null, '198.51.100.40', null, $bri_code);

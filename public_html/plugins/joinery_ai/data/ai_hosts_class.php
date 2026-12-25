@@ -17,6 +17,7 @@
  * (AiEndpointRegistry, models_source paired_hosts) while it is ready and has
  * asked within joinery_ai_paired_host_stale_minutes.
  *
+ * @version 1.3.1 - written at the level that may change keys
  * @version 1.3.0 - an app that answers any program's request says so (aih_answers_programs); forPrograms()
  * @version 1.2.0 - a computer says which model is its own (aih_own_model) and when it is busy (aih_busy_time); other models it serves are offered only when an admin ticks them (aih_offered_models); busyFor()
  * @version 1.1.0 - aih_gpu, aih_gpu_memory_gb (a PC's graphics card); lastPollAge()
@@ -27,7 +28,7 @@ require_once(PathHelper::getIncludePath('includes/SystemBase.php'));
 class AiHost extends SystemBase {
 	public static $prefix = 'aih';
 	public static $tablename = 'aih_ai_hosts';
-	public static $access_class = 'config';
+	public static $access_class = 'keys';
 	public static $pkey_column = 'aih_ai_host_id';
 
 	const STATE_PREPARING = 'preparing';

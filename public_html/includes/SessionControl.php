@@ -110,6 +110,9 @@ class DisplayMessage {
 }
 
 /**
+ * @version 1.48 - a staff session used from another network is signed out before it answers (end_staff_session_elsewhere())
+ * @version 1.47 - a step-up marker counts only for the account that confirmed (pks_purpose); set_api_user() keeps the
+ *                state its first call stored and puts it back when the request ends
  * @version 1.46 - only_touch_factors(): the account's only second factor is a key that can be touched and no more
  * @version 1.45 - DNS account recovery: must_enroll_after_recovery() gate; a remembered sign-in is not asked the factor while
  *                the waiver runs; an administrator's session opening and a factor confirmed stop a waiting recovery
@@ -1053,7 +1056,7 @@ class SessionControl{
 	 * which would leave a row naming a user that is not there. The vault
 	 * window's keys are still wiped and the session still ends.
 	 */
-	function logout(bool $account_gone = false) {
+	function logout(bool $account_gone = false, bool $keep_alerts = false) {
 		// The signed-in identity moves here: nobody's held row outlives it (get_user()).
 		self::forget_user();
 		// The identity calls below must not run the session checks again: a
@@ -1108,7 +1111,9 @@ class SessionControl{
 
 		// Signing out on a browser stops its push notifications: the next person
 		// at it must not get this member's alerts.
-		if ($this->get_user_id() && !$account_gone && PushSender::device_token() !== null) {
+		// Not when the site ended the sign-in because the network changed: it is
+		// still that person's browser, and only they can turn alerts on again.
+		if ($this->get_user_id() && !$account_gone && !$keep_alerts && PushSender::device_token() !== null) {
 			try {
 				SystemBase::server_initiated_write(function () {
 					PushSender::retire_device((int)$this->get_user_id(), PushSender::device_token());
@@ -1207,7 +1212,7 @@ class SessionControl{
 			error_log(sprintf(
 				'[CSRF_SHADOW] would-have-failed POST: reason=%s path=%s form_ids_in_session=%s user_id=%s',
 				$reason,
-				$_SERVER['REQUEST_URI'] ?? '?',
+				GuardedPdo::addressShown((string)($_SERVER['REQUEST_URI'] ?? '?')),
 				$stored ? implode(',', array_keys($stored)) : '(none)',
 				$_SESSION['usr_user_id'] ?? 'anonymous'
 			));
@@ -1339,7 +1344,10 @@ class SessionControl{
 	/**
 	 * API session simulation — sets session variables for the given user
 	 * so that logic functions see a logged-in user during API calls.
-	 * Stores original session state for restoration via clear_api_user().
+	 * Stores original session state for restoration via clear_api_user(), which
+	 * also runs when the request ends: PHP writes the session after shutdown
+	 * functions, on exit too, so the key's user is never kept in it. A second
+	 * call in one request keeps the state the first one stored.
 	 *
 	 * @param int $user_id The user ID associated with the API key
 	 * @param int|null $api_key_id The presented ApiKey's id (null for the
@@ -1352,13 +1360,19 @@ class SessionControl{
 		require_once(PathHelper::getIncludePath('data/users_class.php'));
 		$user = new User($user_id, TRUE);
 
-		$this->_api_original_session = [
-			'loggedin' => $_SESSION['loggedin'] ?? null,
-			'usr_user_id' => $_SESSION['usr_user_id'] ?? null,
-			'permission' => $_SESSION['permission'] ?? null,
-			'timezone' => $_SESSION['timezone'] ?? null,
-			'api_key_id' => $_SESSION['api_key_id'] ?? null,
-		];
+		if ($this->_api_original_session === null) {
+			$this->_api_original_session = [
+				'loggedin' => $_SESSION['loggedin'] ?? null,
+				'usr_user_id' => $_SESSION['usr_user_id'] ?? null,
+				'permission' => $_SESSION['permission'] ?? null,
+				'timezone' => $_SESSION['timezone'] ?? null,
+				'api_key_id' => $_SESSION['api_key_id'] ?? null,
+			];
+		}
+		if (!$this->_api_clear_registered) {
+			$this->_api_clear_registered = true;
+			register_shutdown_function(function () { $this->clear_api_user(); });
+		}
 		$this->_api_context = true;
 
 		$_SESSION['loggedin'] = TRUE;
@@ -1394,7 +1408,7 @@ class SessionControl{
 					$_SESSION[$key] = $value;
 				}
 			}
-			unset($this->_api_original_session);
+			$this->_api_original_session = null;
 		}
 		$this->_api_context = false;
 	}
@@ -1409,6 +1423,7 @@ class SessionControl{
 	}
 
 	private $_api_original_session = null;
+	private $_api_clear_registered = false;
 	private $_api_context = false;
 
 	/**
@@ -1477,6 +1492,7 @@ class SessionControl{
 
 		if (!$alive) {
 			$this->logout();
+			$this->go_on_as_visitor();
 		}
 	}
 
@@ -1519,9 +1535,11 @@ class SessionControl{
 		}
 		if (!$user->key) {
 			$this->logout(true);
+			$this->go_on_as_visitor();
 		} elseif ($user->get('usr_delete_time') || !$user->actions_allowed() || $user->is_machine_account()
 				|| (int)($_SESSION['session_generation'] ?? 0) !== (int)$user->get('usr_session_generation')) {
 			$this->logout();
+			$this->go_on_as_visitor();
 		} elseif (!Access::allows((int)($_SESSION['permission'] ?? 0), (int)$user->get('usr_permission'))) {
 			// A level lowered since sign-in holds from this request on: a demoted
 			// admin loses the old level at once, not when the session ends. A
@@ -1636,7 +1654,59 @@ class SessionControl{
 		$this->ensure_app_context_valid();
 		if (!$this->_account_checked) {
 			$this->validate_account_standing();
+			$this->end_staff_session_elsewhere();
 		}
+	}
+
+	/**
+	 * A staff session used from another network than the one it signed in from
+	 * (_is_major_ip_change()) is signed out before it answers anything, so a
+	 * copied cookie opens no admin page and no API call. A member's session
+	 * goes on, with its vault closed (get_permission()). Once per request,
+	 * where validate_account_standing() looks: a signed-in browser session.
+	 */
+	private function end_staff_session_elsewhere() {
+		if (php_sapi_name() === 'cli' || $this->is_api_context() || session_status() !== PHP_SESSION_ACTIVE
+				|| empty($_SESSION['loggedin']) || empty($_SESSION['usr_user_id'])
+				|| !Access::allows(Access::staffLevel(), (int)($_SESSION['permission'] ?? 0))) {
+			return;
+		}
+		$client_ip = $this->_get_client_ip();
+		$stored_ip = $client_ip ? $this->_stored_address_for($client_ip) : null;
+		if ($stored_ip === null || !$this->_is_major_ip_change($stored_ip, $client_ip)) {
+			return;
+		}
+		error_log(sprintf(
+			'IP_VIOLATION logout: user_id=%s permission=%s stored_ip=%s current_ip=%s page=%s',
+			$_SESSION['usr_user_id'],
+			$_SESSION['permission'],
+			$stored_ip,
+			$client_ip,
+			GuardedPdo::addressShown((string)($_SERVER['REQUEST_URI'] ?? ''))
+		));
+		try {
+			VaultUnlock::close((int)$_SESSION['usr_user_id'], 'user', VaultAudit::REASON_IP_CHANGE);
+		} catch (\Throwable $e) {
+			ErrorReference::log($e);
+		}
+		$this->logout(false, true);
+		$this->go_on_as_visitor();
+	}
+
+	/**
+	 * A request whose sign-in a check just ended goes on as a visitor's, with
+	 * a session of its own: the page to come back to and the token of the
+	 * sign-in form it may show have to be there on the next request. Leaving by
+	 * /logout needs none: it sends the browser on, and that request starts one.
+	 */
+	private function go_on_as_visitor(): void {
+		if (php_sapi_name() === 'cli' || session_status() === PHP_SESSION_ACTIVE || headers_sent()) {
+			return;
+		}
+		SessionGuard::start();
+		$_SESSION['saved_messages'] = array();
+		$this->get_uniqid();
+		$this->sync_api_csrf_cookie();
 	}
 
 	function get_user_id($initial_user=FALSE) {
@@ -1745,10 +1815,13 @@ class SessionControl{
 		return count($creds) > 0;
 	}
 
-	/** True when THIS session re-confirmed a second factor within $ttl seconds. */
+	/** True when the signed-in account re-confirmed its second factor in THIS
+	 *  session within $ttl seconds. Another account's confirmation in the same
+	 *  session does not count (PasskeyCeremony::isStepUpOf()). */
 	function has_recent_second_factor(int $ttl = 300): bool {
 		$sid = session_id();
-		if (!$sid) {
+		$uid = (int)$this->get_user_id();
+		if (!$sid || $uid <= 0) {
 			return false;
 		}
 		require_once(PathHelper::getIncludePath('data/passkey_ceremonies_class.php'));
@@ -1757,7 +1830,7 @@ class SessionControl{
 		$cutoff = time() - $ttl;
 		foreach ($markers as $m) {
 			$t = strtotime($m->get('pks_create_time') . ' UTC');
-			if ($t && $t >= $cutoff) {
+			if ($t && $t >= $cutoff && $m->isStepUpOf($uid)) {
 				return true;
 			}
 		}
@@ -1797,25 +1870,26 @@ class SessionControl{
 	}
 
 	/** Stamp a fresh second-factor confirmation for this session (the TOTP path;
-	 *  the passkey path stamps its own via PasskeyService::verifyStepUp). */
-	function stamp_second_factor(string $purpose = 'stepup_verified'): void {
+	 *  the passkey path stamps its own via PasskeyService::verifyStepUp). It
+	 *  names the signed-in account, whose confirmation it is; with nobody
+	 *  signed in there is none, and nothing is written. */
+	function stamp_second_factor(): void {
 		$sid = session_id();
-		if (!$sid) {
+		$uid = (int)$this->get_user_id();
+		if (!$sid || $uid <= 0) {
 			return;
 		}
 		require_once(PathHelper::getIncludePath('data/passkey_ceremonies_class.php'));
 		$marker = new PasskeyCeremony(NULL);
 		$marker->set('pks_session_id', $sid);
 		$marker->set('pks_kind', 'stepup');
-		$marker->set('pks_purpose', $purpose);
+		$marker->set('pks_purpose', (string)$uid);
 		$marker->set('pks_expires_time', gmdate('Y-m-d H:i:s', time() + 3600));
-		// The marker is keyed by the browser session, not a person: the
-		// platform's record that the code was just proved, which no one owns.
+		// The platform's record that this account just proved the code in this
+		// session. It is no one's row to write.
 		SystemBase::server_initiated_write(function () use ($marker) { $marker->save(); });
 		// The account proved its factor: a DNS account recovery waiting on it stops.
-		if (!empty($_SESSION['loggedin']) && !empty($_SESSION['usr_user_id'])) {
-			DnsRecovery::noteFactorProved((int)$_SESSION['usr_user_id']);
-		}
+		DnsRecovery::noteFactorProved($uid);
 	}
 
 	/**
@@ -1893,7 +1967,7 @@ class SessionControl{
 					$_SESSION['usr_user_id'] ?? 'unknown',
 					$stored_ip,
 					$client_ip,
-					$_SERVER['REQUEST_URI'] ?? ''
+					GuardedPdo::addressShown((string)($_SERVER['REQUEST_URI'] ?? ''))
 				));
 				// Network identity change also ends this session's vault window
 				// (specs/mailbox_security_levels.md § The Unlock Window): a laptop that
@@ -2047,28 +2121,10 @@ class SessionControl{
 	function check_permission($level, $msgtext=NULL){
 		$this->ensure_session_valid();
 
-		//IF NOT LOGGED IN OR IF IP ADDRESS HAS CHANGED FOR LOGGED IN USER, REDIRECT TO LOGIN SCREEN
-		$ipchange = FALSE;
-		$client_ip = $this->_get_client_ip();
-		$stored_ip = (isset($_SESSION['loggedin']) && $client_ip) ? $this->_stored_address_for($client_ip) : null;
-		if ($stored_ip !== null) {
-			$ipchange = $this->_is_major_ip_change($stored_ip, $client_ip);
-		}
-
 		// Read before the session's own return is written below, so a POST
 		// never hands the factor page its body as somewhere to come back to.
 		$pending_return = $this->pending_return_for_request();
-		if(!isset($_SESSION['loggedin']) || ($ipchange && Access::allows(Access::staffLevel(), (int)($_SESSION['permission'] ?? 0)))){
-			if ($ipchange && isset($_SESSION['loggedin'])) {
-				error_log(sprintf(
-					'IP_VIOLATION logout: user_id=%s permission=%s stored_ip=%s current_ip=%s page=%s',
-					$_SESSION['usr_user_id'] ?? 'unknown',
-					$_SESSION['permission'] ?? 'unknown',
-					$stored_ip ?? 'unknown',
-					$client_ip,
-					$_SERVER['REQUEST_URI'] ?? ''
-				));
-			}
+		if(!isset($_SESSION['loggedin'])){
 			// The page asked for, with its own query string and never a posted
 			// form's fields: after sign-in they would ride the return into a
 			// URL (a password field among them) and replay the POST as a GET.
@@ -2079,9 +2135,7 @@ class SessionControl{
 
 			// A remembered sign-in waiting on its second factor proves it here
 			// rather than signing in again.
-			if (!isset($_SESSION['loggedin'])) {
-				$this->divert_to_pending_factor($pending_return);
-			}
+			$this->divert_to_pending_factor($pending_return);
 
 			//REDIRECT TO THE LOGIN PAGE
 			if($msgtext) {

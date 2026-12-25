@@ -1,7 +1,11 @@
 <?php
+/** @joinery-admin level=10 */
 /**
- * Persona Browser — My Feed (member)
- * URL: /profile/persona_browser/feed
+ * Persona Browser — My Feed
+ * URL: /plugins/persona_browser/admin/admin_persona_feed
+ *
+ * It is the owner's own social account: what their friends wrote for them. So
+ * it opens for the owner's level alone, as every page and action of the plugin.
  *
  * Shows stored feed posts (author, date, text, cached images, permalink) and
  * the network's current Stories as cards in the same list, newest-captured
@@ -12,31 +16,22 @@
  * own verdict; a marked post leaves the page) and a "Reviewed down to here"
  * menu item, and ?review=1 lists only the posts not yet reviewed.
  */
-require_once(PathHelper::getThemeFilePath('PublicPage.php', 'includes'));
+require_once(PathHelper::getIncludePath('includes/AdminPage.php'));
 require_once(PathHelper::getIncludePath('plugins/persona_browser/logic/feed_logic.php'));
 
 $page_vars = process_logic(persona_browser_feed_logic(array_merge($_GET, $_POST, $params ?? [])));
 extract($page_vars);
 
-$page = new PublicPage();
-$page->public_header(['title' => 'My Feed']);
+$page = new AdminPage();
+$page->admin_header(array(
+	'menu-id' => 'persona-feed',
+	'page_title' => 'My Feed',
+	'readable_title' => 'My Feed',
+	'breadcrumbs' => array('My Feed' => ''),
+	'session' => $session,
+));
 ?>
 <div class="jy-ui">
-<section class="jy-content-section">
-    <div class="jy-container">
-
-        <div class="jy-page-header">
-            <div class="jy-page-header-bar">
-                <h1>My Feed</h1>
-                <nav class="jy-breadcrumbs" aria-label="breadcrumb">
-                    <ol>
-                        <li><a href="/">Home</a></li>
-                        <li><a href="/profile">My Profile</a></li>
-                        <li class="active">My Feed</li>
-                    </ol>
-                </nav>
-            </div>
-        </div>
 
         <style>
         .pb-feed { max-width: 640px; }
@@ -90,11 +85,11 @@ $page->public_header(['title' => 'My Feed']);
             <div class="pb-toolbar">
                 <span class="jy-muted" id="pb-count"><?php echo count($items); ?> item<?php echo count($items) === 1 ? '' : 's'; ?></span>
                 <?php if ($review): ?>
-                    <a href="/profile/persona_browser/feed">Back to the feed</a>
+                    <a href="/plugins/persona_browser/admin/admin_persona_feed">Back to the feed</a>
                 <?php else: ?>
-                    <a href="/profile/persona_browser/feed?review=1">Review for ads (<?php echo (int)$unreviewed; ?> not reviewed)</a>
+                    <a href="/plugins/persona_browser/admin/admin_persona_feed?review=1">Review for ads (<?php echo (int)$unreviewed; ?> not reviewed)</a>
                 <?php endif; ?>
-                <form method="post" action="/profile/persona_browser/feed">
+                <form method="post" action="/plugins/persona_browser/admin/admin_persona_feed">
                     <button class="jy-btn" type="submit" name="btn_fetch_now" value="1">&#8635; Refresh</button>
                 </form>
             </div>
@@ -140,11 +135,11 @@ $page->public_header(['title' => 'My Feed']);
                        title="<?php echo htmlspecialchars($post['author']); ?>'s story on Facebook">
                         <?php if ($post['preview'] !== ''): ?>
                             <img class="pb-story-preview" loading="lazy" alt=""
-                                 src="/profile/persona_browser/media?f=<?php echo urlencode($post['preview']); ?>">
+                                 src="/plugins/persona_browser/admin/admin_persona_media?f=<?php echo urlencode($post['preview']); ?>">
                         <?php endif; ?>
                         <?php if ($post['avatar'] !== ''): ?>
                             <img class="pb-story-avatar" loading="lazy" alt=""
-                                 src="/profile/persona_browser/media?f=<?php echo urlencode($post['avatar']); ?>">
+                                 src="/plugins/persona_browser/admin/admin_persona_media?f=<?php echo urlencode($post['avatar']); ?>">
                         <?php endif; ?>
                     </a>
                     <?php if ($post['link'] !== ''): ?>
@@ -198,7 +193,7 @@ $page->public_header(['title' => 'My Feed']);
                             <?php foreach ($post['media'] as $file): ?>
                                 <img loading="lazy"
                                      alt="<?php echo htmlspecialchars($post['image_alt']); ?>"
-                                     src="/profile/persona_browser/media?f=<?php echo urlencode($file); ?>">
+                                     src="/plugins/persona_browser/admin/admin_persona_media?f=<?php echo urlencode($file); ?>">
                             <?php endforeach; ?>
                         </div>
                     <?php elseif ($post['image_alt'] !== ''): ?>
@@ -220,10 +215,8 @@ $page->public_header(['title' => 'My Feed']);
 
         </div>
 
-    </div>
-</section>
 </div>
 
 <?php echo PageScript::json('persona-feed-config', array('review' => !empty($review))), PageScript::src('plugins/persona_browser/assets/js/feed.js'); ?>
 <?php
-$page->public_footer(['track' => TRUE]);
+$page->admin_footer();

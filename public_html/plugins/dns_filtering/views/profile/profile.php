@@ -102,7 +102,7 @@ Team Area
                                     <div class="about-info_icon"><svg xmlns="http://www.w3.org/2000/svg" width="1em" height="1em" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="dnsf-icon"><polyline points="22,7 22,20 2,20 2,7"/><path d="M2 7l10-5 10 5"/><line x1="12" y1="2" x2="12" y2="20"/></svg></div>
                                     <div class="about-info_content">
                                         <p class="about-info_subtitle">Timezone</p>
-                                        <h6 class="about-info_title"><?php echo $page_vars['user']->get('usr_timezone'); ?></h6>
+                                        <h6 class="about-info_title"><?php echo htmlspecialchars((string)$page_vars['user']->get('usr_timezone'), ENT_QUOTES, 'UTF-8'); ?></h6>
                                     </div>
                                 </div>
                             </div>

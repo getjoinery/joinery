@@ -41,7 +41,7 @@ and tells its member once it runs the fixed version
 In order, `BugReportIntake::receive()`:
 
 1. **Rate limit.** Its own bucket, `bug_reports_rate_limit_requests` reports per hour
-   per address (default 60), on top of the general API bucket. Over it: 429, nothing
+   per network (default 60; an IPv4 address, an IPv6 /64), on top of the general API bucket. Over it: 429, nothing
    stored.
 2. **Shape.** The bundle must parse as a JSON object naming a host and a version, or
    the request is refused with 422.
@@ -59,13 +59,16 @@ In order, `BugReportIntake::receive()`:
    | `version_mismatch` | The site confirmed that it sent the report, but runs another release than it claims. |
    | `unverified` | Not confirmed: no code, refused, timed out, a private address, a code the site does not know or issued for another host. A site behind an IP allowlist lands here too. |
 
-   A report is stored whatever the verdict, except that an `unverified` report from an
-   address that already sent three unverified reports in the hour is refused with 429.
+   A report is stored whatever the verdict, except that an `unverified` report from a
+   network (an IPv4 address, an IPv6 /64: `rbr_sender_network`) that already sent three
+   unverified reports in the hour is refused with 429. Reports this site's own support
+   desk files are not counted: it has confirmed the site itself.
 4. **Same fault, already filed.** Every report with an error gets a fingerprint, computed
    here from its error section (`ProblemReportBundle::fingerprint()`: kind, the file it
    was thrown in, and the files and functions of its stack frames, line numbers dropped).
    An automatic report whose fingerprint, host and version match a stored automatic
-   report is not stored again: its `occurrences` (1 to 1,000,000; 1 when missing) are
+   report of the same standing (both confirmed by the site, `verified` or
+   `version_mismatch`, or both `unverified`) is not stored again: its `occurrences` (1 to 1,000,000; 1 when missing) are
    added to that report in one UPDATE, last-seen moves, a resolved report becomes `new`
    (snoozed and ignored ones stay as they are), and the answer is that report's id. No
    email. A member's report is always stored, and always `new`. A new automatic report

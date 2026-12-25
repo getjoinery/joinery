@@ -223,14 +223,19 @@ public final class DeviceKeyStore: @unchecked Sendable {
     /// by name from the index kept at write time, and whatever a listing finds
     /// (which can come back empty for access-controlled items, R4).
     private func forgetAllGated() {
-        var names = Set(gatedIndex())
-        names.formUnion(items.accounts())
-        names.insert(Self.deviceSecret)
-        for account in names where account != Self.devicePublic && account != Self.domainState
-            && account != Self.gatedIndexAccount {
+        forgetSecrets()
+        delete(Self.deviceSecret)
+        delete(Self.gatedIndexAccount)
+    }
+
+    /// Sign-out: every secret the account kept here (a mail key, the key of the
+    /// person's own AI model), whichever screen stored it and whether or not
+    /// it was opened since the app started. The device key stays.
+    public func forgetSecrets() {
+        let kept: Set<String> = [Self.deviceSecret, Self.devicePublic, Self.domainState, Self.gatedIndexAccount]
+        for account in Set(gatedIndex()).union(items.accounts()) where !kept.contains(account) {
             delete(account)
         }
-        delete(Self.gatedIndexAccount)
     }
 
     static let gatedIndexAccount = "device.gated.index"

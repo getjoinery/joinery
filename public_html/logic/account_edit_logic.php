@@ -156,8 +156,21 @@ require_once(PathHelper::getIncludePath('includes/LogicResult.php'));
 			$has_reset_path = $session->user_has_second_factor($user)
 				|| $user->has_verified_recovery_email();
 			$precondition_ok = !($is_user_hosted && !$has_reset_path);
+			// Asked before the look-up below: whether an address has an account
+			// is answered only this often, and the mail goes to whatever address
+			// was typed. Counted for the account and for the network.
+			$too_many = $precondition_ok
+				&& (!RequestLogger::check_attempt_limit('email_change_send', 5, 3600)
+					|| !RequestLogger::rate_limit_state('email_change_send', 5, 3600, null, (int)$user->key)['allowed']);
+			if ($precondition_ok && !$too_many) {
+				RequestLogger::log('email_change_send', 'asked', true, array('user_id' => (int)$user->key));
+			}
 
-			if (!$precondition_ok) {
+			if ($too_many) {
+				$message = new DisplayMessage('Too many changes of address asked for recently. Please wait an hour and try again.', 'Please wait', '/\/profile\/account_edit.*/', DisplayMessage::MESSAGE_ERROR, DisplayMessage::MESSAGE_DISPLAY_IN_PAGE, 'userbox', TRUE);
+				$session->save_message($message);
+			}
+			else if (!$precondition_ok) {
 				$msgtxt = 'Before using a hosted address as your login email, set up a passkey, an authenticator app, or a verified recovery address. '
 					. 'Otherwise a forgotten password would send the reset link into the very inbox you would be locked out of.';
 				$message = new DisplayMessage($msgtxt, 'Set up a recovery method first', '/\/profile\/account_edit.*/', DisplayMessage::MESSAGE_ERROR, DisplayMessage::MESSAGE_DISPLAY_IN_PAGE, 'userbox', TRUE);

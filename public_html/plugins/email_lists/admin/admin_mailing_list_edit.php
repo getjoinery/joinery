@@ -32,12 +32,7 @@
 		NULL);  //OFFSET
 	$templates->load();
 
-	$files = new MultiFile(
-			array('deleted'=>false),
-			array('file_id' => 'DESC'),		//SORT BY => DIRECTION
-			NULL,  //NUM PER PAGE
-			NULL);  //OFFSET
-	$files->load();
+	$files = MultiFile::files_to_pick($mailing_list->get('mlt_fil_file_id'));
 
 	// Editing an existing mailing_list
 	$formwriter = $page->getFormWriter('form1', [

@@ -424,8 +424,8 @@ if ($created instanceof User) {
 	check(count($codes) >= 1, 'an email-verification code is issued at registration',
 		'found ' . count($codes));
 	if ($codes) {
-		check(strlen((string)$codes[0]['act_code']) >= 12,
-			'the verification code is at least 12 characters',
+		check(preg_match('/^[0-9a-f]{64}$/', (string)$codes[0]['act_code']) === 1,
+			'the table holds its digest',
 			'length: ' . strlen((string)$codes[0]['act_code']));
 		check($codes[0]['act_expires_time'] > gmdate('Y-m-d H:i:s'),
 			'the verification code expires in the future',

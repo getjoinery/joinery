@@ -13,6 +13,7 @@
  * nothing this site can reach. A computer working a job for another site says
  * `busy`, so requests here wait for it instead of calling it unreachable.
  *
+ * @version 1.4.1 - a name another endpoint declares is not made the site's default model
  * @version 1.4.0 - the report's answers_programs: this computer is handed the requests of computers that use this site's AI
  * @version 1.3.0 - answers with the models the computer may have beside its own (optional_models)
  * @version 1.2.0 - the report's own_model (always offered, the default at first ready) and busy; up to 64 models read; a job is handed over only for a model this site offers
@@ -99,11 +100,13 @@ function ai_host_poll_logic(array $input): LogicResult {
 	$host->save();
 
 	// The first time a computer is ready, new chats start on it when the
-	// site's default names nothing it can reach.
+	// site's default names nothing it can reach. A name another endpoint
+	// declares is that endpoint's model, so it is never set here.
 	if ($state === AiHost::STATE_READY && !$was_ready) {
 		$default = (string)Globalvars::get_instance()->get_setting('joinery_ai_default_model');
 		AiEndpointRegistry::clearCache();
-		if ($default === '' || AiEndpointRegistry::model($default) === null) {
+		if (($default === '' || AiEndpointRegistry::model($default) === null)
+			&& !isset(AiEndpointRegistry::fixedModelIds()[(string)$host->ownModel()])) {
 			Setting::put('joinery_ai_default_model', (string)$host->ownModel());
 		}
 	}

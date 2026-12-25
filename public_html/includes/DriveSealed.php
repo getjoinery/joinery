@@ -602,16 +602,22 @@ class DriveSealed {
 	 * @throws DriveSealedException when the container is short
 	 */
 	public static function assertContainerIsWhole(File $file, $path, $size_key) {
-		if ($size_key !== 'original') {
-			return;
+		// No recorded length: nothing to check against (a row sealed before the size was kept).
+		if ($size_key === 'original' && (string)$file->get('fil_plain_size_bytes') !== '') {
+			self::assertLengthIsWhole($file, SealedFileContainer::plainSize($path));
 		}
-		$recorded = $file->get('fil_plain_size_bytes');
-		if ($recorded === null || $recorded === '') {
-			return; // nothing to check against (a row sealed before the size was kept)
-		}
-		$actual = SealedFileContainer::plainSize($path);
-		if ((int)$recorded !== (int)$actual) {
-			throw new DriveSealedException('Sealed file ' . (int)$file->key . ' is ' . (int)$actual
+	}
+
+	/**
+	 * The same for a reader that opened the stored bytes itself: $actual is the
+	 * length of the plaintext it got.
+	 *
+	 * @throws DriveSealedException when it is not the length recorded at sealing
+	 */
+	public static function assertLengthIsWhole(File $file, int $actual) {
+		$recorded = (string)$file->get('fil_plain_size_bytes');
+		if ($recorded !== '' && (int)$recorded !== $actual) {
+			throw new DriveSealedException('Sealed file ' . (int)$file->key . ' is ' . $actual
 				. ' plaintext bytes on disk but was sealed at ' . (int)$recorded
 				. ' — the container has been truncated or replaced.');
 		}

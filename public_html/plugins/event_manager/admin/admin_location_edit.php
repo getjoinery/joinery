@@ -119,12 +119,7 @@
 		'options' => [0 => 'No', 1 => 'Yes']
 	]);
 
-	$files = new MultiFile(
-		array('deleted'=>false, 'picture'=>true),
-		array('file_id' => 'DESC'),
-		NULL,
-		NULL);
-	$files->load();
+	$files = MultiFile::pictures_to_pick($location->get('loc_fil_file_id'));
 	$optionvals = $files->get_image_dropdown_array();
 	$formwriter->imageinput('loc_fil_file_id', 'Image', [
 		'options' => $optionvals

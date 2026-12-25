@@ -5,6 +5,7 @@
  * Only a ceremony opened for `ai_host` is found. A wrong code counts toward
  * the same per-address limit the approval does.
  *
+ * @version 1.0.1 - asks for the level that may change keys (keys:write)
  * @version 1.0.0
  */
 
@@ -30,7 +31,7 @@ function ai_host_link_info_logic_descriptor(): array {
 		'requires_session' => true,
 		'requires_setting' => 'joinery_ai_paired_hosts_enabled',
 		'mutates'          => false,
-		'auth'             => array('min_user_permission' => 'config:write', 'requires_browser_session' => true),
+		'auth'             => array('min_user_permission' => 'keys:write', 'requires_browser_session' => true),
 		'description'      => 'Describe the computer asking to pair under a code: its name, kind and the address it asked from',
 		'input'            => array(
 			'code' => array('type' => 'string', 'required' => true, 'label' => 'Code the app shows', 'max_length' => 16),

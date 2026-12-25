@@ -38,6 +38,7 @@
  * volume is ciphertext, cannot make one, so it can neither move the address
  * check to its own address nor reset the one-answer rule.
  *
+ * @version 1.5 - how many enrolments may wait for a person is counted by where they came from (WaitingRequests)
  * @version 1.4 - text is cut between characters, never inside one: the database refuses half a character, and the save recording a failure failed itself.
  * @version 1.3 - an enrolment or state report that carries the machine's addresses keeps them on its node too
  *                (mgn_addresses, specs/slow_request_diagnosis_words.md WP4)
@@ -215,10 +216,21 @@ class EscrowEndpoint {
 				&& !($row && in_array((string)$row->get('dre_status'), array('approved', 'enrolled'), true))) {
 			throw new EscrowRefusal(DataRootEscrow::NO_NEW_ENROLMENTS, 'PermissionError', 403);
 		}
-		if (!$row) {
-			if (!$node && count(new MultiDataRootEscrow(array('status' => 'pending'))) >= DataRootEscrow::MAX_PENDING) {
+		// One that waits already keeps its place, at the network it holds it at.
+		$holds_place = $row && ((string)$row->get('dre_status') !== 'pending'
+			|| IpAddress::network((string)$row->get('dre_last_request_address')) === IpAddress::network($addr));
+		if (!$node && !$holds_place) {
+			$waiting = array();
+			foreach (new MultiDataRootEscrow(array('status' => 'pending')) as $other) {
+				if (!$row || (int)$other->key !== (int)$row->key) {
+					$waiting[] = (string)$other->get('dre_last_request_address');
+				}
+			}
+			if (!WaitingRequests::has_room($addr, $waiting)) {
 				throw new EscrowRefusal('Too many enrolments are waiting for approval on this holder. Try again later.', 'RateLimitError', 429);
 			}
+		}
+		if (!$row) {
 			$row = new DataRootEscrow(NULL);
 			$row->set('dre_identity_key', $identity);
 			$row->set('dre_status', 'pending');

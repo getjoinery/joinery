@@ -36,6 +36,7 @@ if (php_sapi_name() !== 'cli') { echo "This test must be run from the command li
 require_once(__DIR__ . '/../lib/harness.php');
 require_once(__DIR__ . '/../lib/logic.php');
 harness_boot();
+require_once(PathHelper::getIncludePath('tests/lib/mail_capture.php'));
 
 require_once(PathHelper::getIncludePath('data/users_class.php'));
 require_once(PathHelper::getIncludePath('includes/Activation.php'));
@@ -68,7 +69,7 @@ function pr_code($user, $interval = '30 days') {
 		try {
 			$db = DbConnector::get_instance()->get_db_link();
 			$q = $db->prepare("DELETE FROM act_activation_codes WHERE act_code = ?");
-			$q->execute(array(strtolower($code)));
+			$q->execute(array(hash('sha256', $code)));
 		} catch (\Throwable $e) {
 			echo "  WARNING: could not delete activation code: " . $e->getMessage() . "\n";
 		}
@@ -115,8 +116,8 @@ section('Expiry');
 $expired = pr_code($user, '30 days');
 $db = DbConnector::get_instance()->get_db_link();
 $q = $db->prepare("UPDATE act_activation_codes SET act_expires_time = NOW() - INTERVAL '1 minute'
-	WHERE act_code = ?");
-$q->execute(array(strtolower($expired)));
+	WHERE act_activation_code_id = ?");
+$q->execute(array(Activation::codeRowId($expired, Activation::PASSWORD_RESET)));
 
 check(!Activation::checkTempCode($expired, Activation::PASSWORD_RESET),
 	'an expired code fails the validity check');
@@ -269,7 +270,7 @@ check(Activation::checkTempCode($mismatch_code, Activation::PASSWORD_RESET),
 // A signup verification link sets no password, and is not spent trying.
 $signup_code = Activation::getTempCode($resetter->key, '30 days', Activation::EMAIL_VERIFY);
 harness_defer(function () use ($signup_code) {
-	DbConnector::get_instance()->get_db_link()->prepare('DELETE FROM act_activation_codes WHERE act_code = ?')->execute(array(strtolower($signup_code)));
+	DbConnector::get_instance()->get_db_link()->prepare('DELETE FROM act_activation_codes WHERE act_code = ?')->execute(array(hash('sha256', $signup_code)));
 });
 $res = harness_call_logic('logic/password_reset_2_logic.php', 'password_reset_2_logic', array(
 	'act_code'           => $signup_code,
@@ -297,6 +298,36 @@ check($res->error !== null, 'an account with recovery disabled cannot be reset',
 $disabled->load();
 check(!$disabled->check_password('Blocked_Passw0rd'),
 	'the recovery-disabled account keeps its password');
+
+// ---------------------------------------------------------------------------
+section('The code is in the mail and nowhere else');
+
+$held = make_user('CodeHeld');
+$mails = harness_captured_mail(function () use ($held) { Activation::email_forgotpw_send(new User($held->key, TRUE)); });
+$mailed = (string)($mails[0]['vars']['act_code'] ?? '');
+harness_defer(function () use ($held) {
+	DbConnector::get_instance()->get_db_link()->prepare('DELETE FROM act_activation_codes WHERE act_usr_user_id = ?')->execute(array((int)$held->key));
+});
+$kept = function () use ($held): string {
+	$q = DbConnector::get_instance()->get_db_link()->prepare('SELECT act_code FROM act_activation_codes WHERE act_usr_user_id = ? ORDER BY act_activation_code_id DESC LIMIT 1');
+	$q->execute(array((int)$held->key));
+	return (string)$q->fetchColumn();
+};
+check(preg_match('/^[0-9a-f]{32}$/', $mailed) === 1 && Activation::checkTempCode($mailed, Activation::PASSWORD_RESET), 'the mail\'s code opens the reset', (string)strlen($mailed));
+check($kept() !== $mailed && !Activation::checkTempCode($kept(), Activation::PASSWORD_RESET), 'what the table holds is another thing, and opens nothing');
+check(Activation::checkTempCode(strtoupper($mailed), Activation::PASSWORD_RESET), 'capitals count the same');
+
+// A code of the time before, kept as it was mailed: the migration turns it, once.
+$migrations = array();
+require(PathHelper::getIncludePath('migrations/migrations.php'));
+$turn = current(array_filter($migrations, function ($m) { return strpos((string)$m['migration_sql'], 'UPDATE act_activation_codes SET act_code = encode(') === 0; }));
+$db = DbConnector::get_instance()->get_db_link();
+$db->prepare('UPDATE act_activation_codes SET act_code = ? WHERE act_usr_user_id = ?')->execute(array('a1b2c3d4e5f6', (int)$held->key));
+check(!Activation::checkTempCode('a1b2c3d4e5f6', Activation::PASSWORD_RESET), 'a code kept readable opens nothing by itself');
+foreach (array('turned', 'turned twice') as $time) {
+	$db->prepare(str_replace('WHERE length', 'WHERE act_usr_user_id = ' . (int)$held->key . ' AND length', (string)$turn['migration_sql']))->execute();
+	check(Activation::checkTempCode('A1b2c3d4e5f6', Activation::PASSWORD_RESET) && strlen($kept()) === 64, "$time by the migration, the mailed link opens", $kept());
+}
 
 // ---------------------------------------------------------------------------
 section('A new password or address ends the links mailed before it');
@@ -404,14 +435,12 @@ check($signed_in && (string)$u->get('usr_password') !== $before && $open($codes)
 	'the silent rehash at sign-in is no new password: the links still open', $open($codes));
 
 list($u, $codes) = $linked('Asked');
-Activation::email_change_send($u->key, 'harness-second-' . bin2hex(random_bytes(4)) . '@example.com');
-$q = DbConnector::get_instance()->get_db_link()->prepare('SELECT act_code FROM act_activation_codes
-	WHERE act_usr_user_id = ? AND act_purpose = ? AND act_delete_time IS NULL');
-$q->execute(array((int)$u->key, Activation::EMAIL_CHANGE));
-$left = $q->fetchAll(PDO::FETCH_COLUMN);
-check(count($left) === 1 && $left[0] !== strtolower($codes['change']), 'a new email change request ends the one before it', json_encode(count($left)));
+$mails = harness_captured_mail(function () use ($u) { Activation::email_change_send($u->key, 'harness-second-' . bin2hex(random_bytes(4)) . '@example.com'); });
+$second = (string)($mails[0]['vars']['act_code'] ?? '');
+check(Activation::checkTempCode($second, Activation::EMAIL_CHANGE) && !Activation::checkTempCode($codes['change'], Activation::EMAIL_CHANGE),
+	'a new email change request ends the one before it', count($mails) . ' mails');
 $codes['change'] = Activation::getTempCode($u->key, '30 days', Activation::EMAIL_CHANGE, NULL, 'harness-third-' . bin2hex(random_bytes(4)) . '@example.com');
-$changed = SystemBase::rule_checked_write(function () use ($left) { return Activation::ChangeEmailUser($left[0]); });
+$changed = SystemBase::rule_checked_write(function () use ($second) { return Activation::ChangeEmailUser($second); });
 check($changed && strpos((string)$changed->get('usr_email'), 'harness-second-') === 0 && $open($codes) === '',
 	'a completed change ends every other link', $open($codes));
 
@@ -434,6 +463,23 @@ $u = new User($u->key, TRUE);
 $u->set('usr_recovery_email_verified_time', gmdate('Y-m-d H:i:s'));
 $u->save();
 check($open($codes) === 'change reset signup', 'confirming it ends none', $open($codes));
+$u = new User($u->key, TRUE);
+$u->set('usr_recovery_email', strtoupper((string)$u->get('usr_recovery_email')));
+$u->save();
+check((new User($u->key, TRUE))->has_verified_recovery_email(), 'the same address in other letters stays confirmed');
+$codes['reset'] = pr_code($u);
+$u = new User($u->key, TRUE);
+$u->set('usr_recovery_email', 'harness-other-' . bin2hex(random_bytes(4)) . '@example.com');
+$u->save();
+$stored = new User($u->key, TRUE);
+check(!$stored->has_verified_recovery_email() && $stored->recovery_email() === '',
+	'another address is not confirmed by the old one\'s mark, so no reset goes there', (string)$stored->get('usr_recovery_email_verified_time'));
+$u = new User($u->key, TRUE);
+$u->set('usr_recovery_email', 'harness-both-' . bin2hex(random_bytes(4)) . '@example.com');
+$u->set('usr_recovery_email_verified_time', gmdate('Y-m-d H:i:s'));
+$u->save();
+check((new User($u->key, TRUE))->has_verified_recovery_email(), 'a save that says the new address was confirmed is believed');
+$codes['reset'] = pr_code($u);
 $u->set('usr_recovery_email', NULL);
 $u->save();
 check($open($codes) === 'change signup', 'giving it up ends the reset that may have gone there', $open($codes));

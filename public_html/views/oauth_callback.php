@@ -13,6 +13,7 @@
  * state, or an unrecoverable dispatch failure), where the logic has already
  * logged the cause server-side and we must reveal nothing to the browser.
  *
+ * @version 1.1 - credential_in_address: the provider's code goes nowhere from this page
  * @version 1.0
  */
     require_once(PathHelper::getIncludePath('includes/LibraryFunctions.php'));
@@ -26,6 +27,7 @@
         'is_valid_page' => true,
         'title'         => 'Connection Problem',
         'header_only'   => true,
+        'credential_in_address' => true,
     ]);
 ?>
 

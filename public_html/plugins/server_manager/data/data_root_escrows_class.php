@@ -28,6 +28,7 @@
  * known (seen from its node's host report, never enrolled: a holder unlock can
  * still answer it), retired.
  *
+ * @version 1.6 - how many may wait at once is WaitingRequests' to say
  * @version 1.5 - X-Wing only: a v1 (X25519 sealed box) break-glass box is malformed in box_parts(), canonical_box()
  *                and accept_unlock_value()
  * @version 1.4 - box_parts() and accept_unlock_value() read a v2 (X-Wing) break-glass box as well as a v1 one;
@@ -60,8 +61,6 @@ class DataRootEscrow extends SystemBase {
 	const ANSWER_HOLD_SECONDS = 900;
 	/** A value a person gave on the holder's unlock page waits this long for its machine. */
 	const SHARED_TTL_SECONDS = 900;
-	/** At most this many requests waiting for a person's approval at once. */
-	const MAX_PENDING = 20;
 
 	const STATUSES = array('pending', 'approved', 'enrolled', 'known', 'retired');
 

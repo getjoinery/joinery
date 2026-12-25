@@ -6,6 +6,8 @@
  * bare machine is only a node — its box identity IS its node — and has no
  * record here.
  *
+ * @version 1.16 - account(): a server a member added from their account is filed only with that member's own record,
+ *                or with the record it already stands on
  * @version 1.15.1 - a name is judged among live hosts only
  * @version 1.15 - a host record made for a node is filed under the node's account, not this management node's default
  * @version 1.14 - starter_plan_refusal(): a starter host is made on a 4 GB plan or bigger, the size its 7 places are counted for;
@@ -253,11 +255,51 @@ class ManagedHost extends SystemBase {
 	}
 
 	/**
+	 * The account this record's machine belongs to: the one every live node on
+	 * it was added from (mgn_owner_usr_user_id, JoinedServers), or 0 when the
+	 * machine is this management node's own. A record that takes new sites is
+	 * always its own, and so is one no node says anything about.
+	 */
+	public function account(): int {
+		if ($this->get('mgh_provisioning_enabled')) {
+			return 0;
+		}
+		$q = DbConnector::get_instance()->get_db_link()->prepare("SELECT DISTINCT COALESCE(mgn_owner_usr_user_id, 0) FROM mgn_managed_nodes
+			WHERE (mgn_mgh_managed_host_id = ? OR mgn_managed_node_id = ?) AND mgn_delete_time IS NULL LIMIT 2");
+		$q->execute([(int)$this->key, (int)$this->get('mgh_mgn_managed_node_id')]);
+		$accounts = $q->fetchAll(PDO::FETCH_COLUMN);
+		return count($accounts) === 1 ? (int)$accounts[0] : 0;
+	}
+
+	/**
+	 * Whether a node added from this account (0: placed by an operator or by
+	 * this management node) may be filed with this record. A member's own
+	 * server goes only with that member's own record: what its machine says of
+	 * itself never puts it on a host of ours, or on another member's.
+	 */
+	private function takes_node_of(int $account): bool {
+		return $account === 0 || $this->account() === $account;
+	}
+
+	/** The live records at one address, oldest first; an IP address in any spelling. */
+	private static function at_address(string $addr): array {
+		$found = [];
+		foreach (new MultiManagedHost(['deleted' => false], ['mgh_managed_host_id' => 'ASC']) as $host) {
+			$its = trim((string)$host->get('mgh_host'));
+			if ($its === $addr || IpAddress::same($its, $addr)) {
+				$found[] = $host;
+			}
+		}
+		return $found;
+	}
+
+	/**
 	 * The live placement record whose host is any one of these addresses, or
 	 * null. A dual-stack machine is one record: whichever address the join
 	 * travelled over, the record keyed by its other address is the same box.
+	 * For a server added from an account ($account), only that account's own.
 	 */
-	public static function placement_for_addresses(array $addresses) {
+	public static function placement_for_addresses(array $addresses, int $account = 0) {
 		$wanted = [];
 		foreach ($addresses as $a) {
 			$a = trim((string)$a);
@@ -269,7 +311,12 @@ class ManagedHost extends SystemBase {
 			return null;
 		}
 		foreach (new MultiManagedHost(['deleted' => false], ['mgh_managed_host_id' => 'ASC']) as $host) {
-			if (isset($wanted[trim((string)$host->get('mgh_host'))])) {
+			$its = trim((string)$host->get('mgh_host'));
+			$here = isset($wanted[$its]);
+			foreach ($here ? [] : array_keys($wanted) as $a) {
+				$here = $here || IpAddress::same((string)$a, $its);
+			}
+			if ($here && $host->takes_node_of($account)) {
 				return $host;
 			}
 		}
@@ -318,11 +365,12 @@ class ManagedHost extends SystemBase {
 		// the port allocator unions siblings across same-address rows, so a
 		// duplicate splits nothing that matters; picking by lowest id just
 		// keeps every caller converging on the same record.
-		$existing = new MultiManagedHost(['deleted' => false], ['mgh_managed_host_id' => 'ASC']);
-		$existing->load();
+		$account = (int)$node->get('mgn_owner_usr_user_id');
 		$host = null;
-		foreach ($existing as $ex) {
-			if ($ex->get('mgh_host') === $addr) {
+		foreach (self::at_address($addr) as $ex) {
+			// The record it already stands on is right for it: a site that was
+			// removed and is put back goes back where it was.
+			if ($ex->takes_node_of($account) || (int)$ex->key === (int)$node->get('mgn_mgh_managed_host_id')) {
 				$host = $ex;
 				break;
 			}
@@ -396,7 +444,8 @@ class ManagedHost extends SystemBase {
 	 * host) to a ManagedHost that ALREADY EXISTS and has no live host node yet:
 	 * the one for its address, or the one it is itself placed in
 	 * (mgn_mgh_managed_host_id). Both are this plane's own records; nothing the
-	 * machine reports about itself links it. A container provisioned on this
+	 * machine reports about itself links it. A server a member added from their
+	 * account is the agent of that member's own record only. A container provisioned on this
 	 * host already minted that record (ensure_for_node); an arbitrary bare node
 	 * with no host record mints nothing here. Returns the linked host, or null
 	 * when nothing matched.
@@ -413,6 +462,8 @@ class ManagedHost extends SystemBase {
 			return null;
 		}
 
+		$account = (int)$node->get('mgn_owner_usr_user_id');
+
 		// The record it is placed in first: that is this plane's own word that
 		// the machine is that host. docker-prod joined over IPv6 while its
 		// record was keyed by IPv4, approval minted a second, empty record for
@@ -424,7 +475,7 @@ class ManagedHost extends SystemBase {
 			} catch (Exception $e) {
 				$own = null;
 			}
-			if ($own && $own->key && !$own->get('mgh_delete_time') && !$own->host_node()) {
+			if ($own && $own->key && !$own->get('mgh_delete_time') && !$own->host_node() && $own->takes_node_of($account)) {
 				$own->set('mgh_mgn_managed_node_id', (int)$node->key);
 				$own->save();
 				return $own;
@@ -439,7 +490,10 @@ class ManagedHost extends SystemBase {
 		foreach (new MultiManagedHost(['mgh_mgn_managed_node_id' => (int)$node->key, 'deleted' => false]) as $mine) {
 			return null;
 		}
-		foreach (new MultiManagedHost(['host' => $addr, 'deleted' => false], ['mgh_managed_host_id' => 'ASC']) as $host) {
+		foreach (self::at_address($addr) as $host) {
+			if (!$host->takes_node_of($account)) {
+				continue;
+			}
 			if ($host->host_node()) {
 				return null;
 			}

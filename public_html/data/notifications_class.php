@@ -4,7 +4,8 @@
  *
  * In-app notification system for user-facing events.
  *
- * @version 1.2
+ * @version 1.3
+ * @changelog 1.3 - a notification about a message names it (ntf_msg_message_id): the text it quotes goes when the message is deleted
  * @changelog 1.2 - ntf_create_time is stamped when the row is made; it was left empty
  */
 
@@ -49,6 +50,7 @@ class Notification extends SystemBase {
 		// (the actor's own prefix isn't the column's first segment), so it
 		// needs an explicit source table.
 		'ntf_source_usr_user_id' => ['action' => 'null', 'source_table' => 'usr_users'],
+		'ntf_msg_message_id' => ['action' => 'cascade', 'source_class' => 'Message'],
 	];
 
 	public static $field_specifications = array(
@@ -62,6 +64,8 @@ class Notification extends SystemBase {
 		'ntf_is_read'               => array('type' => 'bool', 'default' => false),
 		'ntf_read_time'             => array('type' => 'timestamp(6)'),
 		'ntf_source_usr_user_id'    => array('type' => 'int4'),
+		// The message ntf_body quotes, so the words go when it is deleted (Message::save()).
+		'ntf_msg_message_id'        => array('type' => 'int8', 'is_nullable' => true, 'index' => true),
 		'ntf_create_time'           => array('type' => 'timestamp(6)', 'default' => 'now()'),
 		'ntf_delete_time'           => array('type' => 'timestamp(6)'),
 	);
@@ -84,7 +88,7 @@ class Notification extends SystemBase {
 	 * something is the platform's doing whoever's request caused it, so the
 	 * row is written past the model write-path check.
 	 */
-	public static function create_notification($recipient_user_id, $type, $title, $body, $link = null, $source_user_id = null) {
+	public static function create_notification($recipient_user_id, $type, $title, $body, $link = null, $source_user_id = null, $message_id = null) {
 		require_once(PathHelper::getIncludePath('data/notifications_class.php'));
 		$ntf = new Notification(NULL);
 		$ntf->set('ntf_usr_user_id', $recipient_user_id);
@@ -93,6 +97,7 @@ class Notification extends SystemBase {
 		$ntf->set('ntf_body', $body);
 		$ntf->set('ntf_link', $link);
 		$ntf->set('ntf_source_usr_user_id', $source_user_id);
+		$ntf->set('ntf_msg_message_id', $message_id);
 		SystemBase::rule_checked_write(function () use ($ntf) { $ntf->save(); });
 
 		// Invalidate session cache if the recipient is the current user

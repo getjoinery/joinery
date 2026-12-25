@@ -78,6 +78,66 @@ if ($direct) {
 }
 check(is_int($direct) && $direct > 0 && $direct !== $id, 'GeneralError::logError() returns the new row id');
 
+section('What the record holds');
+
+$typed = array('address' => 'a1b2c3d4e5f6', 'session' => 'made-up-session-value', 'field' => 'Jane Q. Doe', 'bound' => 'made-up-hash', 'row' => 'jane.doe@example.org');
+$link = DbConnector::get_instance();
+$link->last_query_params = array(':usr_password' => $typed['bound']);
+$had_uri = $_SERVER['REQUEST_URI'] ?? null;
+$_SERVER['REQUEST_URI'] = '/password-reset-2?act_code=' . $typed['address'] . '&page=2';
+$held = (new GeneralError(NULL))->logError(new PDOException('SQLSTATE[23502]: DETAIL:  Failing row contains (5, ' . $typed['row'] . ', null).'),
+	array('usr_user_id' => 7, 'note' => $typed['session']), array('full_name' => $typed['field'], 'list' => array('code' => $typed['address'])));
+if ($had_uri === null) { unset($_SERVER['REQUEST_URI']); } else { $_SERVER['REQUEST_URI'] = $had_uri; }
+harness_register_row('err_general_errors', 'err_general_error_id', $held);
+$record = new GeneralError($held, TRUE);
+$stored = $record->get('err_context') . "\n" . $record->get('err_message');
+check(array_filter($typed, function ($v) use ($stored) { return strpos($stored, $v) !== false; }) === array(),
+	'nothing typed, kept in the session or bound to a query is in it', $stored);
+$missing = array_filter(array('REQUEST_URI: /password-reset-2?act_code=…&page=2', 'usr_user_id', 'note', 'full_name', 'code', ':usr_password', 'Failing row contains', '#0 '),
+	function ($v) use ($stored) { return strpos($stored, $v) === false; });
+check($missing === array(), '  and each is named, with the page and the trace', json_encode(array_values($missing)));
+
+// A record from before is cut after its trace by the migration.
+$migrations = array();
+require(PathHelper::getIncludePath('migrations/migrations.php'));
+$cut = current(array_filter($migrations, function ($m) { return strpos((string)$m['migration_sql'], 'UPDATE err_general_errors SET err_context = ') === 0; }));
+$db = $link->get_db_link();
+$db->prepare('UPDATE err_general_errors SET err_context = ? WHERE err_general_error_id = ?')
+	->execute(array("#0 /x/a.php(3): f()\n#1 {main}\r\n \r\n REQUEST_URI: /x?act_code=" . $typed['address'] . "\r\n \r\n \$_SESSION: Array ( [note] => " . $typed['session'] . ' ) $_REQUEST: ', $held));
+$db->prepare($cut['migration_sql'] . ' AND err_general_error_id = ' . (int)$held)->execute();
+$old = (string)(new GeneralError($held, TRUE))->get('err_context');
+check(strpos($old, '#1 {main}') !== false && strpos($old, $typed['address']) === false && strpos($old, $typed['session']) === false,
+	'a record from before is cut after its trace', $old);
+$db->prepare('UPDATE err_general_errors SET err_context = ?, err_message = ? WHERE err_general_error_id = ?')
+	->execute(array('<pre>' . htmlentities("#0 /x/a.php(3): Foo->bar()\r\n \r\n REQUEST_URI: /x?act_code=" . $typed['address']) . '</pre>',
+		$quoting = "SQLSTATE[23505]: ERROR:  duplicate key\nDETAIL:  Key (lower(usr_email), b)=(" . $typed['row'] . ", (2)) already exists.\nDETAIL:  Failing row contains (5, " . $typed['field'] . ' (x), null).', $held));
+foreach (array_filter($migrations, function ($m) { return strpos((string)$m['migration_sql'], 'UPDATE err_general_errors SET err_') === 0; }) as $m) {
+	$db->prepare($m['migration_sql'] . ' AND err_general_error_id = ' . (int)$held)->execute();
+}
+$old = new GeneralError($held, TRUE);
+$text = GeneralError::context_text((string)$old->get('err_context'));
+check(strpos($text, 'Foo->bar()') !== false && strpos($text, $typed['address']) === false, 'one stored escaped inside <pre> still reads as text', $text);
+check($old->get('err_message') === LogRedactor::text($quoting), 'and its message loses the row and the key as the mask cuts them', (string)$old->get('err_message'));
+
+section('A record is kept whatever bytes the address and the message hold');
+foreach (array('/x?%ff=1', '/x?' . str_repeat('a', 63) . '%d0%96=1', "/x\xff/y") as $odd) {
+	$_SERVER['REQUEST_URI'] = $odd;
+	$kept = (new GeneralError(NULL))->logError(new RuntimeException("a byte that is no text: \xff"));
+	if ($had_uri === null) { unset($_SERVER['REQUEST_URI']); } else { $_SERVER['REQUEST_URI'] = $had_uri; }
+	harness_register_row('err_general_errors', 'err_general_error_id', $kept);
+	check($kept > 0, 'at ' . json_encode($odd, JSON_INVALID_UTF8_SUBSTITUTE));
+}
+$long = new RuntimeException('Failed to parse time string (' . str_repeat('token', 60000) . ' = ) at position 0');
+$took = microtime(true);
+$kept = (new GeneralError(NULL))->logError($long);
+$took = microtime(true) - $took;
+harness_register_row('err_general_errors', 'err_general_error_id', $kept);
+check($took < 1.0 && ErrorReference::hash($long) === ErrorReference::hashForRow(new GeneralError($kept, TRUE)), 'one of 300,000 characters is kept in under a second, with one hash', round($took, 2) . ' s');
+$twice = new RuntimeException('to a@b.coa@b.co');
+$kept = (new GeneralError(NULL))->logError($twice);
+harness_register_row('err_general_errors', 'err_general_error_id', $kept);
+check(ErrorReference::hash($twice) === ErrorReference::hashForRow(new GeneralError($kept, TRUE)), 'the hash of an error is the hash of its record, for a message the mask changes twice too');
+
 // ---------------------------------------------------- guest vs signed-in
 
 section('The report link is for signed-in members only');

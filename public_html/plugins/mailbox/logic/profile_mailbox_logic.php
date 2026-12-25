@@ -45,18 +45,15 @@ function profile_mailbox_logic(array $input): LogicResult {
 	$open_message = null;
 	$open_id = intval($input['open'] ?? 0);
 	if ($open_id > 0) {
-		$probe = DbConnector::get_instance()->get_db_link()->prepare(
-			'SELECT iem_iea_inbound_email_alias_id, iem_thread_key FROM iem_inbound_email_messages
-			  WHERE iem_inbound_email_message_id = ? AND iem_delete_time IS NULL');
-		$probe->execute(array($open_id));
-		$row = $probe->fetch(PDO::FETCH_ASSOC);
-		if ($row && intval($row['iem_iea_inbound_email_alias_id']) > 0 && $viewer->canAccess(intval($row['iem_iea_inbound_email_alias_id']))
-				&& (string)$row['iem_thread_key'] !== '') {
-			$open_message = array('alias_id' => intval($row['iem_iea_inbound_email_alias_id']), 'thread_key' => (string)$row['iem_thread_key']);
+		$row = (new MultiInboundEmailMessage(array('iem_inbound_email_message_id' => $open_id, 'deleted' => false)))->first();
+		// Mail of no mailbox has no place in the reader to open at.
+		if ($row && intval($row->get('iem_iea_inbound_email_alias_id')) > 0 && $viewer->canReadMessage($row)
+				&& (string)$row->get('iem_thread_key') !== '') {
+			$open_message = array('alias_id' => intval($row->get('iem_iea_inbound_email_alias_id')), 'thread_key' => (string)$row->get('iem_thread_key'));
 			// The subject heads the open conversation; a sealing mailbox's is not readable here.
 			$open_alias = new InboundEmailAlias($open_message['alias_id'], TRUE);
 			if ($open_alias->key && !$open_alias->seals_content()) {
-				$open_message['subject'] = (string)(new InboundEmailMessage($open_id, TRUE))->get('iem_subject');
+				$open_message['subject'] = (string)$row->get('iem_subject');
 			}
 		}
 	}

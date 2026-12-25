@@ -4,6 +4,7 @@
  * /admin/admin_file_upload_process. The drop zone carries the server's limits
  * as data-max-size (bytes) and data-max-size-display. Any file type is taken.
  *
+ * @version 1.2 - a file's name is written as text
  * @version 1.1 - no file type check: an admin uploads any file
  * @version 1.0
  */
@@ -95,7 +96,7 @@
                 <td style="padding: 10px;">
                     <div style="display: flex; align-items: center;">
                         <span style="margin-right: 8px; font-size: 20px;">${fileIcon}</span>
-                        <span class="file-name">${fileObj.file.name}</span>
+                        <span class="file-name"></span>
                     </div>
                 </td>
                 <td class="file-size" style="padding: 10px;">${formatFileSize(fileObj.file.size)}</td>
@@ -114,6 +115,8 @@
         `;
 
         filesList.insertAdjacentHTML('beforeend', rowHTML);
+        // A file's name is whatever the file was called: text, never markup.
+        filesList.lastElementChild.querySelector('.file-name').textContent = fileObj.file.name;
     }
 
     // Update UI state
@@ -222,12 +225,16 @@
                                     const fileName = nameElement.textContent;
                                     const fileIcon = getFileIcon(fileName);
 
-                                    nameElement.parentElement.innerHTML = `
+                                    const cell = nameElement.parentElement;
+                                    cell.innerHTML = `
                                         <div style="display: flex; align-items: center;">
                                             <span style="margin-right: 8px; font-size: 20px;">${fileIcon}</span>
-                                            <a href="/admin/admin_file?fil_file_id=${file.file_id}" style="color: #0066cc; text-decoration: none;">${fileName}</a>
+                                            <a style="color: #0066cc; text-decoration: none;"></a>
                                         </div>
                                     `;
+                                    const nameLink = cell.querySelector('a');
+                                    nameLink.href = '/admin/admin_file?fil_file_id=' + encodeURIComponent(file.file_id);
+                                    nameLink.textContent = fileName;
                                 }
 
                                 fileObj.status = 'completed';

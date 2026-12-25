@@ -18,6 +18,11 @@ the default so that safety is not a per-callsite discipline nobody keeps.
   `tests/fixtures/outbound_address_cases.json`; the Go guard in the mail relay
   is tested against the same list, so a range one learns cannot stay open in
   the other.
+- **Only plain host names.** A host is an address or an ASCII name (letters,
+  digits, hyphens, underscores) whose last label is not a number. curl decodes
+  `%6c`, folds `ⓛ` to `l` and reads `127.1` as an address, so a host spelled
+  that way could be fetched from somewhere other than the address checked. An
+  international name is written in its `xn--` form.
 - **Connection pinned to the validated IPs** via `CURLOPT_RESOLVE` — the real
   hostname is still used for SNI, Host and certificate verification, but the
   socket cannot be re-resolved to a rebinding target between the check and the
@@ -26,7 +31,8 @@ the default so that safety is not a per-callsite discipline nobody keeps.
   re-validates and re-pins every hop; `CURLOPT_FOLLOWLOCATION` is always off.
 - **TLS verification is always on** — there is no per-call insecure escape hatch.
 - **Response body and headers are both capped** so attacker-controlled content
-  cannot be buffered without bound.
+  cannot be buffered without bound. The body is counted as it arrives and the
+  transfer stops at the limit.
 
 ## Using it
 
@@ -37,10 +43,15 @@ $client = new SafeHttpClient([
     'allowed_ports'   => [80, 443],   // default; a list, or ['allow' => [443], 'min' => 1024]
     'allow_redirects' => false,       // default; set true only when a redirect is expected
     'timeout'         => 15,
+    'max_response_bytes' => 5000000,  // default; a longer answer throws
+    'keep_partial'    => false,       // true: keep the first max_response_bytes and set $response->truncated
+    'unpack'          => false,       // true: ask for a compressed answer; the limit counts unpacked bytes
 ]);
 $response = $client->get($url, ['Header-Name' => 'value']);
 // $response->status, ->body, ->headers (lowercased map), ->header('Content-Type'), ->json()
 ```
+
+Headers are given by name; a plain list of `'Name: value'` lines is refused.
 
 An unsafe URL (or redirect hop) throws `UnsafeUrlException`; a transport failure
 throws `SafeHttpException`. Catch both at the callsite and treat a refusal as a

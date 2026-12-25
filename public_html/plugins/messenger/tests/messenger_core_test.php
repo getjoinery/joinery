@@ -34,6 +34,7 @@ require_once(PathHelper::getIncludePath('data/messages_class.php'));
 require_once(PathHelper::getIncludePath('data/message_reactions_class.php'));
 require_once(PathHelper::getIncludePath('data/message_attachments_class.php'));
 require_once(PathHelper::getIncludePath('plugins/messenger/includes/Messenger.php'));
+require_once(PathHelper::getIncludePath('plugins/messenger/includes/MessengerUploads.php'));
 
 $suffix = strtoupper(LibraryFunctions::random_string(6));
 $alice = make_user('MsgA' . $suffix);
@@ -203,6 +204,31 @@ $row = null;
 foreach ($payload as $r) { if ($r['id'] === $sent[1]) { $row = $r; } }
 check($row !== null && $row['is_deleted'] === true, 'and reads as deleted');
 check($row !== null && $row['body'] === '', 'with its words withheld');
+
+// What it carried goes too: the address of a photo outlives the bubble.
+AccessGateRegistry::register(new MessengerAttachmentGate());
+$photo = File::createFromBytes('photo ' . $suffix, 'photo-' . $suffix . '.txt', 'text/plain', (int)$alice->key,
+	array('fil_private' => true, 'fil_source' => MessengerUploads::FILE_SOURCE));
+harness_register_model('File', (int)$photo->key);
+$kept = File::createFromBytes('kept ' . $suffix, 'kept-' . $suffix . '.txt', 'text/plain', (int)$alice->key,
+	array('fil_private' => true, 'fil_source' => MessengerUploads::FILE_SOURCE));
+harness_register_model('File', (int)$kept->key);
+$claimed = MessengerUploads::claim(array((int)$photo->key, (int)$kept->key), (int)$alice->key, $thread);
+$with_photo = $thread->add_message((int)$alice->key, 'look', array('attachments' => array($claimed[0])));
+$thread->add_message((int)$alice->key, 'and this', array('attachments' => array($claimed[1])));
+$opens = function (User $who, File $file) {
+	$session = SessionControl::get_instance();
+	$session->set_api_user((int)$who->key, null, 0);
+	try { return (bool)(new File((int)$file->key, TRUE))->is_viewable($session); } finally { $session->clear_api_user(); }
+};
+check($opens($bob, $photo) && $opens($alice, $photo) && !$opens($carol, $photo), 'a photo opens for the room and nobody else');
+$with_photo->set('msg_delete_time', gmdate('Y-m-d H:i:s'));
+$with_photo->save();
+check(!$opens($bob, $photo) && !$opens($alice, $photo), 'its message deleted, it opens for nobody in the room');
+check($opens($bob, $kept), 'and another message\'s photo still does');
+$with_photo = new Message((int)$with_photo->key, TRUE);
+$with_photo->undelete();
+check($opens($bob, $photo), 'brought back by staff, the message has its photo again');
 
 // =====================================================================
 section('unread counts skip your own messages and the system ones');

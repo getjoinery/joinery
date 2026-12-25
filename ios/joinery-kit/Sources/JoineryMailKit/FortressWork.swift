@@ -628,7 +628,7 @@ public enum DeviceAIJudge {
                     return try await MainActor.run { try fortress.rowKey(messageID: id, sealedDek: dek) }
                 },
                 fetch: { req in
-                    let (data, resp) = try await DeviceAISettings.session.data(for: req)
+                    let (data, resp) = try await DeviceAISettings.session.data(for: req, delegate: NoRedirects.shared)
                     return ((resp as? HTTPURLResponse)?.statusCode ?? 0, data)
                 },
                 post: { action, fields in try await api.action(action, fields) },
@@ -882,7 +882,7 @@ public final class DeviceAISettings: ObservableObject {
             (key: "stream", value: .bool(false)),
         ]).encodedData()
         do {
-            let (data, resp) = try await Self.session.data(for: req)
+            let (data, resp) = try await Self.session.data(for: req, delegate: NoRedirects.shared)
             let status = (resp as? HTTPURLResponse)?.statusCode ?? 0
             let body = try? JSONValue.parse(data)
             if status == 401 || status == 403 { return "Your model refused the key (\(status))." }

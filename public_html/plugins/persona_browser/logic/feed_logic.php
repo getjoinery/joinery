@@ -1,8 +1,8 @@
 <?php
 
 /**
- * Persona Browser — member feed page logic
- * URL: /profile/persona_browser/feed
+ * Persona Browser — feed page logic (admin/admin_persona_feed.php, level 10)
+ * URL: /plugins/persona_browser/admin/admin_persona_feed
  *
  * Reads stored feed posts (fast — no live browser fetch on page load). New
  * posts arrive via the hourly FetchFeedTask; the "Fetch now" button kicks an
@@ -26,15 +26,12 @@ function persona_browser_feed_logic(array $input): LogicResult {
     require_once(PathHelper::getIncludePath('plugins/persona_browser/data/persona_allowed_senders_class.php'));
 
     $session = SessionControl::get_instance();
-    if (!$session->is_logged_in()) {
-        return LogicResult::redirect('/login?return=/profile/persona_browser/feed');
-    }
 
     // "Fetch now" — trigger a background fetch and return immediately.
     if (LibraryFunctions::isFormSubmission() && isset($input['btn_fetch_now'])) {
         $cli = PathHelper::getIncludePath('plugins/persona_browser/tasks/run_fetch_cli.php');
         @exec(PhpCli::command() . ' ' . escapeshellarg($cli) . ' > /dev/null 2>&1 &');
-        return LogicResult::redirect('/profile/persona_browser/feed?fetching=1');
+        return LogicResult::redirect('/plugins/persona_browser/admin/admin_persona_feed?fetching=1');
     }
 
     $client = new PersonaBrowserClient();

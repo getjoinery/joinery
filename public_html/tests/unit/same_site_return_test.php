@@ -3,7 +3,7 @@
  * name: same_site_return
  * tier: safe
  * env: any
- * needs: []
+ * needs: [node]
  */
 /**
  * The step-up ceremony's return path stays on this site
@@ -67,6 +67,40 @@ check($session->get_return() === '/admin/admin_users?searchterm=a%5Cb',
 if ($kept_uri === null) { unset($_SERVER['REQUEST_URI']); } else { $_SERVER['REQUEST_URI'] = $kept_uri; }
 $_SESSION['returnurl'] = $kept_return;
 
+section('The other places an address comes from: a tracker\'s link, and the security page\'s return');
+$stays = array('/profile', '/profile/mailbox/settings?tab=a:b#your-model');
+$leaves = array('', 'profile', 'https://evil.com', '//evil.com', "/\\evil.com", "/\t/evil.com", "/\n/evil.com", "/\r/evil.com", '/a b', "/\\/evil.com");
+foreach ($stays as $path) { check(Tracking::same_site($path) === $path, 'a tracker\'s link is kept: ' . $path); }
+foreach ($leaves as $url) { check(Tracking::same_site($url) === '', 'a tracker\'s link is dropped: ' . json_encode($url)); }
+
+// The page's own script, run by node: the address bar holds ?return=, and what it assigns is where the browser goes.
+$driver = tempnam(sys_get_temp_dir(), 'ssr');
+file_put_contents($driver, <<<'JS'
+const fs = require('fs'), vm = require('vm');
+const [, , base, page, list] = process.argv;
+const rule = fs.readFileSync(base, 'utf8').match(/^function joinerySameSitePath\(to\) \{[\s\S]*?^\}/m)[0];
+const out = [];
+for (const to of JSON.parse(list)) {
+	const location = { href: 'https://site.test/profile/security', origin: 'https://site.test', search: '?return=' + encodeURIComponent(to), went: null,
+		assign(u) { this.went = u; } };
+	const box = { location, URL, URLSearchParams, console, setTimeout, document: { addEventListener() {}, getElementById: () => null, querySelectorAll: () => [] } };
+	box.window = box;
+	vm.createContext(box);
+	vm.runInContext(rule + fs.readFileSync(page, 'utf8'), box);
+	out.push([box.jyMaybeReturn(), location.went]);
+}
+console.log(JSON.stringify(out));
+JS);
+harness_defer(function () use ($driver) { @unlink($driver); });
+$ran = (string)shell_exec('node ' . escapeshellarg($driver) . ' ' . escapeshellarg(PathHelper::getIncludePath('assets/js/base.js')) . ' '
+	. escapeshellarg(PathHelper::getIncludePath('assets/js/profile-security.js')) . ' ' . escapeshellarg(json_encode(array_merge($stays, $leaves))) . ' 2>&1');
+$went = json_decode($ran, true);
+check(is_array($went) && count($went) === count($stays) + count($leaves), 'the security page\'s script ran', substr($ran, 0, 300));
+foreach (array_merge($stays, $leaves) as $n => $to) {
+	$want = $n < count($stays) ? array(true, $to) : array(false, null);
+	check(($went[$n] ?? null) === $want, 'the security page ' . ($want[0] ? 'goes back to ' : 'stays where it is for ') . json_encode($to), json_encode($went[$n] ?? null));
+}
+
 section('Every page that takes a return address asks the one test');
 // A hand-rolled check is how a tab got through: these files are the ones that
 // take a return or redirect address from a request, and each must ask
@@ -84,7 +118,8 @@ foreach (array('logic', 'adm', 'views', 'includes', 'data', 'ajax', 'api', 'plug
 	foreach ($walk as $file) {
 		$path = $file->getPathname();
 		if ($file->getExtension() !== 'php' || strpos($path, '/tests/') !== false || strpos($path, '/vendor/') !== false) { continue; }
-		if (preg_match('/\$\w+\[1\]\s*(!==|===|!=|==)\s*[\'"]\/[\'"]/', (string)file_get_contents($path))) {
+		if (preg_match('/\$\w+\[1\]\s*(!==|===|!=|==)\s*[\'"]\/[\'"]/', (string)file_get_contents($path))
+				|| strpos((string)file_get_contents($path), "'~^/(?![/\\\\\\\\])~'") !== false) {
 			$hand_rolled[] = substr($path, strlen(rtrim(PathHelper::getIncludePath(''), '/')) + 1);
 		}
 	}

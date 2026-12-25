@@ -71,6 +71,7 @@ $path = parse_url($_SERVER["REQUEST_URI"], PHP_URL_PATH);
 file_put_contents(__DIR__ . "/hits.log", $_SERVER["HTTP_HOST"] . " " . $_SERVER["REQUEST_URI"] . "\n", FILE_APPEND);
 if ($path === "/hop") { header("Location: " . $_GET["to"], true, 302); echo "moved"; return; }
 if ($path === "/end") { echo "arrived"; return; }
+if ($path === "/long") { for ($i = 0; $i < 90; $i++) { echo str_repeat("x", 100000); } return; }
 http_response_code(404); echo "none";
 ');
 $port = 0;
@@ -108,6 +109,12 @@ $chain = $base . '/end';
 for ($i = 0; $i < 4; $i++) { $chain = $base . '/hop?to=' . rawurlencode($chain); }
 list($body, $status) = $get($chain, 2);
 check($status === 302 && count($hits()) === 3, 'no more redirects are followed than the caller allows', $status . ' ' . count($hits()));
+
+$ch = curl_init($base . '/hop?to=' . rawurlencode($base . '/long'));
+curl_setopt_array($ch, array(CURLOPT_RETURNTRANSFER => true, CURLOPT_TIMEOUT => 5, CURLOPT_MAXFILESIZE_LARGE => SameSiteFetch::MAX_BYTES));
+$body = SameSiteFetch::exec($ch, 5);
+check($body === false && curl_errno($ch) === CURLE_FILESIZE_EXCEEDED, 'an answer longer than the limit is not read into memory, also after a redirect',
+	curl_errno($ch) . ' ' . (is_string($body) ? strlen($body) : 'false'));
 
 section('The node probes use it');
 

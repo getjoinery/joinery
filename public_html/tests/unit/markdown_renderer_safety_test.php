@@ -97,4 +97,56 @@ $html = MarkdownRenderer::render('<script>alert(1)</script> <img src=x onerror=a
 check(strpos($html, '<script') === false && strpos($html, '<img') === false,
 	'tags in the text are escaped', $html);
 
+section('One construct written inside another ends no attribute');
+
+// Every construct inside every other, three deep, read as a browser reads it:
+// an element holds only the attributes the renderer writes.
+$writes = array('A' => array('href', 'target', 'rel'), 'IMG' => array('src', 'alt'), 'CODE' => array('class'),
+	'SPAN' => array('class', 'data-user-id'), 'TABLE' => array('class'),
+	'H1' => array('id'), 'H2' => array('id'));
+$inside = array('`" onclick=x`', '``a ` onclick=x``', "```\n\" onclick=x\n```", '@[n" onclick=x](user:7)', '[b](onclick=x)', '[b](http://q.test/on_click_x)',
+	'![b](http://q.test/x.png)', '**" onclick=x **', '_onclick=x _', '__on click=x__', '*" onclick=x*', '# " onclick=x', '- " onclick=x', '> " onclick=x', '---', "\n\nonclick=x\n\n", '" onclick="x', '<b onclick=x>');
+$around = array('![%s](http://h.test/p.png)', '![a](http://h.test/%s)', '![a](%s)', '[%s](http://h.test/p)', '[a](http://h.test/%s)', '[a](%s)', '@[%s](user:42)',
+	'# %s', '- %s', '1. %s', "| %s | b |\n|---|---|\n| %s | c |", '> %s', '**%s**', '__%s__', '*%s*', '_%s_', '`%s`', "```\n%s\n```", 'x %s y');
+foreach (array('default' => false, 'restricted' => true) as $profile => $restricted) {
+	$drawn = 0;
+	$wrong = array();
+	$look = function (string $markdown) use (&$drawn, &$wrong, $writes, $restricted): void {
+		$html = MarkdownRenderer::render($markdown, (bool)($drawn % 2), $restricted);
+		$drawn++;
+		$page = Dom\HTMLDocument::createFromString('<!DOCTYPE html><html><head></head><body>' . $html . '</body></html>', LIBXML_NOERROR);
+		foreach ($page->body->querySelectorAll('*') as $element) {
+			foreach ($element->attributes as $attribute) {
+				if (!in_array($attribute->name, $writes[$element->tagName] ?? array(), true)) {
+					$wrong[] = json_encode($markdown) . ' => ' . $element->tagName . ' ' . $attribute->name;
+					return;
+				}
+			}
+		}
+		if (strpos($html, MarkdownRenderer::SENTINEL) !== false) { $wrong[] = json_encode($markdown) . ' => a placeholder is left'; }
+	};
+	foreach ($around as $outer) {
+		foreach ($inside as $x) {
+			$one = str_replace('%s', $x, $outer);
+			$look($one);
+			foreach ($around as $outermost) { $look(str_replace('%s', $one, $outermost)); }
+		}
+	}
+	check(!$wrong, "$drawn texts, $profile profile: no attribute but the renderer's own", count($wrong) . ': ' . implode(' | ', array_slice($wrong, 0, 4)));
+}
+
+section('What is written in an address or a description stays there');
+
+$html = MarkdownRenderer::render('[the report](https://example.test/report_2024_12_24.pdf) and ![a_b_c](https://example.test/a_b_c.png)');
+check(strpos($html, 'href="https://example.test/report_2024_12_24.pdf"') !== false, 'an address with underscores is whole', $html);
+check(strpos($html, 'src="https://example.test/a_b_c.png" alt="a_b_c"') !== false, 'an image\'s too, and its description', $html);
+$html = MarkdownRenderer::render('![press `Save` now](/p.png)');
+check(strpos($html, 'alt="press Save now"') !== false, 'code in a description is its words', $html);
+$html = MarkdownRenderer::render('[**bold** and `code`](/x)');
+check(strpos($html, '<a href="/x"><strong>bold</strong> and <code>code</code></a>') !== false, 'a link\'s text still takes emphasis and code', $html);
+$html = MarkdownRenderer::render('[![logo](/logo.png)](https://example.test/)');
+check(strpos($html, '<a href="https://example.test/">') !== false && strpos($html, '<img src="/logo.png" alt="logo">') !== false, 'an image in a link is still both', $html);
+$html = MarkdownRenderer::render("## See [the plan](/plan_v2)");
+check(strpos($html, '<h2 id="see-the-plan">See <a href="/plan_v2">the plan</a></h2>') !== false, 'a heading with a link is named by its words', $html);
+
 harness_finish();

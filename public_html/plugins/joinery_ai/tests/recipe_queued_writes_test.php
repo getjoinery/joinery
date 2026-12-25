@@ -26,6 +26,7 @@
  *
  * Run: php tests/run.php db --filter=recipe_queued_writes
  *
+ * @version 1.3 - the calendar entry and joinery_site's sends queue; a disabled owner's recipe does not start
  * @version 1.2 - its rows are named by harness_fixture_name(), so another run leaves them alone while this one lives
  * @version 1.1 - outside a test process no recipe takes a fixture name
  * @version 1.0
@@ -97,6 +98,12 @@ $wt = TaintGate::writeTools();
 check(in_array('remember', $wt, true) && in_array('save_note', $wt, true) && in_array('forget', $wt, true)
 	&& in_array('invoke_action', $wt, true) && in_array('create_model', $wt, true), 'memory, note, action and model writes are writes');
 check(!in_array('set_workspace', $wt, true), "set_workspace is the recipe's own scratchpad, not a write the world sees");
+foreach (['create_calendar_entry', 'joinery_site'] as $tool) {
+	$e = TaintGate::evaluate([$tool], [QW_UNTRUSTED_MODEL], '');
+	check($e['tainted_capable'] === true && $e['write_tools'] === [$tool], "$tool + untrusted model → its writes wait for the owner", json_encode($e));
+}
+check(RiskHeuristic::isMutating(['name' => 'create_calendar_entry', 'input' => []]), 'an entry on the calendar is a write, in chat too');
+check(!RiskHeuristic::isMutating(['name' => 'joinery_site', 'input' => ['action' => 'read_doc', 'doc' => 'x']]), 'reading a page of the docs is not');
 $e = TaintGate::evaluate(['remember', 'set_workspace'], [QW_UNTRUSTED_MODEL], '');
 check($e['tainted_capable'] === true, 'remember + untrusted model → reads outside content and can write');
 $e = TaintGate::evaluate(['remember', 'fetch_url'], [QW_CLEAN_MODEL], '');
@@ -181,6 +188,41 @@ check(count($pending2) === 1, 'a second run queues a second proposal');
 $row2 = ActionQueue::resolve((int)$pending2[0]->key, $owner_uid, 'decline');
 check((string)$row2->get('aqa_status') === AiQueuedAction::STATUS_DECLINED, 'declined');
 check(count($memories_titled($title_marker)) === 1, 'still only the approved memory');
+
+section('A run that read outside content proposes a calendar entry');
+$cal = $mk_recipe(['create_calendar_entry'], [QW_UNTRUSTED_MODEL], "calendar queue test {$suffix}");
+$cal_title = 'Meet ' . $title_marker;
+$entries = function () use ($db, $cal_title): int {
+	$q = $db->prepare('SELECT cal_entry_id FROM cal_entries WHERE cal_title = ?');
+	$q->execute([$cal_title]);
+	$ids = $q->fetchAll(PDO::FETCH_COLUMN);
+	foreach ($ids as $id) harness_register_row('cal_entries', 'cal_entry_id', (int)$id);
+	return count($ids);
+};
+$cal_llm = new ScriptedLlmProvider([[
+	'stop_reason' => 'tool_use',
+	'content' => [['type' => 'tool_use', 'id' => 'toolu_qw_3', 'name' => 'create_calendar_entry', 'input' => [
+		'title' => $cal_title, 'start_local' => gmdate('Y-m-d', time() + 86400) . ' 10:00', 'end_local' => gmdate('Y-m-d', time() + 86400) . ' 11:00', 'timezone' => 'UTC']]],
+	'usage' => $usage,
+], FakeLlmProvider::textResponse('Done.')]);
+AgentLoop::run($cal_llm->resolution('stub'), $system, $messages, ['create_calendar_entry'], new RecipeRunContext($cal, $mk_run($cal)), 3, 5000);
+$cal_pending = $pending_for($cal);
+check(count($cal_pending) === 1 && (string)$cal_pending[0]->get('aqa_tool') === 'create_calendar_entry', 'one card waits', count($cal_pending) . ' pending');
+check($entries() === 0, 'and nothing is on the calendar');
+
+section('A disabled owner\'s recipe does not start');
+$owner_check = new ReflectionMethod('RecipeRunner', 'checkOwnerActive');
+$boss = make_user('QwBoss' . mt_rand(1000, 9999), 10);
+$owned = $mk_recipe(['remember'], [QW_CLEAN_MODEL], "owner test {$suffix}");
+$owned->set('rcp_owner_user_id', (int)$boss->key);
+check($owner_check->invoke(null, $owned) === null, 'an active administrator\'s does', (string)$owner_check->invoke(null, $owned));
+$boss->set('usr_is_disabled', true);
+$boss->save();
+check(strpos((string)$owner_check->invoke(null, $owned), 'has been disabled') !== false, 'once the account is disabled it is refused, saying so', (string)$owner_check->invoke(null, $owned));
+$boss->set('usr_is_disabled', false);
+$boss->set('usr_permission', 8);
+$boss->save();
+check(strpos((string)$owner_check->invoke(null, $owned), 'no longer a permission-10 admin') !== false, 'and one lowered to 8 as before');
 
 section('Outside a test process no recipe takes a fixture name');
 // It would never be scheduled. A plain PHP process stands for an operator.

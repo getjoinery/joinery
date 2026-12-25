@@ -40,7 +40,7 @@
 	$page->tableheader($headers, $table_options, $pager);
 
 	$error_log = ErrorLogParser::logPath();
-	$log_problem = (new ErrorLogParser($error_log))->problem();
+	$log_problem = (new ErrorLogParser())->problem();
 	if($log_problem === null){
 		$lines = explode("\n", shell_exec("tail -n 500 " . escapeshellarg($error_log)));
 		$lines = array_reverse($lines);

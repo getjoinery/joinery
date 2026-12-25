@@ -13,6 +13,7 @@
  * A page asks refuse_post() before its handlers run. An action not named for
  * its page needs 10, so a new one is refused until it is placed.
  *
+ * @version 1.35 - deleting a host's record (host_add) is level 10, as removing a node
  * @version 1.34 - php_sandbox, the switch for a machine's PHP fence, is gone
  * @version 1.33 - agent_left_accept clears a security incident (10)
  * @version 1.33 - php_sandbox_status (the state of a machine's PHP fence) is a look: 7; php_sandbox (its switch) is a change: 8
@@ -111,6 +112,7 @@ final class SmActionLevels {
 		),
 		'incident' => array('triage' => 8, 'analyze' => 8, 'note' => 8, 'unlink' => 8),
 		'incidents' => array('triage' => 8),
+		'host_add' => array('delete_host' => 10),
 		'fleet_security' => array('start_run' => 8, 'stop_run' => 8, 'withdraw_fix' => 8, 'retry_fix' => 8),
 	);
 

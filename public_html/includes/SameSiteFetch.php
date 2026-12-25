@@ -21,9 +21,18 @@
  * file (ProvisionPendingSsl), and the fence around PHP refuses the cloud's
  * metadata address (docs/installation.md).
  *
+ * How much of an answer is read is the caller's to say, with
+ * CURLOPT_MAXFILESIZE_LARGE => SameSiteFetch::MAX_BYTES: the site's owner also
+ * chooses how long it is, and it is read into memory. A HEAD request leaves the
+ * limit out, for curl then refuses a long page by the length it announces.
+ *
+ * @version 1.1 - MAX_BYTES
  * @version 1.0
  */
 final class SameSiteFetch {
+
+	/** The most read of a site's answer: far above any health document or status page. */
+	const MAX_BYTES = 8388608;
 
 	/**
 	 * curl_exec() on $ch, following at most $max_redirects same-site

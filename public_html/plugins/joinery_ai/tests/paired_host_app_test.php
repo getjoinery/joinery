@@ -104,7 +104,7 @@ $m = $wait_for('/Approve code (\w{4}-\w{4}) at (\S+)/', 20);
 check($m !== null, 'the app shows a code to approve', substr($said, -400));
 check($m && strpos($m[2], '/admin/joinery_ai/computers?code=') !== false, 'and the page to approve it on');
 
-$admin = make_user('jlaadmin', 8);
+$admin = make_user('jlaadmin', 10);
 SessionControl::get_instance()->set_api_user((int)$admin->key);
 $approved = $m ? ai_host_link_approve_logic(array('code' => $m[1], 'name' => 'Stand-in Mac')) : LogicResult::error('no code');
 SessionControl::get_instance()->clear_api_user();

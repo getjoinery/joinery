@@ -83,6 +83,8 @@ $_SESSION['usr_user_id'] = (int)$admin->key;
 $_SESSION['permission'] = 10;
 $_SESSION['test_mode'] = true;
 $_SESSION['send_emails'] = false;
+EmailSender::$capture = function () { return true; }; // no order here needs its mail delivered
+harness_defer(function () { EmailSender::$capture = null; });
 harness_set_setting_mem('checkout_type', 'none');
 harness_set_setting_mem('use_paypal_checkout', '0');
 harness_set_setting_mem('products_active', '1');
@@ -102,7 +104,22 @@ harness_call_logic_ok('plugins/store/admin/logic/admin_product_edit_logic.php', 
 	'action' => 'new_version', 'p' => $product_id, 'version_name' => 'V', 'version_price' => '20.00',
 	'prv_price_type' => 'single', 'prv_trial_period_days' => '0',
 ), 'POST');
-check($product_id > 0, 'a product is made');
+$made = harness_call_logic_ok('plugins/store/admin/logic/admin_product_edit_logic.php', 'admin_product_edit_logic', array(
+	'action' => 'add', 'json_confirm' => '1', 'pro_name' => 'HCO Monthly ' . $run_id,
+	'pro_description' => 'hosted_checkout fixture', 'pro_short_description' => 'fixture',
+	'pro_is_active' => '1', 'pro_max_purchase_count' => '0', 'pro_max_cart_count' => '0', 'pro_expires' => '0',
+	'pro_link' => 'hco-monthly-' . $run_id, 'system_requirements' => array('FullNameRequirement', 'EmailRequirement'),
+));
+preg_match('/pro_product_id=(\d+)/', (string)$made->redirect, $m);
+$monthly_id = (int)($m[1] ?? 0);
+harness_defer(function () use ($monthly_id) {
+	try { $p = new Product($monthly_id, TRUE); if ($p->key) $p->permanent_delete(); } catch (\Throwable $e) {}
+});
+harness_call_logic_ok('plugins/store/admin/logic/admin_product_edit_logic.php', 'admin_product_edit_logic', array(
+	'action' => 'new_version', 'p' => $monthly_id, 'version_name' => 'V', 'version_price' => '12.00',
+	'prv_price_type' => 'month', 'prv_trial_period_days' => '0',
+), 'POST');
+check($product_id > 0 && $monthly_id > 0, 'a product and a monthly subscription are made');
 
 harness_defer(function () use ($run_id) {
 	$db = DbConnector::get_instance()->get_db_link();
@@ -358,15 +375,66 @@ $GLOBALS['hco_paypal_refs'][] = $custom_id;
 class HcoPaypal extends PaypalHelper {
 	public $payment;
 	public function validatePayment($id) { return $this->payment; }
-	/** The HTTP status and body a subscription is read back with. */
+	/** The HTTP status and body a subscription is read back with; a list of them, one for each time it is asked. */
 	public $answer = array(503, '', '');
-	protected function get(string $path): array { return $this->answer; }
+	public $asked = 0;
+	public $waited = 0;
+	public function wait_to_ask_again(): void { $this->waited++; }
+	protected function get(string $path): array {
+		$this->asked++;
+		return is_array($this->answer[0]) ? $this->answer[min($this->asked, count($this->answer)) - 1] : $this->answer;
+	}
+}
+/** An order as PayPal answers about it: each part [amount, capture status (null: none was made)]. */
+function hco_paypal_order(string $custom_id, array $parts, string $intent = 'CAPTURE'): array {
+	$units = array();
+	foreach ($parts as list($value, $status)) {
+		$amount = array('value' => $value, 'currency_code' => 'USD');
+		$units[] = array('custom_id' => $custom_id, 'amount' => $amount, 'payments' => $status === null
+			? array('authorizations' => array(array('id' => 'AUTH1', 'status' => 'CREATED', 'amount' => $amount)))
+			: array('captures' => array(array('id' => 'CAP1', 'status' => $status, 'amount' => $amount))));
+	}
+	return array('intent' => $intent, 'status' => 'COMPLETED', 'purchase_units' => $units);
 }
 $paypal = new HcoPaypal();
-$paypal_id = 'PPHCO' . strtoupper($run_id);
-$paypal->payment = array('status' => 'COMPLETED', 'purchase_units' => array(array(
-	'custom_id' => $custom_id, 'amount' => array('value' => '1.00', 'currency_code' => 'USD'))));
 _cart_charge_gateway('PaypalHelper', $paypal);
+$paypal_id = 'PPHCO' . strtoupper($run_id);
+$of_paypal = function (string $id) {
+	$order = null;
+	foreach (new MultiOrder(array('ord_paypal_order_id' => $id)) as $o) { $order = $o; harness_register_row('ord_orders', 'ord_order_id', $o->key); }
+	return $order;
+};
+// PayPal calls an order COMPLETED when it is done with it, paid or not.
+foreach (array(
+	'money only held'      => hco_paypal_order($custom_id, array(array('20.00', null)), 'AUTHORIZE'),
+	'a capture declined'   => hco_paypal_order($custom_id, array(array('20.00', 'DECLINED'))),
+	'a capture given back' => hco_paypal_order($custom_id, array(array('20.00', 'REFUNDED'))),
+	'no capture at all'    => array('intent' => 'CAPTURE', 'status' => 'COMPLETED', 'purchase_units' => array(array('custom_id' => $custom_id, 'amount' => array('value' => '20.00', 'currency_code' => 'USD')))),
+) as $what => $answer) {
+	$paypal->payment = $answer;
+	list($result, $messages) = hco_request('GET', array('id' => $paypal_id), array());
+	check($result->redirect === StoreAddress::get('cart', 'checkout') && strpos($messages, 'could not be verified') !== false && $of_paypal($paypal_id) === null
+		&& ShoppingCart::recorded_payment($custom_id) !== null, "a COMPLETED order with $what: no order, and the checkout stays open", $messages . ' ' . (string)$result->redirect);
+}
+$recorded_again = function (string $label) use ($run_id): string {
+	hco_cart($label, 'hcosess' . $label . $run_id);
+	$recorded = harness_call_logic('plugins/store/logic/checkout_record_paypal_logic.php', 'checkout_record_paypal_logic', array('cart_cs' => ShoppingCart::current()->get_hash()), 'POST');
+	return $GLOBALS['hco_paypal_refs'][] = (string)($recorded->data['custom_id'] ?? '');
+};
+foreach (array(
+	'pending' => array(array(array('20.00', 'PENDING')), 'has not finished the payment (PENDING)', 'still processing your payment'),
+	'split'   => array(array(array('1.00', 'COMPLETED'), array('19.00', 'COMPLETED')), 'split in 2 parts', 'payment was received'),
+) as $what => list($parts, $why, $told)) {
+	$ref = $recorded_again('pp' . $what);
+	$paypal->payment = hco_paypal_order($ref, $parts);
+	$id = 'PPHCO' . strtoupper($what . $run_id);
+	list($result, $messages) = hco_request('GET', array('id' => $id), array());
+	$kept = $of_paypal($id);
+	check($kept && (int)$kept->get('ord_status') === Order::STATUS_ERROR && hco_lines($kept) === 0 && strpos((string)$kept->get('ord_error'), $why) !== false && strpos($messages, $told) !== false,
+		"one PayPal calls COMPLETED but whose payment is $what: kept in error, nothing delivered", ($kept ? $kept->get('ord_status') . ' ' . $kept->get('ord_error') : 'no order') . ' / ' . $messages);
+}
+hco_cart('ppagain', 'hcosessE' . $run_id);
+$paypal->payment = hco_paypal_order($custom_id, array(array('1.00', 'COMPLETED')));
 list($result, $messages) = hco_request('GET', array('id' => $paypal_id), array());
 $pp_order = null;
 foreach (new MultiOrder(array('ord_paypal_order_id' => $paypal_id)) as $o) { $pp_order = $o; harness_register_row('ord_orders', 'ord_order_id', $o->key); }
@@ -379,6 +447,72 @@ foreach (array('PayPal down' => array(503, '', ''), 'an answer with no status' =
 	check($result->redirect === StoreAddress::get('cart', 'checkout') && strpos($messages, 'could not be verified') !== false,
 		"a subscription's return with $what: the buyer is told it could not be verified", $messages . ' ' . (string)$result->redirect);
 }
+
+// A subscription is made in the browser too, where its price and its start can be changed.
+$sub_line = new class { public function is_subscription() { return 'month'; } };
+$sub_cart = (object)array('items' => array(array(1, null, array(), 20.0, 0.0, $sub_line)));
+$honest = array('status' => 'ACTIVE', 'plan_id' => 'P-1', 'plan_overridden' => false, 'quantity' => '1', 'start_time' => gmdate('Y-m-d\TH:i:s\Z', time() - 5));
+check(_cart_charge_paypal_subscription_mismatch($honest, $sub_cart, 'P-1') === null
+	&& _cart_charge_paypal_subscription_mismatch(array('status' => 'ACTIVE', 'plan_id' => 'P-1'), $sub_cart, 'P-1') === null, 'a subscription on the recorded plan, as it is, is taken');
+foreach (array('another plan' => array('plan_id' => 'P-2'), 'the price changed' => array('plan_overridden' => true), 'a quantity of two' => array('quantity' => '2'),
+	'a first payment years away' => array('start_time' => gmdate('Y-m-d\TH:i:s\Z', time() + 90000000)), 'a start nobody can read' => array('start_time' => 'some day')) as $what => $change) {
+	check(_cart_charge_paypal_subscription_mismatch($change + $honest, $sub_cart, 'P-1') !== null, "one with $what is not");
+}
+
+// ===========================================================================
+section('A PayPal subscription completes an order once PayPal has started it');
+// ===========================================================================
+$single_id = $product_id;
+$product_id = $monthly_id;
+foreach (array(
+	'ACTIVE' => array('a', array('ACTIVE'), true, 1),
+	'APPROVED, then ACTIVE' => array('b', array('APPROVED', 'ACTIVE'), true, 2),
+	'APPROVED, then not reached, then ACTIVE' => array('c', array('APPROVED', null, 'ACTIVE'), true, 3),
+	'APPROVED every time' => array('d', array('APPROVED'), false, 3),
+) as $what => list($n, $says, $delivered, $times)) {
+	hco_cart('sub' . $n, 'hcosessSub' . $n . $run_id);
+	$GLOBALS['hco_paypal_refs'][] = $ref = 'pp_hco' . $n . $run_id;
+	SystemBase::rule_checked_write(function () use ($ref) { ShoppingCart::current()->record_payment($ref, 'paypal', array('plan_id' => 'P-HCO')); });
+	$paypal->answer = array_map(function ($status) use ($ref) {
+		return $status === null ? array(503, '', '') : array(200, json_encode(array('status' => $status, 'custom_id' => $ref, 'plan_id' => 'P-HCO', 'quantity' => '1')), '');
+	}, $says);
+	$paypal->asked = $paypal->waited = 0;
+	$id = 'I-HCO' . strtoupper($n . $run_id);
+	$get = array('subscription' => '1', 'paypal_subscription_id' => $id);
+	list($result, $messages) = hco_request('GET', $get, array());
+	$asked = $paypal->asked;
+	check($paypal->waited === $times - 1, "$what: PayPal is given a second before it is asked again", $paypal->waited);
+	$order = null;
+	foreach (new MultiOrder(array('ord_paypal_order_id' => $id)) as $o) { $order = $o; harness_register_row('ord_orders', 'ord_order_id', $o->key); }
+	foreach ($order ? new MultiOrderItem(array('odi_ord_order_id' => $order->key)) : array() as $item) { harness_register_row('odi_order_items', 'odi_order_item_id', $item->key); }
+	if ($order && $order->get('ord_usr_user_id')) { harness_register_user(new User((int)$order->get('ord_usr_user_id'), TRUE)); }
+	$seen = ($order ? $order->get('ord_status') . ' ' . $order->get('ord_error') . ' lines ' . hco_lines($order) : 'no order') . ' asked ' . $asked . ' / ' . $messages;
+	if ($delivered) {
+		check($order && (int)$order->get('ord_status') === Order::STATUS_PAID && hco_lines($order) === 1 && $asked === $times, "$what: the order is made", $seen);
+		$paypal->answer = array(200, json_encode(array('status' => 'CANCELLED', 'custom_id' => $ref)), '');
+		list($result, $messages) = hco_request('GET', $get, array());
+		check($result->redirect === StoreAddress::get('cart', 'confirm') && $messages === '', "$what: its return, opened again after the subscription ended, shows the receipt", $messages . ' ' . (string)$result->redirect);
+	} else {
+		check($order && (int)$order->get('ord_status') === Order::STATUS_ERROR && hco_lines($order) === 0 && $asked === $times
+			&& strpos((string)$order->get('ord_error'), 'has not started the subscription (APPROVED)') !== false, "$what: the order is kept in error and nothing is delivered", $seen);
+		check(strpos($messages, 'still processing your payment') !== false, "$what: the buyer is told PayPal is still at it", $messages);
+	}
+}
+$product_id = $single_id;
+
+hco_cart('refunded', 'hcosessRefunded' . $run_id);
+$GLOBALS['hco_paypal_refs'][] = $ref = 'pp_hcorefunded' . $run_id;
+SystemBase::rule_checked_write(function () use ($ref) { ShoppingCart::current()->record_payment($ref, 'paypal', array('plan_id' => null)); });
+$paypal->payment = hco_paypal_order($ref, array(array('20.00', 'COMPLETED')));
+$id = 'PPHCOREFUNDED' . strtoupper($run_id);
+hco_request('GET', array('id' => $id), array());
+$order = $of_paypal($id);
+foreach ($order ? new MultiOrderItem(array('odi_ord_order_id' => $order->key)) : array() as $item) { harness_register_row('odi_order_items', 'odi_order_item_id', $item->key); }
+if ($order) { harness_register_user(new User((int)$order->get('ord_usr_user_id'), TRUE)); }
+$paypal->payment = hco_paypal_order($ref, array(array('20.00', 'REFUNDED')));
+list($result, $messages) = hco_request('GET', array('id' => $id), array());
+check($order && $order->is_fulfilled() && $result->redirect === StoreAddress::get('cart', 'confirm') && $messages === '',
+	'a paid order\'s return, opened again after the money was given back, shows its receipt', $messages . ' ' . (string)$result->redirect);
 
 // ===========================================================================
 section('Two hosted payments for the last one of a product');
@@ -459,7 +593,7 @@ if (!PluginHelper::isPluginActive('event_manager')) {
 			$recorded = harness_call_logic('plugins/store/logic/checkout_record_paypal_logic.php', 'checkout_record_paypal_logic', array('cart_cs' => ShoppingCart::current()->get_hash()), 'POST');
 			$GLOBALS['hco_paypal_refs'][] = $custom_id = (string)($recorded->data['custom_id'] ?? '');
 			$get = array('id' => 'PPHCOFULL' . strtoupper($run_id));
-			$paypal->payment = array('status' => 'COMPLETED', 'purchase_units' => array(array('custom_id' => $custom_id, 'amount' => array('value' => '20.00', 'currency_code' => 'USD'))));
+			$paypal->payment = hco_paypal_order($custom_id, array(array('20.00', 'COMPLETED')));
 		} else {
 			list($result, $messages, $sid) = hco_start($stripe);
 			$get = array('session_id' => $sid);

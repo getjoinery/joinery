@@ -29,6 +29,7 @@
  * no SRS secret. The forwarding domains stay: bounces of the forwards this site
  * sends return to them, and the relay spools those too.
  *
+ * @version 2.11 - SRS bounce addresses are taken only while SRS has its secret (SRSRewriter::ready())
  * @version 2.10 - mail_apps' settings are read silently: they are absent wherever that plugin is not installed
  * @version 2.9 - relayTakes() asks only the relay's version: every key is X-Wing
  * @version 2.8 - a key the relay cannot take (an X-Wing key, to a relay older than 3.16) is never put
@@ -114,10 +115,10 @@ class RelayMapExporter {
 		// the relay, and which is not in the alias list. The relay must accept these (the merge derives a regexp
 		// check_recipient_access entry per forwarding domain) and the sealer must
 		// store them (transport key) so the pull consumer can decode the NDR.
-		// Gated on the SRS setting: with SRS off no forward generates an SRS
+		// Only while SRS is ready: with SRS off no forward generates an SRS
 		// sender, so accepting the addresses would only spool bounces the
 		// consumer must then discard (§ R2-4).
-		$srs_on = (bool)$this->settings->get_setting('mailbox_srs_enabled');
+		$srs_on = SRSRewriter::ready();
 		$forwarding_domains = array();
 
 		foreach ($domains as $domain) {

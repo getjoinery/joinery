@@ -28,6 +28,7 @@
  * run; it never leaves the key live. A site someone was tricked into approving keeps
  * a key only until its owner finds this page.
  *
+ * @version 1.5 - a site's key reaches the actions a site calls and nothing else (KEY_ACTIONS)
  * @version 1.4 - disconnect cancels the subscription that pays for the site's services, first: it went on charging
  * @version 1.3 - sitesFor names each site's row_id, the row a purchase for the site names
  * @version 1.2 - a node-linked row (a site moved off Managed) is not a connection: sitesFor marks it, disconnect leaves it
@@ -42,6 +43,19 @@ class ServicesConnect {
 
 	/** Read + write, no delete: the seeding's own permission. */
 	const KEY_PERMISSION = 3;
+
+	/**
+	 * The key's scope: every action a site calls with it (ServicesClient, and
+	 * SupportChatClient for the Help desk). An action added for sites goes in
+	 * here, with a migration that widens the keys already made.
+	 */
+	const KEY_ACTIONS = array(
+		'server_manager/services_enroll', 'server_manager/services_release', 'server_manager/services_status',
+		'server_manager/shelf_begin_run', 'server_manager/shelf_finish_run', 'server_manager/shelf_list',
+		'server_manager/shelf_sign', 'server_manager/shelf_status', 'server_manager/shelf_verified_run',
+		'support_desk/desk_ask', 'support_desk/desk_cancel', 'support_desk/desk_close', 'support_desk/desk_escalate',
+		'support_desk/desk_feedback', 'support_desk/desk_poll', 'support_desk/desk_threads',
+	);
 
 	/**
 	 * Mint the site's key against the account, retiring the earlier one for
@@ -69,6 +83,7 @@ class ServicesConnect {
 		$key->set('apk_secret_key', ApiKey::GenerateKey($secret_plaintext));
 		$key->set('apk_type', ApiKey::TYPE_MACHINE);
 		$key->set('apk_permission', self::KEY_PERMISSION);
+		$key->set('apk_scope', implode(',', self::KEY_ACTIONS));
 		$key->set('apk_is_active', TRUE);
 		$key->save();
 		$key_id = (int)$key->key;

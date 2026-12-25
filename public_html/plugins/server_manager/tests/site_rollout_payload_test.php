@@ -571,6 +571,44 @@ SiteRolloutPayload::$release_pin = function (string $stream, string $version) {
 	return array('https://releases.example/static_files/joinery-core-' . ($version ?: '0.0.1') . '.tar.gz', str_repeat('5e', 32));
 };
 
+// ---------------------------------------------------------------------------
+section('A release nobody signed is not handed to a server');
+
+$static = PathHelper::getSiteRoot() . '/static_files';
+if (!is_dir($static) || !is_writable($static)) {
+	harness_skip('an unsigned archive in this node\'s own static_files', 'this account cannot write ' . $static);
+} else {
+	$put = 'joinery-core-pin-test-' . bin2hex(random_bytes(4)) . '.tar.gz';
+	harness_defer(function () use ($static, $put) { @unlink($static . '/' . $put); });
+	$pin_lab = harness_scratch_dir('srp_pin');
+	mkdir($pin_lab . '/public_html');
+	file_put_contents($pin_lab . '/public_html/VERSION', "0.0.9999999\n");
+	exec('tar -czf ' . escapeshellarg($static . '/' . $put) . ' -C ' . escapeshellarg($pin_lab) . ' .');
+	$own = 'https://' . preg_replace('#^https?://#', '', rtrim((string)Globalvars::get_instance()->get_setting('webDir'), '/'));
+	$seam = SiteRolloutPayload::$release_pin;
+	SiteRolloutPayload::$release_pin = null;
+	// Its row is never committed: nothing else on this site sees such a release.
+	$pin_db = DbConnector::get_instance()->get_db_link();
+	$pin_db->beginTransaction();
+	$said = '';
+	$pinned = null;
+	try {
+		$row = new Upgrade(NULL);
+		$row->set('upg_major_version', 0);
+		$row->set('upg_minor_version', 0);
+		$row->set('upg_patch_version', 9999999);
+		$row->set('upg_name', $put);
+		$row->save();
+		$pinned = SiteRolloutPayload::pinRelease($own, '0.0.9999999');
+	} catch (RuntimeException $e) {
+		$said = $e->getMessage();
+	} finally {
+		$pin_db->rollBack();
+		SiteRolloutPayload::$release_pin = $seam;
+	}
+	check($pinned === null && strpos($said, 'not one this site trusts') !== false, 'the pin refuses it and says why', $said . json_encode($pinned));
+}
+
 // The server was made and named on the row, and the pass stopped before the run took it.
 $sprov = srp_provision('stop', array('cvp_status' => 'booting', 'cvp_instance_id' => 'srp-1', 'cvp_instance_ip' => '198.51.100.71'));
 $srun = SiteRolloutPayload::openRun($sprov, null);

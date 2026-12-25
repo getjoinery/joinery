@@ -10,7 +10,7 @@
 #                (specs/read_only_tree.md). The rows already in the database
 #                name these files by basename, and nothing re-downloads a file
 #                whose row still records it, so they are moved rather than
-#                dropped - otherwise every image on the members' page 404s until
+#                dropped - otherwise every image on the feed page 404s until
 #                each post ages out.
 #
 # Contract for a host_installer: idempotent, root, non-interactive, exit 0 when

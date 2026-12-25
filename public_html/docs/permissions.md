@@ -90,6 +90,7 @@ The note reads `personal:permanent_delete (needs 9, has 10) POST /admin/...`.
 | An API action | `'auth' => ['min_user_permission' => 'personal:write']`, or a level; every descriptor declares one (a builder such as `ForumAction::memberDescriptor()` may) | `ApiAuth::authorize()` |
 | An admin page | `/** @joinery-admin class=personal */` (its class's read level), or `/** @joinery-admin level=8 */` | the router (Pages, below) |
 | A model | `public static $access_class = 'personal';`; exceptions `$read_permission`, `$write_permission`, `$delete_permission` (soft delete), `$permanent_delete_permission`; `$owner_column` when the owner is not `{prefix}_usr_user_id` | every write path and every read surface (Models, below) |
+| A setting stricter than its page | `"access_class": "keys"` in its `settings.json` or `plugin.json` entry ([Settings](settings.md)) | `SettingsWriter::write()`, for the pages that save settings |
 | A column stricter than its model | `'access_class' => 'keys'` in its `$field_specifications` entry | `save()` and `updateColumns()` (Models, below) |
 
 A page's header is read from the first 4 KB of its file, so it goes at the

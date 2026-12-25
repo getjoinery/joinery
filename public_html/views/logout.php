@@ -60,5 +60,6 @@
 	</section><!-- #content end -->
 
 <?php
+	echo PageScript::src('assets/js/signed-out.js');
 	$page->public_footer($foptions=array('track'=>TRUE, 'no_wrapper_close'=>true));
 ?>

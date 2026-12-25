@@ -1,6 +1,6 @@
 {
     "name": "Joinery AI",
-    "version": "0.9.38",
+    "version": "0.9.39",
     "description": "Scheduled LLM recipes that gather information, write to a workspace, and deliver results to a dashboard or email.",
     "author": "Joinery",
     "license": "PolyForm-Noncommercial-1.0.0",
@@ -25,7 +25,7 @@
     },
     "contracts": {
         "file_source": [
-            {"tag": "ai_chat_upload", "label": "AI chat uploads", "internal": false, "default_view": false}
+            {"tag": "ai_chat_upload", "label": "AI chat uploads", "internal": false, "default_view": false, "owner_only": true}
         ],
         "file_decrypt": [
             { "source": "ai_chat_upload", "class": "AiVaultHooks", "method": "openAttachment" }
@@ -209,6 +209,7 @@
         },
         {
             "name": "joinery_ai_local_base_url",
+            "access_class": "keys",
             "default": "http://localhost:11434/v1",
             "group": "own_machine",
             "label": "Server address",
@@ -607,6 +608,7 @@
         },
         {
             "name": "joinery_ai_fireworks_base_url",
+            "access_class": "keys",
             "default": "https://api.fireworks.ai/inference/v1",
             "group": "advanced",
             "label": "Fireworks address",

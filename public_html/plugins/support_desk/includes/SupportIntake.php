@@ -31,7 +31,7 @@
  * Everything the site sends is untrusted text: stored as text, escaped on
  * display, wrapped on the way to the model, never a path.
  *
- * @version 0.1.1
+ * @version 0.1.2 - a site's key is taken for a live account and until its end
  * @changelog 0.1.1 - an asker's writes run under rule_checked_write() behind the origin/token proofs
  */
 class SupportRefusal extends Exception {
@@ -124,6 +124,7 @@ class SupportIntake {
 			'sth_consent_live_reads' => $consent['live_reads'],
 			'sth_route'              => $route !== '' ? $route : null,
 			'sth_sender_ip'          => mb_substr($ip, 0, 64),
+			'sth_sender_network'     => IpAddress::network($ip),
 			'sth_node_id'            => self::nodeIdForHost($host),
 		);
 		// The thread is the caller's: its token (openThread()) or its origin
@@ -256,6 +257,7 @@ class SupportIntake {
 		$thread->set('sth_token_hash', hash('sha256', $token));
 		$thread->set('sth_title', self::title((string)($f['title'] ?? '')));
 		$thread->set('sth_sender_ip', mb_substr((string)($f['ip'] ?? ''), 0, 64));
+		$thread->set('sth_sender_network', IpAddress::network((string)($f['ip'] ?? '')));
 		$thread->set('sth_visitor', $f['visitor'] ?? null);
 		if (!empty($f['key'])) {
 			$thread->set('sth_apk_api_key_id', (int)$f['key']['key_id']);
@@ -402,7 +404,15 @@ class SupportIntake {
 		if ($found === null || !$found->get('apk_is_active') || $found->get('apk_delete_time') || !$found->check_secret_key($secret)) {
 			throw $refused;
 		}
+		if ($found->get('apk_expires_time') && gmdate('Y-m-d H:i:s') > $found->get('apk_expires_time')) {
+			throw $refused;
+		}
 		$user_id = (int)$found->get('apk_usr_user_id');
+		// A disabled or deleted account acts nowhere, its site's key included.
+		$account = $user_id > 0 ? new User($user_id, TRUE) : null;
+		if (!$account || !$account->key || $account->get('usr_delete_time') || !$account->actions_allowed()) {
+			throw $refused;
+		}
 		// The key must be the one this account holds for this very host.
 		if (class_exists('ServiceTenant')) {
 			$holds = false;

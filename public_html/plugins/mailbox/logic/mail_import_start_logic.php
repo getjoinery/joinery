@@ -110,7 +110,7 @@ function mail_import_start_logic(array $input): LogicResult {
 	}
 
 	return LogicResult::render(array(
-		'run'     => MailImportService::describe($run),
+		'run'     => $service->describe($run),
 		'message' => 'Reading the archive. This runs in the background — you can leave this page, '
 			. 'and you will be asked what to bring in once it knows what is there.',
 	));

@@ -11,6 +11,7 @@
  * call or constant only the new release has would stop the upgrade.
  * tests/integration/plugin_page_addresses_test.php holds it to that.
  *
+ * @version 1.4.7 — a page of views/ answers at its own address only, not a second time under /views/.
  * @version 1.4.6 — a homepage set to a page that is not there any more is the welcome page.
  * @version 1.4.5 — what / does for a homepage setting is RouteHelper::homepageAnswer()'s to say.
  * @version 1.4.4 — the page shown at / is a valid page there, a plugin's or a theme's own (indexed, counted as a visit); robots.txt and the SSL probe are never cached.
@@ -37,8 +38,6 @@ return [
         // The push service worker: at the root so its scope is the whole site;
         // never cached, so a new version reaches browsers on their next check.
         '/service-worker.js' => ['cache' => 0],
-        // TEMPORARY: content staging area for copy editing — remove when done
-        '/content_staging/*' => ['cache' => 0],
         // REMOVED: '/plugins/ * /includes/*' - All plugins now use /assets/
         // REMOVED: '/includes/*' - No static files should be in /includes/ anymore
         // REMOVED: '/adm/includes/*' - Admin should use proper asset organization
@@ -109,9 +108,6 @@ return [
         '/utils/upgrade' => ['view' => 'utils/upgrade'],              // Public API: own auth via plugin activation / CLI
         '/utils/*' => ['view' => 'utils/{file}'],
         '/tests/*' => ['view' => 'tests/{path}', 'min_permission' => 10],
-        
-        // Optional: Explicit route for views directory access (if needed)
-        '/views/*' => ['view' => 'views/{path}'],
         
         // Routes with special features
         '/profile' => ['view' => 'views/profile/profile'],

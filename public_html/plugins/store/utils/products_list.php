@@ -35,7 +35,7 @@
 	}
 
 	foreach ($page_vars['products'] as $product){ 
-		echo '<h1 style="margin-top: 40px;"><b>'.$product->get('pro_name').'</b></h1>'; 
+		echo '<h1 style="margin-top: 40px;"><b>'.htmlspecialchars((string)$product->get('pro_name'), ENT_QUOTES, 'UTF-8').'</b></h1>'; 
 		if($product->get_url()){
 			echo '<a href="'.$product->get_url().'">Product link</a><br>';
 		}

@@ -28,7 +28,7 @@ echo $formwriter->begin_form();
 
 echo '<fieldset><h4>Confirm Delete</h4>';
 	echo '<div class="fields full">';
-	echo '<p>WARNING:  This will permanently delete this post ('.$post->get('pst_title') . ').</p>';
+	echo '<p>WARNING:  This will permanently delete this post ('.htmlspecialchars((string)$post->get('pst_title'), ENT_QUOTES, 'UTF-8') . ').</p>';
 
 $formwriter->hiddeninput('confirm', '', ['value' => 1]);
 $formwriter->hiddeninput('pst_post_id', '', ['value' => $pst_post_id]);

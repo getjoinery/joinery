@@ -1,5 +1,5 @@
 <?php
-/** @joinery-admin class=personal */
+/** @joinery-admin level=8 */
 
 	require_once(PathHelper::getIncludePath('/includes/AdminPage.php'));
 

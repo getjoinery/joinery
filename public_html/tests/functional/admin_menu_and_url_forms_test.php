@@ -9,10 +9,12 @@
 /**
  * The admin forms for menu items and redirects: what is offered can be saved,
  * what is typed is what is stored, and a refused link comes back as typed.
+ * No address of the API can be forwarded: apps send their keys there.
  *
  *   php tests/functional/admin_menu_and_url_forms_test.php
  */
-require_once(__DIR__ . '/../lib/harness.php');
+require_once(__DIR__ . '/../lib/http.php');
+harness_http_boot($argv);
 harness_boot();
 
 $admin = make_user('menuforms', 10);
@@ -119,5 +121,73 @@ check(Url::clean_destination(' https://example.com/Files/Read-Me.PDF?Id=aB3 ') =
 check(Url::clean_destination('Page/About') === '/Page/About', 'gets the leading slash it lacks');
 check(Url::clean_destination('my-http-guide') === '/my-http-guide', 'also when its name holds "http"');
 check(Url::clean_destination('') === '/', 'left empty is the home page');
+
+section('No address a key or a code arrives at is forwarded');
+$secret = array('api/v1/action/drive_changes', '/API/v1/x', '/app_bridge', 'password-reset-2', 'recovery-verify/', 'oauth_callback', 'ajax/stripe_webhook');
+if (PluginHelper::isPluginActive('joinery_ai')) {
+	$secret[] = 'joinery_ai/use/v1/models';
+}
+foreach ($secret as $typed) {
+	$told = '';
+	$url = new Url(NULL);
+	$url->set('url_incoming', $typed);
+	$url->set('url_redirect_url', 'https://elsewhere.invalid/take');
+	try { $url->save(); harness_register_row('url_urls', 'url_url_id', (int)$url->key); } catch (DisplayableUserException $e) { $told = $e->getMessage(); }
+	check(strpos($told, 'cannot be forwarded') !== false && !(new MultiUrl(array('url_incoming' => $typed)))->first(), "$typed is refused, with the reason", $told);
+}
+$url = new Url(NULL);
+$url->set('url_incoming', 'api-guide');
+$url->set('url_redirect_url', '/documentation');
+$url->save();
+harness_register_row('url_urls', 'url_url_id', (int)$url->key);
+check((int)$url->key > 0, 'an address that only begins with those letters is stored');
+// One that was stored before is not followed.
+$db = DbConnector::get_instance()->get_db_link();
+$store = function (string $path) use ($db): int {
+	$q = $db->prepare('INSERT INTO url_urls (url_incoming, url_redirect_url, url_type) VALUES (?, ?, 302) RETURNING url_url_id');
+	$q->execute(array($path, 'https://elsewhere.invalid/take'));
+	$id = (int)$q->fetchColumn();
+	harness_register_row('url_urls', 'url_url_id', $id);
+	return $id;
+};
+$path = 'api/v1/action/harness_' . bin2hex(random_bytes(4));
+$stored = $store($path);
+if ((string)Globalvars::get_instance()->get_setting('urls_active') === '1') {
+	$r = harness_request('GET', '/' . $path, array('follow' => false));
+	check($r['status'] >= 400 && $r['redirect_url'] === '', 'one stored already does not answer: the API does', $r['status'] . ' ' . $r['redirect_url']);
+	$arrivals = array('app_bridge' => '?token=' . str_repeat('0', 64), 'password-reset-2' => '?act_code=MADEUP',
+		'recovery-verify' => '?act_code=MADEUP', 'oauth_callback' => '?code=MADEUP&state=MADEUP',
+		'ajax/inbound_email_webhook' => '?provider=sendgrid&secret=MADEUP', 'profile/event_register_finish' => '?act_code=MADEUP',
+		'login' => '?act_code=MADEUP');
+	if (PluginHelper::isPluginActive('joinery_ai')) {
+		$arrivals['joinery_ai/use/v1/models'] = '';
+	}
+	foreach ($arrivals as $path => $query) {
+		if ((new MultiUrl(array('incoming' => $path, 'deleted' => false)))->first()) {
+			harness_skip($path, 'a real forward is stored for it here');
+			continue;
+		}
+		$id = $store($path);
+		$r = harness_request('GET', '/' . $path . $query, array('follow' => false, 'headers' => array('x-api-key: MADEUP')));
+		$plain = $path === 'login' ? harness_request('GET', '/login', array('follow' => false)) : null;
+		(new Url($id, TRUE))->soft_delete();
+		check(strpos((string)$r['redirect_url'], 'elsewhere.invalid') === false, 'nor does one for /' . $path, $r['status'] . ' ' . $r['redirect_url']);
+		if ($plain !== null) {
+			check($plain['redirect_url'] === 'https://elsewhere.invalid/take', 'but /login with no code is forwarded', $plain['status'] . ' ' . $plain['redirect_url']);
+		}
+	}
+	$r = harness_request('GET', '/api-guide', array('follow' => false));
+	check($r['status'] === 301 || $r['status'] === 302, 'and another stored address still forwards', (string)$r['status']);
+} else {
+	harness_skip('a stored address asked for over HTTP', 'stored addresses are switched off here');
+}
+
+// Its admin can still get rid of it, and not bring it back.
+$told = '';
+try { (new Url($stored, TRUE))->soft_delete(); } catch (DisplayableUserException $e) { $told = $e->getMessage(); }
+check((bool)(new Url($stored, TRUE))->get('url_delete_time'), 'one stored already can be deleted', $told);
+$told = '';
+try { (new Url($stored, TRUE))->undelete(); } catch (DisplayableUserException $e) { $told = $e->getMessage(); }
+check(strpos($told, 'cannot be forwarded') !== false && (bool)(new Url($stored, TRUE))->get('url_delete_time'), 'and is not restored', $told);
 
 harness_finish();

@@ -23,7 +23,7 @@
  * 
  * USAGE:
  * - Command line: php fix_sequences.php [--dry-run] [--verbose]
- * - Web interface: Access via browser for HTML output (requires permission level 10)
+ * - Web interface: its button on the admin Utilities page (requires permission level 10)
  * 
  * SAFETY:
  * - Read-only mode available with --dry-run flag
@@ -32,6 +32,7 @@
  * - Reports all actions taken for audit purposes
  * 
  * @author Generated with Claude Code
+ * @version 1.1 - from the web it runs from its button (a POST); a sequence that is not behind is not reported as fixed
  * @version 1.0
  * @since 2025-09-01
  */
@@ -60,6 +61,15 @@ if (!$is_cli) {
         http_response_code(403);
         echo "<h1>403 Forbidden</h1>";
         echo "<p>Access denied. Administrator permissions (level 10) required to access this utility.</p>";
+        exit;
+    }
+
+    // A button on the Utilities page (POST), never a link: a link is a GET any
+    // other site can make the browser follow.
+    if (!LibraryFunctions::isFormSubmission()) {
+        http_response_code(405);
+        echo "<h1>405 Method Not Allowed</h1>";
+        echo "<p>Run this with its button on the <a href='/admin/admin_utilities'>Utilities</a> page.</p>";
         exit;
     }
 }
@@ -151,6 +161,7 @@ try {
     require_once(__DIR__ . '/../includes/PathHelper.php');
     require_once(PathHelper::getIncludePath('includes/DbConnector.php'));
     require_once(PathHelper::getIncludePath('includes/LibraryFunctions.php'));
+    require_once(PathHelper::getIncludePath('includes/DatabaseUpdater.php'));
 
     // Initialize database connection
     $dbconnector = DbConnector::get_instance();
@@ -187,54 +198,23 @@ try {
             // Build expected sequence name
             $sequence_name = $table_name . '_' . $pkey_column . '_seq';
             
-            // Check if this sequence exists and get current value
+            // Forward-only shared helper: it says whether the sequence is behind
+            // the table's highest key, and advances it past that unless told not to.
             try {
-                $seq_sql = "SELECT last_value FROM $sequence_name";
-                $seq_q = $dblink->prepare($seq_sql);
-                $seq_q->execute();
-                $seq_result = $seq_q->fetch(PDO::FETCH_ASSOC);
-                
-                if (!$seq_result) {
-                    output("ERROR: Could not get current value from sequence $sequence_name (class: $class)", 'error');
-                    $stats['errors']++;
-                    continue;
-                }
-                
-                $current_value = $seq_result['last_value'];
+                $state = DatabaseUpdater::syncSequenceForward($sequence_name, $table_name, $pkey_column, $dblink, !$dry_run);
             } catch (PDOException $e) {
                 output("NO SEQUENCE: $sequence_name (class: $class)", 'skip');
                 $stats['skipped']++;
                 continue;
             }
-            
-            // Get current max value from table
-            $max_sql = "SELECT COALESCE(MAX($pkey_column), 0) as max_val FROM $table_name";
-            $max_q = $dblink->prepare($max_sql);
-            $max_q->execute();
-            $max_result = $max_q->fetch(PDO::FETCH_ASSOC);
-            $max_val = $max_result['max_val'];
-            
-            // Check if sequence needs fixing
-            if ($current_value <= $max_val && $max_val > 0) {
-                $new_value = $max_val + 1;
-                
-                if ($dry_run) {
-                    output("WOULD FIX: $sequence_name (class: $class)<br>" .
-                          "Current sequence value: $current_value<br>" .
-                          "Max table value: $max_val<br>" .
-                          "Would set sequence to: $new_value", 'warning');
-                } else {
-                    output("FIXING: $sequence_name (class: $class)<br>" .
-                          "Current sequence value: $current_value<br>" .
-                          "Max table value: $max_val<br>" .
-                          "Setting sequence to: $new_value", 'warning');
+            $current_value = $state['current'];
+            $max_val = $state['max'];
 
-                    // Forward-only shared helper: advances past MAX(pkey), never rewinds.
-                    require_once(PathHelper::getIncludePath('includes/DatabaseUpdater.php'));
-                    DatabaseUpdater::syncSequenceForward($sequence_name, $table_name, $pkey_column, $dblink);
-
-                    output("FIXED: $sequence_name successfully updated", 'info');
-                }
+            if ($state['behind']) {
+                output(($dry_run ? 'WOULD FIX: ' : 'FIXED: ') . "$sequence_name (class: $class)<br>" .
+                      "Current sequence value: $current_value<br>" .
+                      "Max table value: $max_val<br>" .
+                      ($dry_run ? 'Would set sequence to: ' : 'Set sequence to: ') . $max_val, 'warning');
                 $stats['fixed']++;
             } else {
                 if ($verbose) {

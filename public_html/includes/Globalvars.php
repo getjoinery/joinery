@@ -94,6 +94,15 @@ class Globalvars {
 	}
 
 	/**
+	 * A value this process holds already, set in memory or by the site's
+	 * config file, or $default. Never asks the database, like
+	 * config_file_setting(), and unlike it a value a test set in memory counts.
+	 */
+	public function held_setting(string $setting, $default = null) {
+		return $this->settings[$setting] ?? $this->config_file_settings[$setting] ?? $default;
+	}
+
+	/**
 	 * The declared default of a number setting (settings.json or a plugin's
 	 * manifest), or null when the setting is not a declared number or its
 	 * default is blank. Reading the declarations can read settings, so a

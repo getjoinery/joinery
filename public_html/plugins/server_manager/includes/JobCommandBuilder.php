@@ -8,6 +8,7 @@
  * the two bootstrap jobs, which the plane runs itself before the machine has an
  * agent to dispatch to.
  *
+ * @version 1.213 - a node's API key goes to an https address only (api_creds_problem)
  * @version 1.212 - FORWARD_REACH_MIN_VERSION: the first release a copy can be issued its certificate through
  * @version 1.211 - Why? and Clear for the platform's own timed services (security check, package fix builds, site
  *                  refresh, outbound limits) from agent 1.156.4; the agent a unit needs is one list (UNIT_JOURNAL_UNIT_MIN_AGENT)
@@ -522,9 +523,20 @@ class JobCommandBuilder {
 	// can be asked to DO.
 
 	public static function has_api_creds($node) {
-		return !empty($node->get('mgn_api_public_key'))
-			&& $node->api_secret_key() !== null
-			&& !empty($node->get('mgn_site_url'));
+		return self::api_creds_problem($node) === null;
+	}
+
+	/**
+	 * Why this plane may not call the node's management API, or null when it
+	 * may: the key pair and the address are there, and the address is one a
+	 * secret may be sent to. Asked by every call that sends the key.
+	 */
+	public static function api_creds_problem($node): ?string {
+		if (empty($node->get('mgn_api_public_key')) || $node->api_secret_key() === null || empty($node->get('mgn_site_url'))) {
+			return 'API credentials or site URL not configured';
+		}
+		return ServiceClient::mayCarrySecret((string)$node->get('mgn_site_url')) ? null
+			: 'The API key was not sent: the site URL must begin with https://';
 	}
 
 	public static function has_ssh($node) {
@@ -1207,11 +1219,12 @@ class JobCommandBuilder {
 		$public_key = (string)$node->get('mgn_api_public_key');
 		$secret_key = (string)$node->api_secret_key();
 
-		if ($site_url === '' || $public_key === '' || $secret_key === '') {
+		$problem = self::api_creds_problem($node);
+		if ($problem !== null) {
 			return [
 				'ok' => false,
 				'elapsed_ms' => 0,
-				'message' => 'API credentials or site URL not configured',
+				'message' => $problem,
 				'reason' => 'config',
 			];
 		}
@@ -1230,6 +1243,7 @@ class JobCommandBuilder {
 			CURLOPT_SSL_VERIFYPEER => $node->get('mgn_tls_insecure') ? false : true,
 			CURLOPT_SSL_VERIFYHOST => $node->get('mgn_tls_insecure') ? 0 : 2,
 			CURLOPT_FOLLOWLOCATION => false,
+			CURLOPT_MAXFILESIZE_LARGE => SameSiteFetch::MAX_BYTES,
 		]);
 		$body = curl_exec($ch);
 		$errno = curl_errno($ch);
@@ -1305,10 +1319,11 @@ class JobCommandBuilder {
 		$public_key = (string)$node->get('mgn_api_public_key');
 		$secret_key = (string)$node->api_secret_key();
 
-		if ($site_url === '' || $public_key === '' || $secret_key === '') {
+		$problem = self::api_creds_problem($node);
+		if ($problem !== null) {
 			return [
 				'ok' => false, 'elapsed_ms' => 0, 'data' => null,
-				'message' => 'API credentials or site URL not configured',
+				'message' => $problem,
 				'reason' => 'config',
 			];
 		}
@@ -1328,6 +1343,7 @@ class JobCommandBuilder {
 			CURLOPT_SSL_VERIFYPEER => $node->get('mgn_tls_insecure') ? false : true,
 			CURLOPT_SSL_VERIFYHOST => $node->get('mgn_tls_insecure') ? 0 : 2,
 			CURLOPT_FOLLOWLOCATION => false,
+			CURLOPT_MAXFILESIZE_LARGE => SameSiteFetch::MAX_BYTES,
 			// A locked encrypted data root answers 503 with X-Joinery-Locked (D2b).
 			CURLOPT_HEADERFUNCTION => function ($ch, $line) use (&$locked) {
 				if (preg_match('/^X-Joinery-Locked:\s*1\s*$/i', trim($line))) {

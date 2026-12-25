@@ -10,6 +10,7 @@
  * run row and are advanced by the importer as it goes, and the folder breakdown
  * is one GROUP BY rather than half a million loaded models.
  *
+ * @version 1.3 - the folder counts go to who may choose from them (MailImportService::maySteer())
  * @version 1.2
  * @changelog 1.2 - the history answer carries next_batch: the countdown to the
  *   worker's next pass, its batch size, and a stall verdict.
@@ -48,11 +49,12 @@ function mail_import_status_logic(array $input): LogicResult {
 		return LogicResult::error('That import could not be found.');
 	}
 
-	$payload = array('run' => MailImportService::describe($run));
+	$payload = array('run' => $service->describe($run));
 
 	// The choice is only meaningful once the scan has counted everything; before
 	// that the numbers would be a running total presented as a total.
-	if ((string)$run->get('mir_state') === MailImportRun::STATE_SCANNED) {
+	// The folder names are the archive's, so they go to whoever may choose.
+	if ($payload['run']['can_choose']) {
 		require_once(PathHelper::getIncludePath('plugins/mailbox/includes/import/MailArchiveImporter.php'));
 		$importer = new MailArchiveImporter($run);
 		$payload['preview'] = $importer->preview();

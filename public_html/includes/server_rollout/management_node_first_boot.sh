@@ -5,8 +5,8 @@
 #
 # The server rollout core renders this TEMPLATE (the double-underscore
 # placeholders) and hands it to a server it created, or to a server its owner
-# brought (brought_server.sh runs it). It fetches the current release the way
-# the Linode StackScript wrapper does, fetches the first admin password once
+# brought (brought_server.sh runs it). It fetches the release the site that
+# started it checked and pinned by hash, fetches the first admin password once
 # from the site that started it (GET /api/v1/rollout/secret, under the run
 # token), installs with linode_stackscript.sh (bundle management_node, the
 # password marked as shown so the node asks for a new one at first sign-in),
@@ -16,6 +16,7 @@
 # Nothing in it outlives the run: the run token is single-use and expires, and
 # the password is fetched, used and not written down by this script.
 #
+# Version: 1.3 - the release is the one the starting site checked: its hash, or nothing is unpacked
 # Version: 1.2 - Server Manager is active when plg_active is 1 (it is a number); runuser, not sudo; a database
 #                that cannot be asked is its own reason (reviewer2 Z8)
 # Version: 1.1 - a site whose Server Manager did not install (or is not active) stops before reporting, with the
@@ -28,8 +29,9 @@ RUN_ID="${RUN_ID:-__RUN_ID__}"
 RUN_TOKEN="${RUN_TOKEN:-__RUN_TOKEN__}"
 DOMAIN="${DOMAIN:-__DOMAIN__}"
 ADMIN_EMAIL="${ADMIN_EMAIL:-__ADMIN_EMAIL__}"
+RELEASE_URL="${RELEASE_URL:-__RELEASE_URL__}"
+RELEASE_SHA256="${RELEASE_SHA256:-__RELEASE_SHA256__}"
 
-RELEASE_URL="https://getjoinery.com/utils/latest_release"
 WORKDIR="/opt/joinery-install"
 BOOT="/root/joinery-rollout-boot"
 LOG="/var/log/joinery-first-boot.log"
@@ -71,7 +73,7 @@ management_node_problem() {
 # --- END MANAGEMENT_NODE_CHECK ---------------------------------------------------------
 
 [[ "${EUID}" -eq 0 ]] || { echo "first-boot: must run as root" >&2; exit 1; }
-for v in PLANE RUN_ID RUN_TOKEN DOMAIN ADMIN_EMAIL; do
+for v in PLANE RUN_ID RUN_TOKEN DOMAIN ADMIN_EMAIL RELEASE_URL RELEASE_SHA256; do
     if [[ "${!v}" == __*__ || -z "${!v}" ]]; then
         echo "first-boot: ERROR: ${v} was not rendered" >&2; exit 1
     fi
@@ -117,10 +119,14 @@ ADMIN_PASSWORD="$(curl -fsS --retry 5 --retry-delay 5 --retry-all-errors --max-t
 [[ -n "${ADMIN_PASSWORD}" ]] || { say "ERROR: no admin password was handed over"; exit 1; }
 
 # --- the release ------------------------------------------------------------------------
-say "fetching the current release"
+say "fetching the release"
+curl -sfL --retry 5 --retry-delay 10 --retry-all-errors --speed-limit 1024 --speed-time 30 --max-time 900 -o "${BOOT}/release.tar.gz" "${RELEASE_URL}"
+echo "${RELEASE_SHA256}  ${BOOT}/release.tar.gz" | sha256sum -c --quiet - \
+    || { say "ERROR: the release is not the one the site that started this checked (sha256 mismatch)"; exit 1; }
 rm -rf "${WORKDIR:?}"
 mkdir -p "${WORKDIR}"
-curl -sfL --retry 5 --retry-delay 10 --max-time 300 "${RELEASE_URL}" | tar xz -C "${WORKDIR}"
+tar xzf "${BOOT}/release.tar.gz" -C "${WORKDIR}"
+rm -f "${BOOT}/release.tar.gz"
 HANDOFF="${WORKDIR}/maintenance_scripts/install_tools/linode_stackscript.sh"
 [[ -f "${HANDOFF}" ]] || { say "ERROR: the release carries no linode_stackscript.sh"; exit 1; }
 

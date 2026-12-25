@@ -17,6 +17,7 @@
  * the export come across as links back to where they live, with a note on the
  * card: the site never fetches attachment bytes.
  *
+ * @version 1.0.1 - a preview says who asks: files naming people by address are counted
  * @version 1.0.0
  */
 
@@ -38,7 +39,7 @@ function boards_import_logic(array $input): LogicResult {
 		}
 
 		if ($op === 'preview') {
-			return BoardsImporter::preview($json);
+			return BoardsImporter::preview($json, $user_id);
 		}
 
 		$map = array();

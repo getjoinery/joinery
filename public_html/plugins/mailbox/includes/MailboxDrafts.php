@@ -28,6 +28,7 @@
  * for the browser to open. saveDraft refuses such a mailbox, so a plaintext draft
  * cannot land there.
  *
+ * @version 1.14 - a draft takes its conversation only from a message its writer may read
  * @version 1.13 - a file sent with words_saved leaves the draft's words as they are: they were saved before it, and an
  *   upload that ends late held older ones (B549)
  * @version 1.12 - a draft over a limit is refused before anything is saved (checkUploads()); a draft kept as plain
@@ -151,14 +152,7 @@ class MailboxDrafts {
 		}
 		$draft_state = json_encode($state);
 
-		$thread_key = null;
-		if (($mode === 'reply' || $mode === 'reply_all' || $mode === 'forward') && $source_id > 0) {
-			$src = new InboundEmailMessage($source_id, TRUE);
-			if ($src->key) {
-				$tk = trim((string)$src->get('iem_thread_key'));
-				$thread_key = $tk !== '' ? substr($tk, 0, 255) : null;
-			}
-		}
+		$thread_key = $this->sourceThreadKey((string)$mode, $source_id);
 
 		$sender = strtolower($alias->get_full_address());
 		$this->checkUploads($existing !== null ? intval($existing->key) : 0, $files);
@@ -501,9 +495,12 @@ class MailboxDrafts {
 		return array('draft_id' => $message_id, 'parts' => $this->fortressParts($message_id));
 	}
 
-	/** The conversation a reply or forward draft files into (a clear column). */
+	/**
+	 * The conversation a reply or forward draft files into (a clear column):
+	 * the source message's, when it is in a mailbox the writer may open.
+	 */
 	private function sourceThreadKey(string $mode, int $source_id): ?string {
-		if ($mode === 'new' || $source_id <= 0) {
+		if (!in_array($mode, array('reply', 'reply_all', 'forward'), true) || $source_id <= 0) {
 			return null;
 		}
 		$src = new InboundEmailMessage($source_id, TRUE);
@@ -771,17 +768,10 @@ class MailboxDrafts {
 		if (!$row->key || $row->get('iem_delete_time') || $row->get('iem_direction') !== 'draft') {
 			return null;
 		}
-		$alias_id = intval($row->get('iem_iea_inbound_email_alias_id'));
-		if ($alias_id <= 0 || !$this->viewer->canAccess($alias_id)) {
-			return null;
-		}
-		// A draft belongs to its author alone (Fix 1) — a co-grantee of the shared
-		// mailbox or an all-access superadmin cannot open/edit/send/delete it. A
+		// A draft belongs to its author alone (canReadMessage()) — a co-grantee of the
+		// shared mailbox or an all-access superadmin cannot open/edit/send/delete it. A
 		// null/legacy author fails closed.
-		if (intval($row->get('iem_draft_author_user_id')) !== $this->viewer->getUserId()) {
-			return null;
-		}
-		return $row;
+		return $this->viewer->canReadMessage($row) ? $row : null;
 	}
 
 	private function draftHasAttachments(int $message_id): bool {

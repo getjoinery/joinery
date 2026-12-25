@@ -26,11 +26,12 @@ function probe_api_logic(array $input): LogicResult {
 		return LogicResult::render(['ok' => false, 'message' => 'Node not found', 'reason' => 'input']);
 	}
 
-	if (!JobCommandBuilder::has_api_creds($node)) {
+	$problem = JobCommandBuilder::api_creds_problem($node);
+	if ($problem !== null) {
 		return LogicResult::render([
 			'ok'         => false,
 			'elapsed_ms' => 0,
-			'message'    => 'No API credentials configured',
+			'message'    => $problem,
 			'reason'     => 'config',
 		]);
 	}

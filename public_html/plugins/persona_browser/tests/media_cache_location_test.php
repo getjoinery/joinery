@@ -4,7 +4,7 @@
  * tier: safe
  * env: any
  * needs: []
- * covers: [public_html/plugins/persona_browser/provisioning/relocate_media_cache.sh, public_html/plugins/persona_browser/plugin.json, public_html/plugins/persona_browser/tasks/FetchFeedTask.php, public_html/plugins/persona_browser/views/profile/media.php]
+ * covers: [public_html/plugins/persona_browser/provisioning/relocate_media_cache.sh, public_html/plugins/persona_browser/plugin.json, public_html/plugins/persona_browser/tasks/FetchFeedTask.php, public_html/plugins/persona_browser/admin/admin_persona_media.php]
  */
 /**
  * The feed images this plugin downloads are data, and they live outside the code.
@@ -47,7 +47,7 @@ section('Every caller asks the one accessor');
 $files = array(
 	'tasks/FetchFeedTask.php',
 	'data/persona_feed_items_class.php',
-	'views/profile/media.php',
+	'admin/admin_persona_media.php',
 );
 foreach ($files as $rel) {
 	$src = (string)file_get_contents(PathHelper::getIncludePath('plugins/persona_browser/' . $rel));
@@ -58,13 +58,13 @@ foreach ($files as $rel) {
 $task = (string)file_get_contents(PathHelper::getIncludePath('plugins/persona_browser/tasks/FetchFeedTask.php'));
 check(strpos($task, 'PersonaFeedItem::media_cache_dir()') !== false,
 	'the fetch task asks the accessor');
-$view = (string)file_get_contents(PathHelper::getIncludePath('plugins/persona_browser/views/profile/media.php'));
+$view = (string)file_get_contents(PathHelper::getIncludePath('plugins/persona_browser/admin/admin_persona_media.php'));
 check(strpos($view, 'PersonaFeedItem::media_cache_dir()') !== false,
 	'so does the streamer');
 
 section('Downloaded bytes are not left writable by the whole machine');
 
-// These files are fetched from a remote server and streamed back to members. A
+// These files are fetched from a remote server and streamed back to a browser. A
 // world-writable cache lets any local account replace one after it is fetched.
 check(preg_match('/chmod\s*\([^)]*0666/', $task) !== 1,
 	'the fetch task chmods nothing to 0666');

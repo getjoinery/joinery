@@ -37,7 +37,7 @@ and reused across every ceremony call in `PasskeyService`.
 | Authentication | `getAuthenticationOptions()` / `verifyAuthentication()` | Passwordless sign-in on the website, after the account checks every sign-in door shares (`ApiAuth::accountRefusal()`) |
 | Password reset | `getAuthenticationOptions()` / `verifyAccount($response, false)` | Names the account a passkey proves and opens no session |
 | App sign-in | `useCeremonyToken()` + `getAuthenticationOptions(null, 'required')` / `verifySignInAssertion()` | Passwordless sign-in from an Android app the site vouches for (see [App sign-in](#app-sign-in)) |
-| Step-up | `getStepUpOptions()` / `verifyStepUp()` / `hasRecentStepUp()` | Re-confirm with an existing passkey before a sensitive action (user verification required) |
+| Step-up | `getStepUpOptions()` / `verifyStepUp()`; asked with `SessionControl::has_recent_second_factor()` | Re-confirm with an existing passkey before a sensitive action (user verification required) |
 | Second factor at password sign-in | `getSecondFactorOptions()` / `verifySecondFactor()` | The passkey beside the password. User verification required, except of a key that [can only be touched](#keys-that-can-only-be-touched) |
 | Authenticator app set-up | `getAppSetupOptions()` / `verifyAppSetup()` / `appSetupProven()` | A touch and the password together, for an account whose keys can only be touched |
 | Secret derivation | `getDerivationOptions()` / `verifyDerivation()` | WebAuthn PRF extension — a stable 32-byte secret per (credential, context) that the server never holds at rest |

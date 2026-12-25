@@ -270,7 +270,7 @@ unsigned_packages=refuse
 - `unsigned_packages=refuse` means only signed plugins and page themes install. The Plugins and Themes pages show "This host installs only signed plugins and themes" in place of the warning and **Install anyway**, and root's installer refuses an unsigned package with or without an acknowledgement. Unsigned style themes still install: nothing in them runs.
 - A copy or restore onto the host is checked before anything is written. It must carry nothing at the site root but the site's own folders, and its code (core, every plugin, every theme) must be exactly what we shipped. See [Backups](backups.md#restoring-onto-a-host-that-runs-only-signed-code).
 - No site there is the publishing box, and its code tree is always root's.
-- Every converge checks each site's whole code tree and writes the result to the site's `config/code_check`. The host report carries it, and the management node raises an incident when a site's code is not what we shipped (see the Server Manager overview).
+- Every converge checks each site's whole code tree and writes the result to the site's `config/code_check`, which is root's: the web user reads it and cannot write it (`fix_permissions.sh`). The host report carries it, and the management node raises an incident when a site's code is not what we shipped (see the Server Manager overview).
 - `host_restrictions.sh show` prints the file. Restrictions are set only here, at install.
 - Adding a restriction: its name and allowed values go in `HostRestrictions::KNOWN` and the same pair in `HOST_RESTRICTIONS_KNOWN` (`install_tools/_host_restrictions.sh`; `tests/unit/host_restrictions_test.php` fails when the two differ). Then add one `HostRestrictions::has()` check (or `host_restriction_on` in a root shell script) where it applies.
 
@@ -802,6 +802,8 @@ By default, fresh installs include only the core application. Use `--themes` to 
 ```bash
 sudo ./install.sh site mysite mysite.com 8080 --themes
 ```
+
+Everything the installer downloads (the newest core for a container's image, themes, plugins) is unpacked beside the tree and goes into it only once its signature holds against the release keys the installer carries. A core that does not pass is named in the output and left out; the site is then built from the installer's own copy. A theme or plugin that does not pass, or cannot be fetched, ends the install: the output names it and says why, nothing of the site is in place yet, and the same command can be run again.
 
 To download themes and plugins after the site exists, use `upgrade.php`:
 

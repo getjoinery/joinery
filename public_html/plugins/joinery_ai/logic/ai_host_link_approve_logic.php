@@ -14,6 +14,7 @@
  * (DeviceLink::load_open_by_code with the purpose); the Drive page cannot see
  * it, nor this page a Drive one.
  *
+ * @version 1.0.1 - asks for the level that may change keys (keys:write)
  * @version 1.0.0
  */
 
@@ -72,7 +73,7 @@ function ai_host_link_approve_logic_descriptor(): array {
 	return array(
 		'requires_session' => true,
 		'requires_setting' => 'joinery_ai_paired_hosts_enabled',
-		'auth'             => array('min_user_permission' => 'config:write', 'requires_browser_session' => true),
+		'auth'             => array('min_user_permission' => 'keys:write', 'requires_browser_session' => true),
 		'description'      => 'Approve a computer asking to pair with this site for AI work: mints its ai_host app credential (collected once by the app) and records the computer. Needs a recent confirmation (requires_stepup).',
 		'input'            => array(
 			'code' => array('type' => 'string', 'required' => true, 'label' => 'Code the app shows', 'max_length' => 16),

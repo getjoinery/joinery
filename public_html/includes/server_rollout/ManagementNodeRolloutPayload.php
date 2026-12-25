@@ -5,8 +5,8 @@
  * on its own server, deployed from a site's Management Node page.
  *
  *   firstBoot()     management_node_first_boot.sh with the node's domain and
- *                   its admin's address; the release is fetched as the Linode
- *                   StackScript wrapper fetches it, so no bundle is copied
+ *                   its admin's address; the release it installs is pinned by
+ *                   hash, checked here first (ReleasePin), so no bundle is copied
  *   the password    generated when the run is opened (openRun()), shown once
  *                   to the person who opened it, sealed on the run and
  *                   fetched once by the server through the secret call; the
@@ -19,9 +19,10 @@
  *
  * A management node upgrades itself; it is not updated by a rollout.
  *
- * A run's own values (sro_fields): domain, admin_email; node_url and node_ip
- * once it has reported.
+ * A run's own values (sro_fields): domain, admin_email, release_url and
+ * release_sha256; node_url and node_ip once it has reported.
  *
+ * @version 1.2 - the release is pinned by hash
  * @version 1.1 - cleanInput(): a leading www. is dropped, as the installer drops it (reviewer2 Z4)
  * @version 1.0
  */
@@ -30,6 +31,8 @@ class ManagementNodeRolloutPayload implements RolloutPayload {
 
 	/** A whole site installs, server packages and all. */
 	const REPORT_TIMEOUT_SECONDS = 3600;
+	/** Where its release comes from. */
+	const RELEASE_ENTRY = 'https://getjoinery.com/utils/latest_release';
 
 	public static function key(): string {
 		return 'management_node';
@@ -50,9 +53,11 @@ class ManagementNodeRolloutPayload implements RolloutPayload {
 	 * is shown once to the person who opened it and kept nowhere else here.
 	 *
 	 * @throws InvalidArgumentException naming what is wrong with the input
+	 * @throws RuntimeException when the release cannot be fetched, or is not one this site trusts
 	 */
 	public static function openRun(string $domain, string $admin_email, string $target, int $user_id): array {
 		list($domain, $admin_email) = self::cleanInput($domain, $admin_email);
+		list($release_url, $release_sha) = ReleasePin::ofAddress(self::RELEASE_ENTRY);
 		$password = self::password();
 		$run = new ServerRollout(NULL);
 		$run->set('sro_payload', self::key());
@@ -61,7 +66,8 @@ class ManagementNodeRolloutPayload implements RolloutPayload {
 		$run->set('sro_status', $target === 'brought' ? 'waiting' : 'awaiting_grant');
 		$run->set('sro_usr_user_id_started', $user_id > 0 ? $user_id : null);
 		$run->set('sro_subject', substr($domain, 0, 255));
-		$run->setFields(array('domain' => $domain, 'admin_email' => $admin_email));
+		$run->setFields(array('domain' => $domain, 'admin_email' => $admin_email,
+			'release_url' => $release_url, 'release_sha256' => $release_sha));
 		$run->sealSecret($password);
 		$run->save();
 		return array($run, $password);
@@ -105,8 +111,10 @@ class ManagementNodeRolloutPayload implements RolloutPayload {
 			'template' => self::templatePath(),
 			'bundle'   => false,
 			'fields'   => array(
-				'DOMAIN'      => $run->field('domain'),
-				'ADMIN_EMAIL' => $run->field('admin_email'),
+				'DOMAIN'         => $run->field('domain'),
+				'ADMIN_EMAIL'    => $run->field('admin_email'),
+				'RELEASE_URL'    => $run->field('release_url'),
+				'RELEASE_SHA256' => $run->field('release_sha256'),
 			),
 		);
 	}

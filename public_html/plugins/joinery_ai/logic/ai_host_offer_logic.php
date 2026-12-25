@@ -5,6 +5,7 @@
  * itself) is always offered and is not part of the choice; every other model
  * it serves is offered only when ticked here.
  *
+ * @version 1.0.1 - asks for the level that may change keys (keys:write)
  * @version 1.0.0
  */
 
@@ -30,7 +31,7 @@ function ai_host_offer_logic(array $input): LogicResult {
 function ai_host_offer_logic_descriptor(): array {
 	return array(
 		'requires_session' => true,
-		'auth'             => array('min_user_permission' => 'config:write', 'requires_browser_session' => true),
+		'auth'             => array('min_user_permission' => 'keys:write', 'requires_browser_session' => true),
 		'description'      => 'Choose which of a paired computer\'s other models this site offers',
 		'input'            => array(
 			'host_id' => array('type' => 'int', 'required' => true, 'label' => 'Computer'),

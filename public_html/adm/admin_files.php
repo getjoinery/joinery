@@ -28,7 +28,10 @@
 	// Files the system made for its own use are never listed here, whatever else
 	// is picked — including under "All files". The set is declared once in
 	// File::source_catalog(); this page never names a source itself.
-	$search_criteria['sources_not'] = File::internal_sources();
+	// Nor are those that are their owner's alone (a mail attachment): the names
+	// say as much as the files, and the feature they belong to shows them.
+	$unlisted = array_merge(File::internal_sources(), File::owner_only_sources());
+	$search_criteria['sources_not'] = $unlisted;
 
 	// One `filter` parameter holds one pick, so an Origin choice and a Kind choice
 	// REPLACE each other — picking "Images only" widens back to every non-internal
@@ -49,7 +52,7 @@
 		// Only a declared, listable source narrows the listing. A hand-typed tag
 		// for an internal source falls through to the default view rather than
 		// becoming a way around the exclusion above.
-		if(isset(File::source_catalog()[$source]) && File::source_is_listable($source)){
+		if(isset(File::source_catalog()[$source]) && !in_array($source, $unlisted, true)){
 			$search_criteria['sources'] = array($source);
 		}
 		else{
@@ -90,7 +93,7 @@
 	}
 	$listable_total = 0;
 	foreach($source_counts as $count_key => $count_value){
-		if(File::source_is_listable($count_key)){
+		if(!in_array($count_key, $unlisted, true)){
 			$listable_total += $count_value;
 		}
 	}
@@ -134,7 +137,7 @@
 	// option at all.
 	$origin_options = array('Uploaded files' => 'default', 'All files' => 'all');
 	foreach(File::source_catalog() as $source_key => $source_spec){
-		if(!empty($source_spec['internal'])){
+		if(in_array($source_key, $unlisted, true)){
 			continue;
 		}
 		$origin_options[$source_spec['label']] = 'src_' . $source_key;
@@ -162,7 +165,7 @@
 		array('label' => 'All files',      'value' => 'all',     'count' => $listable_total),
 	);
 	foreach(File::source_catalog() as $source_key => $source_spec){
-		if(!empty($source_spec['internal'])){
+		if(in_array($source_key, $unlisted, true)){
 			continue;
 		}
 		$rail_items[] = array(

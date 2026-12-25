@@ -7,6 +7,10 @@
  * office_editor_token_key, SecretBox-sealed in stg_settings and minted on first
  * use; deleting that row rotates the key and ends every open editing session.
  *
+ * It carries the account's session generation as it was at the opening. A
+ * password change moves that on (SessionControl::end_other_sessions()), which
+ * ends an open document as it ends every browser session.
+ *
  * The token answers who and which file. Whether that person may still do it is
  * asked again on every request (DriveHelper::can_read / can_write), so a share
  * revoked mid-session stops the next save, not the token's expiry.
@@ -15,6 +19,7 @@
  * URL-safe, so the editor puts it in a query string unchanged — which matters,
  * because the proof it signs covers that query string byte for byte.
  *
+ * @version 0.1.3 - the account's session generation
  * @version 0.1.2 - mint() no longer raises a ttl below one second: a test mints an expired token without waiting
  * @version 0.1.1 - provisionKey() forgets the remembered key first, so a re-mint makes a new one
  * @version 0.1.0
@@ -45,6 +50,7 @@ class OfficeEditorToken {
 		$payload = array(
 			'v' => 1,
 			'u' => (int)$user_id,
+			'g' => (int)(new User((int)$user_id, true))->get('usr_session_generation'),
 			'f' => (int)$file_id,
 			'w' => $can_write ? 1 : 0,
 			'e' => $expires,
@@ -59,7 +65,7 @@ class OfficeEditorToken {
 	 * The token's claims when it is well formed, correctly signed, unexpired and
 	 * for $file_id; null for anything else.
 	 *
-	 * @return array{user_id:int, file_id:int, can_write:bool, expires:int, origin:string}|null
+	 * @return array{user_id:int, generation:int, file_id:int, can_write:bool, expires:int, origin:string}|null
 	 */
 	public static function verify($token, $file_id) {
 		if (!is_string($token) || strlen($token) > 1024 || substr_count($token, '.') !== 1) {
@@ -87,6 +93,7 @@ class OfficeEditorToken {
 		}
 		return array(
 			'user_id'   => (int)$p['u'],
+			'generation' => (int)($p['g'] ?? 0),
 			'file_id'   => (int)$p['f'],
 			'can_write' => !empty($p['w']),
 			'expires'   => (int)$p['e'],

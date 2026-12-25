@@ -19,7 +19,7 @@ class PersonaAllowedSenderException extends SystemBaseException {}
 class PersonaAllowedSender extends SystemBase {
     public static $prefix = 'pas';
     public static $tablename = 'pas_persona_allowed_senders';
-    public static $access_class = 'personal';
+    public static $access_class = 'keys';   // the owner's own social account
     public static $pkey_column = 'pas_persona_allowed_sender_id';
 
     public static $field_specifications = array(

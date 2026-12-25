@@ -64,4 +64,13 @@ check(preg_match('/^HTTP 4\d\d/', $problem) === 1, 'a wrong secret: the probe na
 $problem = ProvisioningSetup::probeClientProblem(new GetJoineryApiClient('https://127.0.0.1:1', $public, $secret));
 check(strpos($problem, 'no answer from 127.0.0.1') === 0, 'nothing listening: the probe says there was no answer', $problem);
 
+// A server that would write down whatever reaches it: nothing may.
+$listener = stream_socket_server('tcp://0.0.0.0:0');
+$port = (int)substr(strrchr(stream_socket_get_name($listener, false), ':'), 1);
+$outside = array_values(array_filter(IpAddress::ofThisMachine(), function ($ip) { return IpAddress::family($ip) === 4 && strpos($ip, '127.') !== 0; }))[0] ?? '192.0.2.1';
+$problem = ProvisioningSetup::probeClientProblem(new GetJoineryApiClient("http://$outside:$port", $public, $secret));
+check(strpos($problem, 'must begin with https://') !== false && @stream_socket_accept($listener, 0) === false,
+	'an http address that is not this machine\'s loopback is not sent the key, and the probe says why', $problem);
+fclose($listener);
+
 harness_finish();

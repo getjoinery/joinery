@@ -26,8 +26,11 @@ function passkey_register_options_logic(array $input): LogicResult {
 	// enrollment.
 	$has_credentials = count($service->listCredentials($user)) > 0;
 	if (!$has_credentials && $user->get('usr_password')) {
-		$current_password = isset($input['current_password']) ? (string)$input['current_password'] : '';
-		if ($current_password === '' || !$user->check_password($current_password)) {
+		$confirmed = $user->confirm_password($input['current_password'] ?? '');
+		if ($confirmed === 'limited') {
+			return LogicResult::error(User::PASSWORD_CONFIRM_LIMITED);
+		}
+		if ($confirmed !== '') {
 			return LogicResult::error('Please confirm your current password to add your first passkey.');
 		}
 	}

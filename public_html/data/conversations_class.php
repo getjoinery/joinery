@@ -521,7 +521,8 @@ class Conversation extends SystemBase {
 						$title,
 						$preview,
 						self::url_for($this->key),
-						$sender_user_id
+						$sender_user_id,
+						(int)$message->key
 					);
 				} catch (Exception $e) {
 					// The message itself is saved; only this person's notice is missing.

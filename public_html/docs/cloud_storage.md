@@ -392,11 +392,13 @@ file's owner (`fil_usr_user_id`) or someone at File's read level (personal, 6;
 `File::is_viewable()` and `SystemBase::authenticate_read()`/
 `authenticate_write()` (the record-access gate) share one `is_owner_or_admin()`
 helper, so the rule for opening a record and the rule for streaming its file
-bytes can never drift apart. This is the only restriction mode that can express
+bytes can never drift apart. A file whose origin tag is declared `owner_only`
+(mail attachments, mail archives; [Drive](drive.md)) opens for its owner alone,
+at no staff level. This is the only restriction mode that can express
 "visible to a specific permission-0 user and nobody else" — a plain
 `fil_min_permission` threshold can't, since any value that admits the owner
 also admits every other user at that level. The trade-off: it's coarse for
-admins (any admin can view any owner-or-admin private file) and it can't
+admins (any admin can view any other private file) and it can't
 express sharing among several non-admin users — a consumer needing that would
 require a heavier per-set membership mechanism this platform doesn't build.
 
@@ -724,7 +726,9 @@ The `/uploads/*` route (`includes/core_routes.php`) resolves the `File` and disp
   other name is a download of unnamed bytes, with sniffing off throughout.
 
 Every gated or signed stream goes through `File::serve_from_path()`, which owns
-the serve-back header set: the stored magic-byte-detected `Content-Type`,
+the serve-back header set: the stored magic-byte-detected `Content-Type`
+(`File::served_type()`: a script's type goes out as `application/octet-stream`, or
+a page's `<script>` tag could run an uploaded file),
 `X-Content-Type-Options: nosniff`, the caller's `Cache-Control` posture, and
 `Content-Disposition: attachment` for everything except the inline-safe raster
 allowlist (`File::is_inline_safe_type()`: png/jpeg/gif/webp/avif). Any other

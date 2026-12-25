@@ -23,6 +23,7 @@
  * still answers with its placeholder, as the certificate incident's evidence
  * (mgn_cert_problem). See check_cert_expiry().
  *
+ * @version 2.24.2 - an api check that cannot run says why
  * @version 2.24.1 - a node that cannot be saved is logged and named in the result, and the rest are still checked
  * @version 2.24 - the certificate of a node reached by an IPv6 address is read, so its expiry is watched
  * @version 2.23 - a site waiting for its buyer's address record is not probed: the error a probe stored while the name
@@ -477,7 +478,7 @@ class RunNodeUptimeChecks implements ScheduledTaskInterface {
 		}
 		$reason = isset($result['reason']) ? $result['reason'] : '';
 		if ($reason === 'config') {
-			return ['ok' => false, 'status' => 'skip', 'message' => 'api check selected but API keys not configured'];
+			return ['ok' => false, 'status' => 'skip', 'message' => 'api check selected, but: ' . $result['message']];
 		}
 		if ($reason === 'locked') {
 			return ['ok' => false, 'locked' => true, 'message' => $result['message'], 'status' => 'done'];
