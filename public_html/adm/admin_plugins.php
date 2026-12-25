@@ -1,5 +1,6 @@
 <?php
 /** @joinery-admin class=config */
+// @version 1.30 - a local fork says what it started from and which files differ; its hover no longer says it was uploaded
 // @version 1.29 - a plugin whose files are missing says what becomes of it, and one that is off offers Uninstall
 // @version 1.28 - the question before an uninstall says when photos, earlier versions and search texts go too
 // @version 1.27 - Deactivate asks first, saying what stops and what stays
@@ -115,7 +116,9 @@ $fork_versions = $page_vars['fork_versions'] ?? null;
 // plugin changed here since install (specs/local_edits_detected.md).
 $edited = $page_vars['edited'] ?? array();
 $edited_help = 'Changed on this site since Joinery shipped it (first difference: %s). The next deploy replaces it with the shipped version unless Keep my changes is pressed.';
-$fork_help = 'Uploaded here. Deploys leave it alone, so it gets no updates from Joinery, including security fixes, until Updates from Joinery is turned on.';
+$fork_help = 'Deploys leave it alone, so it gets no updates from Joinery, including security fixes, until Updates from Joinery is turned on.';
+// name => what a local fork started from and which files differ (ForkRecord::of()).
+$fork_records = $page_vars['fork_records'] ?? array();
 
 // Build Options dropdown links
 $altlinks = array();
@@ -416,6 +419,9 @@ $page->begin_box(array('altlinks' => $altlinks));
                 if ($plugin['plugin'] && !$is_sandboxed) {
                     if (!$plugin['plugin']->receives_upgrades() && ($is_shipped || !$plugin['directory_exists'])) {
                         $status_parts[] = Markup::format(' <span class="badge bg-warning" title="%s">Local fork</span>', $fork_help);
+                        if (isset($fork_records[$plugin['name']])) {
+                            $status_parts[] = Markup::of(PackageInstallPage::fork_record_html($fork_records[$plugin['name']]));
+                        }
                         $shipped = is_array($fork_versions) ? (string)($fork_versions[$plugin['name']] ?? '') : '';
                         if ($shipped !== '' && $shipped !== (string)$plugin['version']) {
                             $status_parts[] = Markup::format('<br><small class="text-muted">shipped version is %s</small>', $shipped);

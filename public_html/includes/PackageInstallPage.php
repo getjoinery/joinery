@@ -37,6 +37,8 @@
  * the URL, which carries only a request id or a staged directory name that
  * is checked against staging.
  *
+ * @version 1.9 - fork_record_html(): what a local fork started from and which files differ, for the Plugins and
+ *                Themes pages (fork_record.md D7)
  * @version 1.8 - folder deletes go through PathHelper::deleteTree(), which removes a link and never what it points to
  * @version 1.7 - upload() takes the name the upload was started for and refuses a ZIP that holds another
  * @version 1.6 - the publishing box refuses an unsigned package as a restricted host does: its sentence, no button
@@ -556,5 +558,35 @@ class PackageInstallPage {
 			. $notes
 			. '<div class="jy-replace-panel__buttons">' . $replace . ' ' . $discard . '</div>'
 			. '</div>';
+	}
+
+	/**
+	 * What a local fork started from, for the line under its badge: the
+	 * sentence, then how many files differ, opening to their names. Every
+	 * value is escaped here; the result is HTML.
+	 *
+	 * @param array $record ForkRecord::of()'s answer, with the differences
+	 */
+	public static function fork_record_html(array $record): string {
+		$e = function ($v) { return htmlspecialchars((string)$v, ENT_QUOTES, 'UTF-8'); };
+		$why = empty($record['known']) ? (string)($record['reason'] ?? '') : '';
+		$html = '<br><small class="text-muted"' . ($why !== '' ? ' title="' . $e($why) . '"' : '') . '>'
+			. $e(ForkRecord::sentence($record)) . '</small>';
+		$counts = ForkRecord::counts($record);
+		if ($counts === '') {
+			return $html;
+		}
+		$lists = '';
+		foreach (array('changed' => 'Changed', 'added' => 'Added', 'removed' => 'Removed', 'not_read' => 'Not read') as $key => $label) {
+			$paths = (array)($record[$key] ?? array());
+			if ($paths !== array()) {
+				$lists .= '<div><strong>' . $label . '</strong><br>' . implode('<br>', array_map($e, $paths)) . '</div>';
+			}
+		}
+		if ($lists === '') {
+			return $html . '<br><small class="text-muted">' . $e($counts) . '</small>';
+		}
+		return $html . '<details><summary><small class="text-muted">' . $e($counts) . '</small></summary>'
+			. '<small style="display:block;max-height:14rem;overflow:auto;">' . $lists . '</small></details>';
 	}
 }

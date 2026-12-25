@@ -81,6 +81,9 @@
  * Updates from Joinery is turned on. The by-name form writes no mark: the catalog's
  * copy is ours and keeps receiving upgrades.
  *
+ * @version 1.25 - an upload never brings its own fork record (removed from root's copy before it is placed, and
+ *                 again before the mark), and a replace carries the record of the copy it replaces when both have
+ *                 one signed list (ForkRecord, fork_record.md D5)
  * @version 1.24 - a verified package from a newer release than the site's is refused, exit 4, by name and uploaded
  * @version 1.23 - the unsigned-package alert is plain text whatever the package calls itself (sendText())
  * @version 1.22 - root runs no package's database half, signed or not: a root run starts it as the web user
@@ -387,13 +390,23 @@ function install_extension_register(string $type, string $name, $manager): void 
  * Written by root, before the database half, so the register step's read of
  * the manifest already sees it and the row never disagrees with the file.
  */
-function install_extension_mark_fork(string $type, string $name, $manager, string $target): void {
+function install_extension_mark_fork(string $type, string $name, $manager, string $target, ?array $old_record = null): void {
+	// An upload never brings its own record of what it started from: one in
+	// the package would say whatever its author liked. The mark's writer
+	// forgets one where the uploaded manifest did not already say false;
+	// this covers the manifest that did.
+	ForkRecord::forget($target);
 	if ($manager->writeManifestReceivesUpgrades($name, false) === false) {
 		fwrite(STDERR, "install_extension: could not write receives_upgrades into the $type's manifest\n");
 		exit(1);
 	}
+	// The copy this one replaced had the same signed list: what the site
+	// knew of it is still true of this one (fork_record.md D5).
+	$carried = $old_record !== null && ForkRecord::carry($target, $old_record);
 	install_extension_own($target);
 	echo "local fork: receives_upgrades=false written to the $type's manifest; deploys leave $name alone until Updates from Joinery is turned on\n";
+	$record = ForkRecord::of($target, false);
+	echo 'local fork: ' . ForkRecord::transcript($record) . ($carried ? ' (carried from the copy it replaced)' : '') . "\n";
 }
 
 /**
@@ -768,6 +781,8 @@ try {
 	$tell_admins = true;
 	// Set when --replace set an installed copy aside: what it was, where it is.
 	$replaced = null;
+	// What that copy started from (ForkRecord::of()), read before it moved.
+	$old_fork_record = null;
 
 	if ($staged !== '') {
 		// ---- from a directory the web side unpacked and checked ------------
@@ -976,6 +991,9 @@ try {
 			}
 			$old_manifest = $manager->liveManifest($staged_name);
 			$old_version = is_array($old_manifest) ? (string)($old_manifest['version'] ?? '') : '';
+			// Read before the copy moves aside: an upload with the same signed
+			// list carries this on (install_extension_mark_fork()).
+			$old_fork_record = ForkRecord::of($target, false);
 			$keep = $target . '.replaced.' . gmdate('YmdHis');
 			if (!@rename($target, $keep)) {
 				fwrite(STDERR, "install_extension: could not move the existing $type aside\n");
@@ -1008,6 +1026,11 @@ try {
 				echo "$type $staged_name: $early_column = $trust (before its files are placed)\n";
 			}
 		}
+		// A record the upload brought is its author's word, not the site's. It
+		// goes from root's own copy before that copy is placed, so a run that
+		// ends between here and the mark leaves none standing, and a sandboxed
+		// package, which is never marked, places none either.
+		ForkRecord::forget($dir);
 		$copied = install_extension_copy_tree($dir, $target);
 		// What this process read of the old copy (liveManifest()) is not what
 		// is on disk now.
@@ -1046,7 +1069,7 @@ try {
 		// mark (its manifest admits no such key): no release ships one, so a
 		// deploy always keeps it (DeploymentHelper::preserveReason).
 		if ($kind !== 'sandboxed') {
-			install_extension_mark_fork($type, $name, $manager, $target);
+			install_extension_mark_fork($type, $name, $manager, $target, $old_fork_record);
 		}
 
 		if ($type === 'plugin') {

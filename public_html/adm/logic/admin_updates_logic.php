@@ -12,6 +12,7 @@
  * itself here too. The origin publishes releases instead of installing them,
  * so it is not offered the button.
  *
+ * @version 1.4 - each fork says what it started from (ForkRecord)
  * @version 1.3 - a managed site may update itself; only the origin is refused
  * @version 1.2 - Installed with Install anyway lists a sandboxed plugin our key did not sign, with its approver
  * @version 1.1 - the offered version is ReleaseProvenance::offered(), shared with the node Updates tab
@@ -123,13 +124,15 @@ function admin_updates_forks(bool $origin): array {
 		if (!$plugin->plugin_directory_exists()) {
 			continue;
 		}
-		$out[] = array('type' => 'plugin', 'name' => (string)$plugin->get('plg_name'), 'version' => (string)$plugin->get_version());
+		$out[] = array('type' => 'plugin', 'name' => (string)$plugin->get('plg_name'), 'version' => (string)$plugin->get_version(),
+			'started' => ForkRecord::sentence(ForkRecord::of(PathHelper::getAbsolutePath('plugins/' . (string)$plugin->get('plg_name')), false)));
 	}
 	foreach (new MultiTheme(array('thm_receives_upgrades' => false)) as $theme) {
 		if (!is_dir(PathHelper::getIncludePath('theme/' . (string)$theme->get('thm_name')))) {
 			continue;
 		}
-		$out[] = array('type' => 'theme', 'name' => (string)$theme->get('thm_name'), 'version' => (string)$theme->get('thm_version'));
+		$out[] = array('type' => 'theme', 'name' => (string)$theme->get('thm_name'), 'version' => (string)$theme->get('thm_version'),
+			'started' => ForkRecord::sentence(ForkRecord::of(PathHelper::getIncludePath('theme/' . (string)$theme->get('thm_name')), false)));
 	}
 	if ($out !== array() && !$origin) {
 		try {

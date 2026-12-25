@@ -19,6 +19,8 @@
  *
  * Run: php tests/run.php --only=tests/security/package_replace_test.php
  *
+ * @version 1.2 - the fork's record: read before the old copy moves, never brought by an upload, carried
+ *                after the mark (fork_record.md D5)
  * @version 1.1 - declares the installer it reads as covered, so a change to it reruns this
  * @version 1.0
  */
@@ -77,12 +79,35 @@ check($back_at !== false && $back_at < $restore_at && strpos($between, "if (\$ea
 
 section('An uploaded package is a local fork, in the manifest, before the database half');
 
-$mark_at     = strpos($installer, 'install_extension_mark_fork($type, $name, $manager, $target);');
+$mark_at     = strpos($installer, 'install_extension_mark_fork($type, $name, $manager, $target, $old_fork_record);');
 $register_at = strpos($installer, '// ---- the database half');
 check($mark_at !== false && $copy_at < $mark_at && $register_at !== false && $mark_at < $register_at,
 	'the fork mark is written after the files are in place and before anything registers them');
 check(strpos($installer, '$manager->writeManifestReceivesUpgrades($name, false)') !== false,
 	'the mark is receives_upgrades: false in the live manifest');
+
+// What a fork started from (fork_record.md D5). The record is the
+// site's own word, so an upload never brings one, and a replace carries the
+// one the site already held for the same signed list.
+$read_old_at = strpos($installer, '$old_fork_record = ForkRecord::of($target, false);');
+check($read_old_at !== false && $aside_at !== false && $read_old_at < $aside_at,
+	'the record of the copy being replaced is read before that copy is moved aside');
+$mark_fn    = (string)substr($installer, (int)strpos($installer, 'function install_extension_mark_fork('), 1800);
+$forget_at  = strpos($mark_fn, 'ForkRecord::forget($target);');
+$writer_at  = strpos($mark_fn, '$manager->writeManifestReceivesUpgrades($name, false)');
+$carry_at   = strpos($mark_fn, 'ForkRecord::carry($target, $old_record)');
+$own_at     = strpos($mark_fn, 'install_extension_own($target);');
+check($forget_at !== false && $writer_at !== false && $forget_at < $writer_at,
+	'a record the upload brought is removed before the mark is written');
+check($carry_at !== false && $writer_at < $carry_at && $own_at !== false && $carry_at < $own_at,
+	'the old copy\'s record is carried after the mark, and before the folder is handed back to the tree\'s owner');
+$strip_at = strpos($installer, 'ForkRecord::forget($dir);');
+check($strip_at !== false && $verify_at !== false && $verify_at < $strip_at && $strip_at < $copy_at,
+	'and from root\'s own copy before it is placed, after the verdict: a run that ends early leaves none standing');
+check(strpos($mark_fn, 'ForkRecord::transcript($record)') !== false && strpos($dispatcher, 'ForkRecord::transcript($record)') !== false,
+	'both transcripts say what the fork started from, and say when the record could not be written');
+check(substr_count($installer, 'ForkRecord::keep(') === 0,
+	'the installer never writes a record itself: the mark\'s one writer does');
 check(strpos($installer, "\$arg === '--uploaded'") === false && strpos($installer, "thm_receives_upgrades") === false,
 	'the row is never written directly: the sync carries the manifest\'s value onto it (B6)');
 check(strpos($installer, "'package_replaced'") !== false && strpos($installer, 'replaced $type $name') !== false,

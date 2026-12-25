@@ -4,6 +4,7 @@ require_once(__DIR__ . '/../../includes/PathHelper.php');
 /**
  * admin_themes_logic — the Themes page.
  *
+ * @version 1.10 - fork_records: what each local fork started from and which files differ (ForkRecord)
  * @version 1.9 - missing_look: the chosen look while its files are missing
  * @version 1.8 - Permanently Delete is a root request, whose panel ?removal_request= shows again; the row of a
  *                deleted theme goes as the page loads once its files are gone
@@ -310,6 +311,16 @@ function admin_themes_logic(array $input): LogicResult {
 		}
 	}
 
+	// What each local fork started from and which files differ since: name =>
+	// ForkRecord::of()'s answer. Reads the fork's own folder and the node's
+	// keys; a page with no fork reads nothing.
+	$fork_records = array();
+	foreach ($themes as $entry) {
+		if (!empty($entry['theme']) && $entry['directory_exists'] && !$entry['theme']->receives_upgrades()) {
+			$fork_records[$entry['name']] = ForkRecord::of(PathHelper::getAbsolutePath('theme/' . $entry['name']));
+		}
+	}
+
 	// Shipped themes whose files were changed on this site since install:
 	// name => the first differing file. A fork is left out (deploys already
 	// keep it). Reads only the files and the node's own key, so a page load
@@ -332,6 +343,7 @@ function admin_themes_logic(array $input): LogicResult {
 		'themes' => $themes,
 		'replace_panel' => $replace_panel,
 		'fork_versions' => $fork_versions,
+		'fork_records' => $fork_records,
 		'edited' => $edited,
 		// The two slots: the page theme and the look (specs/style_themes.md).
 		'page_theme' => (string)Globalvars::get_instance()->get_setting('theme_template', true, true),

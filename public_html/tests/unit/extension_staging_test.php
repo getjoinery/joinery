@@ -20,6 +20,7 @@
  *
  * Run: php tests/unit/extension_staging_test.php
  *
+ * @version 1.7 - the fork mark's call carries the record of the copy it replaced (fork_record.md D5)
  * @version 1.6 - on the publishing box a sandboxed plugin from disk is checked against the switch and recorded sandboxed
  * @version 1.5 - the publishing box refuses an unverified staged package ahead of the acknowledgement (D6);
  *                declares the installer it reads as covered
@@ -164,7 +165,7 @@ check(strpos($installer, "echo 'verdict: ' . \$verdict->line()") !== false,
 // (specs/package_replace_on_upload.md; package_replace_test pins the order).
 $staged_branch = substr($installer, strpos($installer, "if (\$staged !== '') {"));
 $staged_branch = substr($staged_branch, 0, strpos($staged_branch, "// ---- by name, from the upgrade source"));
-check(strpos($staged_branch, 'install_extension_mark_fork($type, $name, $manager, $target);') !== false,
+check(strpos($staged_branch, 'install_extension_mark_fork($type, $name, $manager, $target, $old_fork_record);') !== false,
 	'the staged form marks what it installs a local fork');
 $byname_branch = substr($installer, strpos($installer, "// ---- by name, from the upgrade source"));
 $byname_branch = substr($byname_branch, 0, strpos($byname_branch, '// ---- the database half'));

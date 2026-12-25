@@ -1,5 +1,6 @@
 <?php
 /** @joinery-admin class=config */
+// @version 1.12 - a local fork says what it started from and which files differ; its hover no longer says it was uploaded
 // @version 1.11 - the chosen look is named, and can be removed, while its files are missing
 // @version 1.10 - a theme being deleted says so, with its request's state and transcript, and offers no action until it is done
 // @version 1.9 - Sync names the page blocks it could not register, in yellow
@@ -54,7 +55,9 @@ $fork_versions = $page_vars['fork_versions'] ?? null;
 // theme changed here since install (specs/local_edits_detected.md).
 $edited = $page_vars['edited'] ?? array();
 $edited_help = 'Changed on this site since Joinery shipped it (first difference: %s). The next deploy replaces it with the shipped version';
-$fork_help = 'Uploaded here. Deploys leave it alone, so it gets no updates from Joinery, including security fixes, until Updates from Joinery is turned on.';
+$fork_help = 'Deploys leave it alone, so it gets no updates from Joinery, including security fixes, until Updates from Joinery is turned on.';
+// name => what a local fork started from and which files differ (ForkRecord::of()).
+$fork_records = $page_vars['fork_records'] ?? array();
 
 $page = new AdminPage();
 
@@ -246,6 +249,9 @@ $page->begin_box(array('altlinks' => $altlinks));
                                 $is_shipped = $theme && !$is_system && $files_exist && !$being_deleted && ThemeManager::getInstance()->isShipped($theme_name);
                                 if (!$receives_upgrades && ($is_shipped || !$files_exist)) {
                                     $badges[] = '<span class="badge bg-warning" title="' . htmlspecialchars($fork_help) . '">Local fork</span>';
+                                    if (isset($fork_records[$theme_name])) {
+                                        $badges[] = PackageInstallPage::fork_record_html($fork_records[$theme_name]);
+                                    }
                                     $shipped = is_array($fork_versions) ? (string)($fork_versions[$theme_name] ?? '') : '';
                                     if ($shipped !== '' && $shipped !== (string)$version) {
                                         $badges[] = '<small class="text-muted">shipped version is ' . htmlspecialchars($shipped) . '</small>';

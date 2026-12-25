@@ -29,6 +29,8 @@ require_once(PathHelper::getIncludePath('includes/Globalvars.php'));
  *                when asked ('judge_found'), so the sync inside an install does not; a directory whose
  *                signing record is another directory's (a renamed copy of a signed theme) is found too;
  *                a found package that verifies as signed loses the mark
+ * @version 1.9 - writeManifestReceivesUpgrades() keeps the fork's record when it writes false and removes it
+ *                when it writes true (ForkRecord, fork_record.md D5); exportZip() leaves the record out
  * @version 1.8 - sync() records a verdict on a package that is on disk and has none yet: a theme or plugin
  *                put in the tree by hand, which no install path judged (diskVerdict(), recordDiskVerdict());
  *                never on the publishing box, whose tree is its source
@@ -993,6 +995,11 @@ abstract class AbstractExtensionManager {
             if (!$top_level_pair && PackageSignature::excluded($prefix . $rel)) {
                 continue;
             }
+            // The fork's record is this site's own word and never travels: one
+            // that came in with an upload would say whatever its author liked.
+            if ($rel === ForkRecord::FILE_NAME) {
+                continue;
+            }
             $zip->addFile($file->getPathname(), $name . '/' . $rel);
             $count++;
         }
@@ -1127,12 +1134,17 @@ abstract class AbstractExtensionManager {
      * A directory with no manifest gets a stub naming itself, so an on-disk
      * extension the operator chose to keep is kept.
      *
+     * The fork's record follows the mark (ForkRecord, fork_record.md
+     * D5): written when the mark is, removed when updates come back on.
+     *
      * @param string $name Extension directory name
      * @param bool $receives_upgrades
+     * @param string|null $keys_file The key file the record is checked against; the node's own when null
      * @return int|false Bytes written, or false when the manifest cannot be read or written
      */
-    public function writeManifestReceivesUpgrades($name, $receives_upgrades) {
+    public function writeManifestReceivesUpgrades($name, $receives_upgrades, $keys_file = null) {
         $manifest_path = $this->getExtensionPath($name) . '/' . $this->manifest_filename;
+        $was_fork = false;
 
         if (!file_exists($manifest_path)) {
             $manifest = array(
@@ -1147,23 +1159,71 @@ abstract class AbstractExtensionManager {
             if (!is_array($manifest)) {
                 return false;
             }
+            $was_fork = array_key_exists('receives_upgrades', $manifest) && $manifest['receives_upgrades'] === false;
             // The one value changed in place, every other byte kept: the
             // manifest is a signed file, so writing back the value it shipped
             // with must give back the bytes that were signed, or the package
             // reads as edited (specs/local_edits_detected.md). Re-encoded
             // only when the member is missing or the in-place edit did not
             // land on the top-level member.
-            $value = $receives_upgrades ? 'true' : 'false';
-            $in_place = preg_replace('/("receives_upgrades"\s*:\s*)(true|false)/', '${1}' . $value, $contents, 1, $count);
-            $check = $count === 1 ? json_decode((string)$in_place, true) : null;
+            $in_place = self::manifestWithMark($contents, (bool)$receives_upgrades);
+            $check = $in_place !== null ? json_decode($in_place, true) : null;
             if (is_array($check) && ($check['receives_upgrades'] ?? null) === (bool)$receives_upgrades
                 && array_diff_key($check, array('receives_upgrades' => 1)) == array_diff_key($manifest, array('receives_upgrades' => 1))) {
-                return file_put_contents($manifest_path, $in_place);
+                $written = file_put_contents($manifest_path, $in_place);
+                $this->recordFork($name, (bool)$receives_upgrades, $was_fork, $written !== false, $keys_file);
+                return $written;
             }
             $manifest['receives_upgrades'] = (bool)$receives_upgrades;
         }
 
-        return file_put_contents($manifest_path, json_encode($manifest, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES) . "\n");
+        $written = file_put_contents($manifest_path, json_encode($manifest, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES) . "\n");
+        $this->recordFork($name, (bool)$receives_upgrades, $was_fork, $written !== false, $keys_file);
+        return $written;
+    }
+
+    /**
+     * A manifest's text with the fork mark set to $value and every other byte
+     * kept, or null when the text holds no mark to set. The one place that
+     * knows how the mark is written: the writer above sets it with this, and
+     * ForkRecord asks whether a manifest is the signed one but for its mark.
+     *
+     * @param string $contents A plugin.json or theme.json, as text
+     * @param bool $value
+     * @return string|null
+     */
+    public static function manifestWithMark($contents, $value) {
+        $out = preg_replace('/("receives_upgrades"\s*:\s*)(true|false)/', '${1}' . ($value ? 'true' : 'false'), (string)$contents, 1, $count);
+        return $count === 1 && is_string($out) ? $out : null;
+    }
+
+    /**
+     * The fork's record, after the mark is written. Updates on: the record
+     * goes, so a package nothing else changed reads as shipped again. A fork
+     * just made: whatever lies under the record's name is not this site's
+     * word about this fork (a restore, a site copy or a failed removal left
+     * it), so it goes first, and the signed list is asked about with
+     * today's keys. A fork that already was one keeps a record that stands.
+     *
+     * @param string $name Extension directory name
+     * @param bool $receives_upgrades What the mark now says
+     * @param bool $was_fork Whether the manifest said false before this write
+     * @param bool $written Whether the mark's write succeeded
+     * @param string|null $keys_file The key file; the node's own when null
+     */
+    protected function recordFork($name, $receives_upgrades, $was_fork, $written, $keys_file = null) {
+        if (!$written) {
+            return;
+        }
+        $dir = $this->getExtensionPath($name);
+        if ($receives_upgrades) {
+            ForkRecord::forget($dir);
+            return;
+        }
+        if (!$was_fork) {
+            ForkRecord::forget($dir);
+        }
+        ForkRecord::keep($dir, $keys_file);
     }
 
     /**

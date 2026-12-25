@@ -4,6 +4,7 @@ require_once(__DIR__ . '/../../includes/PathHelper.php');
 /**
  * admin_plugins_logic — the Plugins page.
  *
+ * @version 1.14 - fork_records: what each local fork started from and which files differ (ForkRecord)
  * @version 1.13 - opening the page notes each finished removal on the plugin's row
  * @version 1.12 - ?installer_request= also shows a remove_plugin request's panel, which an uninstalled plugin's
  *                transcript link names
@@ -403,6 +404,17 @@ function admin_plugins_logic(array $input): LogicResult {
 		}
 	}
 
+	// What each local fork started from and which files differ since: name =>
+	// ForkRecord::of()'s answer. Reads the fork's own folder and the node's
+	// keys; a page with no fork reads nothing.
+	$fork_records = array();
+	foreach ($plugins as $entry) {
+		if ($entry['plugin'] && $entry['directory_exists'] && !$entry['plugin']->receives_upgrades()
+				&& !SandboxPlugins::isSandboxed($entry['name'])) {
+			$fork_records[$entry['name']] = ForkRecord::of(PathHelper::getAbsolutePath('plugins/' . $entry['name']));
+		}
+	}
+
 	// Shipped plugins whose files were changed on this site since install:
 	// name => the first differing file. A fork is left out (deploys already
 	// keep it), and so is anything with no files to check. Reads only the
@@ -479,6 +491,7 @@ function admin_plugins_logic(array $input): LogicResult {
 		'unsigned_warning' => $unsigned_warning,
 		'replace_panel' => $replace_panel,
 		'fork_versions' => $fork_versions,
+		'fork_records' => $fork_records,
 		'edited' => $edited,
 		'root_actor_notice' => AdminPage::root_actor_notice()
 	));

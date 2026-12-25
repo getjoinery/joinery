@@ -24,6 +24,7 @@
  * Exit 0 = done. Anything else is recorded against the request and shown to
  * whoever submitted it.
  *
+ * @version 1.19 - set_receives_upgrades says what a fork started from (ForkRecord, fork_record.md D7)
  * @version 1.18 - remove_theme: delete theme/<name> after ThemeRemoval's checks pass
  * @version 1.17 - host_helper is refused here: the host converger carries it out itself (specs/php_service_sandbox.md D3)
  * @version 1.16 - publish_upgrade asks core whether this site publishes (DeploymentHelper::isUpgradeServer), so root
@@ -388,6 +389,11 @@ switch ($kind) {
 		root_request_own($dir);
 		echo "$type $name receives_upgrades=" . ($value ? 'true' : 'false')
 			. ($value ? ' (the next deploy replaces it with the shipped version)' : ' (a local fork: deploys leave it alone)') . "\n";
+		if (!$value) {
+			// The mark's writer kept the fork's record; this says what it holds.
+			$record = ForkRecord::of($dir, false);
+			echo "$type $name " . ForkRecord::transcript($record) . "\n";
+		}
 		exit(0);
 	case 'remove_plugin':
 		// The file half of a plugin uninstall. The request carries a name; the
