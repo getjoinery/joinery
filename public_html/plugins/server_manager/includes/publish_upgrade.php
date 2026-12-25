@@ -32,7 +32,10 @@
 
 	// Resolved here, in the scope that owns $full_site_dir, so the log helpers
 	// below never have to assume this file was included at global scope.
-	$GLOBALS['publish_log_dir'] = $full_site_dir . '/logs/publish';
+	// Root's log is in root's own folder for the site: logs/ is the web user's,
+	// and a link there under the log's name would take root's write elsewhere.
+	$root_folder = RootState::ownDir($full_site_dir);
+	$GLOBALS['publish_log_dir'] = $root_folder !== null ? $root_folder . '/publish_logs' : $full_site_dir . '/logs/publish';
 	// When this run began, so a root run can tell the files it created from
 	// the ones it found. See publish_adopt_created_files().
 	$GLOBALS['publish_started_at'] = time();
@@ -173,11 +176,9 @@
 	require_once(PathHelper::getIncludePath('plugins/server_manager/includes/PublishLog.php'));
 	PublishLog::start($GLOBALS['publish_log_dir']);
 	register_shutdown_function(function () use ($full_site_dir) {
-		// Adopt before the log is written so the count is in the log, then
-		// once more for the log file itself, which a root run has just created.
+		// Adopt before the log is written, so the count is in the log.
 		publish_adopt_created_files($full_site_dir, $GLOBALS['publish_started_at']);
 		PublishLog::write(error_get_last());
-		publish_adopt_created_files($full_site_dir, $GLOBALS['publish_started_at'], false);
 	});
 
 	/**
@@ -185,8 +186,7 @@
 	 *
 	 * A publish runs as root when it is a job of this management node's own
 	 * agent, and root is the one reader of the signing key. Every file it
-	 * creates in the tree — release archives, the agent bundle, publish logs,
-	 * the re-signed manifests, the install SQL — would otherwise belong to
+	 * creates in the tree — release archives, the agent bundle, the re-signed manifests, the install SQL — would otherwise belong to
 	 * root, and the web tier and the deploy user could read but never replace
 	 * or remove them: retention could not reclaim an archive, the next
 	 * hand publish as user1 could not overwrite the manifest. So before it

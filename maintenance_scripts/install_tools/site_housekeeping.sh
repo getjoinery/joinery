@@ -4,6 +4,7 @@
 # rotation, on bare metal its scheduled-task cron entry, and in a container
 # its signed release manifest.
 #
+# Version: 1.14 - The kept release manifest's folder is root's own, made new where it was not (_kept_manifest.sh)
 # Version: 1.13 - The retired sandboxed-plugin runner's removal (1.12) is gone: every managed node is clean
 # Version: 1.11 - The converger's log block also names a site container's, in its state volume
 #                (/var/lib/joinery/sites/SITENAME/host_converger.log); the 11-08 rendering is an earlier rendering
@@ -491,10 +492,12 @@ fi
 # not re-hashed on every converge.
 MANIFEST="${SITE_ROOT}/RELEASE_MANIFEST"
 HELD="${SITE_ROOT}/config/release_manifest"
-manifest_matches() {   # $1 = a RELEASE_MANIFEST beside its .sig: does the code match it?
-    [[ -f "$1" && -f "$1.sig" ]] && (cd "${SITE_ROOT}" && sha256sum -c --status "$1") 2>/dev/null
-}
-if [[ "${IN_CONTAINER}" == 0 || ! -f "${MANIFEST}" || ! -d "${SITE_ROOT}/config" ]]; then
+# shellcheck source=_kept_manifest.sh
+. "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/_kept_manifest.sh"
+if [[ "${IN_CONTAINER}" == 1 && -d "${SITE_ROOT}/config" ]] && ! kept_manifest_own "${SITE_ROOT}"; then
+    warn "could not make ${HELD} root's own; the kept release manifest was not looked at"
+    FAILED=1
+elif [[ "${IN_CONTAINER}" == 0 || ! -f "${MANIFEST}" || ! -d "${SITE_ROOT}/config" ]]; then
     :   # on disk nothing puts an older manifest back; a site with no manifest has none to keep
 elif cmp -s "${MANIFEST}" "${HELD}/RELEASE_MANIFEST" && cmp -s "${MANIFEST}.sig" "${HELD}/RELEASE_MANIFEST.sig"; then
     :   # the two agree
@@ -502,11 +505,11 @@ else
     PAIR_KEY="$(cat "${MANIFEST}" "${HELD}/RELEASE_MANIFEST" "${SITE_ROOT}/public_html/VERSION" 2>/dev/null | sha256sum | cut -c1-64)"
     if [[ "$(cat "${HELD}/unmatched" 2>/dev/null)" == "${PAIR_KEY}" ]]; then
         :   # named already; nothing has changed since
-    elif manifest_matches "${MANIFEST}"; then
-        mkdir -p "${HELD}" && install -m 644 "${MANIFEST}" "${MANIFEST}.sig" "${HELD}/" && rm -f "${HELD}/unmatched" \
+    elif kept_manifest_matches "${MANIFEST}" "${SITE_ROOT}"; then
+        kept_manifest_put "${SITE_ROOT}" \
             && say "kept this release's manifest in config/release_manifest" \
             || { warn "could not keep the release manifest in ${HELD}"; FAILED=1; }
-    elif manifest_matches "${HELD}/RELEASE_MANIFEST"; then
+    elif kept_manifest_matches "${HELD}/RELEASE_MANIFEST" "${SITE_ROOT}"; then
         install -m 644 "${HELD}/RELEASE_MANIFEST" "${HELD}/RELEASE_MANIFEST.sig" "${SITE_ROOT}/" && rm -f "${HELD}/unmatched" \
             && say "put back the release manifest the code matches; the site root held another release's" \
             || { warn "could not put the release manifest back at ${SITE_ROOT}"; FAILED=1; }

@@ -57,6 +57,7 @@
 # @version 1.9 - clears the release files a publish left in a plugin or theme folder main dropped (step 5);
 #               vendorprobe's folder outlived its removal (4ff27c7fd) and every run on dev warned of it
 # @version 1.8 - postgres over the socket, not -h localhost: the developer's account signs in by the joinery_admin map (specs/postgres_superuser_peer_auth.md); ~/.pgpass answers the socket too until then
+# @version 1.8 - the site's database is asked as the site's own user (_site_db.sh), never as postgres
 # @version 1.7 - update_database is owed by where the checkout is, not by what this run pulled: the commit
 #               it last ran at is kept, and every run compares. A publish caught up with a commit pushed
 #               mid-publish (c5d95d22d, 11-23) by pulling it itself, so no run here ever saw it arrive
@@ -86,8 +87,10 @@ umask 022   # see 1.1: the converger runs this tree's installers as root
 # The checkout this script sits in, so it serves whichever box holds a checkout.
 HERE="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
 REPO="${FOLLOW_MAIN_REPO:-${HERE%/maintenance_scripts/dev_tools}}"   # override only to try it on a scratch clone
-# The site's database carries the site's name, which is the checkout folder's.
-SITE_DB="${FOLLOW_MAIN_DB:-$(basename "$REPO")}"
+# This box's own site is asked as its own database user, the one its config names.
+# shellcheck source=../install_tools/_site_db.sh
+. "$HERE/../install_tools/_site_db.sh"
+site_db() { site_psql "$REPO/config/Globalvars_site.php" "$@"; }
 # The agent source. A scratch REPO never reaches the real agent checkout: with
 # FOLLOW_MAIN_REPO set, the agent is followed only where FOLLOW_MAIN_AGENT_REPO
 # names a scratch one too.
@@ -121,7 +124,7 @@ publish_building() {
         return
     fi
     local building
-    building="$(psql -w -U postgres -d "$SITE_DB" -Atc "SELECT count(*) FROM mjb_management_jobs
+    building="$(site_db -Atc "SELECT count(*) FROM mjb_management_jobs
         WHERE mjb_job_type = 'publish_upgrade' AND mjb_status IN ('queued', 'pending', 'running')
         AND mjb_create_time > now() - interval '3 hours'" 2>/dev/null)"
     [ "${building:-0}" != "0" ] || pgrep -f 'publish_upgrade\.php' >/dev/null 2>&1
@@ -249,7 +252,8 @@ schema_owed() {
 # and the session's input closes. Not getting it only means running unheld.
 hold_task_passes() {
     [ -z "${FOLLOW_MAIN_REPO:-}" ] || return 0   # a scratch clone holds nothing of this box's
-    coproc TASK_HOLD { psql -w -U postgres -d "$SITE_DB" -Atq 2>/dev/null; }
+    # No limit on a statement: the lock below waits on its own.
+    coproc TASK_HOLD { SITE_PSQL_SECONDS=0 site_db -Atq 2>/dev/null; }
     printf '%s\n' "SELECT pg_advisory_lock_shared(hashtext('scheduled_tasks'), hashtext('test_hold'));" \
         "SET lock_timeout = '90s';" \
         "SELECT pg_advisory_lock(hashtext('scheduled_tasks'), hashtext('pass'));" \

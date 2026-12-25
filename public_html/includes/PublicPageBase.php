@@ -1336,7 +1336,8 @@ abstract class PublicPageBase {
 			(string)$settings->get_setting('csp_strict_scripts', false, true),
 			$this->csp_connect_origins,
 			array_merge($this->csp_form_origins,
-				self::site_form_origins((string)$settings->get_setting('csp_form_hosts', false, true)))
+				self::site_form_origins((string)$settings->get_setting('csp_form_hosts', false, true))),
+			self::uses_google_captcha($settings)
 		);
 		// This runs twice for some pages, so whatever an earlier call sent
 		// goes first. Then each is added without replacing: two Report-Only
@@ -1364,7 +1365,7 @@ abstract class PublicPageBase {
 	 *
 	 * Every host here is a single-purpose vendor the platform itself embeds:
 	 * the payment providers (script, checkout frames, their API calls, the
-	 * redirect form), hCaptcha and reCAPTCHA, YouTube and Vimeo players, and
+	 * redirect form), hCaptcha, YouTube and Vimeo players, and
 	 * Google Fonts (stylesheet + font files) — plus, in frame-src only, the
 	 * embeddable products operators paste into content. There is deliberately no
 	 * general-purpose script CDN (cdnjs, jsdelivr, unpkg, code.jquery.com,
@@ -1372,6 +1373,9 @@ abstract class PublicPageBase {
 	 * that CDN hosts, including the ones written to defeat a CSP, so the
 	 * allowlist would be worth nothing. Every library the platform uses ships
 	 * under assets/vendor or the theme; plugins load every asset locally.
+	 * Google's reCAPTCHA is named only on a site that uses it, and by its own
+	 * files, never by its hosts: www.google.com and www.gstatic.com serve many
+	 * other scripts, some of which run whatever their address tells them to.
 	 * Images and media stay open to any https host — operator content and
 	 * the mail reader load them from everywhere (security_inventory.md S8).
 	 *
@@ -1395,8 +1399,11 @@ abstract class PublicPageBase {
 	 * @param string[] $extra_connect origins (scheme://host[:port]) this render adds to connect-src
 	 * @param string[] $extra_form    origins this render adds to form-action
 	 * @param bool     $strict        the strict policy: no inline script at all
+	 * @param bool     $google_captcha this site shows Google's reCAPTCHA (uses_google_captcha()):
+	 *                                script-src names the files that box loads (GOOGLE_CAPTCHA_SCRIPTS)
 	 */
-	public static function csp_policy(array $extra_connect = array(), array $extra_form = array(), bool $strict = false) {
+	public static function csp_policy(array $extra_connect = array(), array $extra_form = array(), bool $strict = false,
+			bool $google_captcha = false) {
 		$policy = array(
 			'default-src'     => array("'self'"),
 			'script-src'      => array("'self'", "'unsafe-inline'",
@@ -1407,7 +1414,6 @@ abstract class PublicPageBase {
 				'https://js.stripe.com',
 				'https://www.paypal.com', 'https://www.paypalobjects.com',
 				'https://hcaptcha.com', 'https://*.hcaptcha.com',
-				'https://www.google.com', 'https://www.gstatic.com',
 				// Cloudflare injects its Web Analytics beacon at the edge on a
 				// zone that has it on; the proxy already carries every byte of
 				// the site, so its own beacon host adds no trust. Turn the
@@ -1458,6 +1464,9 @@ abstract class PublicPageBase {
 				'https://cloud.digitalocean.com', 'https://dnsimple.com'),
 			'frame-ancestors' => array("'self'"),
 		);
+		if ($google_captcha) {
+			array_push($policy['script-src'], ...self::GOOGLE_CAPTCHA_SCRIPTS);
+		}
 		if ($strict) {
 			$policy['script-src'] = array_values(array_diff($policy['script-src'], array("'unsafe-inline'")));
 			// The first 40 characters of a refused script or handler come with
@@ -1477,6 +1486,25 @@ abstract class PublicPageBase {
 			}
 		}
 		return $policy;
+	}
+
+	/**
+	 * What Google's reCAPTCHA box loads, for script-src: api.js, and the release
+	 * files api.js itself asks for.
+	 */
+	const GOOGLE_CAPTCHA_SCRIPTS = array(
+		'https://www.google.com/recaptcha/api.js',
+		'https://www.gstatic.com/recaptcha/releases/',
+	);
+
+	/**
+	 * Whether this site shows Google's reCAPTCHA: both of its keys are set. The
+	 * settings page previews the box from then on, beside hCaptcha too, which is
+	 * the one a form shows when both are set up.
+	 */
+	public static function uses_google_captcha($settings): bool {
+		return (string)$settings->get_setting('captcha_public', false, true) !== ''
+			&& (string)$settings->get_setting('captcha_private', false, true) !== '';
 	}
 
 	/**
@@ -1597,15 +1625,17 @@ abstract class PublicPageBase {
 	 *                          it is enforced
 	 * @param string[] $extra_connect origins this render adds to connect-src
 	 * @param string[] $extra_form    origins this render adds to form-action
+	 * @param bool     $google_captcha as csp_policy()
 	 * @return array|null [header name, header value]
 	 */
-	public static function csp_header($enabled, $report_only, array $extra_connect = array(), array $extra_form = array()) {
+	public static function csp_header($enabled, $report_only, array $extra_connect = array(), array $extra_form = array(),
+			bool $google_captcha = false) {
 		if (!$enabled) {
 			return null;
 		}
 		return array(
 			$report_only ? 'Content-Security-Policy-Report-Only' : 'Content-Security-Policy',
-			self::csp_value(self::csp_policy($extra_connect, $extra_form), $report_only),
+			self::csp_value(self::csp_policy($extra_connect, $extra_form, false, $google_captcha), $report_only),
 		);
 	}
 
@@ -1648,20 +1678,22 @@ abstract class PublicPageBase {
 	 * site in both modes. Nothing is sent while enable_csp is off.
 	 *
 	 * @param string $strict csp_strict_scripts: off, report or enforce (anything else is off)
+	 * @param bool $google_captcha as csp_policy()
 	 * @return array<int, array{0: string, 1: string}>
 	 */
-	public static function csp_headers($enabled, $report_only, string $strict, array $extra_connect = array(), array $extra_form = array()) {
+	public static function csp_headers($enabled, $report_only, string $strict, array $extra_connect = array(), array $extra_form = array(),
+			bool $google_captcha = false) {
 		if (!$enabled) {
 			return array();
 		}
 		if ($strict !== 'report' && $strict !== 'enforce') {
-			return array(self::csp_header(true, $report_only, $extra_connect, $extra_form));
+			return array(self::csp_header(true, $report_only, $extra_connect, $extra_form, $google_captcha));
 		}
-		$strict_policy = self::csp_policy($extra_connect, $extra_form, true);
+		$strict_policy = self::csp_policy($extra_connect, $extra_form, true, $google_captcha);
 		$report_uri = array('report-uri ' . self::CSP_REPORT_PATH);
 		if ($strict === 'report') {
 			return array(
-				self::csp_header(true, $report_only, $extra_connect, $extra_form),
+				self::csp_header(true, $report_only, $extra_connect, $extra_form, $google_captcha),
 				array('Content-Security-Policy-Report-Only', self::csp_value($strict_policy, true, $report_uri)),
 			);
 		}
@@ -1702,13 +1734,18 @@ abstract class PublicPageBase {
 		// code from an email) says so ('credential_in_address' => true). The
 		// address then goes nowhere: no Referer carries it to the next site, no
 		// analytics script reads it, no page-view row records it, and no search
-		// engine is invited to index it.
+		// engine is invited to index it. Nor is it kept in the page cache.
 		if (!empty($options['credential_in_address'])) {
 			if (PHP_SAPI !== 'cli' && !headers_sent()) {
 				header('Referrer-Policy: no-referrer');
 			}
 			$options['tracking_code'] = false;
 			$options['is_valid_page'] = false;
+			// And the page is built for each visitor, never kept in the page
+			// cache: a kept copy outlives the link (one taken back, one whose
+			// password was typed), and the cache's index names every address it
+			// holds.
+			StaticPageCache::skipThisRequest();
 		}
 
 		// App display mode: tag the body so page CSS can adapt to chrome-less

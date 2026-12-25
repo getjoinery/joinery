@@ -211,7 +211,7 @@ if (preg_match('/^print_admin_login\(\) \{.*?^\}\n/ms', $install_src, $m)) {
 check(substr_count($install_src, 'fail_install_admin_password_not_set "$ADMIN_PW_NOT_SET"') === 2
 	&& preg_match('/^fail_install_admin_password_not_set\(\) \{.*?exit 1\n\}/ms', $install_src) === 1,
 	'both site installs (container and bare metal) end with exit 1 when no admin password was set');
-check(strpos($site_init_src, 'if [ "$DB_EXISTS" = false ] || [ "$ADMIN_LOCKED" = true ]; then') !== false
+check(preg_match('/^if \[ "\$DB_EXISTS" = false \]; then\n    apply_admin_password\n(?:#.*\n)*elif admin_account_locked; then\n.*\n    apply_admin_password\nfi$/m', $site_init_src) === 1
 	&& strpos($site_init_src, 'rm -f "$ADMIN_PW_MARKER"') !== false
 	&& substr_count($site_init_src, 'admin_password_not_set "') === 2,
 	'a later run that finds user 1 still locked sets the password, and both ways of failing are recorded');
@@ -308,7 +308,7 @@ check(strpos($fix_perms_src, 'admin_credentials.txt') !== false,
 check(strpos($fix_perms_src, 'backup_site_key') !== false,
 	'the permissions sweep re-pins the backup key',
 	'the dev-mode 777 would otherwise expose every backup this site has made');
-check(strpos($fix_perms_src, 'chmod 640 "$BACKUP_KEY"') !== false,
+check(strpos($fix_perms_src, 'own_one "$SITE_ROOT/config/backup_site_key" 640 www-data:www-data') !== false,
 	'the backup key is left group-readable, not owner-only',
 	'600 locks the deploy account out of a backup it is running');
 
@@ -1987,12 +1987,12 @@ $runner_s10        = file_get_contents($plugin_start);
 // --- fix_permissions.sh: two sets ---------------------------------------
 check(strpos($fix_perms_src_s10, 'TREE_OWNER="root"') !== false,
     'production mode gives the executable set to root');
-check(preg_match('/config\/\*\.php.*\n.*chown root:www-data|-exec chown root:www-data \{\} \+/', $fix_perms_src_s10) === 1,
+check(strpos($fix_perms_src_s10, 'own_sweep 640 root:www-data "$CONFIG_DIR" -maxdepth 1 -type f -name \'*.php\'') !== false,
     'config/*.php is root:www-data, so the pool reads the file it includes and writes nothing');
-check(strpos($fix_perms_src_s10, 'chmod 750') !== false && strpos($fix_perms_src_s10, '"$SITE_ROOT/config"') !== false,
+check(strpos($fix_perms_src_s10, 'own_one "$CONFIG_DIR" 750 "${TREE_OWNER}:www-data"') !== false && strpos($fix_perms_src_s10, '"$SITE_ROOT/config"') !== false,
     'the config directory itself is 0750, so the pool cannot unlink Globalvars_site.php and leave another',
     'directory write is enough to replace a file the pool `require`s');
-check(strpos($fix_perms_src_s10, "chmod 770 \"\$@\" || r=\$?; chown www-data:www-data \"\$@\"") !== false,
+check(strpos($fix_perms_src_s10, 'own_sweep 770 www-data:www-data "${DATA_ROOTS[@]}"') !== false,
     'the data set is www-data:www-data 0770, mode then owner in one walk');
 check(strpos($fix_perms_src_s10, "-not -perm 777") === false,
     'no mode is 777 in either mode any more',
@@ -2017,8 +2017,8 @@ check(preg_match('/^[^*\n]*(chown -R|chmod -R|user1)/m', $deploy_helper_src) ===
 // pool — which is exactly when "who owns public_html" is the wrong question. So
 // the answer is written down while it is known, and read back under guards.
 check(strpos($fix_perms_src_s10, 'config/tree_owner') !== false
-    && strpos($fix_perms_src_s10, 'chown root:root "$OWNER_FILE"') !== false,
-    'fix_permissions.sh records the tree owner, root-owned');
+    && preg_match('/OWNER_NEW="\$\(mktemp .*\n.*> "\$OWNER_NEW"\n\s*chmod 644 "\$OWNER_NEW"\n\s*mv -fT "\$OWNER_NEW" "\$OWNER_FILE"/', $fix_perms_src_s10) === 1,
+    'fix_permissions.sh records the tree owner in a file root makes, 0644, moved over the name and never written through it');
 check(strpos($fix_perms_src_s10, '"$SITE_ROOT/config/tree_owner"') !== false
     && strpos($fix_perms_src_s10, 'PINNED=(') !== false
     && strpos($fix_perms_src_s10, '"$SITE_ROOT/config/tree_owner"') < strpos($fix_perms_src_s10, 'PINNED_DIRS=('),
@@ -3068,7 +3068,7 @@ check($fix_perms_src !== '', 'fix_permissions.sh exists', $fix_perms);
 // is unchanged either way: the cache directory has to exist before the sweep
 // runs, or it is never given to www-data and page caching silently stays off.
 $fp_mkdir = strpos($fix_perms_src, 'mkdir -p "$SITE_ROOT/cache/static_pages"');
-$fp_chown = strpos($fix_perms_src, 'chown www-data:www-data "$@"');
+$fp_chown = strpos($fix_perms_src, 'own_sweep 770 www-data:www-data');
 check($fp_mkdir !== false && $fp_chown !== false && $fp_mkdir < $fp_chown,
     'the permissions sweep guarantees the cache directory exists before it sweeps');
 

@@ -20,7 +20,8 @@
  *   Level 2, "opened and read" (read_all): every artifact a restore of the run
  *   would apply is checked against the manifest's size and hash, then decrypted
  *   to a pipe with the chain key and read to the end — `tar -tz` for the files
- *   and meta archives, a full gunzip plus a header check for the database dump.
+ *   and meta archives; the database dump decompressed and read by the reader a
+ *   restore puts it through, which wants it whole and refuses anything but data.
  *   Proves the set is decryptable and structurally sound with the key this
  *   machine holds.
  *
@@ -43,10 +44,11 @@
  * the shape format_contract() prints; nothing here prints, and nothing here
  * accepts a key other than the file it is pointed at.
  *
+ * @version 1.12 - a dump is read by the restore's own reader (_dump_check.php): a backup a restore would refuse fails
+ *                its check by name, a custom-format one with it; a refused rehearsal says what it found
  * @version 1.11 - a rehearsal that fills the disk part way is a skip that says so, not a failed backup (failed_or_full)
  * @version 1.10 - a standalone backup at both levels (read_standalone, rehearse_standalone), its disk check, and its
- *                history row by its archive's name; the words leave out the files of a database-only backup; no room
- *                for a dump's first bytes is said as that, not as a file that is no PostgreSQL dump
+ *                history row by its archive's name; the words leave out the files of a database-only backup
  *                a dump that stops before pg_dump's last line fails, in a chain and in a standalone backup
  * @version 1.9 - text is cut between characters, never inside one: the database refuses half a character, and the save recording a failure failed itself.
  * @version 1.8 - a failed rehearsal's reason carries what the tools said and nothing a row or a file was called:
@@ -104,12 +106,6 @@ class BackupVerifier {
 	const RESULT_PASS    = 'pass';
 	const RESULT_FAIL    = 'fail';
 	const RESULT_SKIPPED = 'skipped';
-
-	/** How much of the decompressed dump is inspected for its header. */
-	const DUMP_HEAD_BYTES = 65536;
-
-	/** How much of a dump's end is kept, to look for the line pg_dump writes last. */
-	const DUMP_TAIL_BYTES = 4096;
 
 	/** Prefix of a verify's working directory under a profile's backup directory. */
 	const WORK_PREFIX = 'verify-';
@@ -1216,12 +1212,6 @@ class BackupVerifier {
 	}
 
 	/**
-	 * Decrypt the database dump to a pipe, decompress it to the end (gunzip
-	 * checks the CRC, which is what `gzip -t` checks) and look at its head:
-	 * a plain dump opens with "PostgreSQL database dump"; a custom-format one
-	 * with PGDMP, in which case pg_restore --list must be able to read it.
-	 */
-	/**
 	 * Open the objects index: it is plain, so this is the gunzip and the
 	 * decode, and the count of entries it names. The objects themselves are
 	 * checked in backup storage and in the rehearsal, never one request at a time
@@ -1397,60 +1387,50 @@ class BackupVerifier {
 		return array('ok' => true, 'error' => '', 'sampled' => $sampled);
 	}
 
+	/**
+	 * Decrypt the database dump to a pipe, decompress it to the end (gunzip
+	 * checks the CRC, which is what `gzip -t` checks) and read it as a restore
+	 * does.
+	 */
 	private static function read_dump($path, $key_file) {
-		$head = tempnam(sys_get_temp_dir(), 'jy_verify_head_');
-		@chmod($head, 0600);
-		$pipeline = '( set -o pipefail; '
-			. 'openssl enc -aes-256-cbc -d -pbkdf2 -pass fd:3 -in ' . escapeshellarg($path)
-			. ' | gunzip -c'
-			. ' | ' . self::ends_stage($head)
-			. ' ) 3< ' . escapeshellarg($key_file);
-		$run = self::run_command($pipeline, array());
-		$sample = (string)@file_get_contents($head);
-		@unlink($head);
-		if ($run['rc'] !== 0) {
-			return array('ok' => false, 'error' => 'could not be decrypted and decompressed to the end with its key ('
-				. self::tail($run['output']) . ')');
+		$run = self::check_dump(array(
+			self::decrypt_stage($path, $key_file, 3) => 'decrypting it',
+			'gunzip -c' => 'decompressing it',
+		));
+		if ($run['error'] !== '') {
+			return array('ok' => false, 'error' => 'could not be decrypted and decompressed to the end with its key (' . $run['error'] . ')');
 		}
-		$custom = (strpos($sample, 'PGDMP') === 0);
-		if (!$custom && strpos($sample, 'PostgreSQL database dump') === false) {
-			return array('ok' => false, 'error' => 'decrypts and decompresses, but does not look like a PostgreSQL dump');
-		}
-		if (!$custom && !self::dump_is_complete($sample)) {
-			return array('ok' => false, 'error' => 'decrypts and decompresses, but stops before the line a PostgreSQL dump ends with, so rows or tables are missing');
-		}
-		if ($custom) {
-			$pipeline = '( set -o pipefail; '
-				. 'openssl enc -aes-256-cbc -d -pbkdf2 -pass fd:3 -in ' . escapeshellarg($path)
-				. ' | gunzip -c | pg_restore --list > /dev/null'
-				. ' ) 3< ' . escapeshellarg($key_file);
-			$run = self::run_command($pipeline, array());
-			if ($run['rc'] !== 0) {
-				return array('ok' => false, 'error' => 'is a custom-format dump pg_restore cannot list ('
-					. self::tail($run['output']) . ')');
-			}
-		}
-		return array('ok' => true, 'error' => '');
+		return array('ok' => $run['refused'] === '', 'error' => $run['refused'] === '' ? '' : 'decrypts and decompresses, but ' . $run['refused']);
 	}
 
 	/**
-	 * The last stage of a dump's pipe: its first and its last bytes into $file,
-	 * and everything between them read. It reads to the end, because a stage
-	 * that stopped after the first bytes would end the others with a broken pipe.
+	 * Read what $stages pass on to its end with the reader a restore puts a dump
+	 * through (_dump_check.php), so what is verified is what a restore accepts.
+	 *
+	 * @return array ['error' => what stopped it being read, 'refused' => why a restore would not load it]
 	 */
-	private static function ends_stage($file) {
-		return '{ head -c ' . (int)self::DUMP_HEAD_BYTES . '; rc=$?; tail -c ' . (int)self::DUMP_TAIL_BYTES . ' && exit $rc; } > '
-			. escapeshellarg($file);
-	}
-
-	/**
-	 * Whether a plain dump goes on to the line pg_dump writes when it is done. One
-	 * that stopped part way can be compressed and sealed whole, and psql loads
-	 * what there is of it without a complaint. A row cannot pass for the line:
-	 * a line break inside a value is written as \n.
-	 */
-	private static function dump_is_complete($ends) {
-		return preg_match('/^-- PostgreSQL database dump complete$/m', substr((string)$ends, -self::DUMP_TAIL_BYTES)) === 1;
+	private static function check_dump(array $stages, array $env = array()) {
+		$reader = rtrim(PathHelper::getSiteRoot(), '/') . '/maintenance_scripts/sysadmin_tools/_dump_check.php';
+		$run = self::run_stages($stages + array(
+			'php -n -d memory_limit=1G -d display_errors=stderr ' . escapeshellarg($reader) . ' --in -' => 'reading the dump',
+		), $env);
+		$code = (int)array_pop($run['codes']);
+		if ($run['error'] === '') {
+			return array('error' => '', 'refused' => '');
+		}
+		if (array_filter($run['codes']) || !in_array($code, array(3, 4, 5), true)) {
+			// Cut short by a stage before it, the reader finds the dump cut short too: that is not a second reason.
+			return array('error' => str_replace(', reading the dump failed (exit ' . $code . ')', '', $run['error']), 'refused' => '');
+		}
+		$said = trim($run['printed']);
+		if ($code === 3) {
+			$said = 'a restore refuses it, because it holds ' . preg_replace('/\n\s*- /', ', ', preg_replace('/^- /', '', $said));
+		} elseif ($code === 4) {
+			$said = 'a restore refuses it: ' . $said;
+		} else {
+			$said = preg_replace('/^it /', '', $said);
+		}
+		return array('error' => '', 'refused' => $said);
 	}
 
 	// -------------------------------------------- inside a whole-site archive
@@ -1467,7 +1447,8 @@ class BackupVerifier {
 	 * it does, in order. A pipe's own status is its last command's, and pipefail
 	 * says that one failed but not which; this reads each one's.
 	 *
-	 * @return array ['error' => '' when every stage ended well, 'output' => string]
+	 * @return array ['error' => '' when every stage ended well, 'output' => string,
+	 *               'codes' => each stage's exit code, 'printed' => what the last one printed]
 	 */
 	private static function run_stages(array $stages, array $env = array()) {
 		$run = self::run_command(implode(' | ', array_keys($stages))
@@ -1477,17 +1458,19 @@ class BackupVerifier {
 		// and what they said on stderr comes after it.
 		$said = preg_match('/^STAGES ([0-9 ]+)$/m', $run['output'], $m) ? explode(' ', $m[1]) : array();
 		if (count($said) !== count($stages)) {
-			return array('error' => 'reading it was stopped before it ended', 'output' => $run['output']);
+			return array('error' => 'reading it was stopped before it ended', 'output' => $run['output'], 'codes' => array(), 'printed' => '');
 		}
+		$also = array('output' => $run['output'], 'codes' => array_map('intval', $said),
+			'printed' => (string)strstr("\n" . $run['output'], "\nSTAGES ", true));
 		$failed = array();
 		foreach (array_values($stages) as $i => $what) {
 			if ($said[$i] !== '0') { $failed[] = $what . ' failed (exit ' . (int)$said[$i] . ')'; }
 		}
 		if (!$failed) {
-			return array('error' => '', 'output' => $run['output']);
+			return array('error' => '') + $also;
 		}
 		$why = self::said($run['output'], 6, '');
-		return array('error' => implode(', ', $failed) . ($why === '' ? '' : ': ' . $why), 'output' => $run['output']);
+		return array('error' => implode(', ', $failed) . ($why === '' ? '' : ': ' . $why)) + $also;
 	}
 
 	/**
@@ -1563,9 +1546,7 @@ class BackupVerifier {
 	 * on disk: the archive is read again and only that member passed on.
 	 *
 	 * The key is opened twice, on two descriptors: two programs reading one
-	 * share its position, and the second would get an empty key. The last stage
-	 * reads to the end, because one that stopped after the dump's first bytes
-	 * would end the others with a broken pipe.
+	 * share its position, and the second would get an empty key.
 	 *
 	 * The member's name reaches tar in its environment, not in the command, so
 	 * no shell ever reads it. -- keeps tar from taking it for an option, and
@@ -1573,27 +1554,16 @@ class BackupVerifier {
 	 * unless told to.
 	 */
 	private static function read_inner_dump($path, $key_file, $member) {
-		$head = tempnam(sys_get_temp_dir(), 'jy_verify_head_');
-		@chmod($head, 0600);
-		$run = self::run_stages(array(
+		$run = self::check_dump(array(
 			self::decrypt_stage($path, $key_file, 3) => 'decrypting the archive',
 			'LC_ALL=C tar -xzO --no-unquote -- "$JY_MEMBER"' => 'taking the dump out of it',
 			self::decrypt_stage('', $key_file, 4) => 'decrypting the dump',
 			'gunzip -c' => 'decompressing the dump',
-			self::ends_stage($head) => 'reading the dump to its end',
 		), array('JY_MEMBER' => (string)$member));
-		$sample = (string)@file_get_contents($head);
-		@unlink($head);
 		if ($run['error'] !== '') {
 			return array('ok' => false, 'error' => 'the database dump inside it could not be read to its end (' . $run['error'] . ')');
 		}
-		if (strpos($sample, 'PostgreSQL database dump') === false) {
-			return array('ok' => false, 'error' => 'the database dump inside it decrypts and decompresses, but does not look like a PostgreSQL dump');
-		}
-		if (!self::dump_is_complete($sample)) {
-			return array('ok' => false, 'error' => 'the database dump inside it stops before the line a PostgreSQL dump ends with, so rows or tables are missing');
-		}
-		return array('ok' => true, 'error' => '');
+		return array('ok' => $run['refused'] === '', 'error' => $run['refused'] === '' ? '' : 'the database dump inside it decrypts and decompresses, but ' . $run['refused']);
 	}
 
 	/**
@@ -1784,6 +1754,12 @@ class BackupVerifier {
 			$line = trim($line);
 			if (preg_match('/^[A-Z][A-Z_]{3,}$/', $line)) {
 				$kept[] = $line;
+			} elseif (preg_match('/^- (?:[A-Z]{2,}[^;]*|a statement this does not know) \(line \d+\)$/', $line)) {
+				// A statement a backup does not hold, by its first words and the
+				// object it names (_dump_check.php prints no value).
+				$kept[] = substr($line, 2);
+			} elseif (preg_match('/^✗ This dump (cannot be loaded safely|is damaged): ([^:]+)\. Database untouched\.$/u', $line, $m)) {
+				$kept[] = 'the dump ' . $m[1] . ': ' . $m[2];
 			} elseif (preg_match('/^(?:gzip|gunzip): stdin: [a-z -]+$/', $line) || preg_match('/^tar: [A-Za-z ]+$/', $line)
 					|| preg_match('/^bad decrypt$/', $line)) {
 				$kept[] = $line;

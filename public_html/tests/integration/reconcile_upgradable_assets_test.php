@@ -17,13 +17,15 @@
  * plugin (plugin_files_missing_test.php) or that theme's page blocks; where
  * nothing did, it does not.
  *
- * The script runs here as it is, as the test's own user, for a site that does
- * not exist: `psql` is the real one pointed at the test database, `php` only
- * writes down what it was asked to fetch, and the sign-in helper beside the
+ * The script runs here as it is but for the site's folder, as the test's own
+ * user, for a site of the test's own whose config names the test database.
+ * `psql` is the real one, `php` the real one for the config and otherwise only
+ * writes down what it was asked to fetch, and root's own sign-in beside the
  * script is an empty one, so nothing on this machine is read or changed.
  *
  * Run:  php tests/integration/reconcile_upgradable_assets_test.php
  *
+ * @version 1.3 - the script reads the site's tables as the site's own user, from its config
  * @version 1.2 - a package from a newer release than the site is refused and the start goes on
  * @version 1.1 - update_database runs again where a plugin or theme came back
  * @version 1.0
@@ -56,22 +58,41 @@ foreach (array_keys($plugins) as $status) { $make('Plugin', 'plg', $name($status
 foreach (array_keys($themes) as $status) { $make('Theme', 'thm', $name($status), $status === '' ? null : $status); }
 $make('Plugin', 'plg', $name('fork'), 'inactive', false);
 
-copy($tools . '/_reconcile_upgradable_assets.sh', $scratch . '/_reconcile_upgradable_assets.sh');
-file_put_contents($scratch . '/_pg_admin.sh', "pg_peer_converge() { return 0; }\npg_admin_auth() { return 0; }\n");
+$site = $scratch . '/sites';
+@mkdir($site . '/zznosuchsite/public_html/plugins', 0700, true);
+@mkdir($site . '/zznosuchsite/public_html/theme', 0700, true);
+@mkdir($site . '/zznosuchsite/config', 0700, true);
+$settings = Globalvars::get_instance();
+$config = "<?php\n";
+foreach (array('dbname' => $database, 'dbusername' => (string)$settings->get_setting('dbusername'), 'dbpassword' => (string)$settings->get_setting('dbpassword')) as $key => $value) {
+	$config .= "\$this->settings['$key'] = " . var_export($value, true) . ";\n";
+}
+file_put_contents($site . '/zznosuchsite/config/Globalvars_site.php', $config);
+chmod($site . '/zznosuchsite/config/Globalvars_site.php', 0600);
+$moved = str_replace('PUBLIC_HTML="/var/www/html/${SITENAME}/public_html"', 'PUBLIC_HTML="' . $site . '/${SITENAME}/public_html"',
+	(string)file_get_contents($tools . '/_reconcile_upgradable_assets.sh'), $places);
+check($places === 1, 'the script names the site folder in one place');
+file_put_contents($scratch . '/moved.sh', $moved);
+copy($tools . '/_site_db.sh', $scratch . '/_site_db.sh');
+copy($tools . '/_config_value.php', $scratch . '/_config_value.php');
+file_put_contents($scratch . '/_pg_admin.sh', "pg_peer_converge() { return 0; }\n");
 @mkdir($scratch . '/bin', 0700);
 $real_psql = trim((string)shell_exec('command -v psql'));
 file_put_contents($scratch . '/bin/psql', "#!/bin/bash\n"
+	. 'echo "$*" >> ' . escapeshellarg($scratch . '/signed_in') . "\n"
 	. "case \"\$*\" in *upgrade_source*) echo https://source.invalid; exit 0;; esac\n"
-	. "args=(); for a in \"\$@\"; do [ \"\$a\" = zznosuchsite ] && a=" . escapeshellarg($database) . "; args+=(\"\$a\"); done\n"
-	. 'exec ' . escapeshellarg($real_psql) . " \"\${args[@]}\"\n");
-file_put_contents($scratch . '/bin/php', "#!/bin/bash\necho \"\$2 \$3 \$4\" >> " . escapeshellarg($scratch . '/asked') . "\n");
+	. 'exec ' . escapeshellarg($real_psql) . " \"\$@\"\n");
+$php = function (string $fetch) use ($scratch) {
+	file_put_contents($scratch . '/bin/php', "#!/bin/bash\ncase \"\$1\" in *_config_value.php) exec " . escapeshellarg(PHP_BINARY) . " \"\$@\";; esac\n" . $fetch . "\n");
+	chmod($scratch . '/bin/php', 0700);
+};
+$php('echo "$2 $3 $4" >> ' . escapeshellarg($scratch . '/asked'));
 chmod($scratch . '/bin/psql', 0700);
-chmod($scratch . '/bin/php', 0700);
 
 section('A start fetches what belongs here and has no files');
 
 exec('SITENAME=zznosuchsite PATH=' . escapeshellarg($scratch . '/bin') . ':"$PATH" bash '
-	. escapeshellarg($scratch . '/_reconcile_upgradable_assets.sh') . ' 2>&1', $out, $code);
+	. escapeshellarg($scratch . '/moved.sh') . ' 2>&1', $out, $code);
 $asked = is_file($scratch . '/asked') ? file($scratch . '/asked', FILE_IGNORE_NEW_LINES) : array();
 check($code === 0 && strpos(implode("\n", $out), 'asset sync complete') !== false && $asked !== array(),
 	'the script runs to its end', implode(' | ', array_slice($out, 0, 6)));
@@ -81,24 +102,19 @@ foreach (array('plugin' => $plugins, 'theme' => $themes) as $type => $statuses) 
 			"a $type whose status is " . ($status === '' ? 'empty' : $status) . ' is ' . ($fetched ? 'fetched' : 'not fetched'));
 	}
 }
+$signed_in = (string)@file_get_contents($scratch . '/signed_in');
+check($signed_in !== '' && strpos($signed_in, '-U postgres') === false, 'the site\'s tables are read as the site\'s own user, never as postgres', $signed_in);
 check(!in_array('plugin ' . $name('fork') . ' --files-only', $asked, true), 'a local fork is not fetched');
 
 check(!is_file($scratch . '/ran_as'), 'with nothing fetched, update_database is not run again', (string)@file_get_contents($scratch . '/ran_as'));
 
 section('Where something came back, update_database runs again');
 
-// The same script over a site folder of the test's own, with a fetch that puts the folder there.
-$site = $scratch . '/sites';
-@mkdir($site . '/zznosuchsite/public_html/plugins', 0700, true);
-@mkdir($site . '/zznosuchsite/public_html/theme', 0700, true);
-$moved = str_replace('PUBLIC_HTML="/var/www/html/${SITENAME}/public_html"', 'PUBLIC_HTML="' . $site . '/${SITENAME}/public_html"',
-	(string)file_get_contents($tools . '/_reconcile_upgradable_assets.sh'), $places);
-check($places === 1, 'the script names the site folder in one place');
-file_put_contents($scratch . '/moved.sh', $moved);
+// With a fetch that puts the folder there.
 file_put_contents($scratch . '/bin/runuser', "#!/bin/bash\necho \"\$*\" >> " . escapeshellarg($scratch . '/ran_as') . "\n");
 chmod($scratch . '/bin/runuser', 0700);
-$start = function (string $fetch, array &$out = array(), ?int &$code = null) use ($scratch): string {
-	file_put_contents($scratch . '/bin/php', "#!/bin/bash\n" . $fetch . "\n");
+$start = function (string $fetch, array &$out = array(), ?int &$code = null) use ($scratch, $php): string {
+	$php($fetch);
 	@unlink($scratch . '/ran_as');
 	$out = array();
 	exec('SITENAME=zznosuchsite PATH=' . escapeshellarg($scratch . '/bin') . ':"$PATH" bash ' . escapeshellarg($scratch . '/moved.sh') . ' 2>&1', $out, $code);

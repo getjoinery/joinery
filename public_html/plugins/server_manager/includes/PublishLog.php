@@ -10,11 +10,14 @@
  * surfaces days later on another machine, the explanation is long gone.
  *
  * This collects every line the run emits and writes it to
- * {site root}/logs/publish/ from a shutdown handler, so an aborted or fatal
- * run is recorded as faithfully as a clean one. Logs live outside public_html:
+ * the folder it was started with, from a shutdown handler, so an aborted or
+ * fatal run is recorded as faithfully as a clean one: publish_logs/ in root's
+ * folder for the site for a run of root's, {site root}/logs/publish/ for
+ * another. Logs live outside public_html:
  * they name filesystem paths, component versions and the account that ran the
  * publish.
  *
+ * @version 1.1 - a log is readable by its owner and the web user's group, whoever may write in the folder
  * @version 1.0
  */
 
@@ -81,7 +84,16 @@ class PublishLog {
 		if (empty(self::$lines) || self::$dir === null) {
 			return null;
 		}
-		if (!is_dir(self::$dir) && !@mkdir(self::$dir, 0777, true)) {
+		$umask = umask(027);
+		try {
+			return self::writeLines($fatal);
+		} finally {
+			umask($umask);
+		}
+	}
+
+	private static function writeLines($fatal) {
+		if (!is_dir(self::$dir) && !@mkdir(self::$dir, 0750, true)) {
 			return null;
 		}
 		$path = self::path();
@@ -100,7 +112,10 @@ class PublishLog {
 		if (@file_put_contents($path, $body . "\n") === false) {
 			return null;
 		}
-		@chmod($path, 0666);
+		if (function_exists('posix_geteuid') && posix_geteuid() === 0) {
+			@chgrp(self::$dir, 'www-data');
+			@chgrp($path, 'www-data');
+		}
 		self::prune(self::$dir);
 		return $path;
 	}

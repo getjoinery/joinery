@@ -108,11 +108,17 @@ $inside = array('`" onclick=x`', '``a ` onclick=x``', "```\n\" onclick=x\n```", 
 	'![b](http://q.test/x.png)', '**" onclick=x **', '_onclick=x _', '__on click=x__', '*" onclick=x*', '# " onclick=x', '- " onclick=x', '> " onclick=x', '---', "\n\nonclick=x\n\n", '" onclick="x', '<b onclick=x>');
 $around = array('![%s](http://h.test/p.png)', '![a](http://h.test/%s)', '![a](%s)', '[%s](http://h.test/p)', '[a](http://h.test/%s)', '[a](%s)', '@[%s](user:42)',
 	'# %s', '- %s', '1. %s', "| %s | b |\n|---|---|\n| %s | c |", '> %s', '**%s**', '__%s__', '*%s*', '_%s_', '`%s`', "```\n%s\n```", 'x %s y');
-foreach (array('default' => false, 'restricted' => true) as $profile => $restricted) {
+$profiles = array(
+	'default' => fn($markdown, $soft) => MarkdownRenderer::render($markdown, $soft, false),
+	'restricted' => fn($markdown, $soft) => MarkdownRenderer::render($markdown, $soft, true),
+	'model text' => fn($markdown, $soft) => MarkdownRenderer::render_model_text($markdown, $soft),
+	'model text by email' => fn($markdown, $soft) => MarkdownRenderer::render_model_text($markdown, $soft, true),
+);
+foreach ($profiles as $profile => $render) {
 	$drawn = 0;
 	$wrong = array();
-	$look = function (string $markdown) use (&$drawn, &$wrong, $writes, $restricted): void {
-		$html = MarkdownRenderer::render($markdown, (bool)($drawn % 2), $restricted);
+	$look = function (string $markdown) use (&$drawn, &$wrong, $writes, $render): void {
+		$html = $render($markdown, (bool)($drawn % 2));
 		$drawn++;
 		$page = Dom\HTMLDocument::createFromString('<!DOCTYPE html><html><head></head><body>' . $html . '</body></html>', LIBXML_NOERROR);
 		foreach ($page->body->querySelectorAll('*') as $element) {
@@ -148,5 +154,99 @@ $html = MarkdownRenderer::render('[![logo](/logo.png)](https://example.test/)');
 check(strpos($html, '<a href="https://example.test/">') !== false && strpos($html, '<img src="/logo.png" alt="logo">') !== false, 'an image in a link is still both', $html);
 $html = MarkdownRenderer::render("## See [the plan](/plan_v2)");
 check(strpos($html, '<h2 id="see-the-plan">See <a href="/plan_v2">the plan</a></h2>') !== false, 'a heading with a link is named by its words', $html);
+
+section('Text a model wrote: an image only from this site\'s own files');
+
+$site = rtrim(LibraryFunctions::get_absolute_url('/'), '/');
+$host = substr($site, strpos($site, '://') + 3);
+$scheme = substr($site, 0, strpos($site, '://'));
+$bare = preg_replace('/:\d+$/', '', $host);
+$fetched = function (string $html): array {
+	$page = Dom\HTMLDocument::createFromString('<!DOCTYPE html><html><head></head><body>' . $html . '</body></html>', LIBXML_NOERROR);
+	$out = array();
+	foreach ($page->body->querySelectorAll('img') as $image) { $out[] = $image->getAttribute('src'); }
+	return $out;
+};
+foreach (array('/uploads/a_b_c.png', '/uploads/thumb/p.jpg', '/assets/images/logo.svg', '/static_files/p.png', '/plugins/joinery_ai/assets/p.png',
+	'/theme/joinery-system/assets/img/p%20q.png', '/uploads/..a.png', $site . '/uploads/p.png', strtoupper($scheme) . '://' . strtoupper($host) . '/uploads/p.png') as $own) {
+	$html = MarkdownRenderer::render_model_text('![a chart](' . $own . ')');
+	check($fetched($html) === array($own), 'drawn: ' . str_replace($bare, 'SITE', $own), $html);
+}
+$elsewhere = array('https://elsewhere.test/?d=private+words', 'http://elsewhere.test/uploads/p.png', '//elsewhere.test/uploads/p.png', '/\\elsewhere.test/uploads/p.png',
+	'\\\\elsewhere.test/uploads/p.png', $site . '.elsewhere.test/uploads/p.png', $scheme . '://x' . $host . '/uploads/p.png',
+	$scheme . '://' . $host . '@elsewhere.test/uploads/p.png', $scheme . '://name:word@' . $host . '/uploads/p.png', $scheme . '://' . $bare . ':8/uploads/p.png',
+	'ftp://' . $host . '/uploads/p.png', $site, $site . '/', $site . '/logout', '/logout', '/promo?d=private', '/uploads/p.png?d=private', '/uploads/p.png#x', '/uploads', '/uploads/', '/uploads//p.png',
+	'/assets/../logout', '/assets/%2e%2e/logout', '/assets/.%2E/logout', '/assets/%2E./logout', '/assets/./../logout', '/assets/..', '/assets/%252e%252e/logout', '/assets/..%2flogout',
+	'/assets/..%5clogout', '/assets\\..\\logout', "/assets/\x01../logout", '/assets/%0a', '/assetsx/p.png', '/plugins/a/b/assets/p.png', '/plugins/../assets/p.png', '/plugins/joinery_ai/views/p.png',
+	'uploads/p.png', '?d=private', '/uploads/&#46;&#46;/logout', '/uploads/&period;&period;/logout');
+$drawn = array();
+$lost = array();
+foreach ($elsewhere as $target) {
+	foreach (array(false, true) as $soft) {
+		$html = MarkdownRenderer::render_model_text('![a chart](' . $target . ')', $soft);
+		if ($fetched($html)) { $drawn[] = json_encode($target) . ' ' . $html; }
+		if (strpos($html, 'a chart') === false) { $lost[] = json_encode($target); }
+	}
+}
+check(!$drawn, count($elsewhere) . ' other targets: none is fetched (other hosts, look-alikes, pages of this site, dot segments, queries)', implode(' | ', array_slice($drawn, 0, 4)));
+check(!$lost, 'and each still shows its description', implode(' | ', $lost));
+if (class_exists('Uri\\WhatWg\\Url')) {
+	// What a browser would ask for, read by the rules a browser reads by.
+	$off = array();
+	foreach (array('/uploads/..a.png', '/uploads/a..', '/uploads/.../p.png', '/assets/a%20..%20/p.png', '/assets/;../p.png', '/assets/~/p.png') as $odd) {
+		foreach ($fetched(MarkdownRenderer::render_model_text('![x](' . $odd . ')')) as $src) {
+			$path = (new Uri\WhatWg\Url($src, new Uri\WhatWg\Url('https://site.test/chat')))->getPath();
+			if (strpos($path, '/uploads/') !== 0 && strpos($path, '/assets/') !== 0) { $off[] = "$odd => $path"; }
+		}
+	}
+	check(!$off, 'odd names that are drawn stay in their folder when a browser reads them', implode(' | ', $off));
+}
+
+$bad = '![x](https://elsewhere.test/p.png)';
+$places = array('a quote' => "> $bad", 'a quote in a quote' => "> > $bad", 'the deepest quote' => str_repeat('> ', MarkdownRenderer::MAX_QUOTE_DEPTH + 1) . $bad, 'a list' => "- $bad\n1. $bad",
+	'a table' => "| $bad | b |\n|---|---|\n| $bad | c |", 'a heading' => "# $bad", 'a link' => "[$bad](/a)", 'emphasis' => "**$bad** _{$bad}_", 'a quote in a list' => "- a\n\n> - $bad");
+foreach ($places as $place => $markdown) {
+	$html = MarkdownRenderer::render_model_text($markdown) . MarkdownRenderer::render_model_text($markdown, true);
+	check($fetched($html) === array() && strpos($html, 'href="https://elsewhere.test/p.png"') !== false, "an image from elsewhere inside $place is a link", $html);
+}
+$html = MarkdownRenderer::render_model_text('> ![x](/uploads/p.png)');
+check($fetched($html) === array('/uploads/p.png'), 'and this site\'s own is still drawn inside a quote', $html);
+
+$html = MarkdownRenderer::render_model_text('![](https://elsewhere.test/a_b_c.png)');
+check(strpos($html, '>https://elsewhere.test/a_b_c.png</a>') !== false, 'with no description the link shows its address, whole', $html);
+check(strpos($html, 'target="_blank" rel="noopener noreferrer nofollow ugc"') !== false, 'the link leaves the opener and the referrer behind', $html);
+$html = MarkdownRenderer::render_model_text('![x](javascript:alert(1)) ![y](data:image/png;base64,AAAA)');
+check(strpos($html, 'href') === false && !$fetched($html), 'a script or data target is neither an image nor a link', $html);
+$html = MarkdownRenderer::render_model_text('![x](/uploads/p.png) ![y](' . $site . '/uploads/p.png)', true, true);
+check($fetched($html) === array() && substr_count($html, '<a href=') === 2, 'in an email every image is a link, this site\'s too', $html);
+$same = "# T\n\n**b** [l](/x) `c`\n\n- a\n- b\n\n> q";
+check(MarkdownRenderer::render_model_text($same, true) === MarkdownRenderer::render($same, true), 'all else reads as before');
+
+// A new place that shows a model's text must come through the same door. The
+// files that call render() itself, and whose text each one shows.
+$known = array(
+	'adm/logic/admin_help_logic.php' => 'our docs',
+	'logic/documentation_logic.php' => 'our docs',
+	'logic/markdown_preview_logic.php' => 'the writer\'s own text, back to the writer',
+	'views/license.php' => 'our licence',
+	'plugins/boards/includes/BoardsPayload.php' => 'members\' text, restricted',
+	'plugins/forum/includes/Forum.php' => 'members\' text, restricted',
+);
+$callers = array();
+$root = rtrim(PathHelper::getBasePath(), '/');
+foreach (array('adm', 'ajax', 'api', 'data', 'includes', 'logic', 'plugins', 'tasks', 'theme', 'utils', 'views') as $folder) {
+	if (!is_dir("$root/$folder")) { continue; }
+	foreach (new RecursiveIteratorIterator(new RecursiveDirectoryIterator("$root/$folder", FilesystemIterator::SKIP_DOTS)) as $file) {
+		if ($file->getExtension() !== 'php' || strpos($file->getPathname(), '/tests/') !== false) { continue; }
+		if (strpos((string)file_get_contents($file->getPathname()), 'MarkdownRenderer::render(') !== false) {
+			$callers[] = substr($file->getPathname(), strlen($root) + 1);
+		}
+	}
+}
+$new = array_diff($callers, array_keys($known));
+check(!$new, 'no new caller of render(): text a model wrote goes through render_model_text()', implode(', ', $new));
+check(in_array('views/license.php', $callers, true), 'and the search does find the callers there are');
+check(strpos((string)file_get_contents("$root/plugins/joinery_ai/includes/RecipeRunner.php"), 'MarkdownRenderer::render_model_text($text, false, true)') !== false,
+	'a recipe\'s result sent by email is drawn for an email');
 
 harness_finish();

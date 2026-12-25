@@ -1959,3 +1959,13 @@
 	$migration['migration_file'] = 'private_blob_records_after_a_stopped_change.php';
 	$migration['migration_sql'] = NULL;
 	$migrations[] = $migration;
+
+	// Pages whose address carries a credential (a share link, a one-time code)
+	// are built for every visitor. Copies the page cache holds of one, and the
+	// address each is recorded under, are taken out. Idempotent.
+	$migration = array();
+	$migration['database_version'] = '271';
+	$migration['test'] = NULL;
+	$migration['migration_file'] = 'cached_pages_of_credential_addresses.php';
+	$migration['migration_sql'] = NULL;
+	$migrations[] = $migration;

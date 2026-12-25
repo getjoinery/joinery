@@ -250,10 +250,12 @@ class MailingList extends SystemBase {	public static $prefix = 'mlt';
 			$registrant->load();
 
 			$user = new User($usr_user_id, TRUE);
-			if($this->get('mlt_emt_email_template_id') && $user->get('usr_email')){
+			// Whoever the mail provider reports was on its list already: a first
+			// sync must not greet the whole list.
+			if($this->get('mlt_emt_email_template_id') && $user->get('usr_email') && ($consent['source'] ?? '') !== MailingListRegistrant::SOURCE_PROVIDER){
 				//SEND WELCOME EMAIL
 				$template = new EmailTemplate($this->get('mlt_emt_email_template_id'), TRUE);
-				EmailSender::sendTemplate($template->get('emt_machine_name'),
+				EmailSender::sendTemplate($template->get('emt_name'),
 					$user->get('usr_email'),
 					[
 						'subject' => $template->get('emt_subject'),

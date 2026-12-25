@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 
 # backup_project.sh - Complete project backup script
+# Version: 2.16.2 - the archive's own instructions restore the database with restore_database.sh, not psql as postgres
 # Version: 2.16.1 - a yes or no is asked with nothing piped into grep -q: under pipefail that now and then read as no
 # Version: 2.16.0 - a site's archive always holds its database: the one its config names, asked for by its exact
 #   name; a PostgreSQL that does not answer, or has no such database, fails the run. A project with no config
@@ -811,10 +812,11 @@ Restoration Instructions:
    php backup_envelope.php open --sidecar $FINAL_ARCHIVE.keys.json --archive $FINAL_ARCHIVE --private RECOVERY_KEY --key-out /tmp/k
    openssl enc -aes-256-cbc -d -pbkdf2 -pass file:/tmp/k -in $FINAL_ARCHIVE | tar -xz
    cd $BACKUP_NAME"; else echo "Extract archive: tar -xzf $FINAL_ARCHIVE && cd $BACKUP_NAME"; fi)
-2. $(if [ -z "$DUMP_FILE" ]; then echo "No database is included."; elif [ "$ENCRYPT_DB" = true ]; then echo "Restore the database into an empty one. The dump is encrypted again inside the archive, with the same key:
-   openssl enc -aes-256-cbc -d -pbkdf2 -pass file:/tmp/k -in $DUMP_FILE | gunzip | psql -U postgres -d $DB_NAME
-   Then shred /tmp/k."; else echo "Restore the database into an empty one:
-   gunzip -c $DUMP_FILE | psql -U postgres -d $DB_NAME"; fi)
+2. $(if [ -z "$DUMP_FILE" ]; then echo "No database is included."; elif [ "$ENCRYPT_DB" = true ]; then echo "Restore the database with the site's own tool, which reads the dump before it loads it. It is encrypted again
+   inside the archive, with the same key:
+   bash project_files/maintenance_scripts/sysadmin_tools/restore_database.sh $DB_NAME $DUMP_FILE --key-file /tmp/k
+   Then shred /tmp/k."; else echo "Restore the database with the site's own tool, which reads the dump before it loads it:
+   bash project_files/maintenance_scripts/sysadmin_tools/restore_database.sh $DB_NAME $DUMP_FILE"; fi)
 3. Restore project files: rsync -a project_files/ /var/www/html/$PROJECT_NAME/
 $(if [ -n "$VHOST_FILE" ]; then echo "4. Restore Apache config: cp apache_config/$(basename "$VHOST_FILE") /etc/apache2/sites-available/
 5. Enable site: a2ensite $PROJECT_NAME

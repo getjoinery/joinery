@@ -3,6 +3,8 @@
 # remove_email.sh - the Mailbox plugin's host remover: takes off a machine what
 # install_email.sh put on it for this site, and nothing else.
 #
+# Version: 1.5 - the site's domains are read as the site's own database user (_site_db.sh), and what the
+#                database's owner set for sessions in it does not reach a statement postgres runs there
 # Version: 1.3 - the lookup roles are dropped as postgres with root signing in by peer (_pg_admin.sh,
 #                specs/postgres_superuser_peer_auth.md); db_admin.php is not read
 # Version: 1.4 - the signing list is renamed in with mv -T, so it can never land inside a directory of its name.
@@ -236,19 +238,16 @@ fi
 # the password it had (_pg_admin.sh; remove_account.sh hands its own down as
 # PGPASSWORD). Over the local socket always: the superuser is this machine's.
 ADMIN_PASS="${PGPASSWORD:-}"
-ADMIN_SIGNED_IN=0
+PG_ADMIN_PINS='-c search_path=pg_catalog -c role=none -c standard_conforming_strings=on -c client_encoding=UTF8'   # _pg_admin.sh says why
 if [[ -f "${SITE_ROOT}/maintenance_scripts/install_tools/_pg_admin.sh" ]] && command -v psql >/dev/null 2>&1; then
     # shellcheck source=/dev/null
     . "${SITE_ROOT}/maintenance_scripts/install_tools/_pg_admin.sh"
-    if pg_admin_auth >/dev/null 2>&1; then
-        ADMIN_PASS="${PGPASSWORD:-}"
-        ADMIN_SIGNED_IN=1
-    fi
+    pg_admin_auth >/dev/null 2>&1 && ADMIN_PASS="${PGPASSWORD:-}"
 fi
 ADMIN_PSQL_ARGS=(-w -U postgres -v ON_ERROR_STOP=1 -tAXq)
 admin_psql() {
     local db="$1"; shift
-    PGPASSWORD="${ADMIN_PASS}" psql "${ADMIN_PSQL_ARGS[@]}" -d "${db}" "$@"
+    PGPASSWORD="${ADMIN_PASS}" PGOPTIONS="${PG_ADMIN_PINS}" psql "${ADMIN_PSQL_ARGS[@]}" -d "${db}" "$@"
 }
 
 # With no pair in hand the probe is still made: a cluster that trusts local
@@ -338,10 +337,17 @@ write_signing_map() {
 }
 DOMAINS=""
 DOMAINS_READ=0
-if [[ -n "${DBNAME}" ]] && { (( ADMIN_SIGNED_IN )) || [[ -n "${ADMIN_PASS}" ]]; } && command -v psql >/dev/null 2>&1 \
-   && [[ "$(admin_psql postgres -v d="${DBNAME}" <<<"SELECT 1 FROM pg_database WHERE datname = :'d';" 2>/dev/null)" == "1" ]] \
-   && [[ "$(admin_psql "${DBNAME}" <<<"SELECT to_regclass('public.ied_inbound_email_domains') IS NOT NULL;" 2>/dev/null)" == "t" ]]; then
-    if DOMAINS="$(admin_psql "${DBNAME}" <<<"SELECT ied_domain FROM ied_inbound_email_domains ORDER BY 1;" 2>&1)"; then
+# As the site's own user, never as postgres: the table is the site's to have
+# made into anything (_site_db.sh).
+SITE_DB_HELPER="${SITE_ROOT}/maintenance_scripts/install_tools/_site_db.sh"
+site_db() { return 3; }
+if [[ -f "${SITE_DB_HELPER}" ]]; then
+    # shellcheck source=/dev/null
+    . "${SITE_DB_HELPER}"
+    site_db() { site_psql "${CONFIG_FILE}" -v ON_ERROR_STOP=1 -tAq "$@"; }
+fi
+if [[ -n "${DBNAME}" && "$(site_db <<<"SELECT to_regclass('public.ied_inbound_email_domains') IS NOT NULL;" 2>/dev/null)" == "t" ]]; then
+    if DOMAINS="$(site_db <<<"SELECT ied_domain FROM public.ied_inbound_email_domains ORDER BY 1;" 2>&1)"; then
         DOMAINS_READ=1
     else
         left "the site's domains could not be read for their DKIM keys: $(printf '%s' "${DOMAINS}" | head -n 1)"

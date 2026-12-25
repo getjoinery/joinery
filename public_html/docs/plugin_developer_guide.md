@@ -724,7 +724,7 @@ Activation cannot run a `host_installer` itself (web requests lack root), but th
 - **Root, non-interactive, idempotent** — run twice, the second run finds nothing to do and exits 0.
 - **Exit 0 when not applicable** — in a site container, on a machine where the plugin never installed anything, after an earlier remover already ran.
 - **Removes what the installer put on the machine for this site and nothing else.** A package other software may use stays; a daemon, unit, map, role, key, helper or certificate the installer made for this site goes. A plugin that serves several sites from one machine forgets this site and takes the shared service down only when no site is left; a plugin that is one per server removes itself.
-- **Reads the site's config while it still exists.** It is told the site name and the site root as arguments 1 and 2, and runs before the tree, the config and the databases go, so it may read `config/Globalvars_site.php` exactly as the installer does, and signs in to PostgreSQL as `postgres` the way the installer does (root, by peer, through `maintenance_scripts/install_tools/_pg_admin.sh`). It must not depend on the plugin's own tables, which are gone at the uninstall moment; a remover may read its own table when it is present and must say what it left when it is not.
+- **Reads the site's config while it still exists.** It is told the site name and the site root as arguments 1 and 2, and runs before the tree, the config and the databases go, so it may read `config/Globalvars_site.php` exactly as the installer does, and signs in to PostgreSQL as `postgres` the way the installer does (root, by peer, through `maintenance_scripts/install_tools/_pg_admin.sh`) for a role it made; the site's own tables it reads as the site, with `site_psql` ([The database role](deploy_and_upgrade.md#the-database-role)). It must not depend on the plugin's own tables, which are gone at the uninstall moment; a remover may read its own table when it is present and must say what it left when it is not.
 - **Prints no secret.** Its output is the removal's transcript, which a management node shows.
 - **Non-zero exit means something is left**, and the remover says what on stdout. The caller names the plugin in its verdict (`plugin removers: NAME: left something behind (exit N)`) and goes on to the next plugin; a site removal then ends `DECOMMISSION_FAILED_VERIFY` naming the plugin.
 
@@ -1966,6 +1966,38 @@ class MyData extends SystemBase {
 
 **Choosing a prefix:** Your plugin's table prefix (e.g. `abc` in `abc_items`) must be unique across all plugins installed on a site. Use a short abbreviation of your plugin name — at least 3 characters. The system will block installation if your class names or table names collide with an installed plugin, and will warn if your prefix matches even when table names don't.
 
+### What a plugin may make in the database
+
+A backup holds data, and a restore puts back data and nothing else. That keeps a backup file from carrying code into the server, and it sets what a plugin may make:
+
+| A plugin may make | A plugin may never make |
+|---|---|
+| Tables, from its data classes | Functions, procedures and aggregates |
+| Sequences (a `serial` key makes its own) | Triggers and rules |
+| Indexes, plain, unique, partial or on an expression | Views and materialized views |
+| Constraints: primary, unique, foreign key, check, not null | PostgreSQL extensions (`pg_trgm`, `citext`, `postgis` and the rest) |
+| Defaults, identity columns and generated columns that use PostgreSQL's own functions | Its own types, enums, domains, operators and collations |
+| Comments on any of these | Schemas beside `public`, and partitioned or foreign tables |
+| `GRANT` on a table, column or sequence to an existing role | Row-level security policies, default privileges, event triggers, publications, extended statistics |
+| | Large objects (`lo_create`); a file belongs in the upload store |
+
+**Why it matters:** one object from the right-hand column makes every backup of the site one that a restore refuses. So it is caught long before that:
+
+- Install and activation stop when the plugin's migrations make one, naming it, and undo what they did.
+- Every plugin sync and database update names each one the site holds, whoever made it.
+- A backup's scheduled check fails, naming the statement.
+
+**What to do in PHP instead:**
+
+| You want | Do this |
+|---|---|
+| A trigger that keeps a column up to date | Set it in the model's `prepare()` or `save()` |
+| A view | A method on the collection class, or a query in the logic file |
+| A materialized view | A table a [scheduled task](scheduled_tasks.md) fills |
+| An enum or a domain | A `varchar` column, with its values checked in the model |
+| Fuzzy text search from an extension | PostgreSQL's built-in full-text search: a `tsvector` column with a `gin` index |
+| A rule a trigger would enforce across tables | A transaction around both writes, or a foreign key |
+
 ### Migration System
 
 For default plugin settings, use the `settings` key in `plugin.json` (see [Plugin Settings](#plugin-settings-declarative) above). Migrations are for **initial data seeds only** — dropdown options, category rows, reference data — that doesn't fit the settings model. Schema is handled automatically from `$field_specifications` (see [Table Creation](#table-creation-automatic) above), and admin menus are declared in `plugin.json` (see [Plugin Menus](#plugin-menus-declarative) above) — none of those belong in a migration.
@@ -1983,6 +2015,7 @@ Rules:
 - Name files with a numeric prefix for ordering (e.g. `001_seed_categories.sql`, `002_seed_defaults.sql`).
 - Files run in filename order during plugin installation.
 - Execution is tracked in `plm_plugin_migrations`; each file runs exactly once per site.
+- Never create a function, a trigger, a view, an extension or a type: see [What a plugin may make in the database](#what-a-plugin-may-make-in-the-database).
 - Write idempotent SQL (`WHERE NOT EXISTS`, `ON CONFLICT DO NOTHING`) so a file that partially applied can be safely re-run after the tracking row is cleared.
 
 A PHP migration (`migrations/migrations.php`, an array of `id` / `version` / `up` entries) may use the plugin's own classes. On a first install the migrations run before the plugin is activated, when its classes would not otherwise resolve, so `PluginManager` lets them resolve for the length of the run (`ClassAutoloader::allowPlugin()`).

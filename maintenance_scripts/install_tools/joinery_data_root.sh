@@ -4,6 +4,7 @@
 # /srv/joinery, on a filesystem of its own (specs/one_data_root.md), and on an
 # encrypted volume where it was made so (specs/hosted_data_promise_disk_encryption.md).
 #
+# Version: 1.46 - a move looks for a running upgrade in root's folder for the site as well as in uploads/
 # Version: 1.45 - whether a mount of a removed site, a running encryption or the chip's slot is there is read from the whole
 #                answer, and held in memory: a quiet grep ends at its first match, and a long answer still being written
 #                then read as no; so did a <<< over 64 KB, which goes through a file in /tmp, on a full disk.
@@ -2325,10 +2326,11 @@ do_migrate() {
         die "${MIGRATE_NOTHING}"
     fi
     for name in "${sites[@]}"; do
-        if [[ -e "${ROOT}${SITES_REAL}/${name}/uploads/.upgrade.lock" ]] \
-            && ! flock -n "${ROOT}${SITES_REAL}/${name}/uploads/.upgrade.lock" true; then
-            die "${name} is upgrading; run this once it has finished. ${MIGRATE_NOTHING}"
-        fi
+        # Root's upgrade lock, and the one of a run that is not root (utils/upgrade.php).
+        for lock in "${ROOT}/var/lib/joinery/sites/${name}/upgrade.lock" "${ROOT}${SITES_REAL}/${name}/uploads/.upgrade.lock"; do
+            [[ -f "$lock" && ! -L "$lock" ]] || continue
+            flock -n 8 8<"$lock" || die "${name} is upgrading; run this once it has finished. ${MIGRATE_NOTHING}"
+        done
     done
     if ! command -v rsync >/dev/null 2>&1; then
         say "Installing rsync..."

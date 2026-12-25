@@ -5,7 +5,7 @@
  * parallel: true
  * env: any
  * needs: []
- * covers: [maintenance_scripts/install_tools/site_db_role.sh, maintenance_scripts/install_tools/_pg_admin.sh, maintenance_scripts/install_tools/_db_ownership_sql.sh, maintenance_scripts/install_tools/_set_site_db_role.php, maintenance_scripts/install_tools/_site_init.sh, maintenance_scripts/install_tools/fix_permissions.sh, maintenance_scripts/install_tools/build_dev_from_source.sh, maintenance_scripts/install_tools/default_Globalvars_site.php, maintenance_scripts/sysadmin_tools/_dump_without_owners.sh, maintenance_scripts/sysadmin_tools/_backup_root_only_files.sh, maintenance_scripts/sysadmin_tools/restore_database.sh, maintenance_scripts/sysadmin_tools/restore_chain.sh, maintenance_scripts/sysadmin_tools/backup_database.sh, maintenance_scripts/sysadmin_tools/copy_database.sh, maintenance_scripts/sysadmin_tools/backup_project.sh, maintenance_scripts/sysadmin_tools/remove_account.sh, utils/upgrade.php]
+ * covers: [maintenance_scripts/install_tools/site_db_role.sh, maintenance_scripts/install_tools/_pg_admin.sh, maintenance_scripts/install_tools/_db_ownership_sql.sh, maintenance_scripts/install_tools/_set_site_db_role.php, maintenance_scripts/install_tools/_site_init.sh, maintenance_scripts/install_tools/fix_permissions.sh, maintenance_scripts/install_tools/build_dev_from_source.sh, maintenance_scripts/install_tools/default_Globalvars_site.php, maintenance_scripts/sysadmin_tools/_dump_check.php, maintenance_scripts/sysadmin_tools/_backup_root_only_files.sh, maintenance_scripts/sysadmin_tools/restore_database.sh, maintenance_scripts/sysadmin_tools/restore_chain.sh, maintenance_scripts/sysadmin_tools/backup_database.sh, maintenance_scripts/sysadmin_tools/copy_database.sh, maintenance_scripts/sysadmin_tools/backup_project.sh, maintenance_scripts/sysadmin_tools/remove_account.sh, utils/upgrade.php]
  */
 /**
  * The site's own database role, as the tools build it (mail_access_hardening WP4).
@@ -14,10 +14,9 @@
  * do. site_db_role.sh --print-sql names the role with the right attributes and
  * never REASSIGN; _db_ownership_sql.sh covers tables, sequences, views,
  * functions and types and leaves what the role already owns; _set_site_db_role.php
- * rewrites the four config literals and nothing else; _dump_without_owners.sh
- * takes the OWNER TO statements out of a dump and leaves a COPY block's rows
- * alone; the shell tools sign root in as postgres by peer (_pg_admin.sh) and
- * read no db_admin.php; the root-only backup list still names it.
+ * rewrites the four config literals and nothing else; the shell tools sign root
+ * in as postgres by peer (_pg_admin.sh) and read no db_admin.php; the root-only
+ * backup list still names it.
  *
  * Run: php tests/run.php --filter=db_role_split
  *
@@ -41,7 +40,7 @@ $run = function (string $cmd, ?string &$out = null): int {
 };
 
 section('the scripts parse');
-foreach (array('install_tools/site_db_role.sh', 'install_tools/_db_ownership_sql.sh', 'sysadmin_tools/_dump_without_owners.sh',
+foreach (array('install_tools/site_db_role.sh', 'install_tools/_db_ownership_sql.sh',
 		'sysadmin_tools/restore_database.sh', 'sysadmin_tools/backup_database.sh', 'sysadmin_tools/copy_database.sh',
 		'sysadmin_tools/backup_project.sh', 'sysadmin_tools/remove_account.sh', 'install_tools/_site_init.sh') as $rel) {
 	check($run('bash -n ' . escapeshellarg($tools . '/' . $rel)) === 0, $rel . ' parses');
@@ -96,20 +95,6 @@ check($normalize($after) === $normalize($before), 'and nothing outside the four 
 $rc = $run('JOINERY_CFG_DB_ROLE=joinery_demo JOINERY_CFG_DB_PASSWORD=' . escapeshellarg("p'a\\ss") . ' php ' . escapeshellarg($install . '/_set_site_db_role.php') . ' ' . escapeshellarg($config), $out);
 check($rc === 0 && trim($out) === 'same', 'a second run changes nothing');
 
-section('a dump loses its OWNER TO statements and keeps its rows');
-$dump = $scratch . '/dump.sql';
-file_put_contents($dump, implode("\n", array(
-	'SET x = 1;', 'CREATE TABLE t (a int);', 'ALTER TABLE public.t OWNER TO postgres;', 'ALTER SEQUENCE public.s OWNER TO joinery_other;',
-	'COPY public.t (a) FROM stdin;', 'ALTER TABLE x OWNER TO postgres;', '\\.', 'ALTER FUNCTION public.f() OWNER TO postgres;',
-	'GRANT SELECT ON t TO iemap_x;')) . "\n");
-$rc = $run('bash ' . escapeshellarg($sysadmin . '/_dump_without_owners.sh') . ' ' . escapeshellarg($dump), $out);
-$kept = file_get_contents($dump);
-check($rc === 0 && trim($out) === '3', 'three statements removed, said', $out);
-check(strpos($kept, "ALTER TABLE public.t OWNER") === false && strpos($kept, "OWNER TO joinery_other") === false && strpos($kept, "ALTER FUNCTION") === false,
-	'the table, sequence and function owners are gone');
-check(strpos($kept, "COPY public.t (a) FROM stdin;\nALTER TABLE x OWNER TO postgres;\n\\.") !== false, 'a row inside a COPY block that reads like one stays');
-check(strpos($kept, 'GRANT SELECT ON t TO iemap_x;') !== false, 'grants stay (the Postfix role keeps its reads)');
-
 section('the shell tools sign root in by peer, and the backup knows about db_admin.php');
 foreach (array('restore_database.sh', 'backup_database.sh', 'copy_database.sh', 'backup_project.sh', 'remove_account.sh') as $tool) {
 	$src = file_get_contents($sysadmin . '/' . $tool);
@@ -123,17 +108,16 @@ check(strpos($restore_src, 'ROLE_REPAIR_SITE') !== false
 	'a restored site that is not on its own role is given one, once the database is back under its name');
 check(preg_match('/ROOT_ONLY_FILES=\([^)]*db_admin\.php[^)]*\)/', file_get_contents($sysadmin . '/_backup_root_only_files.sh')) === 1,
 	'db_admin.php rides in the root-only config files a backup carries');
-check(strpos(file_get_contents($sysadmin . '/restore_database.sh'), '_dump_without_owners.sh') !== false
-		&& strpos(file_get_contents($sysadmin . '/restore_database.sh'), '_db_ownership_sql.sh') !== false,
-	'the restore strips owners before the load and hands the database to the site role after it');
+check(strpos($restore_src, '_dump_check.php') !== false && strpos($restore_src, 'end_load_role "$role"') !== false,
+	'the restore reads the dump, its owners out, before the load and hands the database to the site role after it');
 check(strpos(file_get_contents($install . '/_site_init.sh'), 'site_db_role.sh') !== false, 'a new site gets its role from _site_init.sh');
 check(preg_match('/for _php_tool in "\$\{SCRIPT_DIR\}\/\.\.\/install_tools\/"\*\.php/', file_get_contents($sysadmin . '/restore_chain.sh')) === 1,
 	'a chain restore\'s tools copy carries the config reader the engine hands the database over with');
 check(strpos(file_get_contents($sysadmin . '/restore_database.sh'), 'is not beside this engine; the site') !== false,
 	'an engine run without its reader still finds the owning site (sed over the identifiers) and says so');
 $fixperm = file_get_contents($install . '/fix_permissions.sh');
-check(strpos($fixperm, '"$SITE_ROOT/config/db_admin.php"') !== false && substr_count($fixperm, "-not -name 'db_admin.php'") === 2
-		&& strpos($fixperm, 'chmod 600 "$DB_ADMIN_FILE"') !== false,
+check(strpos($fixperm, '"$SITE_ROOT/config/db_admin.php"') !== false && substr_count($fixperm, "-type f -name '*.php' -not -name 'db_admin.php'") === 1
+		&& strpos($fixperm, 'own_one "$DB_ADMIN_FILE" 600 root:root') !== false,
 	'fix_permissions.sh pins db_admin.php 600 root:root and leaves it out of the config sweep, so the pool never gets the postgres pair back');
 $role_src = file_get_contents($install . '/site_db_role.sh');
 check(strpos($role_src, 'SELECT count(*) FROM stg_settings') < strpos($role_src, "# ---- the site's config"),

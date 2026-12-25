@@ -49,6 +49,11 @@
  * 7. What a suite reads without loading is known: every fixture has test code
  *    that names it, and the Drive sync gates cover every crate they build.
  *
+ * 8. A suite that calls harness_http_boot() calls harness_boot() as well. Without
+ *    it the suite has no name, and one that asks for a page where none can be
+ *    served dies without a word, so the runner cannot run it again where one can.
+ *
+ * @version 1.5 - a suite that asks for pages has started the harness
  * @version 1.4 - every fixture has a reader, and the sync gates name their crates
  * @version 1.3 - every suite that can meet a fixture plugin walks with tree_walk(), not only those of the test-db lane
  * @version 1.2 - what a pooled shell gate may not do, and the runner's order for them
@@ -131,6 +136,11 @@ function hc_must_run_alone(string $source, array $meta): string {
 	return '';
 }
 
+/** Does this suite set up its web requests without having started the harness? */
+function hc_not_started(string $source): bool {
+	return preg_match('/^\s*harness_http_boot\(/m', $source) === 1 && preg_match('/^\s*harness_boot\(/m', $source) !== 1;
+}
+
 /**
  * Does this suite walk folders its own way where another may be making a plugin? Read
  * over its code, so the name in a string or a comment is not one.
@@ -183,6 +193,7 @@ $missing_finish = array();
 $undeclared = array();
 $must_be_alone = array();
 $walks_plainly = array();
+$not_started = array();
 $out_of_turn = array();
 
 foreach ($files as $rel) {
@@ -207,6 +218,7 @@ foreach ($files as $rel) {
 		$must_be_alone[] = $rel . ' (' . $why . ')';
 	}
 	if ($meta !== null && hc_walks_plainly($source, $meta)) $walks_plainly[] = $rel;
+	if ($meta !== null && hc_not_started($source)) $not_started[] = $rel;
 	if ($rel !== 'tests/estate/harness_contract_test.php' && hc_needs_test_plugins($source)) $out_of_turn[] = $rel;
 }
 
@@ -289,6 +301,11 @@ check(hc_walks_plainly($plain, $lane_meta) && hc_walks_plainly($plain, $db_meta)
 	'a plain walk is caught in the lane and the batch, not in the pool, which ends before the batch writes anything, nor in a suite that runs alone');
 check(!hc_walks_plainly('<?php // new RecursiveDirectoryIterator' . "\n" . '$s = "new RecursiveDirectoryIterator(1)"; foreach (tree_walk($root) as $f) {}', $db_meta),
 	'the name in a comment or a string is not a walk');
+
+section('A suite that asks for pages has started the harness');
+check(empty($not_started), 'every suite that calls harness_http_boot() calls harness_boot()', implode('; ', $not_started));
+check(hc_not_started("<?php\nharness_http_boot(\$argv);\n") && !hc_not_started("<?php\nharness_boot();\nharness_http_boot(\$argv);\n"),
+	'one that does not is caught, one that does is fine');
 
 require_once(__DIR__ . '/../lib/tree_walk.php');
 $tw = harness_scratch_dir('harness_contract') . '/walk-' . getmypid();

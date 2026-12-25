@@ -53,6 +53,7 @@
  * Lower the ceilings: php tests/security/inline_script_walk_test.php --lower
  * First ceilings only: php tests/security/inline_script_walk_test.php --baseline
  *
+ * @version 1.7 - the administrator has confirmed with the second factor, so a page that asks for it is walked
  * @version 1.6 - pages asked six at a time, three signed-in users of each kind
  * @version 1.5 - an area page is walked at its public address, the word its internal address forwards to
  * @version 1.4 - a plugin view a route serves is walked at the route's address, not the plugin's own
@@ -156,6 +157,17 @@ foreach (array('signed out' => null, 'member' => 0, 'superadmin' => 10) as $who 
 			check(false, "the $who signs in");
 			harness_finish();
 			exit;
+		}
+		if ($level === 10) {
+			// Some pages ask an administrator to confirm with the second factor
+			// before they show anything; this one just did.
+			$confirmed = new PasskeyCeremony(NULL);
+			$confirmed->set('pks_session_id', harness_jar_cookie($jar, session_name()));
+			$confirmed->set('pks_kind', 'stepup');
+			$confirmed->set('pks_purpose', (string)$user->key);
+			$confirmed->set('pks_expires_time', gmdate('Y-m-d H:i:s', time() + 3600));
+			$confirmed->save();
+			harness_register_model('PasskeyCeremony', (int)$confirmed->key);
 		}
 	}
 }

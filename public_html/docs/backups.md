@@ -1298,6 +1298,12 @@ openssl enc -d -aes-256-cbc -pbkdf2 -pass file:data_key.txt -in {dump}.sql.gz.en
     | gunzip | psql -U postgres -d {database}
 ```
 
+The site's tools do the same with more care: `restore_database.sh {database} {dump}.sql.gz.enc
+--key-file data_key.txt` reads the dump first and loads it as a user that can do
+nothing else ([What a restore puts back](#what-a-restore-puts-back)). Use the
+command above only on a machine without them, and only for a dump you know is
+yours: `psql` as `postgres` runs whatever the file says.
+
 Then shred `data_key.txt`. The same steps work with the site key: pass
 `config/backup_site_key` as `--private` — and that is all the platform's own
 restore path does.
@@ -1845,6 +1851,53 @@ and back under its name but could not be handed to the site's own database role
 read it until `site_db_role.sh` runs; see
 [The database role](deploy_and_upgrade.md#the-database-role).
 
+#### What a restore puts back
+
+Data, and nothing else. `_dump_check.php` reads the whole dump before anything
+is dropped, as `psql` would read it, and the restore goes on only when every
+statement is on its list:
+
+| Comes back | Is refused |
+|---|---|
+| Tables and their rows | Functions, procedures, aggregates |
+| Sequences and where they stand | Triggers, rules, event triggers |
+| Indexes and constraints | Views and materialized views |
+| Comments | Extensions, types, domains, operators, collations |
+| Grants on tables, columns, sequences and the schema | Any schema beside `public`, partitioned and foreign tables |
+| | Row-level security, default privileges, publications, large objects |
+
+The site makes nothing in the right-hand column, and a plugin is refused at
+install when it does ([What a plugin may make in the database](plugin_developer_guide.md#what-a-plugin-may-make-in-the-database)).
+`BackupSchemaCheck` names such an object at every plugin sync and database
+update, and a backup's scheduled check reads the dump with the same reader, so
+a backup that would be refused is known when it is made.
+
+A refused dump leaves the database untouched: `RESTORE_DUMP_REFUSED` (exit 12),
+with each statement named by its first words, its object and its line, never by
+a value in it. A dump that does not open and close with `pg_dump`'s own lines is
+damaged or cut short, and is `ARCHIVE_CORRUPT`. `restore_chain.sh` has the dump
+read before it replaces any file (`restore_database.sh --check FILE`, which
+stops after the read with `RESTORE_CHECK_OK`); with `--skip-database` it brings
+back the files alone.
+
+**The load can do nothing but fill the database.** It runs as a database user
+made for that one restore (`jy_restore_` and twelve random characters): no
+superuser, no right on any other database, and an end date two days out. psql's
+own commands are shut for the length of the file. The same user puts the
+recovery key back, settles the backup records and runs `ANALYZE`; then the site's
+own role takes over everything and the user is dropped. A `--db-user` that is
+not a superuser loads as itself. When a restore is killed, the next one over
+that database removes the user it left.
+
+**A backup that holds something else can still be loaded by a person at a
+shell:** `restore_database.sh DATABASE FILE --allow-unlisted` loads the
+statements that are not on the list, as the same one-time user and with psql's
+commands still shut. No job can ask for it (`--non-interactive` refuses the
+option), and a file that could be read in two ways (a psql command, two
+statements on a line, a comment inside a statement) is refused with it too.
+
+#### Versions, roles and owners
+
 The target's PostgreSQL must be at least as new as the source's. A dump carries
 the syntax of the version that wrote it, so the restore reads that version from
 the dump header and refuses before replacing the schema when the target is
@@ -1877,10 +1930,9 @@ recover from total loss of the machine.
 
 A dump says `OWNER TO` on every object, naming whatever role owned it where it
 was written. The restore takes those statements out before the load
-(`_dump_without_owners.sh`, what `pg_restore --no-owner` does for a custom
-dump) and, after the load, hands the database and everything in it to the
+(`_dump_check.php`) and, after the load, hands the database and everything in it to the
 site's own role, `joinery_{site}`, when that role exists on the server
-(`_db_ownership_sql.sh`; see [The database role](deploy_and_upgrade.md#the-database-role)).
+(see [The database role](deploy_and_upgrade.md#the-database-role)).
 So a dump from before the role existed, or from another site, comes back owned
 by this site's role; and the backup verifier, which restores as the site's own
 non-superuser role, is not stopped by an `OWNER TO postgres` it could not run.
@@ -2151,7 +2203,7 @@ a date, and the level it was proven at:
 | Level | Where it runs | What it does | What it proves | Cost |
 |---|---|---|---|---|
 | **Checked in backup storage** | The management node, on every retention listing | Every artifact each chain's manifest names is in the bucket listing at the recorded size, and the manifest carries its envelope. Beside every standalone archive is its key file, and the archive and its index are there at the sizes the key file records. Every offloaded file each restore point's index (every run of every chain still held, and each standalone full's index) marks stored is in the listing under `objects/` at its recorded encrypted size, and its epoch's envelope is there; a problem names the restore points that cannot bring a file back, by time | Present and complete | The listing the pass already takes, plus one small read per backup and one per restore point's index. Seconds, no disk |
-| **Opened and read** | The node (or the site itself), on a schedule | The set a restore of the run needs is downloaded, checked against its recorded sizes and hashes, decrypted with the machine's own key and read to the end: `tar -tz` for the archives, a full decompression for the dump, which must open with `pg_dump`'s header and close with the line it writes last, so a dump that stopped part way fails. For a run of a chain the set is the full, every incremental up to it, and that run's database dump, metadata and offloaded-files index; for a standalone backup, its archive and index. A whole-site archive must hold `project_files/` and exactly one dump, which is read to its end too: one with no database in it fails. Every epoch envelope the index names is fetched and opened with the machine's own key; no request is made per offloaded file, because backup storage listing already proved each one present at its size | Decryptable and structurally sound with the key this machine holds, offloaded files included | Downloads the whole set once; disk equal to the set, freed at the end; a minute or three |
+| **Opened and read** | The node (or the site itself), on a schedule | The set a restore of the run needs is downloaded, checked against its recorded sizes and hashes, decrypted with the machine's own key and read to the end: `tar -tz` for the archives, the dump decompressed and read by the reader a restore puts it through ([What a restore puts back](#what-a-restore-puts-back)), so one that stopped part way fails, and one a restore would refuse fails by name. For a run of a chain the set is the full, every incremental up to it, and that run's database dump, metadata and offloaded-files index; for a standalone backup, its archive and index. A whole-site archive must hold `project_files/` and exactly one dump, which is read to its end too: one with no database in it fails. Every epoch envelope the index names is fetched and opened with the machine's own key; no request is made per offloaded file, because backup storage listing already proved each one present at its size | Decryptable and structurally sound with the key this machine holds, offloaded files included | Downloads the whole set once; disk equal to the set, freed at the end; a minute or three |
 | **Rehearsed** | The node (or the site itself), only when a person asks | Opened and read, then the files are unpacked into a scratch directory under the backup working area (a chain's replayed in order) and the dump is loaded into a throwaway database on the machine's own PostgreSQL; what came back is counted (files, bytes, tables, rows in `usr_users` and the three largest tables) and both are deleted. A sample of the offloaded files — the 5 largest and 15 drawn at random — is downloaded, checked against the index's hash, decrypted with its epoch key and compared to the rehearsed database's row for it: `fbb_sha256` where the row records one, `fbb_size_bytes` otherwise | Recoverable | The set, the sample and the room to unpack and load it ([Disk and egress](#disk-and-egress)), freed at the end; a few minutes |
 
 Nothing on the live site is touched at any level. The run verified is always the

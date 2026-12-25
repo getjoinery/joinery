@@ -12,6 +12,7 @@
  *
  * Only the enforced policy counts: a report-only one blocks nothing.
  *
+ * @version 1.2 - a source that names a file or a folder lets through that and nothing beside it
  * @version 1.1 - a saved block's text for problems() is PageContent::script_check_html() (Joinery Pages)
  * @version 1.0
  */
@@ -28,7 +29,8 @@ class ContentScriptCheck {
 			(bool)$settings->get_setting('csp_report_only', false, true),
 			(string)$settings->get_setting('csp_strict_scripts', false, true),
 			array(),
-			PublicPageBase::site_form_origins((string)$settings->get_setting('csp_form_hosts', false, true))
+			PublicPageBase::site_form_origins((string)$settings->get_setting('csp_form_hosts', false, true)),
+			PublicPageBase::uses_google_captcha($settings)
 		);
 		foreach ($headers as $h) {
 			if (strcasecmp($h[0], 'Content-Security-Policy') === 0) {
@@ -73,8 +75,9 @@ class ContentScriptCheck {
 				$attrs = $tag[1];
 				if (preg_match('#\btype\s*=\s*["\']?application/(ld\+)?json#i', $attrs)) continue;
 				if (preg_match('#\bsrc\s*=\s*["\']?([^"\'\s>]+)#i', $attrs, $src)) {
-					$origin = self::origin_of($src[1]);
-					if ($origin !== null && !self::allowed($origin, $script_src)) {
+					$address = html_entity_decode($src[1], ENT_QUOTES | ENT_HTML5, 'UTF-8');
+					$origin = self::origin_of($address);
+					if ($origin !== null && !self::allowed($origin, $script_src, self::path_of($address))) {
 						$out[] = 'A script loaded from ' . $origin . ' is blocked: this site loads scripts only from itself and the payment and captcha services it uses.';
 					}
 				} elseif (!$inline_runs && trim($tag[2]) !== '') {
@@ -115,9 +118,22 @@ class ContentScriptCheck {
 		return strtolower($m[1] . '://' . $m[2] . ($m[3] ?? ''));
 	}
 
-	/** Whether a source list lets $origin through ('self' is never this: origin_of() skips local URLs). */
-	private static function allowed(string $origin, array $sources): bool {
+	/** The path of an absolute or protocol-relative URL, "/" for none. */
+	private static function path_of(string $url): string {
+		return preg_match('#^(?:https?:)?//[^/?\#]+(/[^?\#]*)#i', trim($url), $m) ? $m[1] : '/';
+	}
+
+	/**
+	 * Whether a source list lets $origin through ('self' is never this:
+	 * origin_of() skips local URLs). A source with a path lets through that
+	 * file, or what is under it when it ends in a slash.
+	 */
+	private static function allowed(string $origin, array $sources, string $path = '/'): bool {
 		foreach ($sources as $s) {
+			if (preg_match('#^(https?://[^/]+)(/.+)$#i', $s, $m)) {
+				if (strtolower($m[1]) === $origin && ($path === $m[2] || (substr($m[2], -1) === '/' && strpos($path, $m[2]) === 0))) return true;
+				continue;
+			}
 			$s = strtolower($s);
 			if ($s === '*' || $s === $origin) return true;
 			if (strpos($s, '://*.') !== false) {

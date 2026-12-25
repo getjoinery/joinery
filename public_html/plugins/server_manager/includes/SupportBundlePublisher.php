@@ -40,6 +40,7 @@
  * hash of the manifest body answers "has the content changed" directly, with
  * nothing to keep in step.
  *
+ * @version 1.54 - carries _site_db.sh, which install_package_fixes.sh names
  * @version 1.53 - carries multi_tenant_host.sh, whose refresh host_housekeeping.sh runs on a multi-tenant host
  * @version 1.52 - carries render_vhost.sh and the proxy templates: a container host keeps its sites' proxy vhosts current
  * @version 1.51 - carries php_sandbox.sh, the script of the two PHP fence words of agent 1.155.0
@@ -383,8 +384,10 @@ class SupportBundlePublisher {
 		'maintenance_scripts/install_tools/_pg_admin.sh',
 		// host_housekeeping.sh reads a site's domain with it (section 4c, a
 		// server still named localhost) and install_package_fixes.sh a site's
-		// settings; a machine with no site never reaches either call. PHP only.
+		// settings, through _site_db.sh; a machine with no site never reaches
+		// either call.
 		'maintenance_scripts/install_tools/_config_value.php',
+		'maintenance_scripts/install_tools/_site_db.sh',
 		// The kernel and network settings every machine pins, one list:
 		// host_housekeeping.sh writes them and host_report.sh reports
 		// whether the kernel holds them (hardening). Sources nothing.

@@ -2,6 +2,10 @@
 # rebase_site_container.sh — move a Docker site onto a newer base image whose
 # PostgreSQL is a newer major version, carrying its database across.
 #
+# Version: 1.24 - the database is put back by restore_database.sh, as any backup is: read whole first, loaded by a
+#                user with no other rights, never by postgres. prepare reads a trial dump the same way and
+#                refuses a database that holds more than tables and rows. The database is made here, with the
+#                encoding and locale it had. Every statement here names pg_catalog's own functions (search_path)
 # Version: 1.23 - a yes or no is asked with nothing piped into grep -q: under pipefail that now and then read as no
 # Version: 1.22 - the site's agent is held between two jobs before its writes stop or its container goes: a job it
 #                had in hand, or had just been handed, died with it and was never reported. swap refuses
@@ -238,12 +242,19 @@ state_set() {
     mv "$tmp" "$STATE"
 }
 vol_mp() { site_engine volume inspect -f '{{ .Mountpoint }}' "$1"; }
+disk_free() { df -B1 --output=avail "$1" | tail -1 | tr -d ' '; }
 
 # SQL against the site's server as postgres, authenticated with the password the
 # container was started with — read inside the container, never on this host's
-# command line. The SQL arrives on stdin.
+# command line. The SQL arrives on stdin. What the site may have set for sessions
+# in its own database does not reach this one: names are looked up in pg_catalog.
 psql_in() {  # $1 database
-    site_engine exec -i "$SITE" bash -c 'PGPASSWORD="$POSTGRES_PASSWORD" psql -U postgres -XtA -F "$(printf "\t")" -v ON_ERROR_STOP=1 -d "$1"' _ "$1"
+    site_engine exec -i "$SITE" bash -c 'PGOPTIONS="-c search_path=pg_catalog -c role=none -c standard_conforming_strings=on -c client_encoding=UTF8" PGPASSWORD="$POSTGRES_PASSWORD" psql -U postgres -XtA -F "$(printf "\t")" -v ON_ERROR_STOP=1 -d "$1"' _ "$1"
+}
+
+# The site's database as a backup holds it: plain SQL, compressed.
+dump_database() {
+    site_engine exec "$SITE" bash -c 'set -o pipefail; PGPASSWORD="$POSTGRES_PASSWORD" pg_dump -U postgres "$1" | gzip -c' _ "$DB"
 }
 
 # Every table's exact row count, one "schema.table<TAB>count" line each.
@@ -252,6 +263,19 @@ count_rows() {  # $1 database
 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
 WHERE c.relkind IN ('r', 'p') AND n.nspname NOT IN ('pg_catalog', 'information_schema') AND n.nspname NOT LIKE 'pg_toast%'
 ORDER BY 1 \\gexec" | psql_in "$1" | sort
+}
+
+# This release's tools, in a folder of root's own inside the container, whose own
+# copies may be older. Prints the folder.
+put_tools() {
+    tar -C "${TOOLS_DIR}/.." -czf - sysadmin_tools install_tools \
+        | site_engine exec -i "$SITE" bash -c 'umask 077; d="$(mktemp -d /root/rebase.XXXXXX)" && tar -xz --no-same-owner -C "$d" && echo "$d"'
+}
+drop_tools() { site_engine exec "$SITE" bash -c 'case "$1" in /root/rebase.??????) rm -rf "$1" ;; esac' _ "$1" || true; }
+
+# A plain dump on stdin, read as a restore reads it. Says what it found.
+read_dump_in() {  # $1 the tools' folder in the container
+    site_engine exec -i "$SITE" php -n -d memory_limit=1G -d display_errors=stderr "$1/sysadmin_tools/_dump_check.php" --in -
 }
 
 db_major() { site_engine exec "$SITE" bash -c 'cat /var/lib/postgresql/*/main/PG_VERSION 2>/dev/null' | tr -cd '0-9\n' | sort -n | tail -1; }
@@ -494,8 +518,10 @@ if [ "$STAGE" = "prepare" ]; then
 
     DB="$(site_engine exec "$SITE" bash -c "sed -n \"s/^\\\$this->settings\['dbname'\] = '\([^']*\)'.*/\1/p\" /var/www/html/${SITE}/config/Globalvars_site.php" | head -1)"
     [ -n "$DB" ] || die "could not read the database name from ${SITE}'s config"
-    IFS=$'\t' read -r ENC COLL CTYPE < <(printf '%s\n' "SELECT pg_encoding_to_char(encoding), datcollate, datctype FROM pg_database WHERE datname = '${DB}'" | psql_in postgres)
+    [[ "$DB" =~ ^[A-Za-z0-9_-]+$ ]] || die "${SITE}'s config names a database this cannot move: letters, digits, _ and - only"
+    IFS=$'\t' read -r ENC COLL CTYPE PROVIDER < <(printf '%s\n' "SELECT pg_encoding_to_char(encoding), datcollate, datctype, datlocprovider FROM pg_database WHERE datname = '${DB}'" | psql_in postgres)
     [ -n "${ENC:-}" ] || die "database ${DB} not found in ${SITE}"
+    [ "${PROVIDER:-}" = c ] || die "database ${DB} does not take its locale from the system (provider '${PROVIDER:-}'), and this would make it one that does"
     LOCALES="$(site_engine run --rm --entrypoint locale "$BASE" -a 2>/dev/null)"
     # Normalised whole before matching: a loop piped into grep -qx, which stops
     # at its first match, dies of SIGPIPE on its next line, and pipefail calls
@@ -589,11 +615,27 @@ if [ "$STAGE" = "prepare" ]; then
 
     say "Trial dump of ${DB}..."
     T0=$(date +%s)
-    DUMP_BYTES=$(site_engine exec "$SITE" bash -c 'PGPASSWORD="$POSTGRES_PASSWORD" pg_dump -U postgres -Fc "$1"' _ "$DB" | wc -c)
+    DUMP_BYTES=$(dump_database | wc -c)
     T1=$(date +%s)
-    PG_BYTES=$(du -sb "$(vol_mp "${SITE}_postgres")" | cut -f1)
-    FREE=$(df -B1 --output=avail /root | tail -1 | tr -d ' ')
-    NEED=$(( DUMP_BYTES + PG_BYTES + PG_BYTES / 10 ))
+    TOOLS_IN="$(put_tools)" || die "could not put this release's tools in ${SITE}; nothing was changed"
+    READ_RC=0; READ_SAID="$(dump_database | gunzip -c | LC_ALL=C dd bs=1M 2> "${WORK}/plain.size" | read_dump_in "$TOOLS_IN")" || READ_RC=$?
+    drop_tools "$TOOLS_IN"
+    [ "$READ_RC" = 0 ] || die "${DB} would not go back in: a restore takes tables and their rows, and it holds something else, or its dump could not be read. Nothing was changed.
+${READ_SAID}"
+    PLAIN_BYTES="$(sed -n 's/^\([0-9][0-9]*\) bytes.*/\1/p' "${WORK}/plain.size")"
+    [ -n "$PLAIN_BYTES" ] || die "the size of ${DB}'s dump could not be read; nothing was changed"
+    ENGINE_DISK="$(vol_mp "${SITE}_postgres")"
+    PG_BYTES=$(du -sb "$ENGINE_DISK" | cut -f1)
+    # /root holds the dump. The engine's disk holds the old database, kept for the
+    # rollback in the place it leaves; the dump again, inside the container; and the
+    # most a load has there at once: the plain dump with either a second one (as
+    # unpacked, and as read) or the new database.
+    NEED=$DUMP_BYTES
+    NEED_ENGINE=$(( DUMP_BYTES + PLAIN_BYTES + (PLAIN_BYTES > PG_BYTES ? PLAIN_BYTES : PG_BYTES) + PG_BYTES / 10 ))
+    FREE=$(disk_free /root); FREE_ENGINE=$(disk_free "$ENGINE_DISK")
+    if [ "$(stat -c %d /root)" = "$(stat -c %d "$ENGINE_DISK")" ]; then
+        NEED=$(( NEED + NEED_ENGINE )); NEED_ENGINE=0
+    fi
     state_set dump_bytes "$DUMP_BYTES"; state_set dump_seconds "$((T1 - T0))"; state_set volume_bytes "$PG_BYTES"
 
     say "Plan for ${SITE}:"
@@ -633,7 +675,9 @@ if [ "$STAGE" = "prepare" ]; then
         sed 's/^/    /' "${WORK}/layer_changes.txt"
     fi
     echo "  disk: needs about $((NEED / 1000000)) MB here, $((FREE / 1000000)) MB free"
-    [ "$FREE" -gt "$NEED" ] || die "not enough disk on this host for the dump and the rollback copy"
+    [ "$NEED_ENGINE" = 0 ] || echo "  and about $((NEED_ENGINE / 1000000)) MB where the containers are, $((FREE_ENGINE / 1000000)) MB free"
+    [ "$FREE" -gt "$NEED" ] && { [ "$NEED_ENGINE" = 0 ] || [ "$FREE_ENGINE" -gt "$NEED_ENGINE" ]; } \
+        || die "not enough disk on this host for the dump, its load and the rollback copy"
     say "Prepared. Next: $0 ${SITE} swap"
     exit 0
 fi
@@ -671,9 +715,13 @@ if [ "$STAGE" = "swap" ]; then
     stop_site_writes || die "the site's writes could not be stopped; nothing was moved. Restart it with: ${ENGINE} restart ${SITE}"
     count_rows "$DB" > "${WORK}/counts.before.tsv"
     say "Dumping ${DB}"
-    site_engine exec "$SITE" bash -c 'PGPASSWORD="$POSTGRES_PASSWORD" pg_dump -U postgres -Fc --create "$1"' _ "$DB" > "${WORK}/${DB}.dump"
-    chmod 600 "${WORK}/${DB}.dump"
-    [ -s "${WORK}/${DB}.dump" ] || die "the dump is empty; the site's writes are stopped — restart it with: ${ENGINE} restart ${SITE}"
+    ( umask 077; dump_database > "${WORK}/${DB}.sql.gz" ) \
+        || die "the dump failed; the site's writes are stopped — restart it with: ${ENGINE} restart ${SITE}"
+    TOOLS_IN="$(put_tools)" || die "could not put this release's tools in ${SITE}; nothing was moved. Restart it with: ${ENGINE} restart ${SITE}"
+    READ_RC=0; READ_SAID="$(gunzip -c "${WORK}/${DB}.sql.gz" | read_dump_in "$TOOLS_IN")" || READ_RC=$?
+    drop_tools "$TOOLS_IN"
+    [ "$READ_RC" = 0 ] || die "the dump would not go back in; nothing was moved. Restart it with: ${ENGINE} restart ${SITE}
+${READ_SAID}"
     site_engine exec "$SITE" bash -c 'PGPASSWORD="$POSTGRES_PASSWORD" pg_dumpall -U postgres --roles-only' \
         | grep -vE '^(CREATE|ALTER) ROLE postgres[ ;]' > "${WORK}/roles.sql"
     # The manifest the code matches: the site root's, else the copy its config
@@ -683,6 +731,8 @@ if [ "$STAGE" = "swap" ]; then
     for f in RELEASE_MANIFEST RELEASE_MANIFEST.sig; do
         site_engine cp "${SITE}:${MF_DIR}/${f}" "${WORK}/${f}" \
             || die "could not keep ${SITE}'s ${f}; nothing was moved. Restart it with: ${ENGINE} restart ${SITE}"
+        [ -f "${WORK}/${f}" ] && [ ! -L "${WORK}/${f}" ] \
+            || die "${SITE}'s ${f} is not a plain file; nothing was moved. Restart it with: ${ENGINE} restart ${SITE}"
     done
     save_host_vhosts
 
@@ -738,9 +788,14 @@ if [ "$STAGE" = "swap" ]; then
         # The rebuilt container's own first start may have made an empty one.
         printf '%s\n' "DROP DATABASE \"${DB}\";" | psql_in postgres > /dev/null
     fi
-    site_engine exec -i "$SITE" bash -c 'PGPASSWORD="$POSTGRES_PASSWORD" pg_restore -U postgres --create --exit-on-error -d postgres' \
-        < "${WORK}/${DB}.dump" || die "the restore failed. Roll back with: $0 ${SITE} rollback"
-    site_engine exec "$SITE" bash -c 'PGPASSWORD="$POSTGRES_PASSWORD" vacuumdb -U postgres --analyze-only -q "$1"' _ "$DB" || true
+    printf '%s\n' "CREATE DATABASE \"${DB}\" TEMPLATE template0 LOCALE_PROVIDER libc ENCODING '$(state_get encoding)' LC_COLLATE '$(state_get collate)' LC_CTYPE '$(state_get ctype)';" \
+        | psql_in postgres > /dev/null || die "the database could not be made. Roll back with: $0 ${SITE} rollback"
+    TOOLS_IN="$(put_tools)" || die "could not put this release's tools in the rebuilt container. Roll back with: $0 ${SITE} rollback"
+    site_engine exec -i "$SITE" bash -c 'umask 077; cat > "$1/database.sql.gz"' _ "$TOOLS_IN" < "${WORK}/${DB}.sql.gz" \
+        || die "the dump could not be put in the rebuilt container. Roll back with: $0 ${SITE} rollback"
+    LOADED="$(site_engine exec "$SITE" bash "${TOOLS_IN}/sysadmin_tools/restore_database.sh" "$DB" "${TOOLS_IN}/database.sql.gz" --non-interactive)" || true
+    drop_tools "$TOOLS_IN"
+    [ "$LOADED" = RESTORE_OK ] || die "the restore failed (${LOADED:-no answer}). Roll back with: $0 ${SITE} rollback"
 
     count_rows "$DB" > "${WORK}/counts.after.tsv"
     if ! diff -q "${WORK}/counts.before.tsv" "${WORK}/counts.after.tsv" > /dev/null; then
@@ -848,7 +903,7 @@ if [ "$STAGE" = "finish" ]; then
     [ "$(state_get stage)" = "swapped" ] || die "${SITE} is at stage '$(state_get stage)', not swapped"
     site_engine volume rm "$BACKUP_VOL" > /dev/null
     site_engine rmi "$KEEP_IMAGE" > /dev/null 2>&1 || true
-    rm -f "${WORK}/${DB}.dump" "${WORK}/run_spec" "${WORK}/env" "${WORK}/run_args" "${WORK}/roles.sql" "${WORK}/RELEASE_MANIFEST" "${WORK}/RELEASE_MANIFEST.sig"
+    rm -f "${WORK:?}/${DB:?}.sql.gz" "${WORK:?}/${DB:?}.dump" "${WORK}/run_spec" "${WORK}/env" "${WORK}/run_args" "${WORK}/roles.sql" "${WORK}/RELEASE_MANIFEST" "${WORK}/RELEASE_MANIFEST.sig"
     rm -rf "${WORK:?}/host_vhosts"
     state_set stage finished
     say "Finished: ${BACKUP_VOL}, ${KEEP_IMAGE} and the dump are gone. ${SITE} runs PostgreSQL ${TO}."

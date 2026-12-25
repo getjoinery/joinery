@@ -939,10 +939,11 @@ docker exec mysite pg_dump -U postgres mysite | gzip > backup.sql.gz
 ./maintenance_scripts/sysadmin_tools/backup_database.sh mysite
 
 # Restore (Docker)
-gunzip -c backup.sql.gz | docker exec -i mysite psql -U postgres -d mysite
+docker cp backup.sql.gz mysite:/root/backup.sql.gz
+docker exec -it mysite bash /var/www/html/mysite/maintenance_scripts/sysadmin_tools/restore_database.sh mysite /root/backup.sql.gz
 
 # Restore (bare-metal)
-./maintenance_scripts/sysadmin_tools/restore_database.sh mysite backup.sql
+./maintenance_scripts/sysadmin_tools/restore_database.sh mysite backup.sql.gz
 ```
 
 Run `backup_database.sh` with no database name and it backs up every database on

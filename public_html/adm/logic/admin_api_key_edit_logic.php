@@ -7,6 +7,7 @@
  * through the record endpoints (docs/api.md § Scoped machine keys). A key's
  * scope is fixed when it is made; changing it means a new key.
  *
+ * @version 1.6 - making or changing a key is confirmed with the second factor
  * @version 1.5 - emptying the start or expires date clears it; a date with no hour is refused with a message
  * @version 1.4 - a key name longer than the column holds is refused with a message
  * @version 1.3 - the plain secret is declared before the new-key branch sets it
@@ -45,6 +46,18 @@ function admin_api_key_edit_logic(array $input): LogicResult {
 	if ($api_key->key && $api_key->is_scoped()) {
 		return LogicResult::error('This key is limited to ' . $api_key->scope_label()
 			. '. A key\'s scope is fixed when it is made, so it cannot be edited here: make a new key and delete this one.');
+	}
+
+	// A key keeps working after the session that made it has ended, so making or
+	// changing one is confirmed with the second factor. Asked before the form, so
+	// nothing typed is lost, and again when it is saved, where the same
+	// confirmation holds for the quarter of an hour that choosing a scope can
+	// take. A no-op for an administrator who has none.
+	$stepup = $session->require_recent_second_factor('/admin/admin_api_key_edit'
+		. ($api_key->key ? '?apk_api_key_id=' . (int)$api_key->key : ''),
+		LibraryFunctions::isFormSubmission() ? 900 : 300);
+	if ($stepup !== null) {
+		return $stepup;
 	}
 
 	// Only a new key can be scoped, so only a new key needs what is on offer.

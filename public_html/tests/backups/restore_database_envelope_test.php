@@ -84,7 +84,7 @@ function rde_rrmdir($dir) {
 harness_defer(function () use ($tmp) { rde_rrmdir($tmp); });
 
 $src = PathHelper::getSiteRoot() . '/maintenance_scripts/sysadmin_tools';
-foreach (['restore_database.sh', 'backup_envelope.php'] as $f) {
+foreach (['restore_database.sh', '_dump_check.php', 'backup_envelope.php'] as $f) {
 	if (!copy($src . '/' . $f, $tools . '/' . $f)) {
 		throw new Exception("could not copy {$f} into the test tree");
 	}
@@ -157,7 +157,7 @@ $stranger_pub = (new XWing())->publicKey(random_bytes(32));
 // openssl consumes it as a PBKDF2 passphrase on a pipe.
 $data_key = base64_encode(random_bytes(32));
 
-$dump = "CREATE TABLE rde_probe (id integer);\nINSERT INTO rde_probe VALUES (42);\n";
+$dump = "--\n-- PostgreSQL database dump\n--\n\nCREATE TABLE public.rde_probe (id integer);\nCOPY public.rde_probe (id) FROM stdin;\n42\n\\.\n\n--\n-- PostgreSQL database dump complete\n--\n";
 $plain = $backups . '/rde_probe.sql';
 file_put_contents($plain, $dump);
 

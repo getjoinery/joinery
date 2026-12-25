@@ -72,7 +72,7 @@ if ($is_root && $as['refused'] === '') {
 ck('the bootstrap test, which loads the staged site, is started with it closed too',
 	strpos($helper, 'exec(self::cliPhp() . " " . escapeshellarg($test_script) . " 2>&1" . self::NO_RUNNER_LOCK, $output, $return_var);') !== false);
 ck('the upgrade lock is opened close-on-exec: no step a run starts inherits it',
-	strpos($upgrade, "\$handle = @fopen(\$lock_path, 'ce');") !== false);
+	substr_count($upgrade, "\$handle = @fopen(\$lock_path, 'ce');") === 2 && strpos($upgrade, "\$handle = @fopen(\$path, 'rne')") !== false);
 ck('a refusal returns no command to run',
 	substr_count($helper, "array('command' => '', 'refused' =>") === 2);
 

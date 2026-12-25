@@ -1411,7 +1411,7 @@ function harness_other_run_live() {
  * shell gates make theirs as postgres, which the site's role may not drop.
  */
 const HARNESS_SCRATCH_DATABASES = array('jy_stream', 'jy_objects', 'jy_sst', 'jy_dest_switch', 'jy_vobj', 'jy_bring_back',
-	'jy_restore_objects', 'jy_broker', 'jy_test_hold');
+	'jy_restore_objects', 'jy_broker', 'jy_test_hold', 'jy_schema_check', 'jy_site_db');
 
 /**
  * The process a scratch database is named for (jy_stream_4711, and the

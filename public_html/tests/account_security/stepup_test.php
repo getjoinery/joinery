@@ -332,5 +332,73 @@ check(!$session->step_up_outstanding($plain, 300),
 
 $clear->execute(array($sid));
 
+// ---------------------------------------------------------------------------
+section('An API key, and acting as somebody else, are confirmed');
+
+require_once(__DIR__ . '/../lib/logic.php');
+foreach (array('admin_api_key_edit', 'admin_api_key', 'admin_user_login_as') as $logic) {
+	require_once(PathHelper::getIncludePath('adm/logic/' . $logic . '_logic.php'));
+}
+$no_factor = make_user('StepupAdminPlain', 10);
+$with_factor = make_user('StepupAdminTotp', 10);
+$with_factor->enable_totp('JBSWY3DPEHPK3PXP');
+$with_factor->save();
+$somebody = make_user('StepupSomebody');
+$as = function (User $user) use ($clear, $sid) {
+	$_SESSION = array('usr_user_id' => (int)$user->key, 'loggedin' => true, 'permission' => 10);
+	$clear->execute(array($sid));
+};
+/** The logic's answer to a request: 'confirm' when it sends to the step-up page, else what it did. */
+$ask = function (string $logic, array $input, bool $post) {
+	$_SERVER['REQUEST_METHOD'] = $post ? 'POST' : 'GET';
+	$result = $logic($input);
+	return strpos((string)$result->redirect, '/profile/verify-stepup?return=') === 0
+		? 'confirm ' . rawurldecode(substr((string)$result->redirect, strlen('/profile/verify-stepup?return='))) : (string)($result->redirect ?: $result->error ?: 'shown');
+};
+$keys_of = function (User $user) { return (new MultiApiKey(array('user_id' => $user->key)))->count_all(); };
+$new_key = array('apk_name' => 'stepup ' . bin2hex(random_bytes(3)), 'reach' => 'all', 'apk_permission' => 1, 'apk_is_active' => 1);
+
+$as($no_factor);
+check($ask('admin_api_key_edit_logic', array(), false) === 'shown', 'an administrator with no factor opens the key form as before');
+$made = $ask('admin_api_key_edit_logic', $new_key, true);
+$key_id = preg_match('/apk_api_key_id=(\d+)/', $made, $m) ? (int)$m[1] : 0;
+if ($key_id) harness_register_row('apk_api_keys', 'apk_api_key_id', $key_id);
+check($key_id > 0, 'and makes a key', $made);
+
+$as($with_factor);
+check($ask('admin_api_key_edit_logic', array(), false) === 'confirm /admin/admin_api_key_edit', 'one with a factor confirms before the form');
+check($ask('admin_api_key_edit_logic', $new_key, true) === 'confirm /admin/admin_api_key_edit' && $keys_of($with_factor) === 0, 'and before a save, which makes no key');
+check($ask('admin_api_key_edit_logic', array('apk_api_key_id' => $key_id), false) === 'confirm /admin/admin_api_key_edit?apk_api_key_id=' . $key_id, 'an existing key too, coming back to it');
+$secret_of = function () use ($key_id) { return (string)(new ApiKey($key_id, TRUE))->get('apk_secret_key'); };
+$secret = $secret_of();
+check($ask('admin_api_key_logic', array('apk_api_key_id' => $key_id, 'action' => 'regenerate_secret'), true) === 'confirm /admin/admin_api_key?apk_api_key_id=' . $key_id
+	&& $secret_of() === $secret && empty($_SESSION['new_api_secret']), 'a new secret for one waits for it, and none is made');
+check($ask('admin_api_key_logic', array('apk_api_key_id' => $key_id), false) === 'shown', 'looking at a key asks for nothing');
+check(strpos($ask('admin_api_key_logic', array('apk_api_key_id' => $key_id, 'action' => 'soft_delete'), true), 'confirm') === false
+	&& (new ApiKey($key_id, TRUE))->get('apk_delete_time'), 'nor does taking one away');
+check(strpos($ask('admin_api_key_logic', array('apk_api_key_id' => $key_id, 'action' => 'undelete'), true), 'confirm ') === 0
+	&& (new ApiKey($key_id, TRUE))->get('apk_delete_time'), 'bringing it back does');
+
+$session->stamp_second_factor();
+check($ask('admin_api_key_edit_logic', array(), false) === 'shown', 'confirmed, the form opens');
+su_age_markers($sid, 600);
+check(strpos($ask('admin_api_key_edit_logic', array(), false), 'confirm') === 0, 'ten minutes later it asks again to open one');
+$made = $ask('admin_api_key_edit_logic', array('apk_name' => 'x') + $new_key, true);
+if (preg_match('/apk_api_key_id=(\d+)/', $made, $m)) harness_register_row('apk_api_keys', 'apk_api_key_id', (int)$m[1]);
+check($keys_of($with_factor) === 1, 'but saves what was being typed', $made);
+su_age_markers($sid, 1000);
+check(strpos($ask('admin_api_key_edit_logic', array('apk_name' => 'y') + $new_key, true), 'confirm') === 0 && $keys_of($with_factor) === 1, 'for a quarter of an hour');
+
+$rows = $db2->prepare("SELECT COUNT(*) FROM rql_request_logs WHERE rql_feature = 'admin' AND rql_action = 'login_as' AND rql_note LIKE ?");
+$as_rows = function () use ($rows, $somebody) { $rows->execute(array('%as user #' . (int)$somebody->key)); return (int)$rows->fetchColumn(); };
+$as($with_factor);
+check($ask('admin_user_login_as_logic', array('usr_user_id' => $somebody->key), true) === 'confirm /admin/admin_user?usr_user_id=' . (int)$somebody->key
+	&& (int)$session->get_user_id() === (int)$with_factor->key && $as_rows() === 0, 'Log in as user waits for it: nobody is switched, no row is written');
+$session->stamp_second_factor();
+$went = $ask('admin_user_login_as_logic', array('usr_user_id' => $somebody->key), true);
+check($went === '/' && (int)$_SESSION['usr_user_id'] === (int)$somebody->key && $as_rows() === 1, 'confirmed, it goes through', $went);
+
+$clear->execute(array($sid));
+su_cleanup_session(session_id());
 $_SESSION = array();
 harness_finish();

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 
 # reconcile_site.sh - a site's SHAPE: read it, or make a site match this machine's
+# Version: 1.6.3 - the site's database is opened as the user its config names, never as postgres for want of one
 # Version: 1.6.2 - a yes or no is asked with nothing piped into grep -q: under pipefail that now and then read as no
 # Version: 1.6.1 - an Apache this starts (no systemd, and it was stopped) is not handed the restore's locks: it held
 #                  the host converger off for as long as it ran
@@ -383,24 +384,29 @@ DB_NAME="$(config_value dbname)"
 DB_USER="$(config_value dbusername)"
 DB_PASS="$(config_value dbpassword)"
 
-if command -v psql > /dev/null 2>&1 && [ -n "$DB_NAME" ]; then
-    export PGPASSWORD="$DB_PASS"
-    if ! psql -U "${DB_USER:-postgres}" -d "$DB_NAME" -tAc 'SELECT 1' > /dev/null 2>&1; then
+# Signed in as the site's own user, over localhost, as the site does: whatever the
+# restored database holds under a table's name runs with that user's rights
+# (install_tools/_site_db.sh says why; this one may have to read the config with sudo).
+site_sql() { PGPASSWORD="$DB_PASS" PGCONNECT_TIMEOUT=10 psql -X -w -h localhost -U "$DB_USER" -d "$DB_NAME" "$@"; }
+
+if ! [[ "$DB_NAME" =~ ^[A-Za-z0-9_][A-Za-z0-9_-]*$ && "$DB_USER" =~ ^[A-Za-z0-9_][A-Za-z0-9_-]*$ ]]; then
+    print_warning "The site's config names no database and database user - the database was not checked and stg_settings was not updated."
+elif command -v psql > /dev/null 2>&1; then
+    if ! site_sql -tAc 'SELECT 1' > /dev/null 2>&1; then
         print_error "The restored database '${DB_NAME}' will not open with this machine's credentials."
         print_error "The site's config holds this machine's password; the role on this PostgreSQL"
         print_error "does not match it. Fix the role's password (or the config) and re-run."
         echo "RECONCILE_FAILED database_credentials"
-        unset PGPASSWORD
         exit 1
     fi
 
     # webDir lives in stg_settings too, and the two disagreeing is worse than
     # either being wrong: the config decides where files are written and the
     # setting decides what links are built.
-    DB_DOMAIN=$(psql -U "${DB_USER:-postgres}" -d "$DB_NAME" -tAc \
+    DB_DOMAIN=$(site_sql -tAc \
         "SELECT stg_value FROM stg_settings WHERE stg_name = 'webDir'" 2>/dev/null | head -1 | tr -d '[:space:]')
     if [ -n "$DB_DOMAIN" ] && [ "$DB_DOMAIN" != "$DOMAIN" ]; then
-        if psql -U "${DB_USER:-postgres}" -d "$DB_NAME" -q -c \
+        if site_sql -q -c \
                 "UPDATE stg_settings SET stg_value = '$(printf '%s' "$DOMAIN" | sed "s/'/''/g")' WHERE stg_name = 'webDir'" > /dev/null 2>&1; then
             note_change "webDir ${DB_DOMAIN} -> ${DOMAIN} (stg_settings)"
         else
@@ -416,18 +422,17 @@ if command -v psql > /dev/null 2>&1 && [ -n "$DB_NAME" ]; then
     # which never has one) is left alone.
     if [[ "$DOMAIN" == *.* && ! "$DOMAIN" =~ ^[0-9.]+$ && "$DOMAIN" != *:* ]] \
             && [ "$(config_value local_mail_server)" != "none" ] && [ ! -e /.dockerenv ] && [ ! -e /run/.containerenv ]; then
-        MAIL_HOST=$(psql -U "${DB_USER:-postgres}" -d "$DB_NAME" -tAc \
+        MAIL_HOST=$(site_sql -tAc \
             "SELECT stg_value FROM stg_settings WHERE stg_name = 'mailbox_mail_hostname'" 2>/dev/null | head -1 | tr -d '[:space:]')
         if [ "$MAIL_HOST" != "$DOMAIN" ] && { [ -z "$MAIL_HOST" ] || [ "$MAIL_HOST" = "$DB_DOMAIN" ] || [ "$MAIL_HOST" = "$OLD_DOMAIN" ]; }; then
             if printf '%s\n' "UPDATE stg_settings SET stg_value = :'host' WHERE stg_name = 'mailbox_mail_hostname';" \
-                    | psql -U "${DB_USER:-postgres}" -d "$DB_NAME" -q -v host="$DOMAIN" > /dev/null 2>&1; then
+                    | site_sql -q -v host="$DOMAIN" > /dev/null 2>&1; then
                 note_change "mailbox_mail_hostname ${MAIL_HOST:-(unset)} -> ${DOMAIN} (stg_settings)"
             else
                 print_warning "Could not update mailbox_mail_hostname in stg_settings."
             fi
         fi
     fi
-    unset PGPASSWORD
 else
     print_warning "psql is not available here — the database was not checked and stg_settings was not updated."
 fi

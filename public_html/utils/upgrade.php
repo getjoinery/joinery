@@ -34,6 +34,9 @@
 	 * could have changed in between. The origin
 	 * (root_node) upgrades from nothing and aborts before any of this.
 	 *
+	 * @version 1.60 - root's upgrade lock is in root's own folder, /var/lib/joinery/sites/SITE/upgrade.lock, with the mark
+	 *                 of a completed re-run beside it; a lock that cannot be opened is said apart from one that is held.
+	 *                 The kept release manifest is written by _kept_manifest.sh, into a folder root has just made
 	 * @version 1.59 - a theme or plugin the source publishes with a newer release than the staged core ends the upgrade before
 	 *                 the deploy (upgrade_refuse_newer_than_core()): the source published while this run was downloading
 	 * @version 1.58 - a plugin or theme this site has and whose files are missing is downloaded with the rest (extensions_to_download()),
@@ -488,7 +491,7 @@
 	// One-shot: if the re-run lands in a self-update state again (a copy that
 	// silently didn't take), stop and ask rather than loop.
 	function self_update_cli_rerun() {
-		global $argv, $upgrade_lock_handle;
+		global $argv, $upgrade_lock_handles;
 		if (getenv('JOINERY_UPGRADE_RERUN') === '1') {
 			echo "  Automatic re-run already attempted once and deployment files still differ.\n";
 			echo "  Investigate before re-running manually.\n";
@@ -515,10 +518,9 @@
 		}
 		// The re-exec'd child acquires the upgrade lock from scratch; holding it
 		// here through passthru() would deadlock the child against its parent.
-		if (!empty($upgrade_lock_handle)) {
-			flock($upgrade_lock_handle, LOCK_UN);
-			fclose($upgrade_lock_handle);
-			$upgrade_lock_handle = null;
+		if (!empty($upgrade_lock_handles)) {
+			release_upgrade_lock($upgrade_lock_handles);
+			$upgrade_lock_handles = null;
 		}
 		$GLOBALS['APPLY_RESULT_SUPPRESS'] = true;
 		passthru($cmd, $exit_code);
@@ -542,7 +544,7 @@
 	// file the re-exec'd child writes once its upgrade completed; then the
 	// files it deployed stay, whatever VERSION says.
 	function self_update_restore($in_process = false, $deployed_mark = '') {
-		global $stage_location;
+		global $stage_location, $full_site_dir;
 		$kept = $GLOBALS['SELF_UPDATE_ORIGINALS'] ?? null;
 		if (!$kept || !method_exists('DeploymentHelper', 'restoreSelfUpdateFiles')) return;
 		if ($deployed_mark !== '' && is_file($deployed_mark)) {
@@ -550,7 +552,18 @@
 			unset($GLOBALS['SELF_UPDATE_ORIGINALS']);
 			return;
 		}
-		$r = DeploymentHelper::restoreSelfUpdateFiles($kept, $in_process, (string)($stage_location ?? ''));
+		// It takes the lock at $kept['lock'] again. For a root run that is root's;
+		// the one in uploads/ is held here meanwhile, as acquire_upgrade_lock() does.
+		$in_uploads_path = upgrade_lock_path((string)$full_site_dir, false);
+		$in_uploads = ($in_process || $kept['lock'] === $in_uploads_path) ? null : upgrade_lock_open_found($in_uploads_path);
+		if ($in_uploads && !upgrade_lock_try($in_uploads)) {
+			$r = array('status' => 'locked', 'failed' => array());
+		} else {
+			$r = DeploymentHelper::restoreSelfUpdateFiles($kept, $in_process, (string)($stage_location ?? ''));
+		}
+		if ($in_uploads) {
+			fclose($in_uploads);
+		}
 		if ($r['status'] === 'unknown_version' || $r['status'] === 'version_unreadable') {
 			echo "  Deployment files were not put back: this site's VERSION could not be read, so the tree was left as it is.\n";
 		} elseif ($r['status'] === 'locked') {
@@ -981,23 +994,117 @@
 	// One upgrade at a time. Staging (SITE/upgrades/) is shared state: a second
 	// run's staging-clear wipes the first run's extraction mid-flight, and whichever
 	// run swaps first deploys a broken tree. flock is kernel-held, so a killed run
-	// can never wedge the next one. Returns the held handle (keep it for process
-	// life) or false when another run holds the lock.
+	// can never wedge the next one.
+	//
+	// Root's lock is in root's own folder for the site, /var/lib/joinery/sites/SITE,
+	// which the converger makes (RootState; a root run makes it where it is missing).
+	// uploads/ is the web user's: whoever owns a folder can put a link under a name
+	// in it, and root would open, or make, whatever the link names. A run that is
+	// not root keeps its lock in uploads/.
+	function upgrade_lock_path($site_dir, $as_root, $states = '/var/lib/joinery/sites') {
+		$site_dir = rtrim($site_dir, '/');
+		return $as_root ? $states . '/' . basename($site_dir) . '/upgrade.lock' : $site_dir . '/uploads/.upgrade.lock';
+	}
+
+	// Take the lock: the handles to keep for the life of the process, or a string
+	// saying why not; 'held:' and the lock's path when another run has it.
+	//
+	// Each kind of run minds the other's lock. Root also holds the one in uploads/
+	// where that is a plain file, which is also what a converger and an agent of an
+	// earlier release look at; it is only opened for reading, never made and never
+	// changed. A run that is not root cannot open root's, and asks the kernel's
+	// list of locks whether it is held. Each looks for the other's once it holds
+	// its own: whichever began first, one of the two then finds the other.
 	//
 	// Opened close-on-exec (mode e): the lock is this process's alone. A root
 	// run's steps that go on as the web user would otherwise inherit the
 	// descriptor, and with it the power to let go of root's hold.
-	function acquire_upgrade_lock($lock_path) {
-		$handle = @fopen($lock_path, 'ce');
+	function acquire_upgrade_lock($site_dir, $as_root, $states = '/var/lib/joinery/sites') {
+		$lock_path = upgrade_lock_path($site_dir, $as_root, $states);
+		$in_uploads = upgrade_lock_path($site_dir, false);
+		clearstatcache();
+		if ($as_root) {
+			$umask = umask(022);
+			if (!is_dir(dirname($lock_path))) {
+				@mkdir(dirname($lock_path), 0755, true);
+			}
+			umask(077);
+			$handle = @fopen($lock_path, 'ce');
+			umask($umask);
+		} else {
+			if ((file_exists($lock_path) || is_link($lock_path)) && (is_link($lock_path) || !is_file($lock_path))) {
+				return $lock_path . ' is not a plain file';
+			}
+			$handle = @fopen($lock_path, 'ce');
+		}
 		if ($handle === false) {
-			return false;
+			return $lock_path . ' could not be opened: ' . (error_get_last()['message'] ?? 'no reason given');
 		}
-		@chmod($lock_path, 0666);
-		if (!flock($handle, LOCK_EX | LOCK_NB)) {
+		$handles = array($handle);
+		if (!upgrade_lock_try($handle)) {
+			release_upgrade_lock($handles);
+			return 'held:' . $lock_path;
+		}
+		$other = $as_root ? $in_uploads : upgrade_lock_path($site_dir, true, $states);
+		if ($as_root && ($handle = upgrade_lock_open_found($other)) !== null) {
+			$handles[] = $handle;
+		}
+		if ($as_root ? ($handle !== null && !upgrade_lock_try($handle)) : upgrade_lock_listed($other)) {
+			release_upgrade_lock($handles);
+			return 'held:' . $other;
+		}
+		return $handles;
+	}
+
+	// Five tries within a second: a converger's tick asks whether an upgrade is
+	// running by taking the lock for an instant.
+	function upgrade_lock_try($handle) {
+		for ($try = 1; !flock($handle, LOCK_EX | LOCK_NB); $try++) {
+			if ($try >= 5) {
+				return false;
+			}
+			usleep(200000);
+		}
+		return true;
+	}
+
+	function release_upgrade_lock($handles) {
+		foreach ((array)$handles as $handle) {
+			flock($handle, LOCK_UN);
 			fclose($handle);
+		}
+	}
+
+	// The lock file at $path, opened as it is found: only a plain file, and the
+	// same one that was looked at (mode n: a pipe put there meanwhile does not
+	// hold the run up). Null for anything else.
+	function upgrade_lock_open_found($path) {
+		$seen = @lstat($path);
+		if (!$seen || ($seen['mode'] & 0170000) !== 0100000 || !($handle = @fopen($path, 'rne'))) {
+			return null;
+		}
+		$opened = fstat($handle);
+		if ($opened && $opened['dev'] === $seen['dev'] && $opened['ino'] === $seen['ino']) {
+			return $handle;
+		}
+		fclose($handle);
+		return null;
+	}
+
+	// Does the kernel list a lock held on the file at $path? For a file this
+	// process may not open. A list that cannot be read is no answer: false.
+	function upgrade_lock_listed($path) {
+		$file = @stat($path);
+		$locks = $file ? (string)@file_get_contents('/proc/locks') : '';
+		if ($locks === '') {
 			return false;
 		}
-		return $handle;
+		// Linux packs a device's two numbers into st_dev this way (makedev(3)).
+		$dev = $file['dev'];
+		$major = (($dev >> 8) & 0xfff) | (($dev >> 32) & ~0xfff);
+		$minor = ($dev & 0xff) | (($dev >> 12) & 0xffffff00);
+		// "1: FLOCK  ADVISORY  WRITE 4242 fd:01:1234567 0 EOF"; a "->" line waits for one.
+		return preg_match('/^\d+: (?!->).* ' . sprintf('%02x:%02x:%d', $major, $minor, $file['ino']) . ' /m', $locks) === 1;
 	}
 
 	// The deploy root holds the staging, the downloaded archives, the previous
@@ -1269,12 +1376,16 @@
 	if ($is_cli) {
 
 		// Abort without clearing staging: the concurrent run owns it.
-		$upgrade_lock_path = $full_site_dir . '/uploads/.upgrade.lock';
-		$upgrade_lock_handle = acquire_upgrade_lock($upgrade_lock_path);
-		if ($upgrade_lock_handle === false) {
+		$runs_as_root = function_exists('posix_geteuid') && posix_geteuid() === 0;
+		$upgrade_lock_path = upgrade_lock_path($full_site_dir, $runs_as_root);
+		$upgrade_lock_handles = acquire_upgrade_lock($full_site_dir, $runs_as_root);
+		if (is_string($upgrade_lock_handles) && strncmp($upgrade_lock_handles, 'held:', 5) === 0) {
 			upgrade_abort('Another upgrade is already running',
-				'A concurrent run holds ' . htmlspecialchars($upgrade_lock_path) . '. Wait for it to finish, then retry.',
+				'A concurrent run holds the upgrade lock ' . htmlspecialchars(substr($upgrade_lock_handles, 5)) . '. Wait for it to finish, then retry.',
 				false);
+		}
+		if (is_string($upgrade_lock_handles)) {
+			upgrade_abort('The upgrade lock could not be taken', htmlspecialchars($upgrade_lock_handles), false);
 		}
 		// The install history's classes are loaded here, from the release
 		// this run starts on. The deploy below swaps the tree under this
@@ -1562,8 +1673,9 @@
 		}
 		upgrade_stage_dir_match_parent($archive_location);
 
-		// Download core archive. Mode x: the file is made here or the open
-		// fails; a name already there, a link among them, is never written through.
+		// Download core archive. Mode x: a file already there fails the open. PHP
+		// looks a link up before it opens, so x would make a missing file a link
+		// names; the directory was made a moment ago, so there is none.
 		$new_file = @fopen($file_download_location, 'x');
 		if (!$new_file) {
 			upgrade_abort('File Error', 'Cannot create download file at ' . htmlspecialchars($file_download_location)
@@ -3013,14 +3125,12 @@
 		// release's copy is kept on the config volume as well, once it has
 		// passed its deploy tier; site_housekeeping.sh puts it back at the site
 		// root whenever it is the one the code matches.
-		$held_manifest_dir = $full_site_dir . '/config/release_manifest';
 		if ((file_exists('/.dockerenv') || file_exists('/run/.containerenv')) && is_dir($full_site_dir . '/config')
 				&& is_file($full_site_dir . '/RELEASE_MANIFEST') && is_file($full_site_dir . '/RELEASE_MANIFEST.sig')) {
 			$hm_out = []; $hm_exit = 0;
-			exec($root_prefix . 'mkdir -p ' . escapeshellarg($held_manifest_dir) . ' && '
-				. $root_prefix . 'cp ' . escapeshellarg($full_site_dir . '/RELEASE_MANIFEST') . ' '
-				. escapeshellarg($full_site_dir . '/RELEASE_MANIFEST.sig') . ' '
-				. escapeshellarg($held_manifest_dir . '/') . ' 2>&1', $hm_out, $hm_exit);
+			// A new folder of root's in place of the one there (config/release_manifest).
+			exec($root_prefix . 'bash ' . escapeshellarg($full_site_dir . '/maintenance_scripts/install_tools/_kept_manifest.sh')
+				. ' put ' . escapeshellarg($full_site_dir) . ' 2>&1', $hm_out, $hm_exit);
 			if ($hm_exit !== 0) {
 				out_alert('warning', 'Could not keep a copy of the release manifest',
 					'The next host converge keeps it instead. Until then, a container rebuilt from its image '
@@ -3173,7 +3283,14 @@
 		// so its restore leaves the deployed files (self_update_cli_rerun).
 		$deployed_mark = (string)getenv('JOINERY_UPGRADE_DEPLOYED_MARK');
 		if ($deployed_mark !== '') {
-			@file_put_contents($deployed_mark, (string)($decode_response['system_version'] ?? '') . "\n");
+			// A parent of an earlier release names it in uploads/, the web user's
+			// folder: written under a name nobody could know, then moved over that
+			// one, so a link under it is replaced and not followed.
+			$mark_new = $deployed_mark . '.' . bin2hex(random_bytes(8));
+			if (@file_put_contents($mark_new, (string)($decode_response['system_version'] ?? '') . "\n") === false
+					|| !@rename($mark_new, $deployed_mark)) {
+				@unlink($mark_new);
+			}
 		}
 		if (!empty($GLOBALS['UPGRADE_SAME_VERSION'])) {
 			upgrade_echo('<br><h2>✓ Reinstall Complete</h2>');

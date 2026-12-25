@@ -2,6 +2,7 @@
 # _db_ownership_sql.sh - Print the SQL that makes ROLE the owner of a database's
 # public schema and every object in it (mail_access_hardening WP4).
 #
+# VERSION: 1.2 - says the search path its reader sets
 # VERSION: 1.1 - the public schema itself changes hands (and the role is granted
 #                USAGE, CREATE on it), and a sequence owned by a column is left
 #                to follow its table (reviewer2 B1, B2)
@@ -11,7 +12,9 @@
 #
 # Run the output inside the database whose objects are to change hands, as a
 # role that may give them away: the superuser, or their current owner when it
-# is a member of ROLE. Covered, in this order: the public schema (a schema the
+# is a member of ROLE, with search_path set to pg_catalog alone: the names below
+# are PostgreSQL's own, and the database's owner may have put others of the same
+# name in public. Covered, in this order: the public schema (a schema the
 # superuser owns by name, as a dump made before the role existed leaves it,
 # would otherwise refuse the role every query: "permission denied for schema
 # public"); tables, partitioned and foreign tables, stand-alone sequences,

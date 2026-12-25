@@ -5,7 +5,7 @@
  * alone: true
  * env: dev-only
  * needs: []
- * covers: [public_html/includes/PluginInstallIdentity.php, public_html/data/plugin_install_ledger_class.php]
+ * covers: [public_html/includes/PluginInstallIdentity.php, public_html/data/plugin_install_ledger_class.php, public_html/includes/BackupSchemaCheck.php]
  */
 /**
  * One id per install of a plugin, and the ledger of what it made (spec
@@ -28,11 +28,14 @@
  *   - a hand-made scoped API key loses the gone plugin's class and actions,
  *     and one with nothing else is switched off (A11)
  *   - a fresh sandboxed install removes its own prefixed leftovers (D6)
+ *   - an install whose migration makes a view is refused and rolled back: no
+ *     backup of the site could be restored; so is an activation
  *   - the backfill gives an installed row with no id one, and stamps its
  *     sandboxed files and call log
  *
  * Run:  php tests/functional/plugins/plugin_install_identity_test.php
  *
+ * @version 1.2 - a migration that makes what a backup cannot bring back
  * @version 1.1 - reviewer2 R1-R4, R9: a longer table's sequence, a core setting, keys switched off,
  *               approvals of other sandboxed plugins, an uninstalled row's leftover folder
  * @version 1.0
@@ -267,6 +270,25 @@ check(preg_match('/^[0-9a-f]{32}$/', $id2) === 1 && $id2 !== $id1, 'with it gone
 check($ledger($id1) === array(), 'and the earlier ledger is finished');
 check(count(new MultiPluginMigration(array('plugin_name' => $NAME))) === 1 && $exists($MADE),
 	'the new install ran its own migration (no record of the earlier one was left to skip it)');
+
+// ---------------------------------------------------------------------------
+section('What a backup cannot bring back is refused, and undone');
+
+$migrations = PathHelper::getIncludePath('plugins/' . $NAME) . '/migrations/migrations.php';
+$made_by_it = (string)file_get_contents($migrations);
+file_put_contents($migrations, str_replace('}));', "}), array('id' => 'zzi_make_view', 'version' => '1.0.1', 'up' => function (\$dbconnector) {\n"
+	. "\t\$dbconnector->get_db_link()->exec('CREATE VIEW $VIEW AS SELECT 1 AS x');\n\treturn true;\n}));", $made_by_it));
+$msg = $throws(function () use ($manager, $NAME) { $manager->install($NAME, false); });
+check(strpos($msg, "Plugin '$NAME' makes what a backup cannot bring back") === 0 && strpos($msg, "view $VIEW") !== false, 'an install that makes a view is refused by name', $msg);
+check(!$exists($VIEW), 'and the view is gone with it');
+$plugin_row = Plugin::get_by_plugin_name($NAME);
+$plugin_row->set('plg_status', 'inactive');
+$plugin_row->save();
+$msg = $throws(function () use ($manager, $NAME) { $manager->activate($NAME); });
+check(strpos($msg, "view $VIEW") !== false && !$exists($VIEW) && !Plugin::get_by_plugin_name($NAME)->is_active(), 'so is an activation, and the plugin stays off', $msg);
+file_put_contents($migrations, $made_by_it);
+$manager->install($NAME, false);
+check($exists($MADE), 'without the view it installs');
 
 // ---------------------------------------------------------------------------
 section('A sandboxed package with another manifest id is a different plugin (D4)');

@@ -6,7 +6,7 @@
 # env: dev-only
 # timeout: 300
 # needs: []
-# covers: [public_html/tests/lib/scratch_databases.sh, maintenance_scripts/sysadmin_tools/backup_project.sh, maintenance_scripts/sysadmin_tools/restore_project.sh, maintenance_scripts/sysadmin_tools/backup_database.sh, maintenance_scripts/sysadmin_tools/reconcile_site.sh, maintenance_scripts/sysadmin_tools/_backup_root_only_files.sh, maintenance_scripts/sysadmin_tools/host_runner_lock.sh, maintenance_scripts/install_tools/_pg_admin.sh, maintenance_scripts/install_tools/_config_value.php, maintenance_scripts/install_tools/_restore_guard.sh, maintenance_scripts/install_tools/_host_restrictions.sh]
+# covers: [public_html/tests/lib/scratch_databases.sh, maintenance_scripts/sysadmin_tools/backup_project.sh, maintenance_scripts/sysadmin_tools/restore_project.sh, maintenance_scripts/sysadmin_tools/restore_database.sh, maintenance_scripts/sysadmin_tools/_dump_check.php, maintenance_scripts/sysadmin_tools/backup_database.sh, maintenance_scripts/sysadmin_tools/reconcile_site.sh, maintenance_scripts/sysadmin_tools/_backup_root_only_files.sh, maintenance_scripts/sysadmin_tools/host_runner_lock.sh, maintenance_scripts/install_tools/_pg_admin.sh, maintenance_scripts/install_tools/_config_value.php, maintenance_scripts/install_tools/_restore_guard.sh, maintenance_scripts/install_tools/_host_restrictions.sh]
 #
 # backup_project.sh stream mode: the standalone whole-site archive streams to
 # stdout with NO copy of the site tree made on the way.
@@ -186,20 +186,29 @@ chk "step 1 gives open the archive its tamper tag is checked against" \
 # The written lines, with only the key's place changed and the output kept in a file.
 mkdir -p "$W/x/hand"
 sed -n 's,^ *\(openssl enc .*| tar -xz\)$,\1,p' "$INFO" | sed "s,/tmp/k,$W/key,g" > "$W/x/hand/extract.sh"
-sed -n 's,^ *\(openssl enc .*| gunzip\) | psql .*,\1,p' "$INFO" | sed "s,/tmp/k,$W/key,g" > "$W/x/hand/dump.sh"
 cp "$W/file/$PROJ-file.tar.gz.enc" "$W/x/hand/"
 ( cd "$W/x/hand" && bash extract.sh </dev/null >/dev/null 2>&1 ); RC=$?
 chk "the extract line works with no prompt" "$RC" "0"
-( cd "$W/x/hand/$PROJ-file" && bash ../dump.sh </dev/null > ../hand.sql 2>/dev/null ); RC=$?
-chk "the database line works with no prompt" "$RC" "0"
-chk "and gives the same SQL" "$(cmp -s "$W/x/hand/hand.sql" "$W/x/file.sql" && [ -s "$W/x/hand/hand.sql" ] && echo same || echo differ)" "same"
+# The database line, with this tree's own copy of the tool it names (the scratch site has none),
+# the sign-in this gate has, and no question asked. A row changed first proves it loaded.
+restore_line() {   # INFO OUT
+    sed -n 's,^ *\(bash project_files/maintenance_scripts/sysadmin_tools/restore_database.sh .*\)$,\1,p' "$1" \
+        | sed "s,project_files/maintenance_scripts,$ROOT/maintenance_scripts,; s,/tmp/k,$W/key,; s,\$, --non-interactive --db-user ${PGUSER:-postgres}," > "$2"
+}
+rows_of() { psql -U "${PGUSER:-postgres}" -d "$PROJ" -tAc "SELECT string_agg(name, ',' ORDER BY id) FROM t" 2>/dev/null; }
+restore_line "$INFO" "$W/x/hand/dump.sh"
+psql -U "${PGUSER:-postgres}" -d "$PROJ" -c "UPDATE t SET name = 'changed'" >/dev/null 2>&1
+( cd "$W/x/hand/$PROJ-file" && bash ../dump.sh </dev/null > ../hand.out 2>&1 ); RC=$?
+chk "the database line works with no prompt" "$RC|$(grep -c '^RESTORE_OK' "$W/x/hand/hand.out")" "0|1"
+chk "and brings the rows back" "$(rows_of)" "one,two"
 
 mkdir -p "$W/plain"
 bash "$BACKUP" "$PROJ" --non-interactive --plaintext --output-dir "$W/plain" --project-dir "$W/site" --name "$PROJ-plain" >/dev/null 2>&1
 tar -xzf "$W/plain/$PROJ-plain.tar.gz" -C "$W/plain" 2>/dev/null
-sed -n 's,^ *\(gunzip -c .*\) | psql .*,\1,p' "$W/plain/$PROJ-plain/backup_info.txt" > "$W/plain/dump.sh"
-( cd "$W/plain/$PROJ-plain" && bash ../dump.sh > ../hand.sql 2>/dev/null )
-chk "a plaintext backup's database line gives its SQL" "$(grep -c "^1	one$" "$W/plain/hand.sql")" "1"
+restore_line "$W/plain/$PROJ-plain/backup_info.txt" "$W/plain/dump.sh"
+psql -U "${PGUSER:-postgres}" -d "$PROJ" -c "UPDATE t SET name = 'changed'" >/dev/null 2>&1
+( cd "$W/plain/$PROJ-plain" && bash ../dump.sh </dev/null > ../hand.out 2>&1 ); RC=$?
+chk "a plaintext backup's database line brings the rows back" "$RC|$(rows_of)" "0|one,two"
 
 # ── restore_project.sh accepts it ───────────────────────────────────────────
 echo "== restore_project.sh reads the streamed archive =="

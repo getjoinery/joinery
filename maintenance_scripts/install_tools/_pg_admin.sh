@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # _pg_admin.sh - root reaches PostgreSQL as postgres by who it is (sourced).
 #
+# VERSION: 1.5 - PG_ADMIN_PINS: the session settings of a statement postgres runs inside a site's own database
 # VERSION: 1.4 - pg_hba.conf and pg_ident.conf are read and written as their folder's owner, the database user
 #               (_host_files.sh): root wrote and chowned through that user's folder, where a planted link
 #               named any file on the machine
@@ -60,6 +61,13 @@
 #       the peer line is in force and answers, 1 when it is not in force (gated,
 #       deferred, or put back), 2 when it was put back after a refusal.
 #
+#   PG_ADMIN_PINS (a value, not a function)
+#       PGOPTIONS for a statement postgres runs inside a site's own database.
+#       The database's owner may set a search path, a role or a way of reading
+#       quotes for every session there; these win over them, so a bare name is
+#       PostgreSQL's own. For what only postgres may do. A read of the site's
+#       tables signs in as the site instead (_site_db.sh).
+#
 # Never prints a password.
 
 # The settings folder is the database user's: its files are read and written
@@ -68,6 +76,8 @@ declare -F host_files_owner_write >/dev/null 2>&1 \
     || . "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/_host_files.sh"
 
 PG_ADMIN_MAP_MARK="# joinery-admin-map"
+# shellcheck disable=SC2034  # read by the scripts that source this
+PG_ADMIN_PINS='-c search_path=pg_catalog -c role=none -c standard_conforming_strings=on -c client_encoding=UTF8'
 PG_ADMIN_READER="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/_config_value.php"
 
 _pg_admin_try() {  # [PASSWORD] -> 0 when psql -U postgres signs in

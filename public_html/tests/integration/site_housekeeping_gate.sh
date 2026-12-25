@@ -6,7 +6,7 @@
 # env: any
 # needs: []
 # timeout: 60
-# covers: [maintenance_scripts/install_tools/site_housekeeping.sh]
+# covers: [maintenance_scripts/install_tools/site_housekeeping.sh, maintenance_scripts/install_tools/_kept_manifest.sh]
 #
 # site_housekeeping.sh writes the site's logrotate file and, on bare metal, its
 # cron entry - each only when ABSENT, so an owner's edit survives every
@@ -307,11 +307,32 @@ printf 'D\n' > "$S5/public_html/VERSION"; cp "$T/relA/RELEASE_MANIFEST"* "$S5/" 
 out="$(hk5)"; rc=$?
 chk "a pair the code matches neither of is named, and nothing is swapped in" "$rc:$(printf '%s' "$out" | grep -c 'matches neither'):$(cat "$S5/RELEASE_MANIFEST.sig"):$(cat "$H5/RELEASE_MANIFEST.sig")" "0:1:sig A:sig C"
 out="$(hk5)"; chk "and it is named once, not on every converge" "$(printf '%s' "$out" | grep -c 'matches neither')" "0"
+echo "=== That kept copy's folder is root's own, and no link in it is followed ==="
+# "root" is whoever runs the gate: a folder others may write stands for the web user's.
+odd() { find "$H5" \( -not -type f -a -not -path "$H5" -o -perm /022 -o -not -uid "$(id -u)" \) | wc -l; }
+mf_release C "$T/relC"; cp "$T/relA/RELEASE_MANIFEST"* "$S5/"
+rm -rf "${H5:?}"; mkdir "$H5"; cp "$T/relC/RELEASE_MANIFEST"* "$H5/"; chmod 777 "$H5"; chmod 666 "$H5"/*; was="$(stat -c %i "$H5")"
+exec 7>> "$H5/RELEASE_MANIFEST.sig"      # still open somewhere
+out="$(hk5)"; rc=$?; echo 'added later' >&7; exec 7>&-
+chk "a folder others can write is replaced by a new one, with the pair it held, which still puts the right manifest back" \
+    "$rc:$(cat "$S5/RELEASE_MANIFEST.sig"):$(cat "$H5/RELEASE_MANIFEST.sig"):$(odd):$([ "$(stat -c %i "$H5")" != "$was" ] && echo new)" "0:sig C:sig C:0:new"
+mkdir -p "$T/away"; echo precious > "$T/away/RELEASE_MANIFEST"; echo precious > "$T/away/RELEASE_MANIFEST.sig"
+rm -rf "${H5:?}"; ln -s "$T/away" "$H5"
+out="$(hk5)"; rc=$?
+chk "a link in the folder's place is removed, not written through" "$rc:$(cat "$T/away/RELEASE_MANIFEST"):$([ -L "$H5" ] && echo link || cat "$H5/RELEASE_MANIFEST.sig")" "0:precious:sig C"
+rm -rf "${H5:?}"; mkdir "$H5"; ln -s "$T/away/RELEASE_MANIFEST" "$H5/RELEASE_MANIFEST"; mkfifo "$H5/RELEASE_MANIFEST.sig"; mkdir "$H5/more"
+out="$(timeout 60 bash -c "$(declare -f hk5); R5='$R5' SCRIPT='$SCRIPT' S5='$S5' hk5")"; rc=$?
+chk "a link and a pipe under the two names are dropped, never read or written through" "$rc:$(cat "$T/away/RELEASE_MANIFEST"):$(odd):$(cat "$H5/RELEASE_MANIFEST.sig")" "0:precious:0:sig C"
+printf '%s  %s\n' "$(printf '0%.0s' {1..64})" "../away/RELEASE_MANIFEST" >> "$H5/RELEASE_MANIFEST"
+. "$(dirname "$SCRIPT")/_kept_manifest.sh"
+kept_manifest_matches "$H5/RELEASE_MANIFEST" "$S5"; chk "a list that names a file outside the site matches nothing" "$?" "1"
+chk "no half-made folder is left" "$(find "$S5/config" -name '.release_manifest.*' | wc -l)" "0"
+
 R6="$T/fs6"; mkdir -p "$R6/etc/logrotate.d" "$R6/etc/cron.d"
 S6="$T/html/diskmf"; mkdir -p "$S6/public_html" "$S6/config"; cp "$T/relA/RELEASE_MANIFEST"* "$S6/"
 JOINERY_SITE_HOUSEKEEPING_ROOT="$R6" bash "$SCRIPT" diskmf "$S6" >/dev/null 2>&1
 chk "on bare metal the manifest is left alone and no copy is kept" "$([ -e "$S6/config/release_manifest" ] && echo kept || echo none)" "none"
-kept_at="$(grep -n "held_manifest_dir = " "$UPG" | head -1 | cut -d: -f1)"
+kept_at="$(grep -n "/_kept_manifest.sh')" "$UPG" | head -1 | cut -d: -f1)"
 tier_at="$(grep -n "apply_result_rolled_back('deploy_tier'" "$UPG" | head -1 | cut -d: -f1)"
 chk "upgrade.php keeps its copy only after the deploy tier passed" "$([ -n "$kept_at" ] && [ -n "$tier_at" ] && [ "$kept_at" -gt "$tier_at" ] && echo after || echo "kept:${kept_at:-none} tier:${tier_at:-none}")" "after"
 

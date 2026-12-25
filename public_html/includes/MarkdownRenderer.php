@@ -5,7 +5,10 @@
  * Renders the admin help documentation viewer's pages, and any other
  * markdown the admin shows.
  *
- * Version: 1.14
+ * Version: 1.15
+ * @changelog 1.15 - render_model_text(), the door for text a model wrote: an image is drawn only
+ *   from this site's own file folders, any other is a link. The two profiles render() has are
+ *   unchanged, so VERSION stays.
  * @changelog 1.14 - Images and links are read before the rules that write markup and
  *   held as placeholders: code or a mention in an image's description, or emphasis in an
  *   address, can no longer end an attribute. An address with underscores stays whole.
@@ -58,6 +61,14 @@ class MarkdownRenderer {
     /** Quotes inside quotes are parsed this deep; deeper markers stay text. */
     const MAX_QUOTE_DEPTH = 4;
 
+    /** What becomes of an image: drawn (an ordinary page), drawn from this site's files only, or always a link. */
+    private const IMAGES_ANY = 'any';
+    private const IMAGES_OWN = 'own';
+    private const IMAGES_AS_LINKS = 'links';
+
+    /** The folders that hold files and nothing else: asking for one of their addresses does nothing but fetch it. */
+    private const OWN_FILE_PATH = '#^/(?:uploads|assets|static_files|plugins/[a-z0-9_-]+/assets|theme/[a-z0-9_-]+/assets)(?:/(?:[a-z0-9._~+,;=@-]|%(?!2e|2f|5c|25|[01]|7f)[0-9a-f]{2})+)+$#Di';
+
     /**
      * Render markdown text to HTML.
      * Input is HTML-escaped first for XSS protection.
@@ -77,14 +88,34 @@ class MarkdownRenderer {
      */
     public static function render($text, $soft_breaks = false, $restricted = false) {
         $text = str_replace(self::SENTINEL, '', (string)$text);
-        return self::render_escaped(htmlspecialchars($text), $soft_breaks, $restricted, 0);
+        return self::render_escaped(htmlspecialchars($text), $soft_breaks, $restricted, 0, self::IMAGES_ANY);
+    }
+
+    /**
+     * Text a model wrote: an AI chat's answer, a recipe's result. Every place
+     * that shows one comes through here, never through render().
+     *
+     * A model may have read a stranger's words (an email, a web page) that tell
+     * it what to write, and a browser fetches an image without being asked. An
+     * image address elsewhere would so carry private text out, and one on this
+     * site could be a page that does something (/logout). So an image is drawn
+     * only from this site's own file folders (is_own_file_url()); any other
+     * becomes a link, which is not fetched by being shown.
+     *
+     * $for_email — a mail program has no session here and no base for a
+     * relative address, so every image is a link.
+     */
+    public static function render_model_text($text, bool $soft_breaks = false, bool $for_email = false): string {
+        $text = str_replace(self::SENTINEL, '', (string)$text);
+        return self::render_escaped(htmlspecialchars($text), $soft_breaks, false, 0,
+            $for_email ? self::IMAGES_AS_LINKS : self::IMAGES_OWN);
     }
 
     /**
      * The rendering itself, over text that is already HTML-escaped. A block
      * quote's contents come back through here one level deeper.
      */
-    private static function render_escaped($text, $soft_breaks, $restricted, $depth) {
+    private static function render_escaped($text, $soft_breaks, $restricted, $depth, $images) {
 
         // Extract fenced and inline code to placeholders BEFORE any other pass so
         // their contents are invisible to header/italic/etc. regexes. Without this,
@@ -110,7 +141,7 @@ class MarkdownRenderer {
         // found by the inner pass. The quote stands as its own block.
         $block_keys = false;
         if ($depth < self::MAX_QUOTE_DEPTH && strpos($text, '&gt;') !== false) {
-            $text = self::extract_quotes($text, $placeholders, $counter, $soft_breaks, $restricted, $depth);
+            $text = self::extract_quotes($text, $placeholders, $counter, $soft_breaks, $restricted, $depth, $images);
             $block_keys = true;
         }
 
@@ -151,7 +182,7 @@ class MarkdownRenderer {
         // Wrapped in a link to itself: shown small in the column, full size on click.
         // The target is checked first: a scheme that can run script or fetch
         // something nobody asked for is shown as the alt text instead.
-        $text = self::sub('/!\[([^\]]*)\]\(([^)\s]+)\)/', function($matches) use (&$placeholders, &$counter, $restricted) {
+        $text = self::sub('/!\[([^\]]*)\]\(([^)\s]+)\)/', function($matches) use (&$placeholders, &$counter, $restricted, $images) {
             // A placeholder (code, a mention) in the target: not an image —
             // keep the bracket text as written, which the restore fills in.
             if (strpos($matches[2], self::SENTINEL) !== false) {
@@ -161,6 +192,13 @@ class MarkdownRenderer {
                 return $matches[1];
             }
             $key = "\x02MDPH" . $counter++ . "\x02";
+            if ($images === self::IMAGES_AS_LINKS || ($images === self::IMAGES_OWN && !self::is_own_file_url($matches[2]))) {
+                // Held whole, so no later rule reads emphasis into an address shown as its own words.
+                $words = trim(strip_tags(self::expand_present($matches[1], $placeholders)));
+                $placeholders[$key] = '<a href="' . $matches[2] . '" target="_blank" rel="noopener noreferrer nofollow ugc">'
+                    . ($words !== '' ? $words : $matches[2]) . '</a>';
+                return $key;
+            }
             $placeholders[$key] = '<a href="' . $matches[2] . '" target="_blank" rel="noopener"><img src="' . $matches[2]
                 . '" alt="' . strip_tags(self::expand_present($matches[1], $placeholders)) . '"></a>';
             return $key;
@@ -309,15 +347,15 @@ class MarkdownRenderer {
      * rendered as markdown of its own one level deeper and held as a block
      * placeholder that stands as its own paragraph.
      */
-    private static function extract_quotes($text, &$placeholders, &$counter, $soft_breaks, $restricted, $depth) {
+    private static function extract_quotes($text, &$placeholders, &$counter, $soft_breaks, $restricted, $depth, $images) {
         $out = array();
         $run = array();
-        $flush = function () use (&$run, &$out, &$placeholders, &$counter, $soft_breaks, $restricted, $depth) {
+        $flush = function () use (&$run, &$out, &$placeholders, &$counter, $soft_breaks, $restricted, $depth, $images) {
             if (!$run) {
                 return;
             }
             $key = "\x02MDBQ" . $counter++ . "\x02";
-            $placeholders[$key] = '<blockquote>' . self::render_escaped(implode("\n", $run), $soft_breaks, $restricted, $depth + 1) . '</blockquote>';
+            $placeholders[$key] = '<blockquote>' . self::render_escaped(implode("\n", $run), $soft_breaks, $restricted, $depth + 1, $images) . '</blockquote>';
             // A blank line on each side: the quote is always a paragraph of its own.
             array_push($out, '', '', $key, '', '');
             $run = array();
@@ -407,6 +445,43 @@ class MarkdownRenderer {
             return true;
         }
         return $allow_mailto && $scheme === 'mailto';
+    }
+
+    /**
+     * Is this image target one of this site's own files?
+     *
+     * Only an address in a folder that holds files (OWN_FILE_PATH), written as
+     * a path or as a whole address on this site. A page's address is not one,
+     * though it is on this site: asking for a page can do something, and an
+     * admin's stored redirect sends the visitor's query on to another host. So
+     * no query, and no dot segment, plain or encoded: a browser reads
+     * /assets/%2e%2e/logout as /logout. Only the characters a file's address
+     * needs pass; what does not fit is a link, never a picture.
+     *
+     * @param string $url as render() holds it, HTML-escaped
+     */
+    private static function is_own_file_url($url): bool {
+        $path = html_entity_decode((string)$url, ENT_QUOTES | ENT_HTML5, 'UTF-8');
+        // Scheme, host and port, with no place for a user name before the host.
+        $address = '#^(https?)://([a-z0-9.-]+|\[[0-9a-f:.]+\])(?::([0-9]{1,5}))?(/.*)?$#Di';
+        if (preg_match($address, $path, $theirs)) {
+            // The site's own name, not the request's: a recipe runs with no request.
+            if (!preg_match($address, LibraryFunctions::get_absolute_url('/'), $ours)) {
+                return false;
+            }
+            foreach (array(&$theirs, &$ours) as &$one) {
+                $one[1] = strtolower($one[1]);
+                $one[2] = strtolower($one[2]);
+                $one[3] = (int)($one[3] ?? 0) ?: ($one[1] === 'https' ? 443 : 80);
+            }
+            unset($one);
+            if (array_slice($theirs, 1, 3) !== array_slice($ours, 1, 3)) {
+                return false;
+            }
+            $path = $theirs[4] ?? '';
+        }
+        return preg_match(self::OWN_FILE_PATH, $path) === 1
+            && !preg_match('#/\.{1,2}(?:/|$)#D', $path);
     }
 
     /**

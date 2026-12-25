@@ -1999,6 +1999,8 @@ The conversation and message models ride SystemBase's generic sealing. `save()` 
 
 **Untrusted framing.** Uploaded content is untrusted by default: the presence of any attachment forces the untrusted-input contract into the system prompt, extracted/verbatim text is wrapped in the per-turn `<<UNTRUSTED_nonce>>` markers, and a binary image/document block is preceded by an untrusted-source note. Prompt injection is contained at the tool-authorization boundary, not by text scrubbing — an upload adds content, never authority.
 
+**Images in an answer.** A model that read a stranger's words may be told to write an image address holding what else it read, and a browser fetches an image without asking. So an answer, in a chat or a recipe's result, draws an image only from the site's own file folders (`/uploads/`, `/assets/`, `/static_files/`, a plugin's or theme's `assets/`), with no query in the address. Any other image is a link the reader may follow; in a result sent by email every image is one. Text a model wrote is always rendered by `MarkdownRenderer::render_model_text()`, never `render()`.
+
 Caps are settings-tunable: `joinery_ai_attach_image_max_bytes` (5 MB), `joinery_ai_attach_pdf_max_bytes` (10 MB), `joinery_ai_attach_document_max_bytes` (10 MB), `joinery_ai_attach_text_max_bytes` (2 MB), `joinery_ai_attach_max_per_message` (5).
 
 ## Memory

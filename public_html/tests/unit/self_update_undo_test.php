@@ -139,15 +139,20 @@ ok('and the re-exec is what sets that mark', strpos($src, "\$cmd = 'JOINERY_UPGR
 $mark_clear = strpos($src, '@unlink($deployed_mark);');
 $mark_pass  = strpos($src, "JOINERY_UPGRADE_DEPLOYED_MARK=' . escapeshellarg(\$deployed_mark)");
 ok('the parent clears the mark, then hands its path to the child', $mark_clear !== false && $mark_pass !== false && $mark_clear < $mark_pass);
-$restore_fn = substr($src, strpos($src, 'function self_update_restore('), 900);
+$restore_at = strpos($src, 'function self_update_restore(');
+$restore_fn = substr($src, $restore_at, strpos($src, "\n\t}\n", $restore_at) - $restore_at);
 ok('the restore leaves a completed upgrade alone, before it puts anything back',
 	strpos($restore_fn, 'is_file($deployed_mark)') !== false
 	&& strpos($restore_fn, 'is_file($deployed_mark)') < strpos($restore_fn, 'DeploymentHelper::restoreSelfUpdateFiles('));
 $completed_at = strpos($src, "\$GLOBALS['APPLY_RESULT']['outcome'] = 'completed';");
-$mark_write   = strpos($src, '@file_put_contents($deployed_mark,');
+$mark_write   = strpos($src, '@file_put_contents($mark_new,');
 ok('the child writes it only where the upgrade completed', $completed_at !== false && $mark_write !== false
-	&& $mark_write > $completed_at && $mark_write - $completed_at < 600
-	&& substr_count($src, '@file_put_contents($deployed_mark,') === 1);
+	&& $mark_write > $completed_at && $mark_write - $completed_at < 900
+	&& substr_count($src, '@file_put_contents($mark_new,') === 1);
+ok('under a name nobody could know, moved over the mark: a link in its place is never followed',
+	strpos($src, "\$mark_new = \$deployed_mark . '.' . bin2hex(random_bytes(8));") !== false
+	&& strpos($src, 'rename($mark_new, $deployed_mark)') > $mark_write
+	&& strpos($src, 'file_put_contents($deployed_mark,') === false);
 // An older upgrade.php (the agent puts it back after a killed run) resumes from
 // any staging whose VERSION is the target: so staging carries VERSION only
 // while it is the core archive alone.

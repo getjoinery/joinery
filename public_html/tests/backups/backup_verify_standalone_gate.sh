@@ -6,7 +6,7 @@
 # env: dev-only
 # needs: []
 # timeout: 300
-# covers: [public_html/tests/lib/scratch_databases.sh, maintenance_scripts/sysadmin_tools/backup_project.sh, maintenance_scripts/sysadmin_tools/backup_database.sh, maintenance_scripts/sysadmin_tools/restore_database.sh, maintenance_scripts/sysadmin_tools/_backup_root_only_files.sh, maintenance_scripts/sysadmin_tools/_dump_without_owners.sh, maintenance_scripts/sysadmin_tools/host_runner_lock.sh, maintenance_scripts/sysadmin_tools/reconcile_site.sh, maintenance_scripts/install_tools/_pg_admin.sh, maintenance_scripts/install_tools/_config_value.php, maintenance_scripts/install_tools/_restore_guard.sh, maintenance_scripts/install_tools/_host_restrictions.sh, public_html/includes/BackupVerifier.php, public_html/includes/BackupStaging.php, public_html/includes/BackupNaming.php, public_html/includes/BackupEnvelope.php, public_html/includes/BackupObjects.php, public_html/includes/BackupFetch.php, public_html/includes/BackupChain.php, public_html/includes/SealedBox.php, public_html/includes/XWing.php, public_html/includes/MlKem768.php, public_html/includes/BackupRecoveryKey.php, public_html/includes/Globalvars.php]
+# covers: [public_html/tests/lib/scratch_databases.sh, maintenance_scripts/sysadmin_tools/backup_project.sh, maintenance_scripts/sysadmin_tools/backup_database.sh, maintenance_scripts/sysadmin_tools/restore_database.sh, maintenance_scripts/sysadmin_tools/_backup_root_only_files.sh, maintenance_scripts/sysadmin_tools/_dump_check.php, maintenance_scripts/sysadmin_tools/host_runner_lock.sh, maintenance_scripts/sysadmin_tools/reconcile_site.sh, maintenance_scripts/install_tools/_pg_admin.sh, maintenance_scripts/install_tools/_config_value.php, maintenance_scripts/install_tools/_restore_guard.sh, maintenance_scripts/install_tools/_host_restrictions.sh, public_html/includes/BackupVerifier.php, public_html/includes/BackupStaging.php, public_html/includes/BackupNaming.php, public_html/includes/BackupEnvelope.php, public_html/includes/BackupObjects.php, public_html/includes/BackupFetch.php, public_html/includes/BackupChain.php, public_html/includes/SealedBox.php, public_html/includes/XWing.php, public_html/includes/MlKem768.php, public_html/includes/BackupRecoveryKey.php, public_html/includes/Globalvars.php]
 #
 # Verifying a standalone backup, one archive that needs no other, with real tar,
 # real openssl and a real PostgreSQL (specs/standalone_backup_verification.md
@@ -240,7 +240,7 @@ unfit "one whose dump was cut short before it was encrypted" cutgz "(decompressi
 # Every layer is whole and psql would load it without a complaint: half the rows are not there.
 gunzip -c "$W/x/dump.sql.gz" > "$W/x/dump.sql"; head -c $(($(stat -c %s "$W/x/dump.sql") / 2)) "$W/x/dump.sql" | gzip | encrypt > "$W/x/half.sql.gz.enc"
 repack half; cp "$W/x/half.sql.gz.enc" "$T/$DUMPNAME"
-unfit "one whose dump stops half way, compressed and sealed whole" half "the database dump inside it stops before the line a PostgreSQL dump ends with"
+unfit "one whose dump stops half way, compressed and sealed whole" half "the database dump inside it decrypts and decompresses, but ends in the middle of the"
 
 echo "== Names in an archive are only names =="
 # A top folder and a dump named to be read as an option, a pattern, an escape,
@@ -286,8 +286,7 @@ stage_fails openssl "-pass fd:3"  2 2 "decrypting the archive"
 stage_fails tar     "-xzO"        1 2 "taking the dump out of it"
 stage_fails openssl "-pass fd:4"  1 2 "decrypting the dump"
 stage_fails gunzip  "-c"          1 2 "decompressing the dump"
-stage_fails head    "-c"          1 2 "reading the dump to its end"
-stage_fails tail    "-c"          1 2 "reading the dump to its end"
+stage_fails php     "_dump_check.php" 1 2 "reading the dump"
 stage_fails openssl "-pass fd:3"  3 3 "decrypting it"
 stage_fails tar     "--no-same-owner" 1 3 "unpacking it"
 chk "and none of them left anything" "$(ls "$W/good" | tr '\n' ' ')$(ls -A "$W/tmp" | wc -l)" "${GOOD}0"
@@ -301,17 +300,12 @@ chk "and the words say nothing about files" "$(kv "$OUT" WORDS | grep -c 'files'
 OUT=$(engine 3 "$W/db/$DB_ARCH")
 chk "and level 3, with its rows" "$(kv "$OUT" VERIFY_RESULT) $(kv "$OUT" VERIFY_ROWS)" "pass t:500"
 chk "leaving nothing" "$(ls "$W/db" | tr '\n' ' ')$(ls -A "$W/tmp" | wc -l) $(leftover_dbs)" "$DB_ARCH $DB_ARCH.keys.json 0 0"
-rm -rf "${W:?}/bin"; mkdir "$W/bin"
-printf '#!/bin/bash\necho "head: error writing: No space left on device" >&2; exit 1\n' > "$W/bin/head"; chmod +x "$W/bin/head"
-OUT=$(PATH="$W/bin:$PATH" engine s2 "$W/db/$DB_ARCH")
-chk "no room for its first bytes is said as that, not as no dump of PostgreSQL's" \
-    "$(kv "$OUT" VERIFY_RESULT) $(kv "$OUT" VERIFY_REASON | grep -c 'No space left on device') $(kv "$OUT" VERIFY_REASON | grep -c 'look like')" "fail 1 0"
 head -c $((DUMP_BYTES / 2)) "$W/x/$NAME/$DUMPNAME" > "$W/db/$DB_ARCH"
 OUT=$(engine s2 "$W/db/$DB_ARCH")
 chk "one cut short before it was sealed fails" "$(kv "$OUT" VERIFY_RESULT)" "fail"
 cp "$W/x/half.sql.gz.enc" "$W/db/$DB_ARCH"
 OUT=$(engine s2 "$W/db/$DB_ARCH")
-chk "and one that stops half way, compressed and sealed whole" "$(kv "$OUT" VERIFY_RESULT) $(kv "$OUT" VERIFY_REASON | grep -c 'stops before the line')" "fail 1"
+chk "and one that stops half way, compressed and sealed whole" "$(kv "$OUT" VERIFY_RESULT) $(kv "$OUT" VERIFY_REASON | grep -c 'ends in the middle of the')" "fail 1"
 
 echo
 echo "RESULT: $([ $failed -eq 0 ] && echo PASS || echo FAIL) $passed $failed"

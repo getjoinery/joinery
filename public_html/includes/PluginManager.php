@@ -13,6 +13,8 @@ require_once(PathHelper::getIncludePath('data/settings_class.php'));
  * This consolidated class replaces the previous multi-class structure with
  * a single cohesive manager that extends AbstractExtensionManager
  *
+ * @version 1.54 - what a backup cannot bring back (a view, a trigger, a function) is refused when a plugin's migration makes it at
+ *                 install or activation, and named by every sync (BackupSchemaCheck)
  * @version 1.53 - uninstall puts a homepage setting that names one of the plugin's pages back to its default
  * @version 1.52 - a missing folder never costs a plugin its records: sync() switches one that is on off, marks its row and
  *                switches it on again once the files are back (filesCameBack()); it uninstalls only a row nobody ever
@@ -1210,6 +1212,7 @@ class PluginManager extends AbstractExtensionManager {
         // A failed one (an error, or an up function that returned false) stops
         // the activation; what was applied is kept for the caller to report.
         $migration_errors = array();
+        $unrestorable_before = BackupSchemaCheck::refused();
         foreach ($this->runPendingMigrations($name) as $migration_result) {
             list($outcome, $message) = self::migrationOutcome($name, $migration_result);
             if ($outcome === 'failed') {
@@ -1221,6 +1224,12 @@ class PluginManager extends AbstractExtensionManager {
         if ($migration_errors) {
             $this->activation_migrations = array();
             throw new Exception("Plugin '$name' migration failed: " . implode('; ', $migration_errors));
+        }
+        try {
+            BackupSchemaCheck::demandNothingNew("Plugin '$name'", $unrestorable_before);
+        } catch (Exception $e) {
+            $this->activation_migrations = array();
+            throw $e;
         }
 
         // Materialize declared foreign keys on the plugin's tables
@@ -1666,6 +1675,7 @@ class PluginManager extends AbstractExtensionManager {
                 $above = PluginInstallIdentity::raiseNumbers((string)$name, $install_id, $relations_before);
 
                 // Run migrations
+                $unrestorable_before = BackupSchemaCheck::refused();
                 $migration_results = $this->runPendingMigrations($name);
                 $migration_errors = array();
                 foreach ($migration_results as $result) {
@@ -1677,6 +1687,7 @@ class PluginManager extends AbstractExtensionManager {
                 if (!empty($migration_errors)) {
                     throw new Exception("Plugin migration failed: " . implode('; ', $migration_errors));
                 }
+                BackupSchemaCheck::demandNothingNew("Plugin '$name'", $unrestorable_before);
                 // And the sequence of a table a migration made.
                 PluginInstallIdentity::raiseNumbers((string)$name, $install_id, $relations_before, $above);
                 PluginInstallIdentity::clearNote((string)$name);
@@ -2601,6 +2612,12 @@ class PluginManager extends AbstractExtensionManager {
         }
         if (!empty($sync_hook_messages)) {
             $result['sync_hook_messages'] = $sync_hook_messages;
+        }
+
+        // Whoever made it: every backup of the site is refused while it is there.
+        $unrestorable = BackupSchemaCheck::warning();
+        if ($unrestorable !== '') {
+            $result['warnings'][] = $unrestorable;
         }
 
         // The page blocks the active plugins ship: one added in a new version

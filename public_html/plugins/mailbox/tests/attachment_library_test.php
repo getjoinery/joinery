@@ -13,6 +13,7 @@
  */
 require_once(__DIR__ . '/../../../tests/lib/harness.php');
 require_once(__DIR__ . '/../../../tests/lib/http.php');
+harness_boot();
 harness_http_boot($argv);
 
 $run = bin2hex(random_bytes(3));

@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # _site_init.sh - Internal site initialization
+# VERSION: 3.37 - the site's tables are read and written as the site's own database user (_site_db.sh)
 # VERSION: 3.36 - sets umask 022 first (see install.sh 3.74)
 #                 A password that could not be set is recorded in config/admin_password_not_set, which fails the
 #                 install; any later run that finds user 1 still locked sets it (--admin-password-only does only that)
@@ -374,8 +375,14 @@ done
 ADMIN_EMAIL="${JOINERY_ADMIN_EMAIL:-}"
 ADMIN_PW_MARKER="${SITE_ROOT}/config/admin_password_not_set"
 
+# The site's tables are read and written as the site's own database user, never
+# as postgres (_site_db.sh says why): from the step below that gives it one on.
+# shellcheck source=_site_db.sh
+. "${SCRIPT_DIR}/_site_db.sh"
+site_sql() { site_psql "$SITE_ROOT/config/Globalvars_site.php" "$@"; }
+
 admin_account_locked() {
-    [ "$(psql -U postgres -d "$SITENAME" -Atc "SELECT 1 FROM usr_users WHERE usr_user_id = 1 AND usr_password = '!'" 2>/dev/null)" = "1" ]
+    [ "$(site_sql -Atc "SELECT 1 FROM usr_users WHERE usr_user_id = 1 AND usr_password = '!'" 2>/dev/null)" = "1" ]
 }
 
 # The one record of a password that was not set (its reason, one line). The
@@ -457,13 +464,13 @@ apply_admin_password() {
             OWNER_ZONE="${JOINERY_ADMIN_TIMEZONE:-}"
             [[ "$OWNER_ZONE" =~ ^[A-Za-z][A-Za-z0-9_+/-]{1,31}$ ]] || OWNER_ZONE=""
             if [ -n "$OWNER_FIRST" ]; then
-                psql -U postgres -d "$SITENAME" -q -v fn="$OWNER_FIRST" -v ln="$OWNER_LAST" 2>/dev/null <<'SQL' || true
+                site_sql -q -v fn="$OWNER_FIRST" -v ln="$OWNER_LAST" 2>/dev/null <<'SQL' || true
 UPDATE usr_users SET usr_first_name = :'fn', usr_last_name = :'ln' WHERE usr_user_id = 1;
 SQL
                 log "Admin account named for its owner"
             fi
             if [ -n "$OWNER_ZONE" ]; then
-                psql -U postgres -d "$SITENAME" -q -v tz="$OWNER_ZONE" 2>/dev/null <<'SQL' || true
+                site_sql -q -v tz="$OWNER_ZONE" 2>/dev/null <<'SQL' || true
 UPDATE usr_users SET usr_timezone = :'tz' WHERE usr_user_id = 1 AND EXISTS (SELECT 1 FROM pg_timezone_names WHERE name = :'tz');
 SQL
             fi
@@ -515,10 +522,8 @@ SQL
 
 # A container that started with the account still locked runs only this step.
 if [ "$ADMIN_PASSWORD_ONLY" = true ]; then
-    # shellcheck source=_pg_admin.sh
-    . "${SCRIPT_DIR}/_pg_admin.sh"
-    if ! pg_admin_auth; then
-        log_error "root cannot sign in to PostgreSQL as postgres; the admin password was not tried again"
+    if ! site_sql -c 'SELECT 1' >/dev/null 2>&1; then
+        log_error "${SITENAME}'s own database user cannot sign in to PostgreSQL; the admin password was not tried again"
     elif admin_account_locked; then
         apply_admin_password
     else
@@ -643,13 +648,6 @@ if psql -U postgres -lqt 2>/dev/null | cut -d \| -f 1 | grep -qw "$SITENAME"; th
     log "Database '$SITENAME' already exists. Skipping creation and restore."
 fi
 
-# A database from a run that could not give the admin account a password.
-ADMIN_LOCKED=false
-if [ "$DB_EXISTS" = true ] && admin_account_locked; then
-    ADMIN_LOCKED=true
-    log "The admin account has no password yet; setting one."
-fi
-
 if [ "$DB_EXISTS" = false ]; then
     # ==========================================================================
     # Load from SQL file
@@ -714,7 +712,7 @@ if [ "$SKIP_DB_VALIDATION" = false ] && [ "$DB_EXISTS" = false ]; then
     # Check that key tables exist
     REQUIRED_TABLES="usr_users stg_settings"
     for table in $REQUIRED_TABLES; do
-        TABLE_EXISTS=$(psql -U postgres -d "$SITENAME" -tAc \
+        TABLE_EXISTS=$(site_sql -tAc \
             "SELECT EXISTS (SELECT 1 FROM information_schema.tables WHERE table_name = '$table');" 2>/dev/null)
         if [ "$TABLE_EXISTS" != "t" ]; then
             log_error "Required table '$table' does not exist!"
@@ -723,7 +721,7 @@ if [ "$SKIP_DB_VALIDATION" = false ] && [ "$DB_EXISTS" = false ]; then
     done
 
     # Check that settings table has data
-    SETTINGS_COUNT=$(psql -U postgres -d "$SITENAME" -tAc \
+    SETTINGS_COUNT=$(site_sql -tAc \
         "SELECT COUNT(*) FROM stg_settings;" 2>/dev/null)
     if [ -z "$SETTINGS_COUNT" ] || [ "$SETTINGS_COUNT" -lt 10 ]; then
         log_error "Settings table is empty or has insufficient data (found: ${SETTINGS_COUNT:-0} rows, expected: 10+)"
@@ -735,7 +733,7 @@ if [ "$SKIP_DB_VALIDATION" = false ] && [ "$DB_EXISTS" = false ]; then
     # Check for critical settings (these are always present in fresh installs)
     CRITICAL_SETTINGS="theme_template"
     for setting in $CRITICAL_SETTINGS; do
-        SETTING_EXISTS=$(psql -U postgres -d "$SITENAME" -tAc \
+        SETTING_EXISTS=$(site_sql -tAc \
             "SELECT COUNT(*) FROM stg_settings WHERE stg_name = '$setting';" 2>/dev/null)
         if [ "$SETTING_EXISTS" != "1" ]; then
             log_error "Critical setting '$setting' not found in stg_settings!"
@@ -745,7 +743,7 @@ if [ "$SKIP_DB_VALIDATION" = false ] && [ "$DB_EXISTS" = false ]; then
     log "Critical settings verified"
 
     # Check that users table has the admin user (user 1, username admin)
-    ADMIN_EXISTS=$(psql -U postgres -d "$SITENAME" -tAc \
+    ADMIN_EXISTS=$(site_sql -tAc \
         "SELECT COUNT(*) FROM usr_users WHERE usr_user_id = 1 AND usr_permission = 10;" 2>/dev/null)
     if [ "$ADMIN_EXISTS" != "1" ]; then
         log_error "Default admin user (user 1, username admin) not found!"
@@ -755,7 +753,7 @@ if [ "$SKIP_DB_VALIDATION" = false ] && [ "$DB_EXISTS" = false ]; then
     fi
 
     # Check migrations table has entries (indicates SQL loaded properly)
-    MIGRATIONS_COUNT=$(psql -U postgres -d "$SITENAME" -tAc \
+    MIGRATIONS_COUNT=$(site_sql -tAc \
         "SELECT COUNT(*) FROM mig_migrations;" 2>/dev/null)
     if [ -z "$MIGRATIONS_COUNT" ] || [ "$MIGRATIONS_COUNT" -lt 1 ]; then
         log_error "Migrations table is empty - database may not have loaded correctly"
@@ -792,7 +790,11 @@ fi
 # where the only account on the site is unrecoverable. With none, the account
 # is the username admin with no email: it signs in by username, and resets its
 # password from the server (reset_admin_password.php) until it has an address.
-if [ "$DB_EXISTS" = false ] || [ "$ADMIN_LOCKED" = true ]; then
+if [ "$DB_EXISTS" = false ]; then
+    apply_admin_password
+# A database from a run that could not give the admin account a password.
+elif admin_account_locked; then
+    log "The admin account has no password yet; setting one."
     apply_admin_password
 fi
 
@@ -809,11 +811,11 @@ fi
 if [ -n "${UPGRADE_SERVER:-}" ]; then
     UPGRADE_SOURCE_VALUE="${UPGRADE_SERVER%/}"
 
-    psql -U postgres -d "$SITENAME" -q -c \
+    site_sql -q -c \
         "UPDATE stg_settings SET stg_value = '${UPGRADE_SOURCE_VALUE}' WHERE stg_name = 'upgrade_source';" \
         2>/dev/null || true
 
-    psql -U postgres -d "$SITENAME" -q -c \
+    site_sql -q -c \
         "INSERT INTO stg_settings (stg_name, stg_value)
          SELECT 'upgrade_source', '${UPGRADE_SOURCE_VALUE}'
          WHERE NOT EXISTS (SELECT 1 FROM stg_settings WHERE stg_name = 'upgrade_source');" \
@@ -833,10 +835,10 @@ if [ -n "${UPGRADE_SERVER:-}" ]; then
     VERSION_LINE="$(cd "$SITE_ROOT" && sha256sum public_html/VERSION 2>/dev/null || true)"
     if [ -n "$VERSION_LINE" ] && grep -qxF -- "$VERSION_LINE" "$SITE_ROOT/RELEASE_MANIFEST" 2>/dev/null \
        && [[ "$INSTALLED_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-        psql -U postgres -d "$SITENAME" -q -c \
+        site_sql -q -c \
             "UPDATE stg_settings SET stg_value = '${INSTALLED_VERSION}' WHERE stg_name = 'upgrade_received_version';" \
             2>/dev/null || true
-        psql -U postgres -d "$SITENAME" -q -c \
+        site_sql -q -c \
             "INSERT INTO stg_settings (stg_name, stg_value)
              SELECT 'upgrade_received_version', '${INSTALLED_VERSION}'
              WHERE NOT EXISTS (SELECT 1 FROM stg_settings WHERE stg_name = 'upgrade_received_version');" \
@@ -847,10 +849,10 @@ fi
 # The monthly outbound notice's figure (install.sh site --outbound-notice-gb).
 # A setting, not a limit: the site's admin can change it later.
 if [[ "${JOINERY_OUTBOUND_NOTICE_GB:-}" =~ ^[0-9]{1,6}$ ]]; then
-    psql -U postgres -d "$SITENAME" -q -c \
+    site_sql -q -c \
         "UPDATE stg_settings SET stg_value = '${JOINERY_OUTBOUND_NOTICE_GB}' WHERE stg_name = 'outbound_monthly_notice_gb';" \
         2>/dev/null || true
-    psql -U postgres -d "$SITENAME" -q -c \
+    site_sql -q -c \
         "INSERT INTO stg_settings (stg_name, stg_value)
          SELECT 'outbound_monthly_notice_gb', '${JOINERY_OUTBOUND_NOTICE_GB}'
          WHERE NOT EXISTS (SELECT 1 FROM stg_settings WHERE stg_name = 'outbound_monthly_notice_gb');" \
@@ -862,7 +864,7 @@ fi
 # --mail-hostname): set at the build, the site's DNS list carries its MX
 # record from the start instead of after a second trip to the registrar.
 if [[ "${JOINERY_MAIL_HOSTNAME:-}" =~ ^[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?$ ]] && [ "${JOINERY_NO_MAIL_SERVER:-}" != "1" ]; then
-    psql -U postgres -d "$SITENAME" -q -v host="$(printf '%s' "$JOINERY_MAIL_HOSTNAME" | tr 'A-Z' 'a-z')" 2>/dev/null <<'SQL' || true
+    site_sql -q -v host="$(printf '%s' "$JOINERY_MAIL_HOSTNAME" | tr 'A-Z' 'a-z')" 2>/dev/null <<'SQL' || true
 UPDATE stg_settings SET stg_value = :'host' WHERE stg_name = 'mailbox_mail_hostname' AND coalesce(stg_value, '') = '';
 INSERT INTO stg_settings (stg_name, stg_value)
   SELECT 'mailbox_mail_hostname', :'host' WHERE NOT EXISTS (SELECT 1 FROM stg_settings WHERE stg_name = 'mailbox_mail_hostname');
@@ -874,7 +876,7 @@ SQL
 # mail server of its own, and an address that is not a domain get none.
 elif [ "$DOCKER_MODE" != true ] && [ "${JOINERY_NO_MAIL_SERVER:-}" != "1" ] \
         && [[ "$DOMAIN" == *.* && ! "$DOMAIN" =~ ^[0-9.]+$ && "$DOMAIN" != *:* ]]; then
-    psql -U postgres -d "$SITENAME" -q -v host="$(printf '%s' "$DOMAIN" | tr 'A-Z' 'a-z')" 2>/dev/null <<'SQL' || true
+    site_sql -q -v host="$(printf '%s' "$DOMAIN" | tr 'A-Z' 'a-z')" 2>/dev/null <<'SQL' || true
 UPDATE stg_settings SET stg_value = :'host' WHERE stg_name = 'mailbox_mail_hostname' AND coalesce(stg_value, '') = '';
 INSERT INTO stg_settings (stg_name, stg_value)
   SELECT 'mailbox_mail_hostname', :'host' WHERE NOT EXISTS (SELECT 1 FROM stg_settings WHERE stg_name = 'mailbox_mail_hostname');
@@ -887,7 +889,7 @@ fi
 # site's Connect button goes to the store that built it, not to the default.
 # The address reaches SQL as a psql variable, never as text in the statement.
 if [[ "${JOINERY_SERVICES_URL:-}" =~ ^https://[A-Za-z0-9.-]+(:[0-9]{1,5})?$ ]]; then
-    psql -U postgres -d "$SITENAME" -q -v url="$JOINERY_SERVICES_URL" 2>/dev/null <<'SQL' || true
+    site_sql -q -v url="$JOINERY_SERVICES_URL" 2>/dev/null <<'SQL' || true
 UPDATE stg_settings SET stg_value = :'url' WHERE stg_name = 'services_url';
 INSERT INTO stg_settings (stg_name, stg_value)
   SELECT 'services_url', :'url' WHERE NOT EXISTS (SELECT 1 FROM stg_settings WHERE stg_name = 'services_url');
@@ -899,10 +901,10 @@ fi
 # (install.sh site --no-manager-backups): the site's Backups pages offer the
 # owner where backups go instead of saying the management node takes them.
 if [ "${JOINERY_NO_MANAGER_BACKUPS:-}" = "1" ]; then
-    psql -U postgres -d "$SITENAME" -q -c \
+    site_sql -q -c \
         "UPDATE stg_settings SET stg_value = 'none' WHERE stg_name = 'manager_backups';" \
         2>/dev/null || true
-    psql -U postgres -d "$SITENAME" -q -c \
+    site_sql -q -c \
         "INSERT INTO stg_settings (stg_name, stg_value)
          SELECT 'manager_backups', 'none'
          WHERE NOT EXISTS (SELECT 1 FROM stg_settings WHERE stg_name = 'manager_backups');" \
@@ -1201,11 +1203,11 @@ if [ -n "$ACTIVATE_THEME" ]; then
     # Check if theme exists
     if [ -d "$SITE_ROOT/public_html/theme/$ACTIVATE_THEME" ]; then
         # Update database setting
-        psql -U postgres -d "$SITENAME" -q -c \
+        site_sql -q -c \
             "UPDATE stg_settings SET stg_value = '$ACTIVATE_THEME' WHERE stg_name = 'theme_template';" 2>/dev/null || true
 
         # Insert if not exists
-        psql -U postgres -d "$SITENAME" -q -c \
+        site_sql -q -c \
             "INSERT INTO stg_settings (stg_name, stg_value)
              SELECT 'theme_template', '$ACTIVATE_THEME'
              WHERE NOT EXISTS (SELECT 1 FROM stg_settings WHERE stg_name = 'theme_template');" 2>/dev/null || true
@@ -1227,7 +1229,7 @@ fi
 # A copy's restore then brings the site's own themes, whether or not this did.
 
 if [ "$DB_EXISTS" = false ]; then
-    ACTIVE_THEME="$(psql -U postgres -d "$SITENAME" -tAc \
+    ACTIVE_THEME="$(site_sql -tAc \
         "SELECT stg_value FROM stg_settings WHERE stg_name = 'theme_template'" 2>/dev/null | head -1 | tr -d '[:space:]')"
     if [[ "$ACTIVE_THEME" =~ ^[a-z0-9][a-z0-9_-]{0,63}$ ]] && [ "$ACTIVE_THEME" != "plugin" ] \
             && [ ! -d "$SITE_ROOT/public_html/theme/$ACTIVE_THEME" ]; then

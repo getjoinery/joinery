@@ -44,6 +44,14 @@ function admin_user_login_as_logic(array $input): LogicResult {
 		return LogicResult::error($brake);
 	}
 
+	// Acting as somebody else is confirmed with the administrator's own second
+	// factor. The confirmation comes back to that person's page, where the button
+	// is pressed again. A no-op for an administrator who has none.
+	$stepup = $session->require_recent_second_factor('/admin/admin_user?usr_user_id=' . $usr_user_id);
+	if ($stepup !== null) {
+		return $stepup;
+	}
+
 	// Audit log
 	RequestLogger::log('admin', 'login_as', true, [
 		'user_id' => $usr_user_id,

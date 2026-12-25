@@ -1,4 +1,8 @@
 #!/usr/bin/env bash
+#VERSION 4.21 - no change of mode or owner follows a link: each entry is opened from its root folder by folder
+#              (_own_entry.pl) and what was opened is changed, so a link the web user swaps in while the
+#              walk runs, or one a restored archive carries, never takes root's change outside the site
+#              (security_inventory S50). config/release_manifest is root's (S57): root copies out of it.
 #VERSION 4.20 - config/code_check and config/disk_allowance stay root's: the config/ data sweep handed them to the
 #              web user, who could then write that changed code was fine (security_inventory S106)
 #VERSION 4.19 - colours only on a terminal: captured output carries no escape codes
@@ -265,7 +269,8 @@ echo "  Tree owner: ${TREE_OWNER}:${TREE_GROUP}"
 # The page cache the code reads is {site root}/cache/static_pages. Create it
 # before the sweep so the ownership and mode fixes below always cover it —
 # a missing or root-owned cache dir silently disables page caching.
-mkdir -p "$SITE_ROOT/cache/static_pages"
+mkdir -p "$SITE_ROOT/cache/static_pages" 2>/dev/null \
+    || echo -e "${YELLOW}  WARNING: $SITE_ROOT/cache/static_pages is not a folder and could not be made one; pages are not cached.${NC}"
 
 # Files with deliberately tighter, non-sweep permissions — the secret keys and
 # the admin credentials, each re-pinned individually at the end. They are pruned
@@ -304,6 +309,9 @@ PINNED=(
 # -not -path skips the directory and then walks straight into it.
 PINNED_DIRS=(
     "$SITE_ROOT/config/backup-ledger"
+    # This release's manifest, kept for a container rebuilt from its image:
+    # root writes it and root copies out of it (site_housekeeping.sh).
+    "$SITE_ROOT/config/release_manifest"
 )
 # Root writes nothing under cache/ or logs/: its records for the site live in
 # /var/lib/joinery/sites/SITENAME (specs/shell_command_audit.md D1), so the
@@ -312,44 +320,79 @@ PINNED_DIRS=(
 PRUNE=()
 for p in "${PINNED[@]}"; do PRUNE+=( -not -path "$p" ); done
 for d in "${PINNED_DIRS[@]}"; do PRUNE+=( -not -path "$d" -not -path "$d/*" ); done
+# Root's new folder for the kept manifest, before it takes that name.
+PRUNE+=( -not -path "$SITE_ROOT/config/.release_manifest.*" )
 # A developer checkout's object store is not part of either set. Re-owning it
 # would rewrite tens of thousands of files' ctimes for nothing, and git is run
 # by the developer, not by the web server.
 PRUNE+=( -not -path "*/.git" -not -path "*/.git/*" )
 
-# sweep_find ROOT... EXPRESSION... — find over the sweep roots, where an entry
-# removed while the walk is in progress is not a failure. A directory can vanish
-# between find listing it and opening it (findutils 4.9's -ignore_readdir_race
-# does not cover that), and chown or chmod can be handed a file that is gone by
-# the time it runs. Both say "No such file or directory". That is tolerated only
-# for a path strictly under one of the roots: a missing root means the sweep is
-# pointed somewhere wrong. Any other message, or a failure with no message,
-# still fails the run.
-sweep_find() {
+# What changes a mode or an owner: _own_entry.pl, never chmod or chown by path.
+OWN_ENTRY="$SCRIPT_DIR/_own_entry.pl"
+if [ ! -f "$OWN_ENTRY" ] || ! command -v perl >/dev/null 2>&1; then
+    echo -e "${RED}ERROR: $OWN_ENTRY or perl is missing; no permission was changed.${NC}" >&2
+    exit 1
+fi
+
+# own_sweep MODE OWNER ROOT... EXPRESSION... — give what find picks under the
+# sweep roots that mode and owner. An entry removed while the walk is in
+# progress is not a failure: a directory can vanish between find listing it and
+# opening it (findutils 4.9's -ignore_readdir_race does not cover that), which
+# says "No such file or directory", and one the web user put a link or a file in
+# the place of says "Not a directory". That is tolerated only for a path strictly
+# under one of the roots: a missing root means the sweep is pointed somewhere
+# wrong. Any other message, a failure with no message, or a change that was
+# refused still fails the run. An entry _own_entry.pl names and passes over (its
+# owner holds it, and it stays its owner's) is shown and fails nothing.
+own_sweep() {
+    local mode="$1" owner="$2"
+    shift 2
     local roots=() arg
     for arg in "$@"; do
         case "$arg" in -*|'('|')'|'!'|',') break ;; esac
         roots+=( "${arg%/}" )
     done
-    local err rc=0 line path root under
-    err="$(LC_ALL=C find "$@" 2>&1 >/dev/null)" || rc=$?
-    if [ "$rc" -eq 0 ]; then
-        [ -z "$err" ] || printf '%s\n' "$err" >&2
+    # find's messages, then a last line with both exit codes. _own_entry.pl speaks for itself: find writes a
+    # message in pieces, and in one pipe the two were now and then mixed into a line that is neither's.
+    local said found changed line path root under
+    said="$( { LC_ALL=C find "$@" -printf '%H\0%P\0' 2>&3 | perl "$OWN_ENTRY" "$mode" "$owner"
+               printf 'exit %s %s\n' "${PIPESTATUS[@]}"; } 3>&1 )" || true
+    line="${said##*$'\n'}"
+    said="${said%"$line"}"; said="${said%$'\n'}"
+    read -r _ found changed <<< "$line"
+    if [ "$found" = 0 ] && [ "$changed" = 0 ]; then
+        [ -z "$said" ] || printf '%s\n' "$said" >&2
         return 0
     fi
-    [ -n "$err" ] || return "$rc"
+    if [ "$changed" != 0 ] || [ -z "$said" ]; then
+        [ -z "$said" ] || printf '%s\n' "$said" >&2
+        return 1
+    fi
     while IFS= read -r line; do
-        path="$(printf '%s\n' "$line" | sed -n "s/^[^']*'\(.*\)': No such file or directory\$/\1/p")"
+        path="$(printf '%s\n' "$line" | sed -n "s/^[^']*'\(.*\)': \(No such file or directory\|Not a directory\|Too many levels of symbolic links\)\$/\1/p")"
         under=false
         for root in "${roots[@]}"; do
             case "$path" in "$root"/?*) under=true; break ;; esac
         done
         if [ "$under" = false ]; then
-            printf '%s\n' "$err" >&2
-            return "$rc"
+            printf '%s\n' "$said" >&2
+            return 1
         fi
-    done <<< "$err"
+    done <<< "$said"
     return 0
+}
+
+# own_one FILE|FOLDER MODE OWNER [pin] — one entry the script names itself. A
+# link in its place is left as it is and said: what it names is not ours.
+own_one() {
+    local name="$1" mode="$2" owner="$3"
+    if [ -L "$name" ]; then
+        echo -e "${YELLOW}  WARNING: $name is a link; what it names was not changed.${NC}"
+        return 0
+    fi
+    [ -f "$name" ] || [ -d "$name" ] || return 0
+    [ "${4:-}" != pin ] || echo "  Pinning $name to $mode $owner..."
+    printf '%s\0' "$(dirname "$name")" "$(basename "$name")" | perl "$OWN_ENTRY" "$mode" "$owner"
 }
 
 # Ownership and permissions are corrected with find, matching only what is
@@ -359,7 +402,8 @@ sweep_find() {
 # unconditional sweep on every deploy made the very next backup re-capture the
 # whole tree, byte-for-byte unchanged. Touching only the files that actually need
 # it keeps incrementals proportional to real change. Symlinks are skipped: their
-# own mode is meaningless and following one could reach outside the tree (vendor).
+# own mode is meaningless and following one could reach outside the tree (vendor),
+# and an entry that became one after find saw it is passed over (_own_entry.pl).
 
 # =============================================================================
 # THE EXECUTABLE SET
@@ -377,35 +421,27 @@ done
 # have it. Its other children (a checkout's .git, android/, ios/) are in neither
 # set and are not walked.
 echo "  Executable set: the site directory, public_html, maintenance_scripts, vendor..."
-# Every sweep below sets the mode BEFORE the owner. Owner first, an entry sits
-# between the two walks owned by its new owner at its old mode — a 0600 file
-# handed to a new owner is readable by nobody in the group — and the walks over
-# a large tree take seconds.
-chmod 755 "$SITE_ROOT"
-chown "${TREE_OWNER}:${TREE_GROUP}" "$SITE_ROOT"
-
+# Every sweep below sets an entry's mode BEFORE its owner, in one walk. Owner
+# first, an entry sits between the two owned by its new owner at its old mode —
+# a 0600 file handed to a new owner is readable by nobody in the group — and
+# the walks over a large tree take seconds.
+own_one "$SITE_ROOT" 755 "${TREE_OWNER}:${TREE_GROUP}"
 for mf in RELEASE_MANIFEST RELEASE_MANIFEST.sig; do
-    if [ -f "$SITE_ROOT/$mf" ]; then
-        chmod 644 "$SITE_ROOT/$mf"
-        chown "${TREE_OWNER}:${TREE_GROUP}" "$SITE_ROOT/$mf"
-    fi
+    own_one "$SITE_ROOT/$mf" 644 "${TREE_OWNER}:${TREE_GROUP}"
 done
 
 if [ ${#EXEC_ROOTS[@]} -gt 0 ]; then
-    sweep_find "${EXEC_ROOTS[@]}" -ignore_readdir_race "${PRUNE[@]}" -type d \
-         -not -perm 755 -exec chmod 755 {} +
+    TREE_OWNER_WRONG=( -not -user "$TREE_OWNER" -o -not -group "$TREE_GROUP" )
+    own_sweep 755 "${TREE_OWNER}:${TREE_GROUP}" "${EXEC_ROOTS[@]}" -ignore_readdir_race "${PRUNE[@]}" -type d \
+         \( -not -perm 755 -o "${TREE_OWNER_WRONG[@]}" \)
 
     # 644 for everything, 755 for shell scripts. install.sh, _site_init.sh and
     # this script are invoked as commands rather than as `bash <path>`, so the
     # execute bit is load-bearing on exactly that set. It grants nobody write.
-    sweep_find "${EXEC_ROOTS[@]}" -ignore_readdir_race "${PRUNE[@]}" -type f -name '*.sh' \
-         -not -perm 755 -exec chmod 755 {} +
-    sweep_find "${EXEC_ROOTS[@]}" -ignore_readdir_race "${PRUNE[@]}" -type f -not -name '*.sh' \
-         -not -perm 644 -exec chmod 644 {} +
-
-    sweep_find "${EXEC_ROOTS[@]}" -ignore_readdir_race "${PRUNE[@]}" \( -type f -o -type d \) \
-         \( -not -user "$TREE_OWNER" -o -not -group "$TREE_GROUP" \) \
-         -exec chown "${TREE_OWNER}:${TREE_GROUP}" {} +
+    own_sweep 755 "${TREE_OWNER}:${TREE_GROUP}" "${EXEC_ROOTS[@]}" -ignore_readdir_race "${PRUNE[@]}" -type f -name '*.sh' \
+         \( -not -perm 755 -o "${TREE_OWNER_WRONG[@]}" \)
+    own_sweep 644 "${TREE_OWNER}:${TREE_GROUP}" "${EXEC_ROOTS[@]}" -ignore_readdir_race "${PRUNE[@]}" -type f -not -name '*.sh' \
+         \( -not -perm 644 -o "${TREE_OWNER_WRONG[@]}" \)
 fi
 
 # config/ holds `require`d PHP. The directory belongs to the tree owner with
@@ -415,17 +451,13 @@ fi
 CONFIG_DIR="$SITE_ROOT/config"
 if [ -d "$CONFIG_DIR" ]; then
     echo "  Executable set: config/*.php to root:www-data 0640..."
-    chmod 750 "$CONFIG_DIR"
-    chown "${TREE_OWNER}:www-data" "$CONFIG_DIR"
+    own_one "$CONFIG_DIR" 750 "${TREE_OWNER}:www-data"
     # root, not the tree owner: the pool has to read it and nobody else needs
     # to. On the developer box the developer is in the www-data group, so the
     # file is still readable from a shell and still not writable from one.
     # Not db_admin.php: the postgres pair is root's alone (re-pinned below).
-    find "$CONFIG_DIR" -maxdepth 1 -type f -name '*.php' -not -name 'db_admin.php' \
-         -not -perm 640 -exec chmod 640 {} +
-    find "$CONFIG_DIR" -maxdepth 1 -type f -name '*.php' -not -name 'db_admin.php' \
-         \( -not -user root -o -not -group www-data \) \
-         -exec chown root:www-data {} +
+    own_sweep 640 root:www-data "$CONFIG_DIR" -maxdepth 1 -type f -name '*.php' -not -name 'db_admin.php' \
+         \( -not -perm 640 -o -not -user root -o -not -group www-data \)
 fi
 
 # =============================================================================
@@ -451,19 +483,17 @@ if [ ${#DATA_ROOTS[@]} -gt 0 ]; then
     # One walk, mode then owner on each entry it picks: two walks let an entry
     # made between them be handed to www-data with its birth mode (0755), which
     # locks its maker out until the next run.
-    sweep_find "${DATA_ROOTS[@]}" -ignore_readdir_race "${PRUNE[@]}" \( -type f -o -type d \) \
-         \( "${DATA_MODE_WRONG[@]}" -o -not -user www-data -o -not -group www-data \) \
-         -exec sh -c 'r=0; chmod 770 "$@" || r=$?; chown www-data:www-data "$@" || r=$?; exit $r' sh {} +
+    own_sweep 770 www-data:www-data "${DATA_ROOTS[@]}" -ignore_readdir_race "${PRUNE[@]}" \( -type f -o -type d \) \
+         \( "${DATA_MODE_WRONG[@]}" -o -not -user www-data -o -not -group www-data \)
 fi
 
 # The non-PHP contents of config/ are data the pool reads and writes: this
 # site's backup key, the relay pull key, the ledger. The pins below re-tighten
 # the ones that need it.
 if [ -d "$CONFIG_DIR" ]; then
-    sweep_find "$CONFIG_DIR" -ignore_readdir_race -mindepth 1 "${PRUNE[@]}" \( -type f -o -type d \) \
+    own_sweep 770 www-data:www-data "$CONFIG_DIR" -ignore_readdir_race -mindepth 1 "${PRUNE[@]}" \( -type f -o -type d \) \
          -not -name '*.php' \
-         \( "${DATA_MODE_WRONG[@]}" -o -not -user www-data -o -not -group www-data \) \
-         -exec sh -c 'r=0; chmod 770 "$@" || r=$?; chown www-data:www-data "$@" || r=$?; exit $r' sh {} +
+         \( "${DATA_MODE_WRONG[@]}" -o -not -user www-data -o -not -group www-data \)
 fi
 
 # =============================================================================
@@ -472,26 +502,14 @@ fi
 
 # SSH private keys demand 0600 and caller-only ownership — a group-readable key
 # is one ssh refuses, silently breaking the relay mail pull on every deploy.
-for keyfile in "$SITE_ROOT/config/relay_pull_key"; do
-    if [ -f "$keyfile" ]; then
-        echo "  Pinning key $keyfile to 600 www-data:www-data..."
-        chown www-data:www-data "$keyfile"
-        chmod 600 "$keyfile"
-    fi
-done
+own_one "$SITE_ROOT/config/relay_pull_key" 600 www-data:www-data pin
 
 # config/backup_site_key opens this site's own backups, so a wider mode would
 # hand every backup this site ever made to anyone with a shell on the box. It
 # stops at 640 rather than 600 because backups run under more than one account —
 # the web user on the scheduled run, the deploy account from a shell — and both
 # live in www-data.
-for BACKUP_KEY in "$SITE_ROOT/config/backup_site_key"; do
-    if [ -f "$BACKUP_KEY" ]; then
-        echo "  Pinning key $BACKUP_KEY to 640 www-data:www-data..."
-        chown www-data:www-data "$BACKUP_KEY"
-        chmod 640 "$BACKUP_KEY"
-    fi
-done
+own_one "$SITE_ROOT/config/backup_site_key" 640 www-data:www-data pin
 
 # config/backup-ledger records what this machine uploaded, and a restore checks
 # an archive against it before loading it as root over live data. A 770 sweep
@@ -513,11 +531,21 @@ LEDGER_DIR="$SITE_ROOT/config/backup-ledger"
 if [ -d "$SITE_ROOT/config" ] && [ ! -e "$LEDGER_DIR" ] && [ ! -L "$LEDGER_DIR" ]; then
     mkdir "$LEDGER_DIR"
 fi
-if [ -d "$LEDGER_DIR" ]; then
-    echo "  Pinning $LEDGER_DIR to 700 www-data:www-data..."
-    chown -R www-data:www-data "$LEDGER_DIR"
-    chmod 700 "$LEDGER_DIR"
-    find "$LEDGER_DIR" -type f -exec chmod 600 {} +
+own_one "$LEDGER_DIR" 700 www-data:www-data pin
+if [ -d "$LEDGER_DIR" ] && [ ! -L "$LEDGER_DIR" ]; then
+    own_sweep 700 www-data:www-data "$LEDGER_DIR" -ignore_readdir_race -mindepth 1 -type d
+    own_sweep 600 www-data:www-data "$LEDGER_DIR" -ignore_readdir_race -type f
+fi
+
+# config/release_manifest: a container rebuilt from its image gets this
+# release's signed file list back from here, copied by root. Root's alone, or
+# the web user could put a link where root is about to write or read. One that
+# is not root's yet is left as it is here: site_housekeeping.sh makes a new one
+# in its place (_kept_manifest.sh).
+KEPT_MANIFEST_DIR="$SITE_ROOT/config/release_manifest"
+if [ ! -L "$KEPT_MANIFEST_DIR" ] && [ -n "$(find "$KEPT_MANIFEST_DIR" -maxdepth 0 -type d -user root 2>/dev/null)" ]; then
+    own_one "$KEPT_MANIFEST_DIR" 755 root:root pin
+    own_sweep 644 root:root "$KEPT_MANIFEST_DIR" -ignore_readdir_race -maxdepth 1 -type f
 fi
 
 # The agent release signing key — the fleet trust root. Anyone who can read it
@@ -528,50 +556,30 @@ fi
 # is_file), and the CLI publish is `sudo php .../publish_upgrade.php`. Exists
 # only on the publishing box.
 SIGNING_KEY="$SITE_ROOT/config/agent_signing_key"
-if [ -f "$SIGNING_KEY" ]; then
-    echo "  Pinning key $SIGNING_KEY to 600 root:root..."
-    chown root:root "$SIGNING_KEY"
-    chmod 600 "$SIGNING_KEY"
-fi
+own_one "$SIGNING_KEY" 600 root:root pin
 
 # The release statement key signs the statement every release writes to the
 # public log. Same reader, same reason as the agent signing key: only a root
 # publish uses it. Exists only on the publishing box.
 STATEMENT_KEY="$SITE_ROOT/config/release_statement_key"
-if [ -f "$STATEMENT_KEY" ]; then
-    echo "  Pinning key $STATEMENT_KEY to 600 root:root..."
-    chown root:root "$STATEMENT_KEY"
-    chmod 600 "$STATEMENT_KEY"
-fi
+own_one "$STATEMENT_KEY" 600 root:root pin
 
 # The install-time admin password, for whoever can already reach the server as
 # root. The sweep above would hand it to the web server user, so re-pin it last.
 CRED_FILE="$SITE_ROOT/config/admin_credentials.txt"
-if [ -f "$CRED_FILE" ]; then
-    echo "  Pinning $CRED_FILE to 600 root:root..."
-    chown root:root "$CRED_FILE" 2>/dev/null || true
-    chmod 600 "$CRED_FILE"
-fi
+own_one "$CRED_FILE" 600 root:root pin
 
 # The database superuser pair (site_db_role.sh, mail_access_hardening WP4): the
 # shell tools run as root read it, and no PHP process may. Re-pinned last for
 # the same reason as the credentials file.
 DB_ADMIN_FILE="$SITE_ROOT/config/db_admin.php"
-if [ -f "$DB_ADMIN_FILE" ]; then
-    echo "  Pinning $DB_ADMIN_FILE to 600 root:root..."
-    chown root:root "$DB_ADMIN_FILE" 2>/dev/null || true
-    chmod 600 "$DB_ADMIN_FILE"
-fi
+own_one "$DB_ADMIN_FILE" 600 root:root pin
 
 # The keys root verifies every package against before it goes into the tree.
 # Public keys, so the pool may read them; root:root 0644 so only root can
 # change which keys count. Written by the host converger; re-pinned here.
 VERIFY_KEYS="$SITE_ROOT/config/release_verify_keys"
-if [ -f "$VERIFY_KEYS" ]; then
-    echo "  Pinning $VERIFY_KEYS to 644 root:root..."
-    chown root:root "$VERIFY_KEYS" 2>/dev/null || true
-    chmod 644 "$VERIFY_KEYS"
-fi
+own_one "$VERIFY_KEYS" 644 root:root pin
 
 # The release log's keys, and the switch that requires it (release_transparency
 # D5, D6): root's for the same reason. A statement or log key file anyone else
@@ -580,11 +588,7 @@ fi
 # are root's word on this site, so they are root's too.
 for LOG_FILE in release_statement_keys release_trust transparency_log_keys release_log_required release_log_optional \
         code_check disk_allowance; do
-    if [ -f "$SITE_ROOT/config/$LOG_FILE" ]; then
-        echo "  Pinning $SITE_ROOT/config/$LOG_FILE to 644 root:root..."
-        chown root:root "$SITE_ROOT/config/$LOG_FILE" 2>/dev/null || true
-        chmod 644 "$SITE_ROOT/config/$LOG_FILE"
-    fi
+    own_one "$SITE_ROOT/config/$LOG_FILE" 644 root:root pin
 done
 
 # --- Record who owns this tree -----------------------------------------------
@@ -599,9 +603,11 @@ done
 OWNER_FILE="$CONFIG_DIR/tree_owner"
 if [ -d "$CONFIG_DIR" ]; then
     echo "  Recording tree owner '${TREE_OWNER}' in $OWNER_FILE..."
-    printf '%s\n' "$TREE_OWNER" > "$OWNER_FILE"
-    chown root:root "$OWNER_FILE"
-    chmod 644 "$OWNER_FILE"
+    # Written beside it and moved over: a link under its name is replaced, never written through.
+    OWNER_NEW="$(mktemp "$CONFIG_DIR/.tree_owner.XXXXXX")"
+    printf '%s\n' "$TREE_OWNER" > "$OWNER_NEW"
+    chmod 644 "$OWNER_NEW"
+    mv -fT "$OWNER_NEW" "$OWNER_FILE"
 fi
 
 echo -e "${GREEN}Done. Permissions fixed for $SITE_NAME.${NC}"

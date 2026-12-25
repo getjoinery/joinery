@@ -29,6 +29,7 @@
  *
  * Run: php tests/backups/restore_settles_running_backups_test.php
  *
+ * @version 1.4 - its dumps are written as pg_dump writes them, which is all the engine loads
  * @version 1.3 - a warning psql prints before its answer is not taken for the answer
  * @version 1.2 - the engine's helper _dump_without_owners.sh is copied beside it (mail_access_hardening WP4)
  * @version 1.1 - the database is closed to everything else while it loads (B24)
@@ -53,9 +54,8 @@ foreach (array($tools, $tmp . '/home', $tmp . '/backups') as $dir) {
 }
 harness_defer(function () use ($tmp) { exec('rm -rf ' . escapeshellarg($tmp)); });
 copy(PathHelper::getSiteRoot() . '/maintenance_scripts/sysadmin_tools/restore_database.sh', $tools . '/restore_database.sh');
-// The engine ships with its helper beside it in every real tree (the dump's
-// OWNER TO statements come out at stage 1b, mail_access_hardening WP4).
-copy(PathHelper::getSiteRoot() . '/maintenance_scripts/sysadmin_tools/_dump_without_owners.sh', $tools . '/_dump_without_owners.sh');
+// The engine reads the dump through the reader beside it, and loads none without.
+copy(PathHelper::getSiteRoot() . '/maintenance_scripts/sysadmin_tools/_dump_check.php', $tools . '/_dump_check.php');
 $engine = $tools . '/restore_database.sh';
 
 $scratch = 'jy_rsrb_' . bin2hex(random_bytes(4));
@@ -78,18 +78,18 @@ harness_defer(function () use ($scratch, $live_db, $db_user, $db_pass) {
 
 /** A dump holding the backup history a source had when its run dumped it. */
 function rsrb_dump($path, $with_table = true) {
-	$sql = "CREATE TABLE marker (id int);\n";
+	$sql = "-- PostgreSQL database dump\nCREATE TABLE public.marker (id int);\n";
 	if ($with_table) {
-		$sql .= "CREATE TABLE bkh_backup_history (bkh_backup_history_id serial PRIMARY KEY, bkh_type varchar(20),
+		$sql .= "CREATE TABLE public.bkh_backup_history (bkh_backup_history_id serial PRIMARY KEY, bkh_type varchar(20),
 			bkh_outcome varchar(20), bkh_start_time timestamp(6), bkh_finish_time timestamp(6), bkh_upload_time timestamp(6),
 			bkh_chain_id varchar(64), bkh_chain_seq int4, bkh_bytes int8 DEFAULT 0, bkh_message text);\n"
 			// An earlier run that finished, one stopped long ago, and the run taking this dump.
-			. "INSERT INTO bkh_backup_history (bkh_type, bkh_outcome, bkh_start_time, bkh_finish_time, bkh_chain_id, bkh_chain_seq, bkh_message)
-				VALUES ('project', 'success', '2026-10-19 23:00:00', '2026-10-19 23:04:00', 'chain-20261019_230000', 0, 'Full run 0');\n"
-			. "INSERT INTO bkh_backup_history (bkh_type, bkh_outcome, bkh_start_time) VALUES ('project', 'running', '2026-10-10 01:00:00');\n"
-			. "INSERT INTO bkh_backup_history (bkh_type, bkh_outcome, bkh_start_time) VALUES ('project', 'running', '2026-10-20 03:49:00');\n";
+			. "COPY public.bkh_backup_history (bkh_type, bkh_outcome, bkh_start_time, bkh_finish_time, bkh_chain_id, bkh_chain_seq, bkh_message) FROM stdin;\n"
+			. "project\tsuccess\t2026-10-19 23:00:00\t2026-10-19 23:04:00\tchain-20261019_230000\t0\tFull run 0\n"
+			. "project\trunning\t2026-10-10 01:00:00\t\\N\t\\N\t\\N\t\\N\n"
+			. "project\trunning\t2026-10-20 03:49:00\t\\N\t\\N\t\\N\t\\N\n\\.\n";
 	}
-	file_put_contents($path, $sql);
+	file_put_contents($path, $sql . "-- PostgreSQL database dump complete\n");
 }
 function rsrb_restore($engine, $scratch, $dump, $home, $db_user, $db_pass, array $extra = array()) {
 	$cmd = 'bash ' . escapeshellarg($engine) . ' ' . escapeshellarg($scratch) . ' ' . escapeshellarg($dump)
@@ -164,8 +164,9 @@ section('Nothing but the restore reaches the database while it loads (B24)');
 
 // A page or a scheduled task that wrote mid-load collided with the dump's own
 // rows. While the load runs, the database is not there under its name.
-file_put_contents($dump, "CREATE TABLE marker (id int PRIMARY KEY);\nINSERT INTO marker VALUES (1);\n"
-	. "SELECT pg_sleep(2);\nCREATE TABLE after_pause (id int);\n");
+file_put_contents($dump, "-- PostgreSQL database dump\nCREATE TABLE public.marker (id int PRIMARY KEY);\nCOPY public.marker (id) FROM stdin;\n1\n\\.\n"
+	. "CREATE TABLE public.pause (id int, slept text DEFAULT pg_sleep(2)::text);\nCOPY public.pause (id) FROM stdin;\n1\n\\.\n"
+	. "CREATE TABLE public.after_pause (id int);\n-- PostgreSQL database dump complete\n");
 $cmd = 'bash ' . escapeshellarg($engine) . ' ' . escapeshellarg($scratch) . ' ' . escapeshellarg($dump)
 	. ' --non-interactive --db-user ' . escapeshellarg($db_user);
 $pipes = array();
@@ -195,7 +196,7 @@ list(, $left) = rsrb_psql("SELECT count(*) FROM pg_database WHERE datname = '{$w
 check($stdout === 'RESTORE_OK' && $loaded === '1,true' && $left === '0',
 	'and once loaded it is back under its own name, whole', $stdout . ' ' . $loaded . ' ' . $left . ' ' . mb_substr($stderr, -300));
 
-file_put_contents($dump, "CREATE TABLE marker (id int);\nTHIS IS NOT SQL;\n");
+file_put_contents($dump, "-- PostgreSQL database dump\nCREATE TABLE public.marker (id int);\nCREATE TABLE public.marker (id int);\n-- PostgreSQL database dump complete\n");
 list($marker, ) = rsrb_restore($engine, $scratch, $dump, $tmp . '/home', $db_user, $db_pass);
 list(, $names) = rsrb_psql("SELECT string_agg(datname, ',') FROM pg_database WHERE datname IN ('{$scratch}', '{$work}')",
 	$live_db, $db_user, $db_pass);
@@ -227,7 +228,7 @@ list(, $kept) = rsrb_psql("SELECT to_regclass('public.marker') IS NOT NULL", $sc
 list(, $left) = rsrb_psql("SELECT count(*) FROM pg_database WHERE datname = '{$work}'", $live_db, $db_user, $db_pass);
 check($marker === 'RESTORE_DB_BUSY' && $kept === 't' && $left === '1', 'nor when psql prints a warning before its answers', "$marker $kept $left");
 rsrb_psql("DROP DATABASE IF EXISTS {$work}", $live_db, $db_user, $db_pass);
-file_put_contents($dump, "CREATE TABLE marker (id int);\nCREATE TABLE warned (id int);\nALTER TABLE warned OWNER TO \"{$db_user}\";\n");
+file_put_contents($dump, "-- PostgreSQL database dump\nCREATE TABLE public.marker (id int);\nCREATE TABLE public.warned (id int);\nALTER TABLE public.warned OWNER TO \"{$db_user}\";\n-- PostgreSQL database dump complete\n");
 putenv('PATH=' . $tmp . '/warns:' . $path);
 list($marker, $err) = rsrb_restore($engine, $scratch, $dump, $tmp . '/home', $db_user, $db_pass);
 putenv('PATH=' . $path);

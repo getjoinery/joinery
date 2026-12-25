@@ -16,7 +16,7 @@
  * escapes raw HTML. A page that shows a transcript emits assets() once; no
  * other page carries the sheet.
  *
- * @version 1.1.0
+ * @version 1.1.1 - a turn is text a model wrote: an image from another site is a link
  */
 class ChatTranscript {
 
@@ -138,7 +138,7 @@ class ChatTranscript {
 			return '';
 		}
 		try {
-			return MarkdownRenderer::render($md, true);
+			return MarkdownRenderer::render_model_text($md, true);
 		} catch (\Throwable $e) {
 			return nl2br(htmlspecialchars($md, ENT_QUOTES, 'UTF-8'));
 		}

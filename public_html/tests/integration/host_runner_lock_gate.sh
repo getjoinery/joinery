@@ -93,7 +93,7 @@ chk "and before the entry-point refresh, which it must not do" "$( [ "$ONLY_AT" 
 # upgrade's lock, and in --remove-site of the caller's lock (held by an
 # ancestor, so a fresh descriptor must be refused it). The run unlocks it in
 # one place, as the last thing of every exit after it was taken.
-chk "exactly one lock the runner holds" "$(grep '^[^#]*flock ' "$RUNNER" | grep -c -v 'flock -n 8 8<"\${SITE_ROOT}/uploads/.upgrade.lock"\|flock -n 8 2>/dev/null\|flock -u 9')" "1"
+chk "exactly one lock the runner holds" "$(grep '^[^#]*flock ' "$RUNNER" | grep -c -v 'flock -n 8 8<"\${UPGRADE_LOCK}"\|flock -n 8 2>/dev/null\|flock -u 9')" "1"
 chk "which it gives up in one place, last on every exit" "$(grep -c '^[^#]*flock -u 9' "$RUNNER")|$(grep -E "^\s*trap .* EXIT" "$RUNNER" | grep -vc "; runner_lock_release' EXIT$")" "1|0"
 chk "the two probes never block" "$(grep '^[^#]*flock ' "$RUNNER" | grep -c 'flock -n 8 ')" "2"
 chk "and it waits, bounded" "$(grep -c '^if ! flock -w "\${LOCK_WAIT_SECONDS}" 9; then$' "$RUNNER")" "1"
@@ -398,6 +398,20 @@ touch "$T/let_go"
 wait "$holder"
 out="$(bash "$RUNNER" --when-changed --site-root="$T" 2>&1)"
 chk "once the upgrade lets go, the next tick runs" "$(printf '%s\n' "$out" | grep -c 'is upgrading')" "0"
+
+# Root's lock is in /var/lib/joinery/sites/NAME: the same runner, with that
+# folder moved into the fixture. The one in uploads/ is not held.
+mkdir -p "$T/tools_moved"; ln -s "$TOOLS"/* "$T/tools_moved/"; rm "$T/tools_moved/_plugin_installers_start.sh"
+SR="$T/tools_moved/_plugin_installers_start.sh"; SN="$(basename "$T")"
+sed "s|/var/lib/joinery/sites|$T/states|g" "$RUNNER" > "$SR"
+mkdir -p "$T/states/$SN"; : > "$T/states/$SN/upgrade.lock"
+starts_before="$(wc -l < "$T/agent.starts" 2>/dev/null || echo 0)"
+flock "$T/states/$SN/upgrade.lock" sleep 20 & holder=$!; sleep 0.3
+out="$(bash "$SR" --when-changed --site-root="$T" 2>&1)"; rc=$?
+chk "root's own lock, held in root's folder, stands a tick back too" \
+    "$rc:$(printf '%s\n' "$out" | grep -c 'is upgrading - leaving this tick to the upgrade'):$(wc -l < "$T/agent.starts" 2>/dev/null || echo 0)" "0:1:$starts_before"
+pkill -P "$holder" 2>/dev/null; kill "$holder" 2>/dev/null; wait "$holder" 2>/dev/null
+rm -rf "${T:?}/states" "${T:?}/tools_moved"
 
 echo "== the code check runs hourly on a tick with nothing to converge (WP7) =="
 cat > "$FT/site_housekeeping.sh" <<STUB

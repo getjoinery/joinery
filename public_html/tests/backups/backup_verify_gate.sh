@@ -5,7 +5,7 @@
 # env: dev-only
 # needs: []
 # timeout: 600
-# covers: [public_html/tests/lib/scratch_databases.sh, maintenance_scripts/sysadmin_tools/verify_backup.sh, maintenance_scripts/sysadmin_tools/backup_files.sh, maintenance_scripts/sysadmin_tools/backup_database.sh, maintenance_scripts/sysadmin_tools/backup_envelope.php, maintenance_scripts/sysadmin_tools/restore_chain.sh, maintenance_scripts/sysadmin_tools/restore_database.sh, maintenance_scripts/sysadmin_tools/_backup_root_only_files.sh, maintenance_scripts/sysadmin_tools/_dump_without_owners.sh, maintenance_scripts/sysadmin_tools/host_runner_lock.sh, maintenance_scripts/install_tools/_pg_admin.sh, maintenance_scripts/install_tools/_config_value.php, maintenance_scripts/install_tools/_restore_guard.sh, maintenance_scripts/install_tools/_host_restrictions.sh, public_html/utils/verify_backup.php, public_html/includes/BackupVerifier.php, public_html/includes/BackupStaging.php, public_html/includes/BackupRunner.php, public_html/includes/BackupProfile.php, public_html/includes/BackupChain.php, public_html/includes/BackupEnvelope.php, public_html/includes/BackupObjects.php, public_html/includes/BackupFetch.php, public_html/data/backup_history_class.php, public_html/includes/MlKem768.php, public_html/includes/XWing.php, public_html/includes/SealedBox.php, public_html/includes/BackupRecoveryKey.php, public_html/includes/Globalvars.php, public_html/includes/DbConnector.php]
+# covers: [public_html/tests/lib/scratch_databases.sh, maintenance_scripts/sysadmin_tools/verify_backup.sh, maintenance_scripts/sysadmin_tools/backup_files.sh, maintenance_scripts/sysadmin_tools/backup_database.sh, maintenance_scripts/sysadmin_tools/backup_envelope.php, maintenance_scripts/sysadmin_tools/restore_chain.sh, maintenance_scripts/sysadmin_tools/restore_database.sh, maintenance_scripts/sysadmin_tools/_backup_root_only_files.sh, maintenance_scripts/sysadmin_tools/_dump_check.php, maintenance_scripts/sysadmin_tools/host_runner_lock.sh, maintenance_scripts/install_tools/_pg_admin.sh, maintenance_scripts/install_tools/_config_value.php, maintenance_scripts/install_tools/_restore_guard.sh, maintenance_scripts/install_tools/_host_restrictions.sh, public_html/utils/verify_backup.php, public_html/includes/BackupVerifier.php, public_html/includes/BackupStaging.php, public_html/includes/BackupRunner.php, public_html/includes/BackupProfile.php, public_html/includes/BackupChain.php, public_html/includes/BackupEnvelope.php, public_html/includes/BackupObjects.php, public_html/includes/BackupFetch.php, public_html/data/backup_history_class.php, public_html/includes/MlKem768.php, public_html/includes/XWing.php, public_html/includes/SealedBox.php, public_html/includes/BackupRecoveryKey.php, public_html/includes/Globalvars.php, public_html/includes/DbConnector.php]
 #
 # Backup verification, end to end, with real tar, real openssl and a real
 # PostgreSQL: the engine (includes/BackupVerifier.php) driven through the
@@ -184,7 +184,15 @@ openssl enc -d -aes-256-cbc -pbkdf2 -pass "file:$W/chain.key" -in "$W/arts/db-00
 head -c $(($(stat -c %s "$W/whole.sql") / 2)) "$W/whole.sql" | gzip | openssl enc -aes-256-cbc -salt -pbkdf2 -pass "file:$W/chain.key" > "$HALF"
 sed -i "s/$D1H/$(sha256sum "$HALF" | cut -d' ' -f1)/; s/\"bytes\": $D1B/\"bytes\": $(stat -c %s "$HALF")/" "$W/arts_half/manifest.json"
 OUT=$(bash "$VERIFY" --artifacts "$W/arts_half" --key-file "$W/chain.key" --level 2 2>/dev/null)
-chk "a dump that stops half way fails" "$(kv "$OUT" VERIFY_RESULT) $(kv "$OUT" VERIFY_REASON | grep -c 'stops before the line')" "fail 1"
+chk "a dump that stops half way fails" "$(kv "$OUT" VERIFY_RESULT) $(kv "$OUT" VERIFY_REASON | grep -c 'but ends in the middle of the')" "fail 1"
+sed '/^-- PostgreSQL database dump complete$/,$d' "$W/whole.sql" > "$W/sql"; echo 'CREATE VIEW public.recent AS SELECT 1;' >> "$W/sql"
+echo '-- PostgreSQL database dump complete' >> "$W/sql"
+gzip < "$W/sql" | openssl enc -aes-256-cbc -salt -pbkdf2 -pass "file:$W/chain.key" > "$HALF"
+cp "$W/arts/manifest.json" "$W/arts_half/manifest.json"
+sed -i "s/$D1H/$(sha256sum "$HALF" | cut -d' ' -f1)/; s/\"bytes\": $D1B/\"bytes\": $(stat -c %s "$HALF")/" "$W/arts_half/manifest.json"
+OUT=$(bash "$VERIFY" --artifacts "$W/arts_half" --key-file "$W/chain.key" --level 2 2>/dev/null)
+chk "one a restore would refuse fails too, and what it holds is named" \
+    "$(kv "$OUT" VERIFY_RESULT) $(kv "$OUT" VERIFY_REASON | grep -c 'a restore refuses it, because it holds CREATE VIEW public.recent (line ')" "fail 1"
 
 # ── Level 3: rehearsed ──────────────────────────────────────────────────────
 echo "== Level 3: rehearsed =="

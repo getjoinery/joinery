@@ -359,6 +359,9 @@ The cache is managed by `includes/StaticPageCache.php` and checked inside `Route
 - Some paths are never cached nor served from the cache, whatever the index holds
   (`StaticPageCache::isExcludedPath()`): the sign-in and password-reset steps, the cart and
   checkout, file downloads, and `/copy-key`, which shows what this machine's agent is waiting for.
+- A page whose address carries a credential (`'credential_in_address' => true`, see
+  [Settings](settings.md)) is built for every visitor: no copy is kept, and the index holds no
+  record of its address.
 - A click id an advertiser or mail tool adds to a link (`fbclid`, `gclid`, `msclkid` and the rest of
   `StaticPageCache::CLICK_ID_PARAMS`) is not part of a page's name: `/pricing?fbclid=...` is served
   the copy of `/pricing`. The page built for such a request is never saved, so the copy every

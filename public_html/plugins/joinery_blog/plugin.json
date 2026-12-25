@@ -1,6 +1,6 @@
 {
     "name": "Joinery Blog",
-    "version": "1.0.14",
+    "version": "1.0.15",
     "contracts": {
         "seo_entity": [
             { "type": "post", "class": "Post", "multi": "MultiPost",
@@ -137,6 +137,7 @@
         },
         {
             "name": "use_captcha_comments",
+            "clearsPages": ["/"],
             "default": "1",
             "legacy_core": true,
             "group": "blog",

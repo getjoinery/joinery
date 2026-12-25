@@ -6,7 +6,7 @@
 # env: dev-only
 # needs: []
 # timeout: 180
-# covers: [public_html/tests/lib/scratch_databases.sh, maintenance_scripts/sysadmin_tools/restore_database.sh, maintenance_scripts/sysadmin_tools/backup_database.sh, maintenance_scripts/sysadmin_tools/_dump_without_owners.sh, maintenance_scripts/install_tools/_pg_admin.sh, maintenance_scripts/install_tools/_config_value.php]
+# covers: [public_html/tests/lib/scratch_databases.sh, maintenance_scripts/sysadmin_tools/restore_database.sh, maintenance_scripts/sysadmin_tools/backup_database.sh, maintenance_scripts/sysadmin_tools/_dump_check.php, maintenance_scripts/install_tools/_pg_admin.sh, maintenance_scripts/install_tools/_config_value.php]
 #
 # The single restore engine (maintenance_scripts/sysadmin_tools/restore_database.sh)
 # is the code every restore path now delegates to, yet nothing ever EXECUTED a
@@ -28,6 +28,12 @@
 #   * target database absent -> created and loaded
 #   * an unattended restore keeps NOTHING of what it destroys, and the two flags
 #     that used to control that are refused rather than ignored
+#
+#   * a dump that holds a psql command, or a function -> RESTORE_DUMP_REFUSED,
+#     target UNTOUCHED; asked for at a shell, the function loads, the command never
+#   * whatever the dump holds, it is loaded by a user with no rights on the
+#     server, who is gone afterwards; the restored tables are the restorer's
+#   * --check reads a dump and touches no database
 #
 # The "untouched" assertions are the point: verify-before-destroy means a bad
 # key or corrupt archive can never leave a half-dropped database behind.
@@ -146,6 +152,11 @@ M=$(bash "$ENGINE" "$DST" "$RAWSQL" --non-interactive --db-user postgres 2>/dev/
 chk "plain .sql restore marker" "$M" "RESTORE_OK"
 chk "plain .sql restore row count" \
     "$(psql -U postgres -d "$DST" -XtAc "SELECT count(*) FROM t" 2>/dev/null)" "500"
+chk "everybody may look names up in public, as in any database" \
+    "$(psql -U postgres -d "$DST" -XtAc "SELECT count(*) FROM pg_namespace, aclexplode(nspacl) WHERE nspname = 'public' AND grantee = 0 AND privilege_type = 'USAGE'" 2>/dev/null)" "1"
+# At a terminal, of no size: psql would show every answer in a pager and wait.
+SAID="$(timeout 60 script -qec "$(printf '%q ' bash "$ENGINE" "$DST" "$RAWSQL" --db-user postgres)" /dev/null </dev/null 2>/dev/null | tr -d '\r' | grep -c '^RESTORE_OK$')"
+chk "at a terminal nothing waits for a key" "$SAID" "1"
 
 # --- 6: non-SQL file named .sql -> shape check refuses PRE-destroy -------------
 NOTSQL="$WORK/notsql.sql"
@@ -162,10 +173,14 @@ chk "non-SQL .sql left the target untouched" \
 # the only path allowed to modify the database and then fail — the marker and
 # exit code must say so honestly.
 MIDFAIL="$WORK/midfail.sql"
+# What a dump opens and closes with; one without them is refused as damaged.
+OPENS="-- PostgreSQL database dump"; CLOSES="-- PostgreSQL database dump complete"
 {
-    echo "CREATE TABLE t(id int primary key, v text);"
-    echo "INSERT INTO t VALUES (1,'a');"
-    echo "INSERT INTO no_such_table VALUES (1);"
+    echo "$OPENS"
+    echo "CREATE TABLE public.t(id int primary key, v text);"
+    printf 'COPY public.t (id, v) FROM stdin;\n1\ta\n\\.\n'
+    printf 'COPY public.no_such_table (id) FROM stdin;\n1\n\\.\n'
+    echo "$CLOSES"
 } > "$MIDFAIL"
 M=$(bash "$ENGINE" "$DST" "$MIDFAIL" --non-interactive --db-user postgres 2>/dev/null)
 RC=$?
@@ -230,9 +245,11 @@ chk "a second restore finds the roles and creates none" \
 psql -U postgres -d "$DST" -q -c "INSERT INTO t VALUES (99996,'sentinel4');" >/dev/null 2>&1
 NOROLE="$WORK/norole.sql"
 {
+    echo "$OPENS"
     echo "-- Dumped by pg_dump version 16.0"
-    echo "CREATE TABLE t(id int primary key, v text);"
+    echo "CREATE TABLE public.t(id int primary key, v text);"
     echo "GRANT SELECT ON TABLE public.t TO pg_jt_rt_reserved_$SUF;"
+    echo "$CLOSES"
 } > "$NOROLE"
 M=$(bash "$ENGINE" "$DST" "$NOROLE" --non-interactive --db-user postgres 2>/dev/null)
 RC=$?
@@ -241,6 +258,67 @@ chk "an uncreatable role left the target untouched" \
     "$(psql -U postgres -d "$DST" -XtAc "SELECT count(*) FROM t WHERE id=99996" 2>/dev/null)" "1"
 dropdb -U postgres --if-exists "$DST" >/dev/null 2>&1
 psql -U postgres -q -c "DROP ROLE IF EXISTS \"$ROLE_A\"; DROP ROLE IF EXISTS \"$ROLE_B\";" >/dev/null 2>&1
+
+# --- 7d: a dump can only put back data ----------------------------------------
+load_users() { psql -U postgres -XtAc "SELECT count(*) FROM pg_roles WHERE rolname LIKE 'jy_restore_%'"; }
+USERS_BEFORE="$(load_users)"
+dropdb -U postgres --if-exists "$DST" >/dev/null 2>&1; createdb -U postgres "$DST"
+psql -U postgres -d "$DST" -q -c "CREATE TABLE t(id int primary key, v text); INSERT INTO t VALUES (99995,'sentinel5');" >/dev/null 2>&1
+untouched() { psql -U postgres -d "$DST" -XtAc "SELECT count(*) FROM t WHERE id=99995" 2>/dev/null; }
+HOSTILE="$WORK/hostile.sql"
+{ printf '\\restrict abc\n'; cat "$RAWSQL" | grep -v '^\\\(un\)\?restrict '; printf '\\unrestrict abc\n\\! touch %s/reached\n' "$WORK"; } > "$HOSTILE"
+M=$(bash "$ENGINE" "$DST" "$HOSTILE" --non-interactive 2>"$WORK/hostile.err"); RC=$?
+chk "a dump that closes its own guard and holds a psql command is refused, exit 12" "$M/$RC" "RESTORE_DUMP_REFUSED/12"
+M=$(bash "$ENGINE" "$DST" "$HOSTILE" --allow-unlisted 2>/dev/null </dev/null)
+chk "asked for at a shell too" "$M" "RESTORE_DUMP_REFUSED"
+chk "the command never ran and the target is untouched" "$([ -e "$WORK/reached" ] && echo ran)/$(untouched)" "/1"
+FUNCTION="$WORK/function.sql"
+{
+    echo "$OPENS"
+    echo "CREATE TABLE public.t(id int primary key, v text);"
+    printf 'CREATE FUNCTION public.ok(integer) RETURNS boolean\n    LANGUAGE sql\n    AS $_$ SELECT current_setting(%sis_superuser%s) = %soff%s; $_$;\n' "'" "'" "'" "'"
+    printf 'ALTER TABLE ONLY public.t\n    ADD CONSTRAINT seen CHECK (public.ok(id));\n'
+    printf 'COPY public.t (id, v) FROM stdin;\n1\ta\n\\.\n'
+    echo "CREATE VIEW public.names AS SELECT v FROM public.t;"
+    echo "$CLOSES"
+} > "$FUNCTION"
+M=$(bash "$ENGINE" "$DST" "$FUNCTION" --non-interactive 2>"$WORK/function.err"); RC=$?
+chk "a dump with a function and a view is refused, each named, and how to load it said" \
+    "$M/$RC/$(grep -c -- '- CREATE FUNCTION public.ok (line 3)\|- CREATE VIEW public.names (line \|--allow-unlisted' "$WORK/function.err")" "RESTORE_DUMP_REFUSED/12/3"
+chk "and the target is untouched" "$(untouched)" "1"
+M=$(bash "$ENGINE" "$DST" "$FUNCTION" --non-interactive --allow-unlisted 2>/dev/null)
+chk "no job may ask for it" "$M/$(untouched)" "RESTORE_USAGE_ERROR/1"
+M=$(bash "$ENGINE" "$DST" "$FUNCTION" --allow-unlisted 2>"$WORK/function2.err" </dev/null)
+chk "a person at a shell may" "$M/$(psql -U postgres -d "$DST" -XtAc 'SELECT count(*) FROM names')" "RESTORE_OK/1"
+chk "what the function ran as during the load was no superuser (the constraint it guards held)" \
+    "$(psql -U postgres -d "$DST" -XtAc "SELECT count(*) FROM pg_constraint WHERE conname = 'seen' AND convalidated")" "1"
+chk "and all of it is the restorer's" \
+    "$(psql -U postgres -d "$DST" -XtAc "SELECT string_agg(DISTINCT pg_get_userbyid(o), ',') FROM (SELECT relowner o FROM pg_class WHERE relnamespace = 'public'::regnamespace UNION SELECT proowner FROM pg_proc WHERE pronamespace = 'public'::regnamespace UNION SELECT nspowner FROM pg_namespace WHERE nspname = 'public') x")" "postgres"
+WHO="$WORK/who.sql"
+{
+    echo "$OPENS"
+    echo "CREATE TABLE public.who(n int, loader text DEFAULT CURRENT_USER, super text DEFAULT current_setting('is_superuser'::text));"
+    printf 'COPY public.who (n) FROM stdin;\n1\n\\.\n'
+    echo "$CLOSES"
+} > "$WHO"
+M=$(bash "$ENGINE" "$DST" "$WHO" --non-interactive 2>/dev/null)
+chk "a dump is loaded by a user of its own, not a superuser" \
+    "$M/$(psql -U postgres -d "$DST" -XtAc "SELECT (loader ~ '^jy_restore_[0-9a-f]{12}\$')::text || super FROM who")" "RESTORE_OK/trueoff"
+chk "who is gone after every one of these" "$(load_users)" "$USERS_BEFORE"
+# What the database's owner set for its sessions does not reach the restore's own.
+psql -U postgres -q -c "ALTER DATABASE \"$DST\" SET standard_conforming_strings = off; ALTER DATABASE \"$DST\" SET search_path = 'nowhere';" >/dev/null 2>&1
+M=$(bash "$ENGINE" "$DST" "$RAWSQL" --non-interactive 2>/dev/null)
+chk "settings left on the database do not change how it is read" "$M/$(psql -U postgres -d "$DST" -XtAc 'SELECT count(*) FROM public.t')" "RESTORE_OK/500"
+HALF="$WORK/half.sql"; sed '/^-- PostgreSQL database dump complete$/,$d' "$RAWSQL" > "$HALF"
+M=$(bash "$ENGINE" "$DST" "$HALF" --non-interactive 2>"$WORK/half.err"); RC=$?
+chk "a dump that stopped between two tables is refused, and the database is as it was" \
+    "$M/$RC/$(grep -c 'stops before the line' "$WORK/half.err")/$(psql -U postgres -d "$DST" -XtAc 'SELECT count(*) FROM public.t')" "ARCHIVE_CORRUPT/5/1/500"
+M=$(bash "$ENGINE" --check "$RAWSQL" --non-interactive 2>/dev/null); RC=$?
+chk "--check passes a good dump" "$M/$RC" "RESTORE_CHECK_OK/0"
+M=$(bash "$ENGINE" --check "$ENC" --non-interactive --key-file "$KEYF" 2>/dev/null); RC=$?
+chk "an encrypted one too" "$M/$RC" "RESTORE_CHECK_OK/0"
+M=$(bash "$ENGINE" --check "$FUNCTION" --non-interactive 2>/dev/null); RC=$?
+chk "and refuses what a restore would" "$M/$RC" "RESTORE_DUMP_REFUSED/12"
 
 # --- 8: target database absent -> created and loaded ---------------------------
 dropdb -U postgres --if-exists "$DST" >/dev/null 2>&1

@@ -80,9 +80,38 @@ check($has('script-src', 'https://js.stripe.com') && $has('frame-src', 'https://
 check($has('script-src', 'https://www.paypal.com') && $has('frame-src', 'https://www.paypal.com') && $has('form-action', 'https://www.paypal.com'),
 	'PayPal: script, frames and the redirect form');
 check($has('script-src', 'https://*.hcaptcha.com') && $has('frame-src', 'https://*.hcaptcha.com'), 'hCaptcha: script and frame');
-check($has('script-src', 'https://www.google.com') && $has('frame-src', 'https://www.google.com')
+check(!preg_grep('#//[a-z0-9.*-]*\.?(?:google|gstatic|googleapis|recaptcha)\.#', $policy['script-src']),
+	'no script from Google on a site that does not use its reCAPTCHA', implode(' ', $policy['script-src']));
+foreach (array(false, true) as $is_strict) {
+	$with_google = PublicPageBase::csp_policy(array(), array(), $is_strict, true);
+	$without = PublicPageBase::csp_policy(array(), array(), $is_strict);
+	check(array_values(array_diff($with_google['script-src'], $without['script-src']))
+			=== array('https://www.google.com/recaptcha/api.js', 'https://www.gstatic.com/recaptcha/releases/'),
+		($is_strict ? 'strict' : 'standard') . ': with it, the two addresses its box loads from, and neither host');
+	$with_google['script-src'] = $without['script-src'];
+	check($with_google === $without, 'and nothing else in the policy moves');
+}
+foreach (array(PublicPageBase::csp_header(true, false, array(), array(), true)[1],
+	PublicPageBase::csp_headers(true, false, 'off', array(), array(), true)[0][1],
+	PublicPageBase::csp_headers(true, false, 'enforce', array(), array(), true)[0][1],
+	PublicPageBase::csp_headers(true, false, 'report', array(), array(), true)[1][1]) as $i => $sent) {
+	check(strpos($sent, 'https://www.google.com/recaptcha/api.js') !== false, 'the choice reaches the header in every mode (' . $i . ')');
+}
+$captcha_settings = new class {
+	public $set = array();
+	public function get_setting($name) { return $this->set[$name] ?? ''; }
+};
+check(!PublicPageBase::uses_google_captcha($captcha_settings), 'a site with no keys does not use it');
+$captcha_settings->set = array('captcha_public' => 'k');
+check(!PublicPageBase::uses_google_captcha($captcha_settings), 'nor one with only the site key');
+$captcha_settings->set['captcha_private'] = 's';
+check(PublicPageBase::uses_google_captcha($captcha_settings), 'one with both does');
+foreach (array('use_captcha', 'captcha_public', 'captcha_private', 'hcaptcha_public', 'hcaptcha_private', 'use_captcha_comments') as $captcha_setting) {
+	check((SettingsDeclarations::get($captcha_setting)['clearsPages'] ?? null) === array('/'), $captcha_setting . ': a change clears the kept pages, box and header with them');
+}
+check($has('frame-src', 'https://www.google.com')
 	&& $has('connect-src', 'https://www.google.com/recaptcha/') && !$has('connect-src', 'https://www.google.com'),
-	'reCAPTCHA: script, frame, and requests to its own path only');
+	'Google frames (reCAPTCHA, a map an operator pastes in), and requests to its captcha path only');
 check($has('frame-src', 'https://www.youtube.com') && $has('frame-src', 'https://www.youtube-nocookie.com'), 'YouTube embeds');
 check($has('style-src', 'https://fonts.googleapis.com') && $has('font-src', 'https://fonts.gstatic.com'), 'Google Fonts: stylesheet host and font-file host');
 check($has('frame-src', 'https://player.vimeo.com'), 'Vimeo player');
@@ -246,9 +275,10 @@ section('Every external host the tree loads is in the policy (the standing inven
 // swept, and neither is anything under a vendor directory.
 $root = realpath(__DIR__ . '/../..');
 $skip = '#/(\.git|node_modules|docs|specs|tests|theme-sources|cache|logs|uploads|backups|\.claude|\.playwright-mcp|vendor)(/|$)#';
-$allowed = function ($directive, $host) use ($policy) {
-	foreach ($policy[$directive] as $src) {
-		if ($src === "https://{$host}") return true;
+$allowed = function ($directive, $host) {
+	// The policy of a site that uses every service the platform can.
+	foreach (PublicPageBase::csp_policy(array(), array(), false, true)[$directive] as $src) {
+		if ($src === "https://{$host}" || strpos($src, "https://{$host}/") === 0) return true;
 		if (strpos($src, 'https://*.') === 0 && substr($host, -strlen(substr($src, 9))) === substr($src, 9)) return true;
 	}
 	return false;
@@ -385,7 +415,8 @@ $expected_all = PublicPageBase::csp_headers(
 	(bool)$settings->get_setting('csp_report_only', false, true),
 	$strict_mode,
 	array(),
-	PublicPageBase::site_form_origins((string)$settings->get_setting('csp_form_hosts', false, true))
+	PublicPageBase::site_form_origins((string)$settings->get_setting('csp_form_hosts', false, true)),
+	PublicPageBase::uses_google_captcha($settings)
 );
 $fold = function ($v) { return trim($v); };
 $r = harness_request('GET', '/', array('accept' => 'text/html', 'follow' => 3));

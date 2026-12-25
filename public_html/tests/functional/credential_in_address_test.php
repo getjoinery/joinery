@@ -14,7 +14,8 @@
  * A page that says 'credential_in_address' => true leaves out the site's
  * analytics snippet (a script reads the address it runs on), sends
  * Referrer-Policy: no-referrer (no Referer carries it to the next site),
- * records no page-view row and asks not to be indexed.
+ * records no page-view row, asks not to be indexed, and is never kept in the
+ * page cache.
  *
  * Pins: the header does all of that for a page that declares it and none of
  * it for one that does not; every page reached by a link carrying a
@@ -22,6 +23,7 @@
  *
  * Run: php tests/run.php db --filter=credential_in_address
  *
+ * @version 1.5 - the page cache keeps no copy of one, and an update takes out the copies it held
  * @version 1.4 - none of core's can be forwarded (Url::brings_a_secret())
  * @version 1.3 - the booking confirmation, the two sign-in callbacks and the unsubscribe page
  * @version 1.2 - the DNS account recovery pages
@@ -45,13 +47,35 @@ try {
 	section('The header');
 
 	harness_set_setting_mem('tracking_code', '<script src="/assets/js/CIA-TEST-TRACKER.js"></script>');
+	$_SERVER['HTTP_USER_AGENT'] = 'Mozilla/5.0 (X11; Linux x86_64) Chrome/130.0';
+	StaticPageCache::setCacheDirForTests(harness_scratch_dir('credential_pages'));
 	$plain = cia_render(array('is_valid_page' => true));
+	check(!StaticPageCache::shouldIgnore('/zz-ordinary', array()), 'fixture: the page cache may keep an ordinary page');
 	$guarded = cia_render(array('is_valid_page' => true, 'credential_in_address' => true));
 	check(strpos($plain, 'CIA-TEST-TRACKER') !== false, 'fixture: an ordinary page carries the site\'s analytics snippet');
 	check(strpos($guarded, 'CIA-TEST-TRACKER') === false, 'a page that declares a credential in its address does not');
 	check(strpos($plain, 'content="noindex') === false, 'fixture: an ordinary page may be indexed');
 	check(strpos($guarded, 'content="noindex') !== false,
 		'the declaring page asks not to be indexed (it is no valid page, so no page-view row records it either)');
+
+	check(StaticPageCache::shouldIgnore('/zz-ordinary', array())
+		&& StaticPageCache::createCache('/zz-ordinary', array(), '<html></html>', array('headers' => array(), 'https_redirect' => false)) === false,
+		'and the page cache keeps no copy of it, whatever its address');
+
+	section('The copies a site held of such a page go with the update');
+	StaticPageCache::setCacheDirForTests($kept = harness_scratch_dir('credential_pages'));
+	$transport = array('headers' => array(), 'https_redirect' => false);
+	$held = array('/s/ZZTOKEN1', '/book/zz-page', '/bookings/book/zz-page', '/email_change', '/password-reset-dns-cancel', '/oauth_callback', '/zz-ordinary');
+	foreach ($held as $path) { StaticPageCache::createCache($path, array(), '<html>' . $path . '</html>', $transport); }
+	StaticPageCache::createCache('/s/ZZTOKEN2', array('folder' => '5'), '<html>inside</html>', $transport);
+	check(StaticPageCache::countPath('/s/ZZTOKEN1') === 1 && StaticPageCache::countPath('/s/ZZTOKEN2') === 1, 'fixture: the cache holds copies');
+	require_once(PathHelper::getIncludePath('migrations/cached_pages_of_credential_addresses.php'));
+	check(cached_pages_of_credential_addresses() === true, 'the update runs');
+	$index = (string)file_get_contents($kept . '/index.json');
+	check(strpos($index, 'ZZTOKEN') === false && strpos($index, 'email_change') === false && strpos($index, 'oauth_callback') === false
+		&& strpos($index, '/book/') === false, 'no copy is left, nor the address it was kept under', substr($index, 0, 300));
+	check(StaticPageCache::countPath('/zz-ordinary') === 1, 'and an ordinary page keeps its copy');
+	StaticPageCache::setCacheDirForTests(null);
 
 	section('Every page reached by a link carrying a credential declares it');
 

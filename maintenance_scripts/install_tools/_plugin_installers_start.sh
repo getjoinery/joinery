@@ -3,6 +3,7 @@
 # _plugin_installers_start.sh - run the platform's host installers: core's
 # first, then every active plugin's.
 #
+# Version: 2.81 - a tick looks for a running upgrade in root's folder for the site as well as in uploads/
 # Version: 2.80 - a run that is over gives the runner lock up itself (runner_lock_release): a program an installer
 #                 left running held it for as long as it lived, and every later run waited out its ten minutes.
 # Version: 2.79 - remove_theme joins the root request kinds: a deleted theme's files, removed once root has
@@ -1048,7 +1049,7 @@ if [[ "${MACHINE}" == "0" && ! -d "${PUBLIC_HTML}/plugins" ]]; then
 fi
 
 # --- Not while the site upgrades ---------------------------------------------
-# upgrade.php holds uploads/.upgrade.lock from before it swaps the new tree in
+# upgrade.php holds the site's upgrade lock from before it swaps the new tree in
 # until it has set the tree's permissions, run its gates and run these same
 # installers itself. A tick in between converges a tree that is half done: it
 # found a fresh 770 public_html, judged the parser jail unable to read it, and
@@ -1058,15 +1059,21 @@ fi
 # (it holds the lock this would wait on). A clean upgrade's run records the
 # stamp, so the tick after it runs nothing; one that was not clean leaves that
 # tick to converge.
+# Root's lock is in root's own folder for the site; a run that is not root has
+# its lock in uploads/, and so does root in an earlier release. Held in either
+#  place is an upgrade.
 # A regular file and not a link: uploads/ is the web user's, and a FIFO or a
 # link planted under this name would stall or redirect root's open
 # (specs/shell_command_audit.md A5). Anything but the plain lock file the
 # upgrade writes is ignored.
-if [[ "${WHEN_CHANGED}" == "1" && "${MACHINE}" == "0" && -f "${SITE_ROOT}/uploads/.upgrade.lock" && ! -L "${SITE_ROOT}/uploads/.upgrade.lock" ]]; then
-    if ! flock -n 8 8<"${SITE_ROOT}/uploads/.upgrade.lock"; then
-        echo "host installers: ${SITENAME} is upgrading - leaving this tick to the upgrade"
-        exit 0
-    fi
+if [[ "${WHEN_CHANGED}" == "1" && "${MACHINE}" == "0" ]]; then
+    for UPGRADE_LOCK in "/var/lib/joinery/sites/${SITENAME}/upgrade.lock" "${SITE_ROOT}/uploads/.upgrade.lock"; do
+        [[ -f "${UPGRADE_LOCK}" && ! -L "${UPGRADE_LOCK}" && -r "${UPGRADE_LOCK}" ]] || continue
+        if ! flock -n 8 8<"${UPGRADE_LOCK}"; then
+            echo "host installers: ${SITENAME} is upgrading - leaving this tick to the upgrade"
+            exit 0
+        fi
+    done
 fi
 
 # --- The converge record ------------------------------------------------------

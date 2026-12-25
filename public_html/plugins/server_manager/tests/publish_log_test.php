@@ -63,6 +63,16 @@ check(preg_match('/\| (cli|web) as \S+/', $body_a) === 1,
 // The directory is created on demand — a fresh install has no logs/publish yet
 // and the first publish must not be the one that discovers that.
 check(is_dir($dir_a), 'log directory is created when missing');
+check((fileperms($dir_a) & 0777) === 0750 && (fileperms($path_a) & 0777) === 0640,
+	'the folder and the log are their owner\'s: the group reads, nobody else does',
+	sprintf('%o %o', fileperms($dir_a) & 0777, fileperms($path_a) & 0777));
+check(umask() !== 0027, 'and the run\'s own umask is as it was');
+
+// logs/ is the web user's, who could put a link where root is about to write.
+$publish_src = (string)file_get_contents(PathHelper::getIncludePath('plugins/server_manager/includes/publish_upgrade.php'));
+check(strpos($publish_src, "\$root_folder = RootState::ownDir(\$full_site_dir);\n\t\$GLOBALS['publish_log_dir'] = \$root_folder !== null ? \$root_folder . '/publish_logs' : \$full_site_dir . '/logs/publish';") !== false,
+	'a run of root\'s keeps its log in root\'s own folder for the site');
+check(RootState::ownDir() === null || posix_geteuid() === 0, 'which is given to root alone');
 
 // ---------------------------------------------------------------------------
 section('A run that dies before a version is chosen is still recorded');

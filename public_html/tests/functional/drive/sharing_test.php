@@ -146,4 +146,33 @@ $made_links[] = $mf['link']->key;
 $rf = share_fetch('/s/' . $mf['token']);
 check($rf['status'] === 200 && stripos($rf['raw'], 'g.txt') !== false, 'folder share link lists its files');
 
+// ---------------------------------------------------------------------------
+section('what one visitor was shown is not kept for the next');
+
+/** One visitor's browser: it names itself, and keeps its own cookies. */
+$browser = function () {
+	$jar = tempnam(sys_get_temp_dir(), 'share_jar_');
+	harness_defer(function () use ($jar) { @unlink($jar); });
+	return function ($path, $post = null) use ($jar) {
+		return (string)harness_request($post === null ? 'GET' : 'POST', $path, array('body' => $post, 'encode' => 'form', 'accept' => 'text/html',
+			'jar' => $jar, 'user_agent' => 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0 Safari/537.36'))['raw'];
+	};
+};
+$first = $browser(); $second = $browser();
+
+$mk = FileShareLink::mint('folder', $F->key, $owner->key);
+$made_links[] = $mk['link']->key;
+check(stripos($first('/s/' . $mk['token']), 'g.txt') !== false, 'fixture: a visitor opens a folder link');
+$mk['link']->revoke();
+$seen = $second('/s/' . $mk['token']);
+check(stripos($seen, 'g.txt') === false && stripos($seen, 'no longer available') !== false, 'once it is taken back, the next visitor is told so');
+
+$ml = FileShareLink::mint('folder', $F->key, $owner->key, null, 'letmein');
+$made_links[] = $ml['link']->key;
+$first('/s/' . $ml['token'], array('drv_link_password' => 'letmein'));
+$inside = '/s/' . $ml['token'] . '?folder=' . (int)$Sub->key;
+check(stripos($first($inside), 'nested.txt') !== false, 'fixture: a visitor who typed the password opens a folder inside it');
+$seen = $second($inside);
+check(stripos($seen, 'nested.txt') === false && stripos($seen, 'Password') !== false, 'the next visitor is asked for the password');
+
 harness_finish();

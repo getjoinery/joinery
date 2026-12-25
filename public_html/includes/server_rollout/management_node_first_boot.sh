@@ -16,6 +16,7 @@
 # Nothing in it outlives the run: the run token is single-use and expires, and
 # the password is fetched, used and not written down by this script.
 #
+# Version: 1.4 - the site's database is asked as the site's own user (_site_db.sh of the release it installed)
 # Version: 1.3 - the release is the one the starting site checked: its hash, or nothing is unpacked
 # Version: 1.2 - Server Manager is active when plg_active is 1 (it is a number); runuser, not sudo; a database
 #                that cannot be asked is its own reason (reviewer2 Z8)
@@ -43,9 +44,10 @@ say() { echo "first-boot: $*"; }
 # or nothing. The installer goes on when the bundle fails (a site with no plugins
 # is still a site), so this reads what it recorded, then asks the site's own
 # database whether Server Manager is on (plg_active is 1 when it is).
-# MANAGEMENT_NODE_PSQL names the command that asks (a test hands in its own).
+# It asks as the site's own database user, through the installed release's helper;
+# MANAGEMENT_NODE_PSQL names another command to ask with (a test hands in its own).
 management_node_problem() {
-    local root="${1:-/var/www/html}" services site answer rc
+    local root="${1:-/var/www/html}" services site answer rc ask
     services="$(ls "${root}"/*/config/install_services.txt 2>/dev/null | head -n1 || true)"
     if [[ -n "${services}" ]] && grep -q '^plugins=failed' "${services}"; then
         echo "Server Manager did not install: $(sed -n 's/^plugins=failed: *//p' "${services}" | head -n1)"
@@ -58,8 +60,14 @@ management_node_problem() {
         echo "no site was installed under ${root}"
         return 0
     fi
-    answer="$(${MANAGEMENT_NODE_PSQL:-runuser -u postgres -- psql} -d "${site}" -tAc \
-        "SELECT plg_active FROM plg_plugins WHERE plg_name = 'server_manager'" 2>/dev/null)" && rc=0 || rc=$?
+    ask="SELECT plg_active FROM plg_plugins WHERE plg_name = 'server_manager'"
+    if [[ -n "${MANAGEMENT_NODE_PSQL:-}" ]]; then
+        answer="$(${MANAGEMENT_NODE_PSQL} -d "${site}" -tAc "${ask}" 2>/dev/null)" && rc=0 || rc=$?
+    else
+        # shellcheck source=/dev/null
+        answer="$(. "${root}/${site}/maintenance_scripts/install_tools/_site_db.sh" \
+            && site_psql "${root}/${site}/config/Globalvars_site.php" -tAc "${ask}" 2>/dev/null)" && rc=0 || rc=$?
+    fi
     if [[ "${rc}" -ne 0 ]]; then
         echo "could not ask the site's database (${site}) whether Server Manager is active"
         return 0

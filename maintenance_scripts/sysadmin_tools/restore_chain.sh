@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 
 # restore_chain.sh - Restore a project from an incremental backup chain
+# Version: 1.17.0 - the database's dump is read (restore_database.sh --check) before any file is replaced: one the
+#   engine refuses stops the restore with nothing changed. The copy of this release's tools takes the perl
+#   helper fix_permissions.sh needs (_own_entry.pl)
 # Version: 1.16.2 - a yes or no is asked with nothing piped into grep -q: under pipefail that now and then read as no
 # Version: 1.16.1 - what the run lists at the site root is compared in the shell. Piped into grep -q, which stops
 #   reading at its match, the comparison now and then failed under pipefail, and a listed entry was removed
@@ -637,6 +640,22 @@ if [ "$RESTORE_RESTRICTED" = true ]; then
     print_info "This host runs only signed code: the chain's code is what was shipped"
 fi
 
+# ── The database's dump is read before anything is replaced ─────────────────
+#
+# The files go back first and the database after them, so a dump the engine
+# refuses (one cut short, or one that holds more than a backup's tables and
+# rows) would be found with the new files already in place over the old
+# database. It is read once here, with nothing touched.
+if [ "$SKIP_DATABASE" = false ] && [ -n "$DB_ARCHIVE" ] && [ -f "${SCRIPT_DIR}/restore_database.sh" ]; then
+    print_info "Reading the database dump before anything is replaced"
+    if ! DUMP_SAID="$(bash "${SCRIPT_DIR}/restore_database.sh" --check "$DB_ARCHIVE" --non-interactive --key-file "$KEY_FILE")"; then
+        printf '%s\n' "$DUMP_SAID"
+        print_error "The database in this chain cannot be restored (above). Nothing was restored."
+        print_error "To bring back the files alone, run this again with --skip-database."
+        exit 1
+    fi
+fi
+
 # ── Keep what belongs to this machine ───────────────────────────────────────
 #
 # Extraction is incremental, which means it overwrites and it deletes — it will
@@ -703,11 +722,11 @@ if ! cp -a "${SCRIPT_DIR}/." "${TOOLS_TMP}/sysadmin_tools/" \
     print_error "Could not take a copy of this release's restore tools before extraction. Nothing was restored."
     exit 1
 fi
-# The PHP helpers too, where this release has them: _config_value.php is how the
+# The PHP and perl helpers too, where this release has them: _config_value.php is how the
 # engine reads the site's config to hand the restored database to the site's own
 # role (mail_access_hardening WP4). A tree without them (an older release's
 # tools) is not a failure here; the engine then reads the config with sed.
-for _php_tool in "${SCRIPT_DIR}/../install_tools/"*.php; do
+for _php_tool in "${SCRIPT_DIR}/../install_tools/"*.php "${SCRIPT_DIR}/../install_tools/"*.pl; do
     [ -f "$_php_tool" ] && cp -a "$_php_tool" "${TOOLS_TMP}/install_tools/"
 done
 

@@ -4,6 +4,7 @@
 # names, and gives each back to Ubuntu once Ubuntu's own build carries the same
 # fixes (specs/package_fixes_ahead_of_ubuntu.md WP3).
 #
+# Version: 1.14 - the site's settings are read through _site_db.sh, as the site's own database user
 # Version: 1.13 - a yes or no is asked with nothing piped into grep -q: under pipefail that now and then read as no
 # Version: 1.12 - a tree whose site holds no release keys yet (install.sh server before any site) asks the agent
 #                or says nothing here can check the channel, never that the channel is not ours
@@ -258,19 +259,17 @@ is_container_host() {
 # there. Empty on a machine with no site (a container host's bundle copy) or
 # when the database cannot be read.
 site_upgrade_source() {
-    local site config name user pass value
+    local site config value
     # The gate's fixture root names it; it never reads a real site's database.
     if [[ -n "$TROOT" ]]; then
         printf '%s' "${PACKAGE_FIXES_UPGRADE_SOURCE:-}"; return 0
     fi
     site="$(cd "$HERE/../.." 2>/dev/null && pwd)" || return 0
     config="$site/config/Globalvars_site.php"
-    [[ -f "$config" && -f "$HERE/_config_value.php" ]] && command -v php > /dev/null && command -v psql > /dev/null || return 0
-    name="$(php "$HERE/_config_value.php" "$config" dbname 2>/dev/null)"
-    user="$(php "$HERE/_config_value.php" "$config" dbusername 2>/dev/null)"
-    pass="$(php "$HERE/_config_value.php" "$config" dbpassword 2>/dev/null)"
-    [[ -n "$name" && -n "$user" ]] || return 0
-    value="$(PGPASSWORD="$pass" PGCONNECT_TIMEOUT=10 psql -h localhost -U "$user" -d "$name" -tAX \
+    [[ -f "$config" && -f "$HERE/_site_db.sh" ]] || return 0
+    # shellcheck source=_site_db.sh
+    . "$HERE/_site_db.sh"
+    value="$(site_psql "$config" -tA \
         -c "SELECT stg_value FROM stg_settings WHERE stg_name = 'upgrade_source'" 2>/dev/null | tr -d '[:space:]')"
     [[ "$value" =~ ^https://[^/[:space:]]+/?$ ]] && printf '%s' "${value%/}"
     return 0
@@ -387,35 +386,30 @@ plain_host() {
 # key file is there, where role() asks whether the key may sign this tree
 # (TreeManifestPublisher::signsItsOwnTree()); root loads no plugin class.
 ask_channel_role() {
-    local site config name user pass rows root here serves
+    local site config rows root here serves
     if [[ -n "$TROOT" ]]; then
         printf '%s' "${PACKAGE_FIXES_ROLE:-none}"; return 0
     fi
     site="$(cd "$HERE/../.." 2>/dev/null && pwd)" || { echo none; return 0; }
     config="$site/config/Globalvars_site.php"
-    if [[ -f "$config" && -f "$HERE/_config_value.php" ]] && command -v php > /dev/null && command -v psql > /dev/null; then
-        name="$(php "$HERE/_config_value.php" "$config" dbname 2>/dev/null)"
-        user="$(php "$HERE/_config_value.php" "$config" dbusername 2>/dev/null)"
-        pass="$(php "$HERE/_config_value.php" "$config" dbpassword 2>/dev/null)"
-        if [[ -n "$name" && -n "$user" ]]; then
-            # Asked and off is none; not asked at all is unknown (reviewer2 B31).
-            if ! rows="$(PGPASSWORD="$pass" PGCONNECT_TIMEOUT=10 psql -h localhost -U "$user" -d "$name" -tAX -F '=' \
-                    -c "SELECT stg_name, stg_value FROM stg_settings WHERE stg_name IN ('upgrade_server_active', 'root_node', 'webDir')" 2>/dev/null)"; then
-                echo unknown; return 0
-            fi
-            if [[ -f "$site/config/agent_signing_key" ]]; then
-                root="$(plain_host "$(printf '%s\n' "$rows" | sed -n 's/^root_node=//p' | head -n 1)")"
-                # webDir as Globalvars reads it: the config file's, else the setting's.
-                here="$(php "$HERE/_config_value.php" "$config" webDir 2>/dev/null)"
-                [[ -n "${here//[[:space:]]/}" ]] || here="$(printf '%s\n' "$rows" | sed -n 's/^webDir=//p' | head -n 1)"
-                here="$(plain_host "$here")"
-                [[ -n "$root" && "$root" == "$here" ]] && { echo issuer; return 0; }
-            fi
-            serves="$(printf '%s\n' "$rows" | sed -n 's/^upgrade_server_active=//p' | head -n 1 | tr -d '[:space:]')"
-            [[ "$serves" == 1 || "$serves" == true ]] && { echo mirror; return 0; }
-        else
+    if [[ -f "$config" && -f "$HERE/_site_db.sh" ]] && command -v php > /dev/null && command -v psql > /dev/null; then
+        # shellcheck source=_site_db.sh
+        . "$HERE/_site_db.sh"
+        # Asked and off is none; not asked at all is unknown (reviewer2 B31).
+        if ! rows="$(site_psql "$config" -tA -F '=' \
+                -c "SELECT stg_name, stg_value FROM stg_settings WHERE stg_name IN ('upgrade_server_active', 'root_node', 'webDir')" 2>/dev/null)"; then
             echo unknown; return 0
         fi
+        if [[ -f "$site/config/agent_signing_key" ]]; then
+            root="$(plain_host "$(printf '%s\n' "$rows" | sed -n 's/^root_node=//p' | head -n 1)")"
+            # webDir as Globalvars reads it: the config file's, else the setting's.
+            here="$(php "$HERE/_config_value.php" "$config" webDir 2>/dev/null)"
+            [[ -n "${here//[[:space:]]/}" ]] || here="$(printf '%s\n' "$rows" | sed -n 's/^webDir=//p' | head -n 1)"
+            here="$(plain_host "$here")"
+            [[ -n "$root" && "$root" == "$here" ]] && { echo issuer; return 0; }
+        fi
+        serves="$(printf '%s\n' "$rows" | sed -n 's/^upgrade_server_active=//p' | head -n 1 | tr -d '[:space:]')"
+        [[ "$serves" == 1 || "$serves" == true ]] && { echo mirror; return 0; }
     fi
     echo none
 }

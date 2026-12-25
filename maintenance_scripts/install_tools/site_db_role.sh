@@ -3,6 +3,7 @@
 # of the site's database and everything in it, and point the site at it
 # (mail_access_hardening WP4).
 #
+# VERSION: 1.5 - what the database's owner set for sessions in it does not reach the ones here (PG_ADMIN_PINS)
 # VERSION: 1.4 - root signs in as postgres by peer (_pg_admin.sh, specs/postgres_superuser_peer_auth.md);
 #                db_admin.php is no longer written (host_housekeeping.sh deletes one an earlier run left)
 # VERSION: 1.3 - the password generator reads a bounded slice of /dev/urandom: the unbounded pipe failed under
@@ -136,6 +137,7 @@ if $PRINT_SQL; then
         echo "-- database ${db} (when it exists)"
         database_sql "$db"
         echo "\\connect ${db}"
+        echo "SET search_path = pg_catalog;"
         bash "$SCRIPT_DIR/_db_ownership_sql.sh" "$ROLE"
     done
     exit 0
@@ -147,7 +149,7 @@ fi
 # shellcheck source=_pg_admin.sh
 . "$SCRIPT_DIR/_pg_admin.sh"
 pg_admin_auth || true
-admin_psql() { psql -U postgres -X -q -v ON_ERROR_STOP=1 "$@"; }
+admin_psql() { PGOPTIONS="$PG_ADMIN_PINS" psql -U postgres -X -q -v ON_ERROR_STOP=1 "$@"; }
 admin_psql -d postgres -tAc 'SELECT 1' >/dev/null 2>&1 \
     || fail "cannot connect to PostgreSQL as postgres (root signs in by peer: check the 'local all postgres' line in pg_hba.conf and the joinery_admin map in pg_ident.conf)"
 

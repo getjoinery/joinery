@@ -1212,6 +1212,8 @@ not on each later request.
 | Deactivate a passkey for the vault | Session + recent step-up; refused if it breaks the unlocker floor |
 | Revoke a passkey | Session; refused if it breaks the unlocker floor, or if it is a vault holder's last passkey while TOTP is off; trusted devices re-earn |
 | Change another user's password or email address, or one's own on the Users pages | The page's level; + recent step-up when the acting admin's account holds a factor |
+| Make or change an API key, give one a new secret, or bring a deleted one back (Admin > API Keys) | Permission 10; + recent step-up when the acting admin's account holds a factor. Deleting a key asks for none |
+| Log in as another user | The page's level; + recent step-up when the acting admin's account holds a factor; refused for a machine account and to an account in its 30 days after a DNS recovery |
 | Set up an authenticator app | Session; + recent step-up when the account holds a passkey; the password and a touch in its place when every factor is a key that can only be touched |
 | Turn off the authenticator app | Session + a current TOTP/backup code; refused for a vault holder with no live passkey; ends all windows; trusted devices re-earn |
 | Test the authenticator app | Session only (`/profile/test-authenticator`, reached from the Actions menu on the Security page). Accepts a 6-digit code, never a backup code; a match consumes the time step exactly as a sign-in does, so a tested code cannot be replayed |

@@ -19,6 +19,7 @@ class EmailTemplateError extends Exception {}
  * fill_template() has the site fill them with this same class, so every
  * getter answers as it would on the site.
  *
+ * @version 1.7 - a template prints no column of its recipient that needs more than reading a person does
  * @version 1.6 - what a loop wrote is not read as template again: a {word} or *word* in a buyer's answer or an entry's
  *                title is text
  * @version 1.5 - the text version reads as text (no &amp;) and keeps the address of every link
@@ -79,6 +80,11 @@ class EmailTemplateRenderer {
                 'EmailTemplateRenderer constructor no longer accepts User objects as second parameter. ' .
                 'Use EmailMessage::fromTemplate() for proper template processing.'
             );
+        }
+        if (trim((string)$inner_template) === '') {
+            // Asked with no name, the search below would answer with whichever
+            // template comes first, and mail somebody its text.
+            throw new EmailTemplateError('An email template was asked for without its name.');
         }
         $this->settings = Globalvars::get_instance();
         if (EmailSender::remote() !== null) {
@@ -191,6 +197,9 @@ class EmailTemplateRenderer {
         // (EmailTemplateVars). Here, on the site, never inside a fence: a
         // sandboxed plugin's fill is the branch above, merged by the site.
         $values = EmailTemplateVars::merge((string)$this->template_name, is_array($values) ? $values : array());
+        if (isset($values['recipient']) && is_array($values['recipient'])) {
+            $values['recipient'] = User::for_template($values['recipient']);
+        }
         // Override tracking values if provided
         if (isset($values['utm_source'])) {
             $this->utm_source = $values['utm_source'];
@@ -368,6 +377,26 @@ class EmailTemplateRenderer {
         return true;
     }
     
+    /**
+     * Whether a comparison reads a column of its recipient that no template is
+     * given. It is false, and the log names it: a mail is not lost over it.
+     * ({recipient->x} alone asks whether there is a value, and finds none.)
+     */
+    private function _asks_a_withheld_column(string $conditional): bool {
+        if (strpos(trim($conditional), ' ') === false
+                || !preg_match_all('/(?:^|\s)recipient->([A-Za-z0-9_]+)/', $conditional, $m)) {
+            return false;
+        }
+        foreach ($m[1] as $field) {
+            if (User::withheld_from_templates($field)) {
+                error_log('[EMAIL_TEMPLATE] ' . (string)$this->template_name . ' compares recipient->' . $field
+                    . ', which no template is given: the comparison counts as false.');
+                return true;
+            }
+        }
+        return false;
+    }
+
     private function _process_value($value, $values) {
         $value_levels = explode('->', $value);
         $current_array_level = $values;
@@ -613,6 +642,10 @@ class EmailTemplateRenderer {
 
                 $matches = array();
 
+                if ($this->_asks_a_withheld_column($conditional)) {
+                    $i = $end_point;
+                    continue;
+                }
                 if (preg_match('/^(~)?(\S+)$/', $conditional, $matches)) {
                     list($unused, $negative, $item) = $matches;
                     $item_value = $this->_process_value($item, $values);

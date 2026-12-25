@@ -51,6 +51,14 @@ section('Under the standard policy an inline script still runs');
 $p = ContentScriptCheck::problems($embed, $standard);
 check(count($p) === 2 && strpos(implode(' ', $p), 'written into the content') === false, 'the off-site script and the form, not the inline one', implode(' | ', $p));
 
+section('A source that names a file or a folder lets through that and nothing beside it');
+$google = $header(PublicPageBase::csp_policy(array(), array(), true, true));
+$box = '<script src="https://www.google.com/recaptcha/api.js?render=x&amp;hl=en"></script><script src="//www.gstatic.com/recaptcha/releases/a/b.js"></script>';
+check(ContentScriptCheck::problems($box, $google) === array(), 'the reCAPTCHA box passes on a site that uses it');
+check(count(ContentScriptCheck::problems($box, $strict)) === 2, 'and is named on one that does not');
+$beside = '<script src="https://www.google.com/recaptcha/other.js"></script><script src="https://www.gstatic.com/charts/loader.js"></script>';
+check(count(ContentScriptCheck::problems($beside, $google)) === 2, 'another script of the same hosts is named on both');
+
 section('Handlers, javascript: links, and what passes');
 $p = ContentScriptCheck::problems('<a href="javascript:void(0)" onclick="go()">x</a><img src="a.png" onerror="y()">', $strict);
 check(count($p) === 2 && strpos($p[0], 'onclick, onerror') !== false, 'handlers listed once, the link named', implode(' | ', $p));

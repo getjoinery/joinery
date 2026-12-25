@@ -3,6 +3,7 @@
 # security_check.sh - which security fixes this machine is waiting for, looked
 # for every hour (specs/fleet_security_patching.md WP1, Q3).
 #
+# Version: 1.13 - the site's setting is read through _site_db.sh, as the site's own database user
 # Version: 1.12 - a package list that could not be fetched is a refresh that failed (APT::Update::Error-Mode=any:
 #                by itself apt-get update answers 0 and goes on with the lists it has), so a machine that
 #                cannot reach a mirror no longer reads as freshly checked; lists_error names what did not
@@ -143,16 +144,14 @@ fi
 # upgrade_server_active setting). The runner started here asks which
 # (PackageFixAuto::role()), and does nothing on a box that is neither.
 pfa_role_here() {
-    local site config name user pass value
+    local site config value
     site="$(cd "${HERE}/../.." 2> /dev/null && pwd)" || return 1
     [ -f "$site/config/agent_signing_key" ] && return 0
     config="$site/config/Globalvars_site.php"
-    [ -f "$config" ] && [ -f "${HERE}/../install_tools/_config_value.php" ] && command -v psql > /dev/null 2>&1 || return 1
-    name="$(php "${HERE}/../install_tools/_config_value.php" "$config" dbname 2> /dev/null)"
-    user="$(php "${HERE}/../install_tools/_config_value.php" "$config" dbusername 2> /dev/null)"
-    pass="$(php "${HERE}/../install_tools/_config_value.php" "$config" dbpassword 2> /dev/null)"
-    [ -n "$name" ] && [ -n "$user" ] || return 1
-    value="$(PGPASSWORD="$pass" PGCONNECT_TIMEOUT=10 psql -h localhost -U "$user" -d "$name" -tAX \
+    [ -f "$config" ] && [ -f "${HERE}/../install_tools/_site_db.sh" ] || return 1
+    # shellcheck source=../install_tools/_site_db.sh
+    . "${HERE}/../install_tools/_site_db.sh"
+    value="$(site_psql "$config" -tA \
         -c "SELECT stg_value FROM stg_settings WHERE stg_name = 'upgrade_server_active'" 2> /dev/null | tr -d '[:space:]')"
     [ "$value" = 1 ] || [ "$value" = true ]
 }

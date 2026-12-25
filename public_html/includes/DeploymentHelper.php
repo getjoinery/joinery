@@ -5,6 +5,8 @@
  * Provides validation, rollback, and theme/plugin preservation functionality
  * used by both web-based (upgrade.php) and command-line (build_dev_from_source.sh) deployment systems.
  *
+ * @version 1.30 - restoreSelfUpdateFiles() tries the upgrade lock five times within a second: a converger's tick that
+ *                asked at that instant left the files a self-update had replaced where they were
  * @version 1.29 - a preserved failed deployment gets no .htaccess: Apache reads none, and serves nothing beside a
  *                 site's public_html (host_housekeeping.sh section 1d)
  * @version 1.28 - every php it starts is the CLI php (cliPhp()): under the web server PHP_BINARY is php-fpm, so the
@@ -2009,9 +2011,14 @@ class DeploymentHelper {
         $lock = null;
         if (!$in_process) {
             $lock = @fopen($kept['lock'], 'c');
-            if ($lock === false || !flock($lock, LOCK_EX | LOCK_NB)) {
-                if ($lock) fclose($lock);
-                return ['status' => 'locked', 'failed' => []];
+            // Five tries within a second: a converger's tick asks whether an
+            // upgrade is running by taking the lock for an instant.
+            for ($try = 1; $lock === false || !flock($lock, LOCK_EX | LOCK_NB); $try++) {
+                if ($lock === false || $try >= 5) {
+                    if ($lock) fclose($lock);
+                    return ['status' => 'locked', 'failed' => []];
+                }
+                usleep(200000);
             }
         }
         $release = function () use (&$lock) {

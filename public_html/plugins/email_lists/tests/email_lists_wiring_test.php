@@ -26,6 +26,7 @@
  *
  * Run: php tests/run.php db --filter=email_lists_wiring
  *
+ * @version 1.2 - a list's welcome email
  * @version 1.1 - its rows are named by harness_fixture_name(), so another run leaves them alone while this one lives
  * @version 1.0
  */
@@ -69,6 +70,33 @@ require_once(__DIR__ . '/../../../tests/lib/page.php');
 list($form, , $form_errors) = harness_page_in_child('plugins/email_lists/admin/admin_mailing_list_edit.php', array(
 	'get' => array('mlt_mailing_list_id' => (int)$list->key), 'user' => (int)make_user('WiringAdmin', 10)->key, 'level' => 10));
 check(strpos($form, 'name="mlt_name"') !== false && strpos($form, 'mlt_tier_min_level') === false, 'offers no plan limit, which nothing would keep', substr($form_errors, -300));
+
+section('A list with a welcome email sends it');
+require_once(PathHelper::getIncludePath('tests/lib/mail_capture.php'));
+$welcome = new EmailTemplate(NULL);
+$welcome->set('emt_name', harness_fixture_name('Welcome ' . $run));
+$welcome->set('emt_type', EmailTemplate::TEMPLATE_TYPE_INNER);
+$welcome->set('emt_subject', 'Welcome to the list');
+$welcome->set('emt_body', '<p>Hello *recipient->usr_first_name*</p>');
+$welcome->save();
+$welcome->load();
+harness_register_row('emt_email_templates', 'emt_email_template_id', (int)$welcome->key);
+$welcoming = new MailingList(NULL);
+$welcoming->set('mlt_name', harness_fixture_name('Welcoming ' . $run));
+$welcoming->set('mlt_link', 'harnesstest-welcoming-' . $run);
+$welcoming->set('mlt_is_active', true);
+$welcoming->set('mlt_visibility', MailingList::VISIBILITY_PUBLIC);
+$welcoming->set('mlt_emt_email_template_id', (int)$welcome->key);
+$welcoming->save();
+$welcoming->load();
+harness_register_row('mlt_mailing_lists', 'mlt_mailing_list_id', $welcoming->key);
+$welcomed = make_user('list_welcomed');
+$mails = harness_captured_mail(function () use ($welcoming, $welcomed) { $welcoming->add_registrant($welcomed->key, array('source' => MailingListRegistrant::SOURCE_ADMIN)); });
+check(count($mails) === 1 && strpos($mails[0]['text'], 'Hello ' . $welcomed->get('usr_first_name')) !== false, 'subscribing sends the template the list names', json_encode(array_column($mails, 'text')));
+check($welcoming->is_user_in_list($welcomed->key), 'and the person is on the list');
+$synced = make_user('list_synced');
+$mails = harness_captured_mail(function () use ($welcoming, $synced) { $welcoming->add_registrant($synced->key, array('source' => MailingListRegistrant::SOURCE_PROVIDER)); });
+check($mails === array() && $welcoming->is_user_in_list($synced->key), 'one the mail provider reports was there already and gets no welcome');
 
 section('G5: the registration box');
 ob_start();

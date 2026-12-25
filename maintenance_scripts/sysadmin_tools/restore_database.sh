@@ -1,4 +1,11 @@
 #!/usr/bin/env bash
+#Version 3.28 - A backup can only put back data. The dump is read whole before anything is dropped (_dump_check.php):
+#                tables, rows, sequences, indexes, comments and grants on them, and any other statement is refused by
+#                name (RESTORE_DUMP_REFUSED, exit 12; --allow-unlisted lets a person at a shell load it anyway). It
+#                loads as a user made for this one restore, who owns the database being filled and nothing else, with
+#                every psql command shut (\restrict); so do the steps after the load. As postgres are left only the
+#                steps that touch no object of the site's: roles, rename, the empty schema, the hand-over.
+#                --check reads the dump and touches no database
 #Version 3.27 - a yes or no is asked with nothing piped into grep -q: under pipefail that now and then read as no;
 #                a warning psql prints before its answer is not taken for the answer
 #Version 3.26 - The site script it starts is not handed the pipe a restore keeps the data root growing with (8>&-)
@@ -82,8 +89,23 @@
 # jobs, project restore, from-backup install, manual ops). Contract:
 #
 #   restore_database.sh DB_NAME FILE [--non-interactive] [--key-file PATH]
-#                       [--db-user USER]
+#                       [--db-user USER] [--allow-unlisted]
+#   restore_database.sh --check FILE [--key-file PATH]
 #
+#   * A BACKUP CAN ONLY PUT BACK DATA. Three things hold, each without the
+#     others. The dump is read whole before the database is touched, and one
+#     that holds anything but tables, their rows, sequences, indexes, comments
+#     and grants on them is refused by name (_dump_check.php). It is loaded by a
+#     database user made for this restore and dropped after it, who owns the
+#     database being filled and may do nothing else on the server, not by
+#     postgres. And psql runs no command the file holds (\restrict with a key of
+#     this run's own).
+#   * --allow-unlisted: a person at a shell may load a backup the reader refuses
+#     for what it holds, still as that user and with psql's commands shut. Not
+#     with --non-interactive, so no job can ask for it. A file that cannot be
+#     read safely is refused either way.
+#   * --check stops after the read, with RESTORE_CHECK_OK or the refusal:
+#     restore_chain.sh asks before it replaces any file.
 #   * NOTHING IS SAVED BEFORE THE SCHEMA IS DROPPED. A restore happens because
 #     the current state is wrong, so a safety dump preserved the very thing
 #     being discarded, and kept a full copy of the database per restore for
@@ -92,7 +114,7 @@
 #     checked into a temp file BEFORE the target database is touched. A bad key,
 #     truncated file, or corrupt archive exits with the database untouched.
 #   * Replace semantics: DROP SCHEMA public CASCADE; CREATE SCHEMA public; then
-#     load under ON_ERROR_STOP=1 as --db-user (no dropdb/createdb superuser need).
+#     load under ON_ERROR_STOP=1.
 #   * One schema is dropped at a time on a server: the drop locks every object
 #     of the database at once, and all databases share one room for locks.
 #   * Closed while it is replaced: the database is renamed DB_NAME__restoring for
@@ -103,7 +125,7 @@
 #         RESTORE_OK | BACKUP_KEY_MISSING | DECRYPT_FAILED
 #         ARCHIVE_CORRUPT | RESTORE_LOAD_FAILED | DB_UNREACHABLE
 #         RESTORE_USAGE_ERROR | RESTORE_SERVER_TOO_OLD | RESTORE_ROLE_MISSING
-#         RESTORE_DB_BUSY | RESTORE_OWNER_FAILED
+#         RESTORE_DB_BUSY | RESTORE_OWNER_FAILED | RESTORE_DUMP_REFUSED
 #     Two markers leave the database modified: RESTORE_LOAD_FAILED (the load
 #     stopped part way) and RESTORE_OWNER_FAILED (exit 11: the data is whole
 #     and back under its name, but owned by a role the site does not connect
@@ -127,10 +149,18 @@ info() { echo "$@" >&2; }
 # Every psql below goes through this. A terse error is the message alone:
 # PostgreSQL's DETAIL (a key's value) and CONTEXT (the row a COPY stopped on)
 # are member data, and this script's output is sent to the management node.
-psql() { command psql -v VERBOSITY=terse "$@"; }
+# No psqlrc is read (-X), and what the owner of the database being replaced
+# may have set for sessions in it (a search path of their own, a role to become,
+# another way of reading quotes) does not reach a session of this script's:
+# every name below is written with its schema. At a terminal psql would show a long
+# answer in a pager and wait there for a key: it never does here.
+PG_PINS='-c search_path=pg_catalog -c role=none -c standard_conforming_strings=on -c client_encoding=UTF8'
+psql() { PGOPTIONS="$PG_PINS" command psql -X -P pager=off -v VERBOSITY=terse "$@"; }
 
 # --- Parse arguments -----------------------------------------------------------
 NON_INTERACTIVE=false
+ALLOW_UNLISTED=false
+CHECK_ONLY=false
 KEY_FILE=""
 DB_USER="postgres"
 # The safety dump is ON by default, including unattended. A caller that has
@@ -156,16 +186,20 @@ need_value() {  # OPTION ARGUMENTS-LEFT
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --non-interactive|-n) NON_INTERACTIVE=true; shift ;;
+        --allow-unlisted)     ALLOW_UNLISTED=true; shift ;;
+        --check)              CHECK_ONLY=true; shift ;;
         --key-file)           need_value "$1" $#; KEY_FILE="$2"; shift 2 ;;
         --key-file=*)         KEY_FILE="${1#*=}"; shift ;;
         --db-user)            need_value "$1" $#; DB_USER="$2"; shift 2 ;;
         --db-user=*)          DB_USER="${1#*=}"; shift ;;
         --restored-run)       need_value "$1" $#; RESTORED_RUN="$2"; shift 2 ;;
         --help|-h)
-            info "Usage: $0 DB_NAME FILE [--non-interactive] [--key-file PATH] [--db-user USER] [--restored-run CHAIN:SEQ:LEVEL:BYTES:UNIXTIME]"
+            info "Usage: $0 DB_NAME FILE [--non-interactive] [--key-file PATH] [--db-user USER] [--restored-run CHAIN:SEQ:LEVEL:BYTES:UNIXTIME] [--allow-unlisted]"
+            info "       $0 --check FILE [--key-file PATH]"
             info ""
+            info "--allow-unlisted loads a dump that holds more than a backup does (a function, a trigger, a view), as a user with no other rights."
             info "Supported formats: .sql  .sql.gz  .sql.gz.enc"
-            info "Markers (stdout): RESTORE_OK BACKUP_KEY_MISSING DECRYPT_FAILED ARCHIVE_CORRUPT RESTORE_LOAD_FAILED DB_UNREACHABLE RESTORE_USAGE_ERROR RESTORE_SERVER_TOO_OLD RESTORE_ROLE_MISSING"
+            info "Markers (stdout): RESTORE_OK BACKUP_KEY_MISSING DECRYPT_FAILED ARCHIVE_CORRUPT RESTORE_LOAD_FAILED DB_UNREACHABLE RESTORE_USAGE_ERROR RESTORE_SERVER_TOO_OLD RESTORE_ROLE_MISSING RESTORE_DB_BUSY RESTORE_OWNER_FAILED RESTORE_DUMP_REFUSED RESTORE_CHECK_OK"
             exit 0
             ;;
         -*) info "✗ Unknown option: $1"; echo "RESTORE_USAGE_ERROR"; exit 1 ;;
@@ -174,8 +208,18 @@ while [[ $# -gt 0 ]]; do
 done
 set -- "${POSITIONAL[@]}"
 
-DB_NAME="$1"
-INPUT_FILE="$2"
+if [ "$CHECK_ONLY" = true ]; then
+    DB_NAME="(none: the dump is only read)"
+    INPUT_FILE="$1"
+else
+    DB_NAME="$1"
+    INPUT_FILE="$2"
+fi
+if [ "$ALLOW_UNLISTED" = true ] && [ "$NON_INTERACTIVE" = true ]; then
+    info "✗ Error: --allow-unlisted is for a person at a shell, not for a job (--non-interactive)."
+    echo "RESTORE_USAGE_ERROR"
+    exit 1
+fi
 
 if [ -z "$DB_NAME" ] || [ -z "$INPUT_FILE" ]; then
     info "✗ Error: Missing required arguments."
@@ -205,8 +249,9 @@ GZ_TMP=""
 SQL_TMP=""
 KEY_TMP=""
 cleanup() {
-    # A database renamed out of the way for its load goes back under its own
-    # name, however this run ends (stage 3).
+    # The user this restore made goes, and a database renamed out of the way for
+    # its load goes back under its own name, however this run ends (stage 3).
+    end_load_role
     put_back_database
     [ -n "$GZ_TMP" ]  && rm -f "$GZ_TMP"
     [ -n "$SQL_TMP" ] && rm -f "$SQL_TMP"
@@ -214,8 +259,9 @@ cleanup() {
     # An unsealed archive key must not outlive the restore that needed it.
     [ -n "$KEY_TMP" ] && rm -f "$KEY_TMP"
 }
-LOAD_DB=""; WORK_DB=""
+LOAD_DB=""; WORK_DB=""; LOAD_ROLE=""
 put_back_database() { :; }
+end_load_role() { :; }
 trap cleanup EXIT
 
 # --- Database authentication ----------------------------------------------------
@@ -225,7 +271,7 @@ trap cleanup EXIT
 # PGPASSWORD. An engine run from a copy of sysadmin_tools alone has no helper
 # beside it and signs in as psql does.
 PG_ADMIN_HELPER="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/../install_tools/_pg_admin.sh"
-if [ "$DB_USER" = "postgres" ] && [ -f "$PG_ADMIN_HELPER" ]; then
+if [ "$CHECK_ONLY" = false ] && [ "$DB_USER" = "postgres" ] && [ -f "$PG_ADMIN_HELPER" ]; then
     # shellcheck source=../install_tools/_pg_admin.sh
     . "$PG_ADMIN_HELPER"
     if pg_admin_auth; then
@@ -426,32 +472,7 @@ case "$INPUT_FILE" in
 esac
 info "✓ Archive verified and staged ($(ls -lh "$SQL_TMP" | awk '{print $5}')) in $STAGE_DIR."
 
-# --- Stage 1b: the dump's ownership statements come out ----------------------
-# A dump says `ALTER ... OWNER TO role;` on every object. The connecting role
-# owns what it creates, so the lines add nothing when it is the site's own role
-# and they stop the load when it is not the superuser (the backup verifier
-# restores as the site's role). Out they come, as pg_restore --no-owner would;
-# the ownership block after the load hands everything to the site's role.
 TOOLS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-if [ -f "$TOOLS_DIR/_dump_without_owners.sh" ]; then
-    OWNER_LINES="$(bash "$TOOLS_DIR/_dump_without_owners.sh" "$SQL_TMP" 2>&1)" || stage_failed
-else
-    # An engine run from a copy without its helper (a tools copy of this one
-    # file) does the same here: the statements out, a COPY block's rows kept.
-    # The same awk as the helper; the two must stay in step.
-    OWNER_TMP="${SQL_TMP}.noowner.$$"
-    LC_ALL=C awk -v counter_file="${OWNER_TMP}.count" '
-        copy { print; if ($0 == "\\.") copy = 0; next }
-        /^COPY .* FROM stdin;$/ { copy = 1; print; next }
-        /^ALTER [A-Z ]+ .* OWNER TO .*;$/ { removed++; next }
-        { print }
-        END { print removed + 0 > counter_file }
-    ' "$SQL_TMP" > "$OWNER_TMP" || stage_failed
-    OWNER_LINES="$(cat "${OWNER_TMP}.count" 2>/dev/null || echo 0)"
-    rm -f "${OWNER_TMP}.count"
-    mv "$OWNER_TMP" "$SQL_TMP" || stage_failed
-fi
-info "✓ ${OWNER_LINES:-0} ownership statement(s) taken out of the dump; the site's role is given everything after the load."
 
 # --- Stage 1b: refuse a dump this server is too old to load --------------------
 # pg_dump emits the settings and meta-commands of the version that WROTE the
@@ -463,14 +484,14 @@ info "✓ ${OWNER_LINES:-0} ownership statement(s) taken out of the dump; the si
 #
 # Both numbers are knowable here, with nothing yet touched. Older-into-newer is
 # allowed and is the normal upgrade direction (a PG 16 dump loads into 18); only
-# newer-into-older is refused.
-DUMP_PG_MAJOR="$(sed -n 's/^-- Dumped by pg_dump version \([0-9]\{1,\}\).*/\1/p' "$SQL_TMP" | head -1)"
-if [ -z "$DUMP_PG_MAJOR" ]; then
-    DUMP_PG_MAJOR="$(sed -n 's/^-- Dumped from database version \([0-9]\{1,\}\).*/\1/p' "$SQL_TMP" | head -1)"
-fi
+# newer-into-older is refused. The versions stand in the dump's first lines.
+dump_major() { sed -n "s/^-- $1 version \([0-9]\{1,\}\).*/\1/p" < <(head -n 50 "$SQL_TMP") | head -1; }
+DUMP_PG_MAJOR="$(dump_major 'Dumped by pg_dump')"
+[ -n "$DUMP_PG_MAJOR" ] || DUMP_PG_MAJOR="$(dump_major 'Dumped from database')"
 # -d postgres: with no database named, psql opens the one named after the user,
 # and the site's own role has no database of its own name.
-TARGET_VERSION_NUM="$(psql -U "$DB_USER" -d postgres -XtAc 'SHOW server_version_num' 2>/dev/null | tr -cd '0-9')"
+TARGET_VERSION_NUM=""
+[ "$CHECK_ONLY" = true ] || TARGET_VERSION_NUM="$(psql -U "$DB_USER" -d postgres -tAc 'SHOW server_version_num' 2>/dev/null | tr -cd '0-9')"
 if [ -n "$DUMP_PG_MAJOR" ] && [ -n "$TARGET_VERSION_NUM" ]; then
     TARGET_PG_MAJOR=$(( TARGET_VERSION_NUM / 10000 ))
     if [ "$DUMP_PG_MAJOR" -gt "$TARGET_PG_MAJOR" ]; then
@@ -483,67 +504,58 @@ if [ -n "$DUMP_PG_MAJOR" ] && [ -n "$TARGET_VERSION_NUM" ]; then
     fi
 fi
 
-# --- Stage 1c: every role the dump names exists before anything is dropped -----
-# A dump carries each object's owner and privileges (ALTER ... OWNER TO,
-# GRANT ... TO) but never the roles they name: roles belong to the server, not
-# to one database. On a server that lacks one, the first statement naming it
-# stops the load under ON_ERROR_STOP, after the schema drop. A site with the
-# mailbox plugin grants to its iemap_* role, so without this such a dump
-# restores only onto the server it came from.
+# --- Stage 1c: the dump holds what a backup holds, and nothing else ------------
+# _dump_check.php reads the whole file and writes the one that is loaded: the
+# same statements, without the ownership ones (the hand-over after the load
+# gives everything to the site's role) and without the file's own \restrict
+# pair. No reader, no restore.
+DUMP_CHECK="$TOOLS_DIR/_dump_check.php"
+if [ ! -f "$DUMP_CHECK" ] || ! command -v php >/dev/null 2>&1; then
+    info "✗ The dump cannot be read before it is loaded: $( [ -f "$DUMP_CHECK" ] && echo 'php is not installed' || echo "$DUMP_CHECK is missing"). Database untouched."
+    echo "RESTORE_USAGE_ERROR"
+    exit 1
+fi
+CHECK_ARGS=(--in "$SQL_TMP" --roles "$STAGE_DIR/roles")
+[ "$CHECK_ONLY" = true ] || CHECK_ARGS+=(--out "$STAGE_DIR/checked.sql")
+[ "$ALLOW_UNLISTED" = false ] || CHECK_ARGS+=(--allow-unlisted)
+CHECK_RC=0
+CHECK_SAID="$(php -n -d memory_limit=1G -d display_errors=stderr "$DUMP_CHECK" "${CHECK_ARGS[@]}")" || CHECK_RC=$?
+case "$CHECK_RC" in
+    0)  info "✓ The dump was read whole: ${CHECK_SAID}." ;;
+    3)  info "✗ This dump holds more than a backup's tables and rows, and is not loaded. Database untouched."
+        info "$CHECK_SAID"
+        info "  A person at a shell can load it anyway, as a database user with no other rights on this server:"
+        info "    bash $0 $( [ "$CHECK_ONLY" = true ] && echo DATABASE || printf '%q' "$DB_NAME") $(printf '%q' "$INPUT_FILE")$( [ -z "$KEY_FILE" ] || printf ' --key-file %q' "$KEY_FILE") --allow-unlisted"
+        echo "RESTORE_DUMP_REFUSED"
+        exit 12 ;;
+    4)  info "✗ This dump cannot be loaded safely: ${CHECK_SAID}. Database untouched."
+        echo "RESTORE_DUMP_REFUSED"
+        exit 12 ;;
+    6)  info "✗ The dump was not read: ${CHECK_SAID}."
+        stage_failed ;;
+    *)  info "✗ This dump is damaged: ${CHECK_SAID:-it could not be read}. Database untouched."
+        echo "ARCHIVE_CORRUPT"
+        exit 5 ;;
+esac
+if [ "$CHECK_ONLY" = true ]; then
+    echo "RESTORE_CHECK_OK"
+    exit 0
+fi
+mv "$STAGE_DIR/checked.sql" "$SQL_TMP" || stage_failed
+
+# --- Stage 1d: every role the dump names exists before anything is dropped -----
+# A dump carries each object's privileges (GRANT ... TO) but never the roles they
+# name: roles belong to the server, not to one database. On a server that lacks
+# one, the first statement naming it stops the load under ON_ERROR_STOP, after
+# the schema drop. A site with the mailbox plugin grants to its iemap_* role, so
+# without this such a dump restores only onto the server it came from.
 #
-# The names are read out of the staged dump now, with nothing touched yet, and
-# each role this server lacks is created unable to log in. It receives exactly
-# what the dump grants it. A dump holds no password, so anything that logs in
-# as the role needs its login set again (the mailbox plugin's installer does
-# this for iemap_* on every run); the log names each role created. A --db-user
-# that may not create roles is refused here, with the database untouched.
-dump_role_names() {
-    local line list tok name
-    local re_owner='^ALTER .* OWNER TO (.+)$'
-    local re_grant='^(ALTER DEFAULT PRIVILEGES .* )?GRANT .* TO (.+)$'
-    local re_revoke='^(ALTER DEFAULT PRIVILEGES .* )?REVOKE .* FROM (.+)$'
-    local re_for_role='^ALTER DEFAULT PRIVILEGES FOR ROLE ("([^"]|"")+"|[^ ]+) '
-    local re_session="^SET SESSION AUTHORIZATION '(([^']|'')+)'$"
-    local re_tok='^[[:space:]]*("([^"]|"")+"|[^,[:space:]]+)[[:space:]]*(,(.*))?$'
-    # COPY data is skipped: a row's text can read like a statement.
-    LC_ALL=C awk '
-        copy { if ($0 == "\\.") copy = 0; next }
-        /^COPY .* FROM stdin;$/ { copy = 1; next }
-        /^(GRANT|REVOKE|ALTER DEFAULT PRIVILEGES|SET SESSION AUTHORIZATION) / || / OWNER TO / { print }
-    ' "$1" | while IFS= read -r line; do
-        line="${line%;}"
-        local lists=()
-        [[ $line =~ $re_owner ]]    && lists+=("${BASH_REMATCH[1]}")
-        [[ $line =~ $re_for_role ]] && lists+=("${BASH_REMATCH[1]}")
-        if [[ $line =~ $re_grant ]]; then
-            list="${BASH_REMATCH[2]}"
-            list="${list% WITH GRANT OPTION*}"
-            lists+=("${list% GRANTED BY *}")
-        fi
-        if [[ $line =~ $re_revoke ]]; then
-            list="${BASH_REMATCH[2]}"
-            lists+=("${list% CASCADE}")
-        fi
-        if [[ $line =~ $re_session ]]; then
-            name="${BASH_REMATCH[1]}"
-            printf '%s\n' "${name//\'\'/\'}"
-        fi
-        for list in "${lists[@]}"; do
-            while [[ $list =~ $re_tok ]]; do
-                tok="${BASH_REMATCH[1]}"
-                list="${BASH_REMATCH[4]}"
-                if [[ $tok == \"*\" ]]; then
-                    name="${tok:1:${#tok}-2}"
-                    printf '%s\n' "${name//\"\"/\"}"
-                else
-                    name="${tok,,}"
-                    case "$name" in public|current_user|current_role|session_user) continue ;; esac
-                    printf '%s\n' "$name"
-                fi
-            done
-        done
-    done | LC_ALL=C sort -u
-}
+# The reader wrote the names down, with nothing touched yet, and each role this
+# server lacks is created unable to log in. It receives exactly what the dump
+# grants it. A dump holds no password, so anything that logs in as the role needs
+# its login set again (the mailbox plugin's installer does this for iemap_* on
+# every run); the log names each role created. A --db-user that may not create
+# roles is refused here, with the database untouched.
 
 # In the two questions below psql's words are kept for the message when it fails. When it answers,
 # a warning (a collation version mismatch after a system upgrade) can come before the answer, so
@@ -552,14 +564,14 @@ ROLES_CREATED=()
 while IFS= read -r ROLE; do
     [ -n "$ROLE" ] || continue
     if ! ROLE_EXISTS=$(printf "SELECT 1 FROM pg_roles WHERE rolname = :'r';\n" \
-            | psql -U "$DB_USER" -d postgres -XtA -v ON_ERROR_STOP=1 -v r="$ROLE" 2>&1); then
+            | psql -U "$DB_USER" -d postgres -tA -v ON_ERROR_STOP=1 -v r="$ROLE" 2>&1); then
         info "✗ Could not query PostgreSQL: $ROLE_EXISTS"
         echo "DB_UNREACHABLE"
         exit 7
     fi
     [ "${ROLE_EXISTS##*$'\n'}" = "1" ] && continue
     if ! printf 'CREATE ROLE :"r" NOLOGIN;\n' \
-            | psql -U "$DB_USER" -d postgres -XqA -v ON_ERROR_STOP=1 -v r="$ROLE" 1>&2; then
+            | psql -U "$DB_USER" -d postgres -qA -v ON_ERROR_STOP=1 -v r="$ROLE" 1>&2; then
         info "✗ The dump names the role '$ROLE', which this server lacks, and '$DB_USER'"
         info "  may not create it. Nothing has been changed — the database is untouched."
         info "  Create the role (CREATE ROLE ... NOLOGIN) or restore as a user that may."
@@ -567,7 +579,7 @@ while IFS= read -r ROLE; do
         exit 9
     fi
     ROLES_CREATED+=("$ROLE")
-done < <(dump_role_names "$SQL_TMP")
+done < "$STAGE_DIR/roles"
 for ROLE in "${ROLES_CREATED[@]}"; do
     info "⚠️  Created role '$ROLE' without login: the dump grants it privileges and this"
     info "   server lacked it. If something logs in as it, set that again:"
@@ -613,7 +625,7 @@ db_rename() {  # FROM TO: end every session on FROM, then rename it; one that sl
         # A pause for the ended sessions to go, taken only when one was ended.
         printf '%s\n' "SELECT pg_sleep(0.5) FROM (SELECT count(*) AS n FROM (SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = :'from' AND pid <> pg_backend_pid()) ended) c WHERE n > 0;" \
             'ALTER DATABASE :"from" RENAME TO :"to";' \
-            | psql -U "$DB_USER" -d postgres -XqA -v ON_ERROR_STOP=1 -v from="$1" -v to="$2" >/dev/null 2>&1 && return 0
+            | psql -U "$DB_USER" -d postgres -qA -v ON_ERROR_STOP=1 -v from="$1" -v to="$2" >/dev/null 2>&1 && return 0
         sleep 1
     done
     return 1
@@ -631,7 +643,7 @@ put_back_database() {
 # Checked probe: a connectivity/auth failure here must NOT read as "database
 # absent" — that path runs createdb and misreports a connection problem as a
 # load failure. Nothing is destroyed either way, but the marker must be honest.
-if ! DB_EXISTS=$(psql -U "$DB_USER" -d postgres -XtAc "SELECT 1 FROM pg_database WHERE datname='$DB_NAME'" 2>&1); then
+if ! DB_EXISTS=$(psql -U "$DB_USER" -d postgres -tAc "SELECT 1 FROM pg_database WHERE datname='$DB_NAME'" 2>&1); then
     info "✗ Could not query PostgreSQL: $DB_EXISTS"
     echo "DB_UNREACHABLE"
     exit 7
@@ -641,7 +653,7 @@ DB_EXISTS="${DB_EXISTS##*$'\n'}"
 # work name. With nothing under the site's own name, it is that database, and
 # this restore replaces it. With both, which is the site's is not guessed.
 WORK_EXISTS="$(printf '%s\n' "SELECT 1 FROM pg_database WHERE datname = :'w';" \
-    | psql -U "$DB_USER" -d postgres -XtA -v w="$WORK_DB" 2>/dev/null || true)"
+    | psql -U "$DB_USER" -d postgres -tA -v w="$WORK_DB" 2>/dev/null || true)"
 if [ "$WORK_EXISTS" = "1" ]; then
     if [ "$DB_EXISTS" = "1" ]; then
         info "✗ Both '$DB_NAME' and '$WORK_DB' exist: an earlier restore was stopped part way."
@@ -652,6 +664,64 @@ if [ "$WORK_EXISTS" = "1" ]; then
     info "↩ An earlier restore was stopped part way; its database '$WORK_DB' is the one replaced."
     LOAD_DB="$WORK_DB"
 fi
+# --- The user the dump is loaded as --------------------------------------------
+# postgres may run any program on this server, and a table can carry an
+# expression, so the dump is not loaded as postgres, whatever the read above let
+# through. It is loaded by a user made here: no right but the database being
+# filled, a password nobody else sees, dead after two days if this run is
+# killed, dropped at the end. Everything after the load that reads or writes the
+# restored tables runs as it too. A caller that is not the superuser (the backup
+# verifier, as the site's own role) loads as itself: it has no more rights to
+# take away. It signs in over localhost, as every site does.
+OWN_ROLE=true
+[ "$(psql -U "$DB_USER" -d postgres -tAc "SELECT rolsuper FROM pg_roles WHERE rolname = current_user" 2>/dev/null | tail -n1)" != "t" ] || OWN_ROLE=false
+random_hex() { od -An -N"$1" -tx1 /dev/urandom | tr -d ' \n'; }
+load_psql() {
+    if [ "$OWN_ROLE" = true ]; then
+        psql -U "$DB_USER" "$@"
+    else
+        PGPASSWORD="$LOAD_PASSWORD" PGPASSFILE=/nonexistent/pgpass PGHOST="${PGHOST:-localhost}" psql -w -U "$LOAD_ROLE" "$@"
+    fi
+}
+# What the user came to own goes to $1, its grants go, and it goes. REASSIGN and
+# DROP OWNED run none of the objects they touch.
+end_load_role() {  # [NEW OWNER]
+    [ -n "$LOAD_ROLE" ] || return 0
+    local role="$LOAD_ROLE"
+    if printf '%s\n' 'REASSIGN OWNED BY :"l" TO :"o";' 'DROP OWNED BY :"l";' \
+            | psql -U "$DB_USER" -d "${LOAD_DB:-postgres}" -qA -v ON_ERROR_STOP=1 -v l="$role" -v o="${1:-$DB_USER}" --single-transaction 1>&2 \
+        && printf 'DROP ROLE :"l";\n' | psql -U "$DB_USER" -d postgres -qA -v ON_ERROR_STOP=1 -v l="$role" 1>&2; then
+        LOAD_ROLE=""
+        return 0
+    fi
+    info "⚠ The database user this restore loaded as, '$role', is still there. It cannot sign in after two days, and a later restore of this database drops it."
+    LOAD_ROLE=""
+    return 1
+}
+if [ "$OWN_ROLE" = false ]; then
+    LOAD_PASSWORD="$(random_hex 24)"
+    LOAD_ROLE="jy_restore_$(random_hex 6)"
+    if [ "${#LOAD_PASSWORD}" -ne 48 ] || [ "${#LOAD_ROLE}" -ne 23 ] \
+        || ! printf '%s\n' "SET log_statement = 'none';" "SET log_min_error_statement = 'panic';" \
+            'CREATE ROLE :"l" LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD '":'p' VALID UNTIL :'u';" \
+            | psql -U "$DB_USER" -d postgres -qA -v ON_ERROR_STOP=1 -v l="$LOAD_ROLE" -v u="$(date -u -d '+2 days' '+%Y-%m-%d %H:%M:%S+00')" \
+                -f <(printf '\\set p %s\n' "$LOAD_PASSWORD") -f - 1>&2; then
+        LOAD_ROLE=""
+        info "✗ The database user to load the dump as could not be made. Database untouched."
+        echo "DB_UNREACHABLE"
+        exit 7
+    fi
+fi
+# Proved before anything is dropped: it signs in, and this psql can shut its own
+# commands (one from before August 2025 cannot).
+RESTRICT_KEY="$(random_hex 24)"
+if ! LOAD_SAID="$(load_psql -d postgres -qtA -v ON_ERROR_STOP=1 -c "\\restrict $RESTRICT_KEY" -c 'SELECT 1' 2>&1)" || [ "${LOAD_SAID##*$'\n'}" != "1" ]; then
+    info "✗ The database user to load the dump as cannot sign in, or this psql is too old to load one safely (it needs \\restrict). Database untouched."
+    info "  $LOAD_SAID"
+    echo "DB_UNREACHABLE"
+    exit 7
+fi
+
 # The recovery key this site has proven. Backups and the encrypted data root
 # are sealed to it, and it changes only by its rotation ceremony: a dump taken
 # before a rotation names the key rotated away from (perhaps because it may
@@ -661,11 +731,15 @@ fi
 # proven (none yet, or one being rotated to) gives way to the dump's.
 KEPT_KEY=""; KEPT_PROOF=""
 recovery_key_settings() {  # -> "KEY<TAB>PROOF" from DB_NAME, or nothing
-    psql -U "$DB_USER" -d "$LOAD_DB" -XtA -F $'\t' -c "SELECT
-        (SELECT stg_value FROM stg_settings WHERE stg_name = 'backup_recovery_public_key'),
-        (SELECT stg_value FROM stg_settings WHERE stg_name = 'backup_recovery_public_key_proven_fpr')" 2>/dev/null || true
+    load_psql -d "$LOAD_DB" -tA -F $'\t' -c "SELECT
+        (SELECT stg_value FROM public.stg_settings WHERE stg_name = 'backup_recovery_public_key'),
+        (SELECT stg_value FROM public.stg_settings WHERE stg_name = 'backup_recovery_public_key_proven_fpr')" 2>/dev/null || true
 }
 if [ "$DB_EXISTS" = "1" ]; then
+    # Lent this one read, which ends with the schema. The table is the site's to
+    # shape, so it is not read as postgres either.
+    [ "$OWN_ROLE" = true ] || printf '%s\n' 'GRANT CONNECT ON DATABASE :"d" TO :"l";' 'GRANT USAGE ON SCHEMA public TO :"l";' 'GRANT SELECT ON TABLE public.stg_settings TO :"l";' \
+        | psql -U "$DB_USER" -d "$LOAD_DB" -qA -v d="$LOAD_DB" -v l="$LOAD_ROLE" >/dev/null 2>&1 || true
     IFS=$'\t' read -r CUR_KEY CUR_PROOF < <(recovery_key_settings) || true
     CUR_KEY="$(printf '%s' "${CUR_KEY:-}" | tr -d '[:space:]')"
     if [ -n "$CUR_KEY" ] && [ -n "${CUR_PROOF:-}" ] \
@@ -681,11 +755,11 @@ keep_recovery_key() {
     [ "$loaded" = "$KEPT_KEY" ] && return 0
     loaded_fpr="$(printf '%s' "$loaded" | base64 -d 2>/dev/null | sha256sum | awk '{ print $1 }')"
     if printf '%s\n' \
-        "UPDATE stg_settings SET stg_value = :'k', stg_update_time = now() WHERE stg_name = 'backup_recovery_public_key';" \
-        "INSERT INTO stg_settings (stg_name, stg_value, stg_group_name) SELECT 'backup_recovery_public_key', :'k', 'backups' WHERE NOT EXISTS (SELECT 1 FROM stg_settings WHERE stg_name = 'backup_recovery_public_key');" \
-        "UPDATE stg_settings SET stg_value = :'p', stg_update_time = now() WHERE stg_name = 'backup_recovery_public_key_proven_fpr';" \
-        "INSERT INTO stg_settings (stg_name, stg_value, stg_group_name) SELECT 'backup_recovery_public_key_proven_fpr', :'p', 'backups' WHERE NOT EXISTS (SELECT 1 FROM stg_settings WHERE stg_name = 'backup_recovery_public_key_proven_fpr');" \
-        | psql -U "$DB_USER" -d "$LOAD_DB" -XqA -v ON_ERROR_STOP=1 -v k="$KEPT_KEY" -v p="$KEPT_PROOF" --single-transaction 1>&2; then
+        "UPDATE public.stg_settings SET stg_value = :'k', stg_update_time = now() WHERE stg_name = 'backup_recovery_public_key';" \
+        "INSERT INTO public.stg_settings (stg_name, stg_value, stg_group_name) SELECT 'backup_recovery_public_key', :'k', 'backups' WHERE NOT EXISTS (SELECT 1 FROM public.stg_settings WHERE stg_name = 'backup_recovery_public_key');" \
+        "UPDATE public.stg_settings SET stg_value = :'p', stg_update_time = now() WHERE stg_name = 'backup_recovery_public_key_proven_fpr';" \
+        "INSERT INTO public.stg_settings (stg_name, stg_value, stg_group_name) SELECT 'backup_recovery_public_key_proven_fpr', :'p', 'backups' WHERE NOT EXISTS (SELECT 1 FROM public.stg_settings WHERE stg_name = 'backup_recovery_public_key_proven_fpr');" \
+        | load_psql -d "$LOAD_DB" -qA -v ON_ERROR_STOP=1 -v k="$KEPT_KEY" -v p="$KEPT_PROOF" --single-transaction 1>&2; then
         info "🔑 Kept this site's recovery key ${KEPT_PROOF:0:16}. The backup names $( [ -n "$loaded" ] && printf '%s, a key it was rotated from' "${loaded_fpr:0:16}" || printf 'none')."
     else
         info "⚠ The backup's recovery key ${loaded_fpr:0:16} could not be replaced with this site's own ${KEPT_PROOF:0:16}."
@@ -722,16 +796,28 @@ if [ "$DB_EXISTS" = "1" ]; then
 fi
 if [ "$LOAD_DB" = "$WORK_DB" ]; then
     info "🧹 Replacing schema (DROP SCHEMA public CASCADE; CREATE SCHEMA public)..."
-    if ! psql -U "$DB_USER" -d "$LOAD_DB" -v ON_ERROR_STOP=1 \
-            -c "DROP SCHEMA public CASCADE; CREATE SCHEMA public;" 1>&2; then
+    # Everybody may look names up in public, as in any new database: a dump says
+    # nothing of it, only that a site had taken it away.
+    if ! printf '%s\n' 'DROP SCHEMA public CASCADE;' 'CREATE SCHEMA public AUTHORIZATION :"l";' 'GRANT USAGE ON SCHEMA public TO PUBLIC;' 'GRANT CONNECT ON DATABASE :"d" TO :"l";' \
+            | psql -U "$DB_USER" -d "$LOAD_DB" -qA -v ON_ERROR_STOP=1 --single-transaction -v l="${LOAD_ROLE:-$DB_USER}" -v d="$LOAD_DB" 1>&2; then
         info "✗ Schema replace failed. Load not attempted."
         echo "RESTORE_LOAD_FAILED"
         exit 6
     fi
+    # What a killed restore of this database left: its user owned only what was
+    # just dropped, and its days are over.
+    if [ "$OWN_ROLE" = false ]; then
+        while IFS= read -r OLD_ROLE; do
+            [ -n "$OLD_ROLE" ] || continue
+            printf '%s\n' 'DROP OWNED BY :"o";' 'DROP ROLE :"o";' | psql -U "$DB_USER" -d "$LOAD_DB" -qA -v ON_ERROR_STOP=1 -v o="$OLD_ROLE" >/dev/null 2>&1 || true
+        done < <(psql -U "$DB_USER" -d postgres -tAc "SELECT rolname FROM pg_roles WHERE rolname ~ '^jy_restore_[0-9a-f]{12}\$' AND rolvaliduntil < now()" 2>/dev/null)
+    fi
     [ -z "$TURN" ] || exec {TURN}<&-
 else
     info "🏗️  Database '$DB_NAME' does not exist — creating it (as '$WORK_DB' until it is loaded)."
-    if ! createdb -T template0 -U "$DB_USER" "$WORK_DB" 1>&2; then
+    if ! createdb -T template0 -U "$DB_USER" "$WORK_DB" 1>&2 \
+        || ! printf '%s\n' 'ALTER SCHEMA public OWNER TO :"l";' 'GRANT CONNECT ON DATABASE :"d" TO :"l";' \
+            | psql -U "$DB_USER" -d "$WORK_DB" -qA -v ON_ERROR_STOP=1 -v l="${LOAD_ROLE:-$DB_USER}" -v d="$WORK_DB" 1>&2; then
         info "✗ Could not create database '$DB_NAME'."
         echo "RESTORE_LOAD_FAILED"
         exit 6
@@ -752,7 +838,7 @@ fi
 RESTORED_RUN="${RESTORED_RUN:-}"
 settle_running_backups() {
     local has rc rs rl rb rt kind message settled others
-    has="$(psql -U "$DB_USER" -d "$LOAD_DB" -XtAc "SELECT to_regclass('public.bkh_backup_history') IS NOT NULL" 2>/dev/null || true)"
+    has="$(load_psql -d "$LOAD_DB" -tAc "SELECT to_regclass('public.bkh_backup_history') IS NOT NULL" 2>/dev/null || true)"
     [ "$has" = "t" ] || return 0
     settled=0
     if [ -n "$RESTORED_RUN" ]; then
@@ -760,13 +846,13 @@ settle_running_backups() {
         if [[ "$rc" =~ ^chain-[0-9_]+$ && "$rs" =~ ^[0-9]+$ && "$rl" =~ ^[0-9]+$ && "$rb" =~ ^[0-9]+$ && "$rt" =~ ^[0-9]+$ ]]; then
             kind="Incremental"; [ "$rl" = "0" ] && kind="Full"
             message="${kind} run ${rs} of ${rc}, taken while the server that made it ran it. This database was restored from it, so it finished there"
-            settled="$(psql -U "$DB_USER" -d "$LOAD_DB" -XtA -v ON_ERROR_STOP=1 -v c="$rc" -v s="$rs" -v b="$rb" -v t="$rt" -v m="$message" <<'SQL' 2>/dev/null || true
+            settled="$(load_psql -d "$LOAD_DB" -tA -v ON_ERROR_STOP=1 -v c="$rc" -v s="$rs" -v b="$rb" -v t="$rt" -v m="$message" <<'SQL' 2>/dev/null || true
 WITH run AS (
-    SELECT bkh_backup_history_id FROM bkh_backup_history
+    SELECT bkh_backup_history_id FROM public.bkh_backup_history
     WHERE bkh_outcome = 'running' AND bkh_start_time <= (to_timestamp(:'t'::bigint) AT TIME ZONE 'UTC')
     ORDER BY bkh_start_time DESC LIMIT 1
 ), done AS (
-    UPDATE bkh_backup_history SET bkh_outcome = 'success', bkh_chain_id = :'c', bkh_chain_seq = :'s'::int,
+    UPDATE public.bkh_backup_history SET bkh_outcome = 'success', bkh_chain_id = :'c', bkh_chain_seq = :'s'::int,
         bkh_bytes = :'b'::bigint, bkh_finish_time = (to_timestamp(:'t'::bigint) AT TIME ZONE 'UTC'),
         bkh_upload_time = (to_timestamp(:'t'::bigint) AT TIME ZONE 'UTC'), bkh_message = :'m'
     WHERE bkh_backup_history_id IN (SELECT bkh_backup_history_id FROM run)
@@ -777,9 +863,9 @@ SQL
 )"
         fi
     fi
-    others="$(psql -U "$DB_USER" -d "$LOAD_DB" -XtA -v ON_ERROR_STOP=1 <<'SQL' 2>/dev/null || true
+    others="$(load_psql -d "$LOAD_DB" -tA -v ON_ERROR_STOP=1 <<'SQL' 2>/dev/null || true
 WITH done AS (
-    UPDATE bkh_backup_history SET bkh_outcome = 'failed', bkh_finish_time = (now() AT TIME ZONE 'UTC'),
+    UPDATE public.bkh_backup_history SET bkh_outcome = 'failed', bkh_finish_time = (now() AT TIME ZONE 'UTC'),
         bkh_message = 'Never finished: it was running when the backup this database was restored from was taken, and it did not run on this machine'
     WHERE bkh_outcome = 'running'
     RETURNING 1
@@ -849,42 +935,40 @@ check_secret_key() {
 }
 
 # The site's own role owns the restored database and everything in it
-# (mail_access_hardening WP4, Q4): the dump's owner was taken out at stage 1b,
-# so without this the restoring role would own it all. The role is the one the
-# site's config names (joinery_{site}), else joinery_{database}; a database
-# with no such role (a verifier's rehearsal copy) is left to its restorer. A
-# failure here is said and does not undo the restore: the data is whole, and
-# site_db_role.sh re-asserts ownership on its next run.
+# (mail_access_hardening WP4, Q4): the dump's owner was taken out at stage 1c
+# and the load's own user made it all, so what that user owns is handed over in
+# one statement. The role is the one the site's config names (joinery_{site}); a
+# database no site names (a rehearsal copy) goes to the restorer. A failure here
+# is said and does not undo the restore: the data is whole, and site_db_role.sh
+# re-asserts ownership on its next run.
 REOWN_FAILED=false
 ROLE_REPAIR_SITE=""
-reown_to_site_role() {
-    # The restoring role already owns everything it just created: a site's own
-    # role restoring its own database (the backup verifier's rehearsal copy,
-    # or a site restoring itself) needs nothing here.
-    if [[ "$DB_USER" =~ ^joinery_[a-z0-9_]+$ ]]; then
+hand_over() {
+    if [ "$OWN_ROLE" = true ]; then
         info "ℹ Restored as '$DB_USER', which owns what it created."
         return 0
     fi
-    # A database no site names (a rehearsal copy under another name) has no role
-    # to go to and stays with the restorer. A site's test database (dbname_test)
-    # counts too: left owned by the restorer, the test runner, as the role, could
-    # not drop it on its next rebuild.
+    # A site's test database (dbname_test) counts too: left owned by the
+    # restorer, the test runner, as the role, could not drop it on its next
+    # rebuild.
     local role="" site_cfg
     [ -f "$CONFIG_READER" ] || info "ℹ ${CONFIG_READER} is not beside this engine; the site's config is read with sed for the hand-over."
     site_config_of_database
     site_cfg="$SITE_CFG"
-    [ -z "$site_cfg" ] || role="$(read_literal "$site_cfg" "dbusername${SITE_CFG_KEY#dbname}")"
     if [ -z "$site_cfg" ]; then
         info "ℹ No site names '$DB_NAME' as its database: it stays owned by '$DB_USER'."
+        end_load_role "$DB_USER" || REOWN_FAILED=true
         return 0
     fi
+    role="$(read_literal "$site_cfg" "dbusername${SITE_CFG_KEY#dbname}")"
     # A site still on postgres, or on a role this server lacks, is given its role
     # when this runs as root: site_db_role.sh creates it, hands the database over
     # and points the config at it.
     local site_name role_tool="$TOOLS_DIR/../install_tools/site_db_role.sh"
     site_name="$(basename "$(dirname "$(dirname "$site_cfg")")")"
     if [[ ! "$role" =~ ^joinery_[a-z0-9_]+$ ]] \
-        || [ "$(psql -U "$DB_USER" -d postgres -XtAc "SELECT 1 FROM pg_roles WHERE rolname = '$role'" 2>/dev/null)" != "1" ]; then
+        || [ "$(psql -U "$DB_USER" -d postgres -tAc "SELECT 1 FROM pg_roles WHERE rolname = '$role'" 2>/dev/null)" != "1" ]; then
+        end_load_role "$DB_USER" || true
         # Run once the database is back under its name (below).
         if [ "$(id -u)" -eq 0 ] && [ -f "$role_tool" ]; then
             ROLE_REPAIR_SITE="$site_name"
@@ -895,8 +979,8 @@ reown_to_site_role() {
         REOWN_FAILED=true
         return 0
     fi
-    if printf 'ALTER DATABASE :"d" OWNER TO :"r";\n' | psql -U "$DB_USER" -d postgres -XqA -v ON_ERROR_STOP=1 -v d="$LOAD_DB" -v r="$role" 1>&2 \
-        && bash "$TOOLS_DIR/../install_tools/_db_ownership_sql.sh" "$role" | psql -U "$DB_USER" -d "$LOAD_DB" -XqA -v ON_ERROR_STOP=1 1>&2; then
+    if printf 'ALTER DATABASE :"d" OWNER TO :"r";\n' | psql -U "$DB_USER" -d postgres -qA -v ON_ERROR_STOP=1 -v d="$LOAD_DB" -v r="$role" 1>&2 \
+        && end_load_role "$role"; then
         info "✓ The restored database and its objects are owned by '$role'."
     else
         info "✗ Could not hand the restored database to '$role': the data is loaded but the site cannot read it."
@@ -906,10 +990,19 @@ reown_to_site_role() {
 }
 
 info "📥 Loading dump under ON_ERROR_STOP..."
-if psql -U "$DB_USER" -d "$LOAD_DB" -v ON_ERROR_STOP=1 -f "$SQL_TMP" 1>&2; then
+if load_psql -d "$LOAD_DB" -v ON_ERROR_STOP=1 -c "\\restrict $RESTRICT_KEY" -f "$SQL_TMP" 1>&2; then
     keep_recovery_key
     settle_running_backups
-    reown_to_site_role
+    # A dump carries no planner statistics: until ANALYZE, every table reads as
+    # never analyzed and the site plans its queries blind (the nightly Database
+    # maintenance task would catch it, up to a day later). The data is in, so a
+    # failure here only warns. Quiet, because the user may not analyze the
+    # server's own tables and PostgreSQL says so for each.
+    info "📊 Analyzing the restored tables..."
+    if ! load_psql -d "$LOAD_DB" -qA -c 'SET client_min_messages = error' -c 'ANALYZE' 1>&2; then
+        info "⚠ ANALYZE did not complete; the nightly Database maintenance task will analyze these tables."
+    fi
+    hand_over
     put_back_database
     if [ "$LOAD_DB" != "$DB_NAME" ]; then
         echo "RESTORE_LOAD_FAILED"
@@ -929,14 +1022,6 @@ if psql -U "$DB_USER" -d "$LOAD_DB" -v ON_ERROR_STOP=1 -f "$SQL_TMP" 1>&2; then
         # site_db_role.sh runs. That is a failed restore, said as one.
         echo "RESTORE_OWNER_FAILED"
         exit 11
-    fi
-    # A dump carries no planner statistics: until ANALYZE, every table reads as
-    # never analyzed and the site plans its queries blind (the nightly Database
-    # maintenance task would catch it, up to a day later). The restore has
-    # already succeeded, so a failure here only warns.
-    info "📊 Analyzing the restored tables..."
-    if ! psql -U "$DB_USER" -d "$DB_NAME" -XqAc 'ANALYZE' 1>&2; then
-        info "⚠ ANALYZE did not complete; the nightly Database maintenance task will analyze these tables."
     fi
     check_secret_key
     info "✅ Restore of '$DB_NAME' complete."

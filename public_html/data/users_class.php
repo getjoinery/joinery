@@ -522,6 +522,29 @@ class User extends SystemBase {	public static $prefix = 'usr';
 	return $user;
 	}
 
+	/**
+	 * A person's exported row as an email template may print it. Who writes a
+	 * template reads what it prints.
+	 */
+	public static function for_template(array $row): array {
+		foreach (array_keys($row) as $field) {
+			if (static::withheld_from_templates((string)$field)) {
+				unset($row[$field]);
+			}
+		}
+		return $row;
+	}
+
+	/**
+	 * Whether a column needs more than reading a person does, so no template
+	 * prints it. usr_authhash is printed: it is the unsubscribe link of a mail to
+	 * this person, and opens their contact preferences alone.
+	 */
+	public static function withheld_from_templates(string $field): bool {
+		return $field !== 'usr_authhash'
+			&& (static::is_unreadable_field($field) || static::column_access_class($field) !== null);
+	}
+
 	public function export_as_array() {
 		$user_data = parent::export_as_array();
 
@@ -530,7 +553,13 @@ class User extends SystemBase {	public static $prefix = 'usr';
 			? intval(time() / 86400) - intval(date_create($signup)->format('U') / 86400)
 			: 0;
 
-		unset($user_data['usr_password']);
+		// No secret of the account leaves with its row (a form, a mail, a webhook).
+		// usr_authhash stays: it is the unsubscribe link of a mail to this person.
+		foreach (array_keys($user_data) as $field) {
+			if ($field !== 'usr_authhash' && static::is_unreadable_field($field)) {
+				unset($user_data[$field]);
+			}
+		}
 
 		$user_data['display_name'] = $this->display_name();
 

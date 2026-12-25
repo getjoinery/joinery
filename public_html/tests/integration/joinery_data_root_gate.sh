@@ -785,6 +785,14 @@ out="$(run migrate 2>&1)"; rc=$?
 pkill -P "$holder" 2>/dev/null; kill "$holder" 2>/dev/null; wait "$holder" 2>/dev/null
 chk "a site that is upgrading: refused, nothing made" \
     "$rc|$(grep -c 's1 is upgrading' <<< "$out")|$( [ -e "$R/srv/joinery.img" ] && echo made || echo none)" "1|1|none"
+mkdir -p "$R/var/lib/joinery/sites/s1"; : > "$R/var/lib/joinery/sites/s1/upgrade.lock"
+flock "$R/var/lib/joinery/sites/s1/upgrade.lock" sleep 30 & holder=$!
+sleep 0.3
+out="$(run migrate 2>&1)"; rc=$?
+pkill -P "$holder" 2>/dev/null; kill "$holder" 2>/dev/null; wait "$holder" 2>/dev/null
+rm -r "${R:?}/var/lib/joinery/sites"
+chk "upgrading by root's own lock: refused the same" \
+    "$rc|$(grep -c 's1 is upgrading' <<< "$out")|$( [ -e "$R/srv/joinery.img" ] && echo made || echo none)" "1|1|none"
 echo "$R/var/www/html/s1/uploads/nfs" > "$T/othermounts"
 out="$(run migrate 2>&1)"; rc=$?
 rm -f "$T/othermounts"

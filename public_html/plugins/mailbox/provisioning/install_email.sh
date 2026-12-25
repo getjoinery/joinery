@@ -2,6 +2,7 @@
 #
 # install_email.sh - host installer + base configurator for Mailbox.
 #
+# Version: 2.44 - the lookup role is made in the postgres database, with the session settings PG_ADMIN_PINS
 # Version: 2.43 - a yes or no is asked with nothing piped into grep -q: under pipefail that now and then read as no;
 #                a warning psql prints before its answer is not taken for the answer
 # Version: 2.42 - ufw's answer is read whole before it is searched: with a long rule list the firewall step read an
@@ -567,14 +568,16 @@ relay_helper_set() {
 # the password it had (_pg_admin.sh; remove_account.sh hands its own down as
 # PGPASSWORD). Over the local socket always: the superuser is this machine's.
 ADMIN_PASS="${PGPASSWORD:-}"
+PG_ADMIN_PINS='-c search_path=pg_catalog -c role=none -c standard_conforming_strings=on -c client_encoding=UTF8'   # _pg_admin.sh says why
 if [[ -f "${SITE_ROOT}/maintenance_scripts/install_tools/_pg_admin.sh" ]]; then
     # shellcheck source=/dev/null
     . "${SITE_ROOT}/maintenance_scripts/install_tools/_pg_admin.sh"
     pg_admin_auth >/dev/null 2>&1 && ADMIN_PASS="${PGPASSWORD:-}"
 fi
-ADMIN_PSQL_ARGS=(-U postgres -d "${DBNAME}" -v ON_ERROR_STOP=1 -tAq)
+# Roles are the server's, not the site's: nothing here has to open the site's database as postgres.
+ADMIN_PSQL_ARGS=(-X -U postgres -d postgres -v ON_ERROR_STOP=1 -tAq)
 admin_psql() {
-    PGPASSWORD="${ADMIN_PASS}" psql "${ADMIN_PSQL_ARGS[@]}" "$@"
+    PGPASSWORD="${ADMIN_PASS}" PGOPTIONS="${PG_ADMIN_PINS}" psql "${ADMIN_PSQL_ARGS[@]}" "$@"
 }
 if ! admin_psql -c "SELECT 1" >/dev/null 2>&1; then
     echo "ERROR: cannot connect to PostgreSQL as postgres to manage the ${DBNAME} mail role: root signs in by peer: check the 'local all postgres' line in pg_hba.conf and the joinery_admin map in pg_ident.conf" >&2

@@ -263,6 +263,17 @@ content cannot reach every new site.
 - **Plugin templates** ship with the plugin: a plugin migration inserts each one
   when no row of that name exists, so they arrive when the plugin is activated.
 
+**Who may write one.** A template is content: level 6 writes it. The ones that
+mail carrying a private link is made of need level 10
+(`EmailTemplate::PRIVATE_LINK_TEMPLATES`): the three that carry a one-time code
+(`activation_content`, `forgotpw_content`, `email_change_content`), and the
+frame, footers and blank template such mail is put in (`default_outer_template`,
+`default_footer`, `blank_footer`, `blank_template`, and whichever template
+`default_email_template` names). A template can print any value it is handed into
+its subject or an image address, so its author can read that value. The rule is
+asked by the name a template has and by the name it is given. A new template that
+is handed a code or a private link goes on the list.
+
 The welcome email (`new_account_content`) is told only `password_temporary`,
 whether the member has a password of their own. The password is never one of its
 values, so no template can mail it; a member with a generated password chooses
@@ -300,6 +311,12 @@ side of it.
 - **Pipe qualifiers**: `*date|Y-m-d*`
 - **UTM tracking**: `*email_vars*`
 
+`recipient` is the person's exported row (`User::export_as_array()`). A template
+prints their name, address, dates and preferences, and no column that needs more
+than reading a person does (`User::for_template()`): passwords, authenticator
+secrets, allowed addresses. `usr_authhash`, which every unsubscribe link carries,
+is the one exception.
+
 ### Conditional Syntax
 
 **Basic conditionals:**
@@ -315,8 +332,8 @@ Content if variable is falsy (NOT)
 
 **Complex conditionals:**
 ```
-{recipient->usr_level >= 5}
-<p>Admin content</p>
+{recipient->usr_day_since_register >= 30}
+<p>Content for a member of a month or more</p>
 {end}
 
 {template_name == "welcome"}

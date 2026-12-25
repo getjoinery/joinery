@@ -3,6 +3,7 @@
 # _site_run_spec.sh - how a site's container is run, recorded once on its
 # Docker host (specs/multi_tenant_docker_hosts.md WP0).
 #
+# Version: 1.24 - run_spec_code_manifest passes over a kept folder that is a link, and a list naming a file outside the site
 # Version: 1.23 - a yes or no is asked with nothing piped into grep -q: under pipefail that now and then read as no
 # Version: 1.22 - site_agent_hold, site_agent_hold_or_say, site_agent_release: a site's agent starts no job while its container is
 #                about to be stopped
@@ -1107,9 +1108,10 @@ run_spec_limits_refresh() {
 run_spec_code_manifest() {  # SITE
     site_engine exec "$1" bash -c 'r="/var/www/html/$1"
         for d in "$r" "$r/config/release_manifest"; do
-            [ -f "$d/RELEASE_MANIFEST" ] && [ ! -L "$d/RELEASE_MANIFEST" ] \
+            [ ! -L "$d" ] && [ -f "$d/RELEASE_MANIFEST" ] && [ ! -L "$d/RELEASE_MANIFEST" ] \
                 && [ -f "$d/RELEASE_MANIFEST.sig" ] && [ ! -L "$d/RELEASE_MANIFEST.sig" ] || continue
-            (cd "$r" && sha256sum -c --status "$d/RELEASE_MANIFEST") 2> /dev/null && { printf "%s\n" "$d"; exit 0; }
+            grep -qE "(/|[ *])\.\.(/|\$)|^[0-9a-f]{64} [ *]/" "$d/RELEASE_MANIFEST" && continue
+            (cd "$r" && timeout 90 sha256sum -c --status "$d/RELEASE_MANIFEST") 2> /dev/null && { printf "%s\n" "$d"; exit 0; }
         done' _ "$1" 2> /dev/null
 }
 

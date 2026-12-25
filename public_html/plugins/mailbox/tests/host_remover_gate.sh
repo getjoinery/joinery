@@ -70,6 +70,13 @@ echo "postfix \$*" >> "$D/log"
 exit 0
 STUB
 printf '#!/bin/bash\necho "systemctl $*" >> "%s/log"\nexit 0\n' "$D" > "$BIN/systemctl"
+# php: the real one, which the remover starts many times over to read the site's
+# config, without the extensions it does not need: a third of the time.
+PHP_REAL="$(command -v php || true)"
+for few in "-n" "-n -d extension=tokenizer"; do
+    [ -n "$PHP_REAL" ] && [ "$("$PHP_REAL" $few -r 'echo count(token_get_all("<?php 1;"));' 2>&1)" = 3 ] || continue
+    printf '#!/bin/bash\nexec "%s" %s "$@"\n' "$PHP_REAL" "$few" > "$BIN/php"; break
+done
 # psql: databases in $D/databases, roles in $D/roles, CONNECT grants in $D/grants
 # ("db role"), the domains table present when $D/table exists, its rows in
 # $D/domains. The statement arrives on stdin with :'x' / :"x" variables from
@@ -79,10 +86,11 @@ printf '#!/bin/bash\necho "systemctl $*" >> "%s/log"\nexit 0\n' "$D" > "$BIN/sys
 cat > "$BIN/psql" <<'STUB'
 #!/bin/bash
 D="__D__"
-db=""; sql=""; have_sql=0; declare -A v=()
+db=""; user=""; sql=""; have_sql=0; declare -A v=()
 while [ $# -gt 0 ]; do
     case "$1" in
         -d) db="$2"; shift 2 ;;
+        -U) user="$2"; shift 2 ;;
         -v) v["${2%%=*}"]="${2#*=}"; shift 2 ;;
         -c|-[a-zA-Z]*c) sql="$2"; have_sql=1; shift 2 ;;
         *) shift ;;
@@ -90,9 +98,12 @@ while [ $# -gt 0 ]; do
 done
 [ "$have_sql" = 1 ] || sql="$(cat)"
 case "${PGPASSWORD:-}" in ''|handedpw|rolepw|adminpw) pwlog="${PGPASSWORD:-}" ;; *) pwlog=other ;; esac
-echo "psql pw=$pwlog db=$db $(printf '%s' "$sql" | tr '\n' ' ') [$(for k in d r; do [ -n "${v[$k]+x}" ] && printf '%s=%s ' "$k" "${v[$k]}"; done)]" >> "$D/log"
+echo "psql user=$user pw=$pwlog db=$db $(printf '%s' "$sql" | tr '\n' ' ') [$(for k in d r; do [ -n "${v[$k]+x}" ] && printf '%s=%s ' "$k" "${v[$k]}"; done)]" >> "$D/log"
 [ -f "$D/pgdown" ] && { echo "psql: error: connection to server failed" >&2; exit 2; }
-if [ -z "${PGPASSWORD:-}" ]; then
+if [ "$user" = joinery_gee ]; then   # the site's own user, with the password in its config
+    [ "${PGPASSWORD:-}" = rolepw ] || { echo 'psql: error: FATAL:  password authentication failed for user "joinery_gee"' >&2; exit 2; }
+    grep -qxF -- "$db" "$D/databases" || { echo "psql: error: FATAL:  database \"$db\" does not exist" >&2; exit 2; }
+elif [ -z "${PGPASSWORD:-}" ]; then
     [ -f "$D/peer" ] || { echo 'psql: error: connection to server on socket failed: FATAL:  Peer authentication failed for user "postgres"' >&2; exit 2; }
 elif [ ! -f "$D/pgpass" ] || [ "$PGPASSWORD" != "$(cat "$D/pgpass")" ]; then
     echo 'psql: error: connection to server on socket failed: FATAL:  password authentication failed for user "postgres"' >&2; exit 2
@@ -111,7 +122,7 @@ case "$sql" in
         fi
         grep -vxF -- "${v[r]}" "$D/roles" > "$D/roles.new"; mv "$D/roles.new" "$D/roles" ;;
     *"to_regclass('public.ied_inbound_email_domains')"*) [ -f "$D/table" ] && echo t || echo f ;;
-    *"SELECT ied_domain FROM ied_inbound_email_domains"*) cat "$D/domains" ;;
+    *"SELECT ied_domain FROM public.ied_inbound_email_domains"*) cat "$D/domains" ;;
 esac
 exit 0
 STUB
@@ -125,7 +136,7 @@ site() {   # $1 = deployment_environment or empty
     local prov="$SITE/public_html/plugins/mailbox/provisioning"
     mkdir -p "$prov" "$SITE/config" "$SITE/maintenance_scripts/install_tools"
     cp "$REMOVER" "$PROVISIONING/rspamd_stateless.sh" "$prov/"
-    cp "$TOOLS/_config_value.php" "$TOOLS/_pg_admin.sh" "$SITE/maintenance_scripts/install_tools/"
+    cp "$TOOLS/_config_value.php" "$TOOLS/_pg_admin.sh" "$TOOLS/_site_db.sh" "$SITE/maintenance_scripts/install_tools/"
     {
         echo '<?php'
         echo "\$this->settings['dbname'] = 'gee';"
@@ -164,7 +175,9 @@ chk "the lookup roles' grants are revoked in BOTH of the site's databases before
 chk "this site's role is dropped" "$(grep -cxF iemap_gee "$D/roles")|$(grep -c '^postgres: dropped role iemap_gee$' "$T/out")" "0|1"
 chk "a second iemap_* role granted CONNECT here is dropped too" "$(grep -cxF iemap_other "$D/roles")|$(loggedF 'DROP OWNED BY :"r"; [r=iemap_other')" "0|2"
 chk "an iemap_* role granted only elsewhere is left alone" "$(grep -cxF iemap_elsewhere "$D/roles")|$(logged 'r=iemap_elsewhere')" "1|0"
-chk "as postgres by peer: no password on any call, never the site's" "$(logged 'pw= ')|$(logged 'pw=rolepw')|$(logged 'pw=other')" "$(logged '^psql')|0|0"
+chk "as postgres by peer: no password on any call, never the site's" "$(logged 'user=postgres pw= ')|$(logged 'pw=other')" "$(logged '^psql user=postgres')|0"
+chk "the site's domains are read as the site's own user, and that user does nothing else" \
+    "$(logged 'user=joinery_gee pw=rolepw db=gee .*ied_inbound_email_domains')|$(logged 'user=postgres .*ied_inbound_email_domains')" "$(logged '^psql user=joinery_gee')|0"
 chk "the two maps are gone" "$(there /etc/postfix/joinery-domains.cf)|$(there /etc/postfix/joinery-recipient-access.cf)" "no|no"
 chk "virtual_mailbox_domains and virtual_transport are unset" "$(grep -c '^virtual_' "$D/main.cf")" "0"
 chk "the recipient lookup left smtpd_recipient_restrictions, the RBL checks beside it stay" \

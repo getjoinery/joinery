@@ -24,6 +24,7 @@
  * construction: the converger makes the directory on its first root run and
  * carries over any request still waiting under cache/root_requests.
  *
+ * @version 1.2 - ownDir(): the directory for a run of root's own, made when it is missing
  * @version 1.1 - the log hint names a site container's log, in its state volume
  * @version 1.0
  */
@@ -49,6 +50,27 @@ final class RootState {
 		}
 		$dir = self::BASE . '/' . $name;
 		return is_dir($dir) && !is_link($dir) ? $dir : null;
+	}
+
+	/**
+	 * Root's directory for the site, for a process that runs as root and keeps
+	 * something there: made, as the converger makes it, when it is missing. Null
+	 * when this process is not root, or the directory cannot be made.
+	 */
+	public static function ownDir(?string $site_root = null): ?string {
+		if (self::$override === null && (!function_exists('posix_geteuid') || posix_geteuid() !== 0)) {
+			return null;
+		}
+		$dir = self::dir($site_root);
+		$name = basename(self::siteRoot($site_root));
+		if ($dir !== null || !preg_match('/^[a-z0-9][a-z0-9_.-]{0,63}$/i', $name)) {
+			return $dir;
+		}
+		$umask = umask(022);
+		@mkdir(self::BASE . '/' . $name, 0755, true);
+		umask($umask);
+		clearstatcache();
+		return self::dir($site_root);
 	}
 
 	/** The queue the web side writes a request into. */

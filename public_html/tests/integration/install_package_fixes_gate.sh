@@ -664,7 +664,7 @@ unset PACKAGE_FIXES_VERIFY
 # functions are run over a stand-in site tree, with a stand-in psql answering
 # for its database.
 RS="$T/rolesite"; mkdir -p "$RS/config" "$RS/maintenance_scripts/install_tools" "$T/rolebin"
-cp "$ROOT/maintenance_scripts/install_tools/_config_value.php" "$RS/maintenance_scripts/install_tools/"
+cp "$ROOT/maintenance_scripts/install_tools/_config_value.php" "$ROOT/maintenance_scripts/install_tools/_site_db.sh" "$RS/maintenance_scripts/install_tools/"
 printf '%s\n' '<?php' "\$this->settings['dbname'] = 'x';" "\$this->settings['dbusername'] = 'x';" "\$this->settings['dbpassword'] = 'x';" \
     "\$this->settings['webDir'] = 'Here.example';" > "$RS/config/Globalvars_site.php"
 printf '%s\n' '#!/bin/sh' '[ -f "$ROLE_ROWS" ] || exit 2' 'cat "$ROLE_ROWS"' > "$T/rolebin/psql"; chmod 755 "$T/rolebin/psql"

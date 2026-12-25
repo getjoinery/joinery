@@ -29,6 +29,10 @@ each class the level its four verbs need:
 | restricted | 8 | 9 | 9 | 9 | Server, error and mail logs; stored passwords, always masked |
 | keys | 10 | 10 | 10 | 10 | API, signing, encryption and backup keys; webhook, gateway and OAuth secrets |
 
+An email template is content, except the ones that mail with a password or
+sign-in link is made of: those are written and deleted at `keys:write`
+([Email System](email_system.md)).
+
 The file is read at runtime, never seeded into a table. The user edit page's
 level dropdown lists its levels, and its save refuses any other. Its schema
 (`Access::schemaErrors()`): every level is 0 to 10 with a name, 0 and 10

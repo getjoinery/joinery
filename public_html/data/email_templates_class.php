@@ -20,6 +20,19 @@ class EmailTemplate extends SystemBase {	public static $prefix = 'emt';
 	const TEMPLATE_TYPE_INNER = 2;
 	const TEMPLATE_TYPE_FOOTER = 3;
 
+	/**
+	 * The templates a mail that opens an account or a document is made of: the
+	 * three that carry a one-time code, the frame and footers every such mail is
+	 * put in, and the blank one that finished bodies with a private link of
+	 * their own go through (a signing link, a licence key).
+	 * Who writes one of them can send that code or link to themselves, so they
+	 * are written at the level of a key, not of a page (authenticate_write()).
+	 */
+	const PRIVATE_LINK_TEMPLATES = array(
+		'activation_content', 'forgotpw_content', 'email_change_content',
+		'default_outer_template', 'default_footer', 'blank_template', 'blank_footer',
+	);
+
 		/**
 	 * Field specifications define database column properties and validation rules
 	 * 
@@ -64,6 +77,28 @@ private function _check_for_duplicate_email_template() {
 			}
 		}
 
+	}
+
+	/** Whether mail that carries a private link is made with the template of this name. */
+	public static function carries_private_links(string $name): bool {
+		return in_array($name, self::PRIVATE_LINK_TEMPLATES, true)
+			// The frame EmailSender::quickSend() puts a finished body in.
+			|| ($name !== '' && $name === (string)Globalvars::get_instance()->get_setting('default_email_template', false, true));
+	}
+
+	/**
+	 * A template that carries private links needs the level of a key, by the
+	 * name it has and by the name it is given: renaming another into its place
+	 * is writing it. A delete asks this too.
+	 */
+	function authenticate_write($data) {
+		parent::authenticate_write($data);
+		foreach (array_unique(array((string)$this->access_stored('emt_name'), (string)$this->get('emt_name'))) as $name) {
+			if (self::carries_private_links($name) && !Access::allows('keys:write', (int)($data['current_user_permission'] ?? 0))) {
+				throw new SystemAuthenticationError('The template ' . $name . ' is part of the mails that carry password and sign-in links, '
+					. 'so changing it needs level ' . Access::level('keys:write') . '.');
+			}
+		}
 	}
 
 	function save($debug=false) {

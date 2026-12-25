@@ -6,7 +6,7 @@
 # env: any
 # needs: []
 # timeout: 30
-# covers: [maintenance_scripts/install_tools/fix_permissions.sh, maintenance_scripts/install_tools/_plugin_installers_start.sh]
+# covers: [maintenance_scripts/install_tools/fix_permissions.sh, maintenance_scripts/install_tools/_own_entry.pl, maintenance_scripts/install_tools/_plugin_installers_start.sh]
 #
 # A permission sweep sets the mode BEFORE the owner. Owner first, every entry
 # sits between the two walks owned by its new owner at its old mode: a 0700
@@ -20,12 +20,13 @@
 # `fi`), no walk that changes owners (`-exec chown`) comes before a walk that
 # changes modes (`-exec chmod`). A single file's `chown X; chmod X` is not a
 # walk — the gap is one syscall — and the pins that hand a secret to its owner
-# and then tighten it are that shape on purpose. Set SCRIPTS to check other
-# copies.
+# and then tighten it are that shape on purpose. fix_permissions.sh has no walk
+# of its own that changes either: _own_entry.pl sets both on each entry, and is
+# checked for the order there. Set SCRIPTS to check other copies.
 
 set -u
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
-SCRIPTS="${SCRIPTS:-$ROOT/maintenance_scripts/install_tools/fix_permissions.sh $ROOT/maintenance_scripts/install_tools/_plugin_installers_start.sh}"
+SCRIPTS="${SCRIPTS:-$ROOT/maintenance_scripts/install_tools/_plugin_installers_start.sh}"
 passed=0; failed=0
 
 for script in $SCRIPTS; do
@@ -50,6 +51,14 @@ for script in $SCRIPTS; do
         failed=$((failed+1))
     fi
 done
+
+TOOL="$ROOT/maintenance_scripts/install_tools/_own_entry.pl"
+mode_at=$(grep -n '^ *chmod \$want, \$handle' "$TOOL" | cut -d: -f1); owner_at=$(grep -n '^ *chown \$uid, \$gid, \$handle' "$TOOL" | cut -d: -f1)
+if [ -n "$mode_at" ] && [ -n "$owner_at" ] && [ "$mode_at" -lt "$owner_at" ]; then
+    echo "  PASS: _own_entry.pl sets an entry's mode before its owner"; passed=$((passed+1))
+else
+    echo "  FAIL: _own_entry.pl does not set the mode (line ${mode_at:-none}) before the owner (line ${owner_at:-none})"; failed=$((failed+1))
+fi
 
 echo
 echo "RESULT: $([ $failed -eq 0 ] && echo PASS || echo FAIL) $passed $failed"

@@ -22,6 +22,16 @@ function admin_api_key_logic(array $input): LogicResult {
 		return LogicResult::error('This key is the sandboxed plugin ' . $sandbox_plugin . "'s credential: it is made and removed with the plugin, on the Plugins page.");
 	}
 
+	// A new secret, or a deleted key brought back, is a key that works after this
+	// session has ended: confirmed with the second factor, as making one is.
+	// Taking a key away never waits for one.
+	if (in_array($action, array('regenerate_secret', 'undelete'), true)) {
+		$stepup = $session->require_recent_second_factor('/admin/admin_api_key?apk_api_key_id=' . (int)$api_key->key);
+		if ($stepup !== null) {
+			return $stepup;
+		}
+	}
+
 	if($action == 'soft_delete'){
 		$api_key->assert_can_write($session);
 		$api_key->soft_delete();

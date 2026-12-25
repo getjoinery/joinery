@@ -163,8 +163,8 @@ check($handler->report($thrown) === $handler->report($thrown, $stderr_is_termina
 
 section('restore_database.sh');
 $script = (string)file_get_contents(dirname(PathHelper::getIncludePath('serve.php'), 2) . '/maintenance_scripts/sysadmin_tools/restore_database.sh');
-check(preg_match('/^psql\(\) \{ command psql -v VERBOSITY=terse "\$@"; \}$/m', $script) === 1, 'every psql in the script is run tersely');
-check(preg_match('/command psql(?! -v VERBOSITY=terse)/', $script) === 0 && preg_match('#/usr/bin/psql|\\\\psql#', $script) === 0,
+check(preg_match('/^psql\(\) \{ PGOPTIONS="\$PG_PINS" command psql -X -P pager=off -v VERBOSITY=terse "\$@"; \}$/m', $script) === 1, 'every psql in the script is run tersely');
+check(preg_match('/command psql(?! -X -P pager=off -v VERBOSITY=terse)/', $script) === 0 && preg_match('#/usr/bin/psql|\\\\psql#', $script) === 0,
 	'no psql call goes round it');
 
 harness_finish();

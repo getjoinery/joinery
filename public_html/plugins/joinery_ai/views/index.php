@@ -66,7 +66,7 @@ $page->public_header([]);
             </div>
             <div class="joai-card-body">
                 <?php if ($latest && trim((string)$latest['rcr_output']) !== ''): ?>
-                    <?php echo MarkdownRenderer::render($latest['rcr_output']); ?>
+                    <?php echo MarkdownRenderer::render_model_text($latest['rcr_output']); ?>
                 <?php elseif ($latest && !empty($latest['rcr_locked'])): ?>
                     <div class="joai-empty">Results are encrypted. Unlock your vault to read them.</div>
                 <?php else: ?>
