@@ -41,7 +41,7 @@
 	$content = $email_template->get('emt_body');
 	//LOAD THE ALTERNATE CONTENT VERSION IF NEEDED
 	if(!empty($_GET['cvn_content_version_id'])){
-		ContentVersion::show_in_record($_GET['cvn_content_version_id'], $email_template, ContentVersion::TYPE_EMAIL_TEMPLATE, 'emt_body', 'emt_name');
+		ContentVersion::show_in_record($_GET['cvn_content_version_id'], $email_template, ContentVersion::TYPE_EMAIL_TEMPLATE, 'emt_body', 'emt_name', 'emt_subject');
 	}
 
 	$page = new AdminPage();

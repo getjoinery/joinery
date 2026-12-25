@@ -4,7 +4,7 @@
  * tier: test-db
  * env: any
  * needs: []
- * covers: [public_html/data/*_class.php, public_html/plugins/**data/*_class.php]
+ * covers: [public_html/data/*_class.php, public_html/plugins/**data/*_class.php, public_html/adm/admin_email_template_edit.php]
  */
 /**
  * A saved version is the content as it was before the save.
@@ -38,6 +38,7 @@ section('An edit records the content it replaces');
 $template = new EmailTemplate(NULL);
 $template->set('emt_name', 'Harness template v1 ' . $suffix);
 $template->set('emt_body', 'body v1');
+$template->set('emt_subject', 'subject v1');
 $template->set('emt_type', 1);
 $template->save();
 harness_register_model('EmailTemplate', (int)$template->key);
@@ -47,14 +48,32 @@ check($latest_version(ContentVersion::TYPE_EMAIL_TEMPLATE, $template->key) === n
 $template = new EmailTemplate($template->key, TRUE);
 $template->set('emt_name', 'Harness template v2 ' . $suffix);
 $template->set('emt_body', 'body v2');
+$template->set('emt_subject', 'subject v2');
 $template->save();
 $v = $latest_version(ContentVersion::TYPE_EMAIL_TEMPLATE, $template->key);
 check($v !== null && $v->get('cvn_content') === 'body v1', 'the version holds the body before the save',
 	$v ? (string)$v->get('cvn_content') : 'no version');
 check($v !== null && $v->get('cvn_title') === 'Harness template v1 ' . $suffix, 'and the name before the save',
 	$v ? (string)$v->get('cvn_title') : 'no version');
+check($v !== null && $v->get('cvn_subject') === 'subject v1', 'and the subject before the save',
+	$v ? json_encode($v->get('cvn_subject')) : 'no version');
 $template = new EmailTemplate($template->key, TRUE);
 check($template->get('emt_body') === 'body v2', 'the record holds the new body');
+
+// The edit page's own call, read from it: what it leaves out is not shown.
+$shows = preg_match('/ContentVersion::show_in_record\([^;]*ContentVersion::TYPE_EMAIL_TEMPLATE, ([^)]*)\);/',
+	(string)file_get_contents(PathHelper::getIncludePath('adm/admin_email_template_edit.php')), $m) ? $m[1] : '';
+$columns = array_map(function ($c) { return trim($c, " '"); }, explode(',', $shows));
+$form_of = function (?int $version) use ($template, $columns) {
+	$shown = new EmailTemplate($template->key, TRUE);
+	ContentVersion::show_in_record($version, $shown, ContentVersion::TYPE_EMAIL_TEMPLATE, ...$columns);
+	return array($shown->get('emt_body'), $shown->get('emt_subject'));
+};
+check($form_of((int)$v->key) === array('body v1', 'subject v1'), 'the edit form shows an earlier version with the subject it had', json_encode($form_of((int)$v->key)));
+SystemBase::server_initiated_write(function () use ($template) { ContentVersion::NewVersion(ContentVersion::TYPE_EMAIL_TEMPLATE, $template->key, 'body of old', 'n', 'n'); });
+$old = $latest_version(ContentVersion::TYPE_EMAIL_TEMPLATE, $template->key);
+check($form_of((int)$old->key) === array('body of old', 'subject v2'), 'a version that holds no subject leaves the one there is', json_encode($form_of((int)$old->key)));
+$old->permanent_delete();
 
 section('A record not saved yet has no versions');
 

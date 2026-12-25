@@ -122,6 +122,19 @@ foreach (ObserveWordAsk::WORDS as $w) {
 }
 check(!$drift, 'KEYS names exactly the parameters build() reads for each word', implode('; ', $drift));
 check(!array_diff(array_keys(ObserveWordAsk::KEYS), ObserveWordAsk::WORDS), 'KEYS names no word that cannot be asked');
+// A number refuses text: a date given as since was read as 2026 seconds after 1970, and answered.
+$number = function (string $word, array $in) use ($node) { return owa_refused(function () use ($node, $word, $in) { ObserveWordAsk::build($node, $word, $in); }); };
+$let_by = array();
+foreach (array('2026-12-24 00:00:00', '24h', '1.5', 'x', array(1)) as $text) {
+	if ($number('site_log', array('file' => 'error', 'lines' => $text)) !== 'lines is a whole number of lines.') { $let_by[] = json_encode($text); }
+}
+check(!$let_by, 'text where a number belongs is refused, not read as the digits it starts with', implode(', ', $let_by));
+check($number('site_log_count', array('since' => '2026-12-24')) === 'since is a whole number of seconds since 1970 (UTC).', 'a date given as since is told what since is');
+check($number('site_log', array('file' => 'error', 'lines' => '50')) === $number('site_log', array('file' => 'error', 'lines' => 50))
+	&& strpos($number('site_log', array('file' => 'error', 'lines' => '')), 'whole number') === false, 'digits as text, and an empty one, are taken');
+preg_match_all('/\(int\)\(?\$in\[\'([a-z_]+)\'\]/', $build_source, $m);
+check($m[1] && !array_diff($m[1], array_keys(ObserveWordAsk::NUMBERS)), 'every parameter build() reads as a number is in NUMBERS',
+	implode(', ', array_diff($m[1], array_keys(ObserveWordAsk::NUMBERS))));
 check(ObserveWordAsk::unknownParameter('schema_probe', array('table' => 'usr_users')) === null
 	&& ObserveWordAsk::unknownParameter('disk_usage', array('path' => '/')) === "'disk_usage' does not take 'path'. It takes no parameters.",
 	'unknownParameter() says the same thing without building anything');

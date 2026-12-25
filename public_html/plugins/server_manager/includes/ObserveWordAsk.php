@@ -17,6 +17,8 @@
  * primitive than the word asked for is refused here, so the list cannot be
  * widened to an operate word by a builder's mapping.
  *
+ * @version 1.13.1 - a parameter that is a number refuses text (NUMBERS): a date given as since was read as 2026 seconds
+ *                   after 1970, and the counts came back as if for that day
  * @version 1.13.0 - a node with no paired agent (one handed over, or that left) offers no words: its row keeps the list its
  *                   agent last reported, and an ask queued a job nothing collects
  * @version 1.13.0 - php_sandbox_status, which takes nothing (agent 1.155.0)
@@ -85,6 +87,10 @@ class ObserveWordAsk {
 	/** The older observe word a builder may send instead, to an agent that predates the word asked for. */
 	const OLDER_NAMES = array('mailbox_status' => array('spam_learning_status'));
 
+	/** The parameters that are whole numbers, and what each counts. unit_journal's minutes are checked where it is built. */
+	const NUMBERS = array('since' => 'seconds since 1970 (UTC)', 'lines' => 'lines', 'rows' => 'rows', 'hours' => 'hours',
+		'older_than_hours' => 'hours');
+
 	/** Seconds between looks at the job while waiting. */
 	const POLL_SECONDS = 1.5;
 
@@ -126,6 +132,12 @@ class ObserveWordAsk {
 		$unknown = self::unknownParameter($word, $in);
 		if ($unknown !== null) {
 			throw new Exception($unknown);
+		}
+		// Text that is not a whole number is refused, not read as the digits it starts with.
+		foreach (array_intersect_key(self::NUMBERS, $in) as $key => $counts) {
+			if ($in[$key] !== null && $in[$key] !== '' && filter_var($in[$key], FILTER_VALIDATE_INT) === false) {
+				throw new Exception($key . ' is a whole number of ' . $counts . '.');
+			}
 		}
 		switch ($word) {
 			case 'site_log':

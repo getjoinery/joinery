@@ -15,6 +15,7 @@ class ContentVersionException extends SystemBaseException {}
  * location, item, agent file), keyed by cvn_type + cvn_foreign_key_id and
  * chained through cvn_previous_version_id / cvn_next_version_id.
  *
+ * @version 1.6 - a version can hold its record's subject line (cvn_subject): an email template's was lost by every edit
  * @version 1.5 - type_of() reads a kind by its name, and delete_kind() deletes every version of one kind (a plugin's uninstall)
  * @version 1.4 - delete_with(): a record deleted for good takes its versions along; they kept its text (B606)
  * @version 1.3 - show_in_record(): an edit form shows a loaded version (the pages read it and then showed the live record)
@@ -63,6 +64,8 @@ class ContentVersion extends SystemBase {
 	    'cvn_title' => array('type'=>'varchar(255)'),
 	    'cvn_usr_user_id' => array('type'=>'int4'),
 	    'cvn_description' => array('type'=>'varchar(255)'),
+	    // The subject line, for a kind that has one; NULL where none was recorded.
+	    'cvn_subject' => array('type'=>'varchar(255)'),
 	    'cvn_type' => array('type'=>'varchar(255)'),
 	    'cvn_foreign_key_id' => array('type'=>'int4', 'required'=>true),
 	    'cvn_next_version_id' => array('type'=>'int4'),
@@ -93,18 +96,14 @@ function get_previous_version(){
 	const MAX_VERSIONS_PER_ITEM = 100;
 
 	/**
-	 * Record a version of a row being saved. Its caller's own write rule has
-	 * already decided (the model asks guard_raw_write('write') first, or calls
-	 * this after its save), so the version rows are that save's bookkeeping.
-	 */
-	/**
-	 * Show a saved version in an edit form: put its content (and title, when
-	 * given a column for it) onto $record in memory, so a form built from the
-	 * record shows that version. Nothing is saved until the editor submits.
+	 * Show a saved version in an edit form: put its content (and title and
+	 * subject, when given a column for them) onto $record in memory, so a form
+	 * built from the record shows that version. Nothing is saved until the
+	 * editor submits. A version that holds no subject leaves the record's.
 	 * A version of another record, or of another kind, is ignored.
 	 * Returns the version shown, or NULL.
 	 */
-	static function show_in_record($version_id, SystemBase $record, $type, $content_column, $title_column = NULL) {
+	static function show_in_record($version_id, SystemBase $record, $type, $content_column, $title_column = NULL, $subject_column = NULL) {
 		if (!$version_id || !$record->key) {
 			return NULL;
 		}
@@ -119,16 +118,24 @@ function get_previous_version(){
 		if ($title_column !== NULL && (string)$version->get('cvn_title') !== '') {
 			$record->set($title_column, $version->get('cvn_title'));
 		}
+		if ($subject_column !== NULL && $version->get('cvn_subject') !== NULL) {
+			$record->set($subject_column, $version->get('cvn_subject'));
+		}
 		return $version;
 	}
 
-	static function NewVersion($type, $foreign_key_id, $content, $description=NULL, $title=NULL){
-		return SystemBase::rule_checked_write(function () use ($type, $foreign_key_id, $content, $description, $title) {
-			return self::write_version($type, $foreign_key_id, $content, $description, $title);
+	/**
+	 * Record a version of a row being saved. Its caller's own write rule has
+	 * already decided (the model asks guard_raw_write('write') first, or calls
+	 * this after its save), so the version rows are that save's bookkeeping.
+	 */
+	static function NewVersion($type, $foreign_key_id, $content, $description=NULL, $title=NULL, $subject=NULL){
+		return SystemBase::rule_checked_write(function () use ($type, $foreign_key_id, $content, $description, $title, $subject) {
+			return self::write_version($type, $foreign_key_id, $content, $description, $title, $subject);
 		});
 	}
 
-	private static function write_version($type, $foreign_key_id, $content, $description, $title){
+	private static function write_version($type, $foreign_key_id, $content, $description, $title, $subject){
 		$session = SessionControl::get_instance();
 		$results = new MultiContentVersion(array('type' => $type, 'foreign_key_id' => $foreign_key_id), array('content_version_id' => 'DESC'));
 		$last_item = $results->first();
@@ -137,6 +144,7 @@ function get_previous_version(){
 			$new_item = new ContentVersion(NULL);
 			$new_item->set('cvn_title', $title);
 			$new_item->set('cvn_description', $description);
+			$new_item->set('cvn_subject', $subject);
 			$new_item->set('cvn_type', $type);
 			$new_item->set('cvn_content', $content);
 			$new_item->set('cvn_foreign_key_id', $foreign_key_id);
@@ -156,6 +164,7 @@ function get_previous_version(){
 			$new_item = new ContentVersion(NULL);
 			$new_item->set('cvn_title', $title);
 			$new_item->set('cvn_description', $description);
+			$new_item->set('cvn_subject', $subject);
 			$new_item->set('cvn_type', $type);
 			$new_item->set('cvn_content', $content);
 			$new_item->set('cvn_foreign_key_id', $foreign_key_id);
