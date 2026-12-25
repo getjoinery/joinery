@@ -19,6 +19,7 @@
  * Defaults target the site this code serves, pinned to its origin IP (bypasses
  * Cloudflare so headers/status are the app's own).
  *
+ * @version 1.2.0 - an original whose stored length is not the recorded one is not served (S101)
  * @version 1.1.1
  */
 
@@ -113,6 +114,44 @@ try {
 		ok('cloud-private signed response streams (no redirect)', $r['status'] == 200);
 	} else {
 		echo "NOTE - fixture stored locally; cloud-private stream path exercised by code path parity (same gate variable)\n";
+	}
+
+	// ---- An original whose length is not the recorded one is not served (S101)
+	// Cut or emptied in the store, it would go out short with a 200, and an
+	// end-to-end reader cannot tell a copy cut after a whole piece from the file.
+	// A server fault, not a 404: a sync client reads a 404 on a link as gone and
+	// asks again at once, for ever.
+	$stored = $file->storage_driver() === 'cloud' ? null : $file->get_filesystem_path('original');
+	if ($stored && is_file($stored)) {
+		$whole = file_get_contents($stored);
+		try {
+			file_put_contents($stored, substr($whole, 0, 5));
+			$r = http_get($file->mintSignedUrl('original', 120));
+			ok('a stored original cut short is not served', $r['status'] == 500 && strpos($r['body'], $bytes) === false, 'status ' . $r['status']);
+			file_put_contents($stored, '');
+			$r = http_get($file->mintSignedUrl('original', 120));
+			ok('nor an emptied one', $r['status'] == 500, 'status ' . $r['status']);
+			// A rewrite clears the hash before it writes, and its new length is
+			// recorded last: a level change stopped between the two must not
+			// leave a good file refused for good.
+			$db = DbConnector::get_instance()->get_db_link();
+			$blob_id = (int)$file->get('fil_fbb_file_blob_id');
+			$sha = $db->query('SELECT fbb_sha256 FROM fbb_file_blobs WHERE fbb_file_blob_id = ' . $blob_id)->fetchColumn();
+			$db->prepare('UPDATE fbb_file_blobs SET fbb_sha256 = NULL WHERE fbb_file_blob_id = ?')->execute(array($blob_id));
+			try {
+				file_put_contents($stored, $whole . 'x');
+				$r = http_get($file->mintSignedUrl('original', 120));
+				ok('a blob whose hash a rewrite has cleared is served at its new length', $r['status'] == 200 && $r['body'] === $whole . 'x', 'status ' . $r['status']);
+			} finally {
+				$db->prepare('UPDATE fbb_file_blobs SET fbb_sha256 = ? WHERE fbb_file_blob_id = ?')->execute(array($sha, $blob_id));
+			}
+		} finally {
+			file_put_contents($stored, $whole);
+		}
+		$r = http_get($file->mintSignedUrl('original', 120));
+		ok('the whole original serves again', $r['status'] == 200 && $r['body'] === $bytes, 'status ' . $r['status']);
+	} else {
+		echo "NOTE - fixture stored in the cloud; the length check is the same call after the fetch\n";
 	}
 } finally {
 	if ($file && $file->key) {

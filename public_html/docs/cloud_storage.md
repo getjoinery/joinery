@@ -731,6 +731,13 @@ allowlist (`File::is_inline_safe_type()`: png/jpeg/gif/webp/avif). Any other
 type — including `image/svg+xml` — is served as a download, so a script-bearing
 SVG can never render inline from our origin.
 
+It also refuses a whole original whose stored length is not the one its blob
+records (`fbb_size_bytes`), with a 500 that a client waits out, and logs it:
+bytes cut or emptied in the store, or by a failing disk, never go out as the
+file. Only a blob with a hash is compared; a rewrite clears the hash before it
+writes, so bytes changed on purpose are not refused while their new length is
+being recorded. A ranged bucket read and a size variant are not compared.
+
 ## Bucket Policy / Setup
 
 Every bucket is **private**. Save refuses one that is not.

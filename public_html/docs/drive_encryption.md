@@ -267,9 +267,10 @@ files (`File::is_encrypted()` is the gate):
 - **Data** — `FileKeyGrant` (`data/file_key_grants_class.php`); `fol_encrypted`;
   `fil_encrypted`; `fil_encrypted_metadata`.
 - **Actions** (`logic/{name}_logic.php` + `{name}_logic_descriptor()`):
-  - `drive_public_keys` — two modes: `identifiers` batch-resolves members'
-    `drive` vault public keys for share wraps (null for a member with no Drive
-    vault); `folder_id` returns the folder's full reader set — owner plus every
+  - `drive_public_keys` — two modes, each answering with the `drive` vault
+    public key of a set of readers the server works out itself (null for a
+    member with no Drive vault); it takes no list of members from the caller.
+    `folder_id` returns the folder's full reader set — owner plus every
     grant holder on the folder or an ancestor — for upload-time sealing
     (requires write access to the folder); `entity_type` + `entity_id`
     returns the key plan: every Fortress file under it with the caller's own
@@ -477,7 +478,11 @@ mints over. On entry both directions check what is actually on disk
 raise that got as far as the swap and is finished in place (the plaintext size
 comes from the container's length, so this stays locked-safe); a Private row over
 plaintext is a lower in the same position, when that plaintext is the size the
-raise recorded; any other bytes are refused and the key stays. A container with no wrapping on its
+raise recorded; any other bytes are refused and the key stays. Either resume
+leaves the blob as a whole rewrite does: the length of the bytes it found, and
+no content hash. A rewrite records its new length last, so a pass killed
+between the two left the old record, and a copy fetched back from the file
+store, or the file served whole, would be refused against it. A container with no wrapping on its
 row is refused rather than sealed again — a second layer over an inner key that
 no longer exists would end the file — and the batch leaves it in the backlog with
 a log line. A resumed raise has no plaintext left to render a thumbnail from, so

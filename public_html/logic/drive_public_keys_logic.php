@@ -7,11 +7,7 @@
  * is null for a member who has not set up a Drive vault (the dialog then tells
  * the owner that member can't receive encrypted files yet).
  *
- * Input `identifiers`: a list of user ids and/or email addresses. Emails resolve
- * to a user server-side. The response echoes each identifier with its public key
- * (or null), plus the resolved user id when known.
- *
- * Input `folder_id` (alternative mode): resolve the folder's full READER set —
+ * Input `folder_id`: resolve the folder's full READER set —
  * the owner plus every holder of an access grant on the folder or an ancestor —
  * and return their keys. An encrypted upload seals its file key to this set, so
  * the file lands readable by everyone who can already reach it. Requires write
@@ -26,6 +22,10 @@
  * grantees. Admits whoever drive_key_grants_sync takes keys from: the owner,
  * or staff through the model's own check.
  *
+ * Nothing here takes an email or a number from the caller: a list of either,
+ * answered with who has an account, turned an address into a member and back.
+ *
+ * @version 1.2 - the identifiers mode is gone (S80)
  * @version 1.1 - key-plan mode (entity_type + entity_id)
  */
 
@@ -34,7 +34,6 @@ function drive_public_keys_logic(array $input): LogicResult {
 	require_once(PathHelper::getIncludePath('includes/DriveHelper.php'));
 	require_once(PathHelper::getIncludePath('includes/VaultClientCustody.php'));
 	require_once(PathHelper::getIncludePath('data/user_encryption_vaults_class.php'));
-	require_once(PathHelper::getIncludePath('data/users_class.php'));
 
 	$settings = Globalvars::get_instance();
 	$session  = SessionControl::get_instance();
@@ -65,28 +64,16 @@ function drive_public_keys_logic(array $input): LogicResult {
 	}
 
 	$folder_id = (isset($input['folder_id']) && (int)$input['folder_id'] > 0) ? (int)$input['folder_id'] : 0;
-	if ($folder_id) {
-		$folder = DriveHelper::load_folder($folder_id);
-		if (!$folder || !DriveHelper::can_write(DriveHelper::ENTITY_FOLDER, $folder, $user_id, $session->get_permission())) {
-			return LogicResult::error('You do not have access to that folder.', array('reason' => 'forbidden', 'standing' => true));
-		}
-		$raw = DriveHelper::reader_user_ids_for_folder($folder);
-	} else {
-		$raw = isset($input['identifiers']) && is_array($input['identifiers']) ? $input['identifiers'] : array();
+	if (!$folder_id) {
+		return LogicResult::error('Name a folder, or a file or folder to plan keys for.', array('reason' => 'invalid_request', 'standing' => true));
+	}
+	$folder = DriveHelper::load_folder($folder_id);
+	if (!$folder || !DriveHelper::can_write(DriveHelper::ENTITY_FOLDER, $folder, $user_id, $session->get_permission())) {
+		return LogicResult::error('You do not have access to that folder.', array('reason' => 'forbidden', 'standing' => true));
 	}
 	$out = array();
-	foreach ($raw as $ident) {
-		$ident = trim((string)$ident);
-		if ($ident === '') {
-			continue;
-		}
-		$uid = 0;
-		if (is_numeric($ident)) {
-			$uid = (int)$ident;
-		} else {
-			$u = User::GetByEmail($ident);
-			$uid = ($u && $u->key) ? (int)$u->key : 0;
-		}
+	foreach (DriveHelper::reader_user_ids_for_folder($folder) as $reader) {
+		$uid = (int)$reader;
 		$public_key = null;
 		if ($uid > 0) {
 			$vault = UserEncryptionVault::loadForUser($uid, 'drive');
@@ -97,7 +84,7 @@ function drive_public_keys_logic(array $input): LogicResult {
 			}
 		}
 		$out[] = array(
-			'identifier' => $ident,
+			'identifier' => (string)$uid,
 			'user_id'    => $uid > 0 ? $uid : null,
 			'public_key' => $public_key,
 		);
@@ -108,7 +95,7 @@ function drive_public_keys_logic(array $input): LogicResult {
 
 function drive_public_keys_logic_descriptor(): array {
 	return array(
-		'description'      => 'Resolve members\' drive-scope vault public keys for encrypted-file key wraps. Body carries either `identifiers` (a list of user ids and/or emails — the share-dialog mode) or `folder_id` (returns the folder\'s full reader set: owner + all grant holders; requires write access — the encrypted-upload mode), or `entity_type` + `entity_id` (every Fortress file under it with the caller\'s own wrapped key and its readers — the key re-wrap mode). Both are validated in the logic and pass the boundary untouched.',
+		'description'      => 'Resolve members\' drive-scope vault public keys for encrypted-file key wraps. Body carries either `folder_id` (returns the folder\'s full reader set: owner + all grant holders; requires write access — the encrypted-upload mode), or `entity_type` + `entity_id` (every Fortress file under it with the caller\'s own wrapped key and its readers — the key re-wrap mode). Both are validated in the logic and pass the boundary untouched.',
 		'requires_session' => true,
 		'requires_setting' => 'drive_active',
 		'mutates'          => false,

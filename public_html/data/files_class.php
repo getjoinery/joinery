@@ -62,6 +62,7 @@ interface FileRemote {
  * File — uploaded file records: storage (local/cloud), visibility, resizing,
  * serving gates, and signed URLs (docs/file_signed_urls.md).
  *
+ * @version 1.29.5 - a whole original whose stored length is not its recorded one is refused, not sent (S101)
  * @version 1.29.4 - an upload shares stored bytes only while they are still the ones it matched (B577)
  * @version 1.29.3 - text cut to a length is cut between characters, never inside one
  * @version 1.29.2 - a file stored as .bin under its own extension's name (vault_kdbx_ab12cd34.bin) downloads as
@@ -1313,6 +1314,31 @@ public static function get_by_name($name, $search_deleted = false) {
 			header('Retry-After: 60');
 			echo 'This file cannot be opened right now. Try again in a minute.';
 			return;
+		}
+
+		// A whole original whose length is not the recorded one is not this
+		// file (S101): cut or emptied in the store, or on a failing disk. An
+		// end-to-end reader cannot tell a copy cut after a whole piece from the
+		// file, and a plain one would be served short; the sealed reader checks
+		// its own (assertContainerIsWhole). Only a blob with a hash is held to
+		// its length: a rewrite clears the hash before it writes, so a level
+		// change stopped between the new bytes and their length is not refused.
+		// A fetched span is only the part asked for. Answered as a server fault
+		// (a client waits and asks again, a 404 would read as gone) and without
+		// ending the script, so the caller still removes a fetched copy.
+		if (($size_key === null || $size_key === 'original') && !is_array($range_info)) {
+			$blob = $this->_blob();
+			$recorded = ($blob && (string)$blob->get('fbb_sha256') !== '') ? (int)$blob->get('fbb_size_bytes') : 0;
+			$actual = @filesize($path);
+			if ($recorded > 0 && $actual !== false && (int)$actual !== $recorded) {
+				error_log('File::serve_from_path: file ' . intval($this->key) . ' refused: its stored original is '
+					. (int)$actual . ' bytes where ' . $recorded . ' are recorded.');
+				http_response_code(500);
+				header('Content-Type: text/plain; charset=utf-8');
+				header('Cache-Control: no-store');
+				echo 'What is stored for this file is not the file that was saved, so it is not sent.';
+				return;
+			}
 		}
 
 		// Sealed content that streams gets the whole serve path to itself: it can

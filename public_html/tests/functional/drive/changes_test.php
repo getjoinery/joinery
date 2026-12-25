@@ -69,7 +69,7 @@ FileChange::record(FileChange::KIND_CONTENT, 'file', $X->key, $owner->key, $owne
 
 drive_rename_logic(array('entity_type' => 'file', 'entity_id' => $X->key, 'name' => 'x-renamed.txt'));   // renamed
 drive_move_logic(array('entity_type' => 'file', 'entity_id' => $X->key, 'parent_id' => $Fdest));         // moved
-drive_share_sync_logic(array('entity_type' => 'file', 'entity_id' => $X->key, 'grants' => array((string)$grantee->key => 'viewer'))); // grant_changed
+drive_share_sync_logic(array('entity_type' => 'file', 'entity_id' => $X->key, 'grants' => array($grantee->get('usr_email') => 'viewer'))); // grant_changed
 drive_trash_logic(array('entity_type' => 'file', 'entity_id' => $X->key));                               // trashed
 drive_restore_logic(array('entity_type' => 'file', 'entity_id' => $X->key));                             // restored
 drive_delete_forever_logic(array('entity_type' => 'file', 'entity_id' => $X->key, 'confirm' => true));   // deleted
@@ -100,7 +100,7 @@ $Y = File::createFromBytes('y-' . bin2hex(random_bytes(6)), 'y.txt', 'text/plain
 $Y->set('fil_fol_folder_id', $F); $Y->save();
 $made_files[] = $Y->key;
 $before_share = (int)$dblink->query("SELECT COALESCE(MAX(fch_file_change_id),0) FROM fch_file_changes")->fetchColumn();
-drive_share_sync_logic(array('entity_type' => 'file', 'entity_id' => $Y->key, 'grants' => array((string)$grantee->key => 'viewer')));
+drive_share_sync_logic(array('entity_type' => 'file', 'entity_id' => $Y->key, 'grants' => array($grantee->get('usr_email') => 'viewer')));
 drive_rename_logic(array('entity_type' => 'file', 'entity_id' => $Y->key, 'name' => 'y-renamed.txt'));
 
 $session->clear_api_user();
@@ -239,7 +239,7 @@ $R = File::createFromBytes('r-' . bin2hex(random_bytes(6)), 'revoked.txt', 'text
 $R->set('fil_fol_folder_id', $F); $R->save();
 $made_files[] = $R->key;
 drive_share_sync_logic(array('entity_type' => 'file', 'entity_id' => $R->key,
-	'grants' => array((string)$grantee->key => 'viewer')));
+	'grants' => array($grantee->get('usr_email') => 'viewer')));
 
 $cur_rev = (int)$dblink->query("SELECT COALESCE(MAX(fch_file_change_id),0) FROM fch_file_changes")->fetchColumn();
 // Revoke: an empty grant map is the whole point of a reconcile endpoint.

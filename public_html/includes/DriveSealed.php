@@ -18,6 +18,7 @@
  * mail and chat use. The 'drive' scope is CLIENT custody and belongs to Fortress
  * folders, whose keys the server must never hold.
  *
+ * @version 1.5.3 - a resumed raise or lower records the length of the bytes it finds (B660)
  * @version 1.5.2 - a raise or lower reads a file whose bytes only the file store holds, fetched to disk, not memory,
  *   and only at the size and hash the blob records (B589, B597); a lower refuses a container shorter than the row
  *   says (B593)
@@ -337,6 +338,9 @@ class DriveSealed {
 				. 'Sealing it again would bury the bytes under a second key, so it is left untouched.');
 		}
 		$plain_size = SealedFileContainer::plainSize($src);
+		// The record first, as the lower's resume does: stopped between the
+		// two, the row still says Standard and the next pass comes back to it.
+		self::recordBlobLength($file, @filesize($src));
 		$file->set('fil_protection_level', ProtectionLevel::PRIVATE_);
 		$file->set('fil_plain_size_bytes', $plain_size);
 		$file->save();
@@ -371,6 +375,32 @@ class DriveSealed {
 			// The bytes are this file's alone (split above); its level change was the decision.
 			SystemBase::rule_checked_write(function () use ($blob) { $blob->save(); });
 		}
+	}
+
+	/**
+	 * Leave the blob as a whole rewrite leaves it (B660): the length of the
+	 * bytes the resume found, and no content hash.
+	 *
+	 * A rewrite records its new length last (FileBlob::rewrite()), so a pass
+	 * that died between the bytes and that write left the old length on the
+	 * blob; before 12-23 it wrote the hash with the length, so the old hash
+	 * stayed too. Read against either once the bytes are in the file store,
+	 * the fetched copy is refused (localPathFor()) and the file no longer
+	 * opens, and served whole it is refused as cut (File::serve_from_path()).
+	 */
+	private static function recordBlobLength(File $file, $size) {
+		$blob = $file->_blob();
+		if ($size === false || !$blob || !$blob->key) {
+			return;
+		}
+		if ((int)$blob->get('fbb_size_bytes') === (int)$size && (string)$blob->get('fbb_sha256') === '') {
+			return;
+		}
+		$blob->set('fbb_size_bytes', (int)$size);
+		$blob->set('fbb_sha256', null);
+		// The bytes are this file's alone (a rewrite splits a shared blob first);
+		// its level change was the decision.
+		SystemBase::rule_checked_write(function () use ($blob) { $blob->save(); });
 	}
 
 	/**
@@ -417,6 +447,7 @@ class DriveSealed {
 					. ' bytes that are not a container, where ' . (int)$recorded
 					. ' were sealed; the key is kept rather than taken as an interrupted lower.');
 			}
+			self::recordBlobLength($file, $restored);
 			self::finishLower($file);
 			error_log('Drive level change: file ' . (int)$file->key
 				. ' resumed from an interrupted lower (bytes were already plaintext).');

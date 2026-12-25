@@ -174,7 +174,7 @@ $session->clear_api_user();
 $session->set_api_user($ownerA->key);
 $rF = drive_folder_create_logic(array('name' => 'FixShared_' . bin2hex(random_bytes(3))));
 $sharedF = (int)$rF->data['folder']['id']; $made_folders[] = $sharedF;
-drive_share_sync_logic(array('entity_type' => 'folder', 'entity_id' => $sharedF, 'grants' => array((string)$editorB->key => 'editor')));
+drive_share_sync_logic(array('entity_type' => 'folder', 'entity_id' => $sharedF, 'grants' => array($editorB->get('usr_email') => 'editor')));
 
 $usageA_before = DriveUsage::recompute($ownerA->key);
 
@@ -277,7 +277,7 @@ $rC = drive_folder_create_logic(array('name' => 'FixGrantedChild_' . bin2hex(ran
 $C = (int)$rC->data['folder']['id']; $made_folders[] = $C;
 $fInC = fixpack_file('in-c-' . bin2hex(random_bytes(6)), 'FindMeShared.bin', $ownerA->key, $C);
 $fInP = fixpack_file('in-p-' . bin2hex(random_bytes(6)), 'FindMePrivate.bin', $ownerA->key, $P);
-drive_share_sync_logic(array('entity_type' => 'folder', 'entity_id' => $C, 'grants' => array((string)$viewerC->key => 'viewer')));
+drive_share_sync_logic(array('entity_type' => 'folder', 'entity_id' => $C, 'grants' => array($viewerC->get('usr_email') => 'viewer')));
 
 $session->clear_api_user();
 $session->set_api_user($viewerC->key);
@@ -390,12 +390,54 @@ $rSync = drive_share_sync_logic(array(
 	'entity_type' => 'file',
 	'entity_id'   => (int)$fInC->key,
 	'grants'      => array(
-		(string)$viewerC->key            => 'viewer',
+		$viewerC->get('usr_email')       => 'viewer',
 		'nobody-here@invalid.example'    => 'editor',
 	),
 ));
 check(($rSync->data['granted_count'] ?? -1) === 1, 'granted_count counts only applied grants');
 check(($rSync->data['skipped'] ?? array()) === array('nobody-here@invalid.example'), 'unresolvable email is reported as skipped');
+
+// ---------------------------------------------------------------------------
+section('a number shares only with someone already on the list (S45)');
+
+// The file is shared with viewerC now, by email. The dialog sends a listed
+// person by number; any other number is skipped, with the same answer whether
+// or not an account has it, and makes no share and no notice.
+$session->clear_api_user();
+$strangerS = make_user('fixstranger');
+$closedU = make_user('fixclosed');
+(new User($closedU->key, TRUE))->soft_delete();
+$session->set_api_user($ownerA->key);
+$nobody = (int)$dblink->query('SELECT COALESCE(MAX(usr_user_id), 0) + 100000 FROM usr_users')->fetchColumn();
+$notices = function ($uid) use ($dblink) {
+	$q = $dblink->prepare('SELECT COUNT(*) FROM ntf_notifications WHERE ntf_usr_user_id = ?');
+	$q->execute(array((int)$uid));
+	return (int)$q->fetchColumn();
+};
+$stranger_notices = $notices($strangerS->key);
+$rNum = drive_share_sync_logic(array(
+	'entity_type' => 'file',
+	'entity_id'   => (int)$fInC->key,
+	'grants'      => array(
+		(string)$viewerC->key       => 'editor',
+		(string)$strangerS->key     => 'viewer',
+		(string)$nobody             => 'viewer',
+		$closedU->get('usr_email')  => 'viewer',
+	),
+));
+check(($rNum->data['granted_count'] ?? -1) === 1, 'only the person already on the list counts', json_encode($rNum->data));
+check(($rNum->data['skipped'] ?? array()) === array((string)$strangerS->key, (string)$nobody, $closedU->get('usr_email')),
+	'a stranger\'s number, a number nobody has and a closed account are skipped alike', json_encode($rNum->data['skipped'] ?? null));
+check(FileAccessGrant::role_for('file', (int)$fInC->key, $viewerC->key) === 'editor', 'a listed person\'s number still changes their role');
+check(FileAccessGrant::role_for('file', (int)$fInC->key, $strangerS->key) === null, 'the stranger holds no share');
+check($notices($strangerS->key) === $stranger_notices, 'and is sent no notice');
+$rMail = drive_share_sync_logic(array(
+	'entity_type' => 'file',
+	'entity_id'   => (int)$fInC->key,
+	'grants'      => array((string)$viewerC->key => 'editor', $strangerS->get('usr_email') => 'viewer'),
+));
+check(($rMail->data['granted_count'] ?? -1) === 2 && FileAccessGrant::role_for('file', (int)$fInC->key, $strangerS->key) === 'viewer',
+	'the same person added by email is shared with');
 
 // ---------------------------------------------------------------------------
 section('the dedup short-circuit obeys the sibling-name rule and creates in place');

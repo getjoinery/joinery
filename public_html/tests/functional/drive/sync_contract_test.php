@@ -189,7 +189,7 @@ check($trashed_row !== null && $trashed_row['download_url'] === null, 'drive_ind
 
 // Shared scope: what the grantee reaches, annotated with the granting root.
 drive_share_sync_logic(array('entity_type' => 'folder', 'entity_id' => $F,
-	'grants' => array((string)$grantee->key => 'viewer')));
+	'grants' => array($grantee->get('usr_email') => 'viewer')));
 
 $session->set_api_user($grantee->key);
 $shared = drive_index_logic(array('scope' => 'shared', 'limit' => 2000));

@@ -799,6 +799,21 @@ $rr_cipher_size = filesize($rr->get_filesystem_path('original'));
 
 $dblink->prepare("UPDATE fil_files SET fil_protection_level = 'standard', fil_plain_size_bytes = NULL
 	WHERE fil_file_id = ?")->execute(array((int)$rr->key));
+// A rewrite records the new length last, so a pass killed after the swap left
+// the plaintext's length on the blob, and before 12-23 its hash as well.
+$rr_blob = (int)$rr->get('fil_fbb_file_blob_id');
+$blob_size = function () use ($dblink, $rr_blob) {
+	$q = $dblink->prepare('SELECT fbb_size_bytes FROM fbb_file_blobs WHERE fbb_file_blob_id = ?');
+	$q->execute(array($rr_blob));
+	return (int)$q->fetchColumn();
+};
+$blob_sha = function () use ($dblink, $rr_blob) {
+	$q = $dblink->prepare('SELECT fbb_sha256 FROM fbb_file_blobs WHERE fbb_file_blob_id = ?');
+	$q->execute(array($rr_blob));
+	return (string)$q->fetchColumn();
+};
+$dblink->prepare('UPDATE fbb_file_blobs SET fbb_size_bytes = ?, fbb_sha256 = ? WHERE fbb_file_blob_id = ?')
+	->execute(array(strlen($rr_plain), hash('sha256', $rr_plain), $rr_blob));
 $rr = new File($rr->key, true);
 check(!$rr->is_sealed() && SealedFileContainer::looksSealed($rr->get_filesystem_path('original')),
 	'the interrupted state is set up: a Standard row over sealed bytes');
@@ -810,12 +825,33 @@ check($resumed === strlen($rr_plain) && (int)$rr->get('fil_plain_size_bytes') ==
 	'it recovers the plaintext size from the container, with no key needed');
 check((int)filesize($rr->get_filesystem_path('original')) === (int)$rr_cipher_size,
 	'the bytes were NOT sealed a second time');
+check($blob_size() === (int)$rr_cipher_size && $blob_sha() === '',
+	'and the blob records the length of the bytes it found and no old hash, so the file store copy is not refused later (B660)',
+	$blob_size() . ' recorded, ' . $rr_cipher_size . ' stored, hash ' . ($blob_sha() === '' ? 'none' : 'kept'));
 if ($window_ok) {
 	drvpriv_unlock($owner->key, $kp['secret']);
 	$rr_back = '';
 	DriveSealed::openTo($rr, function ($b) use (&$rr_back) { $rr_back .= $b; });
 	check($rr_back === $rr_plain, 'and the file still opens to its original plaintext');
+
+	// The mirror: a lower killed after its plaintext went in, with the row still
+	// Private and the blob still the container's length.
+	file_put_contents($rr->get_filesystem_path('original'), $rr_plain);
+	clearstatcache();
+	$dblink->prepare('UPDATE fbb_file_blobs SET fbb_sha256 = ? WHERE fbb_file_blob_id = ?')
+		->execute(array(str_repeat('ab', 32), $rr_blob));
+	check($blob_size() === (int)$rr_cipher_size && $rr->is_sealed(), 'an interrupted lower is set up: a Private row over plaintext');
+	$lowered = DriveSealed::unsealExistingFile($rr);
+	$rr = new File($rr->key, true);
+	check($lowered === strlen($rr_plain) && !$rr->is_sealed() && $rr->read_bytes() === $rr_plain,
+		'the resumed lower converges the row');
+	check($blob_size() === strlen($rr_plain) && $blob_sha() === '', 'and records the length of the plaintext it found and no old hash (B660)',
+		$blob_size() . ' recorded, hash ' . ($blob_sha() === '' ? 'none' : 'kept'));
 	drvpriv_lock($owner->key);
+	// The orphan case below starts from sealed bytes again.
+	DriveSealed::sealExistingFile($rr);
+	$rr = new File($rr->key, true);
+	$rr_cipher_size = filesize($rr->get_filesystem_path('original'));
 }
 
 // The unrecoverable shape: sealed bytes whose wrapping never landed. Sealing
@@ -828,6 +864,59 @@ try { DriveSealed::sealExistingFile($orphan); } catch (DriveSealedException $e) 
 check($threw_orphan, 'a container with no wrapping is refused, not re-sealed');
 check((int)filesize($orphan->get_filesystem_path('original')) === (int)$rr_cipher_size,
 	'and its bytes are left exactly as they were');
+
+// ---------------------------------------------------------------------------
+section('a record a stopped change left behind is repaired (migration 270)');
+
+// A raise stopped between its new bytes and their record, finished by a pass
+// from before 12-23: the row is Private over a container, and the blob still
+// records the plaintext's length and hash.
+require_once(PathHelper::getIncludePath('migrations/private_blob_records_after_a_stopped_change.php'));
+$lf = File::createFromBytes(str_repeat('left-behind. ', 300), 'left.txt', 'text/plain', (int)$owner->key,
+	array('fil_private' => true, 'fil_source' => File::SOURCE_DRIVE));
+$lf->set('fil_fol_folder_id', $pfolder->key); $lf->save(); $lf->load();
+$made_files[] = $lf->key;
+$lf_plain = $lf->read_bytes();
+DriveSealed::sealExistingFile($lf);
+$lf = new File($lf->key, true);
+$lf_blob = (int)$lf->get('fil_fbb_file_blob_id');
+$lf_path = $lf->get_filesystem_path('original');
+$lf_record = function () use ($dblink, $lf_blob) {
+	$q = $dblink->prepare('SELECT fbb_size_bytes, fbb_sha256 FROM fbb_file_blobs WHERE fbb_file_blob_id = ?');
+	$q->execute(array($lf_blob));
+	return $q->fetch(PDO::FETCH_ASSOC);
+};
+$dblink->prepare('UPDATE fbb_file_blobs SET fbb_size_bytes = ?, fbb_sha256 = ? WHERE fbb_file_blob_id = ?')
+	->execute(array(strlen($lf_plain), hash('sha256', $lf_plain), $lf_blob));
+ob_start();
+private_blob_records_after_a_stopped_change();
+ob_end_clean();
+$rec = $lf_record();
+check((int)$rec['fbb_size_bytes'] === (int)filesize($lf_path) && (string)$rec['fbb_sha256'] === '',
+	'a container recorded at its plaintext\'s length gets its own length and no hash',
+	$rec['fbb_size_bytes'] . ' recorded, ' . filesize($lf_path) . ' stored');
+ob_start();
+private_blob_records_after_a_stopped_change();
+ob_end_clean();
+check($lf_record() == $rec, 'run again, it changes nothing');
+
+// A lower stopped after its plaintext went in: the bytes are not a container,
+// and the next pass's resume finishes it.
+$lf_cipher = file_get_contents($lf_path);
+file_put_contents($lf_path, $lf_plain);
+clearstatcache(true, $lf_path);
+$dblink->prepare('UPDATE fbb_file_blobs SET fbb_size_bytes = ?, fbb_sha256 = ? WHERE fbb_file_blob_id = ?')
+	->execute(array(strlen($lf_plain), str_repeat('cd', 32), $lf_blob));
+ob_start();
+private_blob_records_after_a_stopped_change();
+ob_end_clean();
+$rec = $lf_record();
+check((int)$rec['fbb_size_bytes'] === strlen($lf_plain) && (string)$rec['fbb_sha256'] === str_repeat('cd', 32),
+	'plaintext under a Private row is left to the resume');
+// Back to the container and its record, as a whole raise leaves them.
+file_put_contents($lf_path, $lf_cipher);
+$dblink->prepare('UPDATE fbb_file_blobs SET fbb_size_bytes = ?, fbb_sha256 = NULL WHERE fbb_file_blob_id = ?')
+	->execute(array(strlen($lf_cipher), $lf_blob));
 
 // ---------------------------------------------------------------------------
 section('a truncated container is refused, not served short');

@@ -121,17 +121,23 @@ section('API: drive_public_keys / drive_key_grants_sync / drive_key_grants');
 $key = make_machine_key($owner->key, 'drvenc-' . bin2hex(random_bytes(3)));
 $H = key_headers($key['api_key']->get('apk_public_key'), $key['secret_key']);
 
-$pk = api_request('POST', '/api/v1/action/drive_public_keys', $H, array(
-	'identifiers' => array((string)$owner->key, (string)$friend->key, 'nobody-' . bin2hex(random_bytes(4)) . '@example.com'),
-));
+// A folder's readers: its owner and whoever it is shared with.
+FileAccessGrant::sync_for_entity(DriveHelper::ENTITY_FOLDER, $plain_folder->key, array((int)$friend->key => 'viewer'), $owner->key);
+$pk = api_request('POST', '/api/v1/action/drive_public_keys', $H, array('folder_id' => (int)$plain_folder->key));
 check($pk['status'] === 200, 'drive_public_keys returns 200');
 $keys = $pk['json']['data']['keys'] ?? array();
 $byUser = array();
 foreach ($keys as $k) { if (!empty($k['user_id'])) $byUser[(int)$k['user_id']] = $k['public_key']; }
 check(($byUser[$owner->key] ?? null) === $owner_pk, 'owner public key resolved');
 check(($byUser[$friend->key] ?? null) === $friend_pk, 'friend public key resolved');
-$null_count = 0; foreach ($keys as $k) { if ($k['public_key'] === null) $null_count++; }
-check($null_count === 1, 'unknown identifier resolves to a null key (no vault)');
+check(!isset($byUser[$stranger->key]), 'a stranger to the folder is not among its readers');
+FileAccessGrant::sync_for_entity(DriveHelper::ENTITY_FOLDER, $plain_folder->key, array(), $owner->key);
+
+// No list of addresses or numbers is answered with who has an account (S80).
+$by_list = api_request('POST', '/api/v1/action/drive_public_keys', $H, array(
+	'identifiers' => array((string)$friend->key, $friend->get('usr_email')),
+));
+check($by_list['status'] >= 400 && empty($by_list['json']['data']['keys']), 'a list of identifiers is refused, not resolved', 'status ' . $by_list['status']);
 
 // A key is only wrapped to a reader: the friend can read the file once it is
 // shared with them, and a stranger never can.

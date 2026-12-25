@@ -8,6 +8,7 @@
  * The page's #drive-config and #drive-initial JSON blocks carry its settings and
  * first listing.
  *
+ * @version 1.4 - an encrypted file's windows show its real name (B659); a person no longer shared with is said so, not "no member found" (S45)
  * @version 1.3 - uploads go through the shared transport (assets/js/drive-upload.js, JoineryDriveUpload)
  * @version 1.2 - notices show inside an open dialog and stay longer for longer messages */
 (function () {
@@ -46,7 +47,6 @@
 		if (text != null) e.textContent = text;
 		return e;
 	}
-	function esc(s) { var d = document.createElement('div'); d.textContent = s == null ? '' : s; return d.innerHTML; }
 
 	var ICONS = {
 		folder: '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>',
@@ -325,10 +325,7 @@
 
 		// Encrypted files show a locked placeholder until decryptVisible() swaps in
 		// the real name; encrypted folders get a lock badge next to their name.
-		var displayName = (it.entity_type === 'file' && it.encrypted)
-			? (it._name || 'Encrypted file')
-			: it.name;
-		var name = el('div', 'drv-item-name', displayName);
+		var name = el('div', 'drv-item-name', shownName(it));
 		// One badge, one meaning. Fortress says "only your browser can read this";
 		// Private says "the server can, but only while you're here".
 		if (it.encrypted) {
@@ -1143,9 +1140,15 @@
 	var shareTarget = null;
 	var shareGrants = []; // current [{user_id, email, name, role}]
 
+	// The name a person sees for an item. An encrypted file's stored name is a
+	// placeholder: its real one is decrypted into _name (decryptVisible()).
+	function shownName(it) {
+		return (it.entity_type === 'file' && it.encrypted) ? (it._name || 'Encrypted file') : it.name;
+	}
+
 	function openShare(it) {
 		shareTarget = it;
-		$('drvShareTitle').textContent = 'Share "' + it.name + '"';
+		$('drvShareTitle').textContent = 'Share "' + shownName(it) + '"';
 		$('drvNewLink').hidden = true; $('drvNewLink').innerHTML = '';
 		$('drvShareDialog').showModal();
 		loadShares();
@@ -1178,8 +1181,21 @@
 	function syncGrants(map) {
 		return api.post('drive_share_sync', { entity_type: shareTarget.entity_type, entity_id: shareTarget.id, grants: map })
 			.then(function (r) {
-				if (r && r.skipped && r.skipped.length) {
-					toast('No member found for: ' + r.skipped.join(', '));
+				// A number comes back only for someone no longer shared with (another
+				// window took them off); the server adds a new person by email alone.
+				// One notice: a second drawn at the same spot would hide the first.
+				var skipped = (r && r.skipped) || [];
+				var gone = skipped.filter(function (k) { return /^\d+$/.test(String(k)); });
+				var unknown = skipped.filter(function (k) { return !/^\d+$/.test(String(k)); });
+				var said = [];
+				if (unknown.length) {
+					said.push('No member found for: ' + unknown.join(', ') + '.');
+				}
+				if (gone.length) {
+					said.push('Someone on this list was taken off it elsewhere, so they were not added back. Add them again by email.');
+				}
+				if (said.length) {
+					toast(said.join(' '));
 				}
 				return loadShares();
 			})
@@ -1315,7 +1331,7 @@
 		var dlg = $('drvVersionsDialog');
 		var body = $('drvVersionsBody');
 		body.innerHTML = 'Loading…';
-		$('drvVersionsTitle').textContent = 'Version history — ' + it.name;
+		$('drvVersionsTitle').textContent = 'Version history — ' + shownName(it);
 		dlg.showModal();
 		api.post('drive_versions', { file_id: it.id }).then(function (r) {
 			body.innerHTML = '';

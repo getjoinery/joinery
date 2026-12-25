@@ -2,10 +2,10 @@
 
 /**
  * drive_share_sync — reconcile the full set of member grants on a Drive entity.
- * Owner (or staff) only. `grants` maps a grantee to a role; a grantee key may be
- * a numeric user id (the canonical contract) or an email address, which is
- * resolved to a user server-side (unknown emails are skipped). Newly-granted
- * users get a notification.
+ * Owner (or staff) only. `grants` maps a grantee to a role; a grantee key is the
+ * email address of a member to add, resolved server-side, or the numeric user id
+ * of someone the item is already shared with. Unknown emails, closed accounts and
+ * any other number are skipped. Newly-granted users get a notification.
  */
 
 function drive_share_sync_logic(array $input): LogicResult {
@@ -62,16 +62,27 @@ function drive_share_sync_logic(array $input): LogicResult {
 
 	// Resolve grants: keys may be user ids or emails. Unresolvable entries are
 	// reported back as `skipped` — never silently dropped.
+	//
+	// A number names only someone this item is already shared with (S45). The
+	// share dialog sends each listed person by number and adds a new person by
+	// the email the owner typed. Taken as it came, a number shared the item with
+	// whoever held it, and the shares list then gave back that person's name and
+	// email, which read out every member. Any other number is skipped, with the
+	// same answer whether or not an account has it. Read before the sync below
+	// changes the list.
+	$held = array_flip(FileAccessGrant::user_ids_for_entity($entity_type, $entity_id));
 	$raw = isset($input['grants']) && is_array($input['grants']) ? $input['grants'] : array();
 	$desired = array();
 	$skipped = array();
 	foreach ($raw as $key => $role) {
 		$role = ($role === 'editor') ? 'editor' : 'viewer';
 		if (is_numeric($key)) {
-			$uid = (int)$key;
+			$uid = isset($held[(int)$key]) ? (int)$key : 0;
 		} else {
+			// A closed account is no one to share with; GetByEmail hands one
+			// back when no live account has the address.
 			$u = User::GetByEmail(trim((string)$key));
-			$uid = ($u && $u->key) ? (int)$u->key : 0;
+			$uid = ($u && $u->key && !$u->get('usr_delete_time')) ? (int)$u->key : 0;
 		}
 		if ($uid > 0) {
 			$desired[$uid] = $role;
@@ -136,7 +147,7 @@ function drive_share_sync_logic(array $input): LogicResult {
 function drive_share_sync_logic_descriptor(): array {
 	return array(
 		'auth' => array('min_user_permission' => 0),
-		'description'      => 'Reconcile the member grants on a Drive file or folder (owner only). Body carries `grants`: a JSON object mapping each grantee (user id or email) to a role (viewer|editor). It is a map rather than a list, so it is validated in the logic (not the descriptor schema) and passes through the boundary untouched.',
+		'description'      => 'Reconcile the member grants on a Drive file or folder (owner only). Body carries `grants`: a JSON object mapping each grantee to a role (viewer|editor). A grantee is the email of a member to add, or the user id of someone the item is already shared with; any other id, an unknown email or a closed account comes back in `skipped`. It is a map rather than a list, so it is validated in the logic (not the descriptor schema) and passes through the boundary untouched.',
 		'requires_session' => true,
 		'requires_setting' => 'drive_active',
 		'mutates'          => true,

@@ -1915,3 +1915,13 @@
 		END IF;
 	END \$\$";
 	$migrations[] = $migration;
+
+	// A Drive file whose level change stopped between its new bytes and their
+	// record, finished by a pass from before 12-23, kept the old length and
+	// hash; it would be refused as cut. Idempotent.
+	$migration = array();
+	$migration['database_version'] = '270';
+	$migration['test'] = NULL;
+	$migration['migration_file'] = 'private_blob_records_after_a_stopped_change.php';
+	$migration['migration_sql'] = NULL;
+	$migrations[] = $migration;
