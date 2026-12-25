@@ -2,6 +2,7 @@
 /**
  * Drive — member file storage page.
  *
+ * @version 1.9 - version history rows hold their buttons together (the owner's Delete beside Restore)
  * @version 1.8 - loads the shared upload transport (assets/js/drive-upload.js)
  * @version 1.7 - the first listing and the settings are JSON blocks (no inline script)
  * @version 1.6 - New file dialog for the New menu's plugin creators
@@ -323,6 +324,7 @@ $new_file_fw   = $page->getFormWriter('drive_new_file', array('action' => '/driv
 .drv-versions{display:flex;flex-direction:column;gap:.5rem;max-height:50vh;overflow:auto}
 .drv-version-row{display:flex;align-items:center;justify-content:space-between;gap:.75rem;padding:.4rem 0;border-bottom:1px solid rgba(127,127,127,.15)}
 .drv-version-label{font-size:.88rem}
+.drv-version-actions{display:flex;gap:.4rem;flex-shrink:0}
 .drv-version-empty{opacity:.6;font-size:.88rem}
 .drv-share-h{margin:.6rem 0 .4rem;font-size:.95rem}
 .drv-share-list{display:flex;flex-direction:column;gap:.35rem;margin-bottom:.6rem}

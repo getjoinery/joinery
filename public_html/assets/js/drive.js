@@ -8,6 +8,7 @@
  * The page's #drive-config and #drive-initial JSON blocks carry its settings and
  * first listing.
  *
+ * @version 1.6 - the file's owner deletes old versions from the version history, one or all, after a confirm
  * @version 1.5 - an encrypted file's stored bytes are held to their recorded length and hash before it is opened (S101)
  * @version 1.4 - an encrypted file's windows show its real name (B659); a person no longer shared with is said so, not "no member found" (S45)
  * @version 1.3 - uploads go through the shared transport (assets/js/drive-upload.js, JoineryDriveUpload)
@@ -1362,11 +1363,16 @@
 
 	// ---- version history ---------------------------------------------------
 	function openVersions(it) {
+		$('drvVersionsTitle').textContent = 'Version history — ' + shownName(it);
+		$('drvVersionsDialog').showModal();
+		listVersions(it);
+	}
+
+	function listVersions(it) {
 		var dlg = $('drvVersionsDialog');
 		var body = $('drvVersionsBody');
+		var owner = it.owner_id === CFG.userId;
 		body.innerHTML = 'Loading…';
-		$('drvVersionsTitle').textContent = 'Version history — ' + shownName(it);
-		dlg.showModal();
 		api.post('drive_versions', { file_id: it.id }).then(function (r) {
 			body.innerHTML = '';
 			var head = el('div', 'drv-version-row');
@@ -1378,7 +1384,9 @@
 			}
 			r.versions.forEach(function (v) {
 				var row = el('div', 'drv-version-row');
-				row.appendChild(el('span', 'drv-version-label', 'v' + v.version_number + ' · ' + humanBytes(v.size) + ' · ' + fmtDate(v.create_time)));
+				var label = 'v' + v.version_number + ' · ' + humanBytes(v.size) + ' · ' + fmtDate(v.create_time);
+				row.appendChild(el('span', 'drv-version-label', label));
+				var actions = el('span', 'drv-version-actions');
 				var b = el('button', 'btn btn-secondary', 'Restore');
 				b.type = 'button';
 				b.onclick = function () {
@@ -1386,10 +1394,47 @@
 						.then(function () { dlg.close(); load(); })
 						.catch(function (e) { toast(e.message || 'Restore failed.', e); });
 				};
-				row.appendChild(b);
+				actions.appendChild(b);
+				if (owner) {
+					var d = el('button', 'btn btn-secondary', 'Delete');
+					d.type = 'button';
+					d.onclick = function () {
+						confirmVersionDelete(it, { version_id: v.version_id },
+							'This deletes version v' + v.version_number + ' (' + humanBytes(v.size) + ') for good.');
+					};
+					actions.appendChild(d);
+				}
+				row.appendChild(actions);
 				body.appendChild(row);
 			});
+			if (owner) {
+				var total = r.versions.reduce(function (n, v) { return n + (v.size || 0); }, 0);
+				var all = el('button', 'btn btn-danger', 'Delete all old versions');
+				all.type = 'button';
+				all.onclick = function () {
+					var n = r.versions.length;
+					confirmVersionDelete(it, { all: true }, (n === 1
+						? 'This deletes the one old version'
+						: 'This deletes all ' + n + ' old versions') + ' (' + humanBytes(total) + ') for good.');
+				};
+				var foot = el('div', 'drv-version-row');
+				foot.appendChild(all);
+				body.appendChild(foot);
+			}
 		}).catch(function (e) { body.textContent = e.message || 'Could not load versions.'; });
+	}
+
+	// The owner deletes old versions: no trash, and those the file is shared
+	// with can no longer restore them. The current content is not touched.
+	function confirmVersionDelete(it, which, what) {
+		var dlg = $('drvConfirmDialog');
+		$('drvConfirmBody').textContent = what + ' It does not go to the trash, and nobody can restore it afterwards. The current content stays as it is.';
+		$('drvConfirmOk').onclick = function () {
+			api.post('drive_version_delete', Object.assign({ file_id: it.id }, which))
+				.then(function () { dlg.close(); listVersions(it); load(); })
+				.catch(function (e) { toast(e.message || 'Delete failed.', e); });
+		};
+		dlg.showModal();
 	}
 
 	// ---- upload (resumable chunk protocol, per-file progress) --------------
