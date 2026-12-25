@@ -55,6 +55,12 @@
  * Nothing here prints a key or a credential; the index and every result carry
  * names, sizes and hashes of ciphertext only.
  *
+ * @version 1.10.0 - unopened_epochs(), held_under() and store_queue(): what is held under an epoch this machine's own key does not
+ *                   open is stored again by a run (BackupRunner::begin_objects()), so a site whose key was replaced
+ *                   comes to hold every offloaded file under the key it has; a copy made again that fails does not
+ *                   fail the run; the copy on record is held where the listing shows it (parse_listing() 'at'),
+ *                   whatever later copy of the name another epoch has; a name the index and held.json both
+ *                   record is taken from the later of the two
  * @version 1.9.3 - what the file store answers is checked against what it holds before it is stored (B595)
  * @version 1.9.2 - a release holds each row and asks its record again before the local bytes go (B565); nothing is judged
  *                  by file times any more
@@ -446,7 +452,9 @@ class BackupObjects {
 	 *                        that is no longer this site's — the same test a
 	 *                        chain applies (BackupChain::should_start_new)
 	 *   envelope_unopenable  the site key cannot open it (lost or re-minted) —
-	 *                        degrade to a new epoch, never fail every run
+	 *                        degrade to a new epoch, never fail every run; a
+	 *                        run stores again what an epoch like that holds
+	 *                        (unopened_epochs())
 	 *   objects_missing      backup storage was proven not to hold an object
 	 *                        stored under it, or the object has other bytes by
 	 *                        now; what is stored again goes under a new epoch,
@@ -584,7 +592,8 @@ class BackupObjects {
 	 * is re-encrypted and nothing is overwritten: the envelope it was re-sealed
 	 * from stays, and still opens with the key it was sealed to.
 	 * Epochs the site key cannot open are returned under 'unopenable' for
-	 * Recovery Readiness to report; nothing is re-copied automatically.
+	 * Recovery Readiness to report; the run stores their objects again
+	 * (unopened_epochs()).
 	 *
 	 * @param array $envelopes epoch id => decoded envelope, as read from backup storage
 	 */
@@ -619,6 +628,38 @@ class BackupObjects {
 			}
 		}
 		return array('resealed' => $resealed, 'unopenable' => $unopenable);
+	}
+
+	/**
+	 * The epochs, of these envelopes, that this machine's own key does not
+	 * open (epoch id => decoded envelope, as envelopes_site() or
+	 * envelopes_from_links() read them). A site's key is replaced when it is
+	 * lost, and a site restored on another machine has another: what was
+	 * stored under an epoch sealed to the key before opens only with a
+	 * recovery key, so the site can neither check it nor bring it back by
+	 * itself. A run stores those objects again under the epoch it has now
+	 * (held_under()). An epoch whose envelope was not read is not judged.
+	 */
+	public static function unopened_epochs(array $envelopes): array {
+		$out = array();
+		foreach ($envelopes as $id => $envelope) {
+			try {
+				BackupEnvelope::open_as_site((array)$envelope);
+			} catch (\Throwable $e) {
+				$out[] = (string)$id;
+			}
+		}
+		return $out;
+	}
+
+	/** The entries of a held set that sit under one of these epochs: name => entry. Pure. */
+	public static function held_under(array $held, array $epochs): array {
+		$set = array_fill_keys(array_map('strval', $epochs), true);
+		$out = array();
+		foreach ($held as $name => $entry) {
+			if (isset($set[(string)($entry['epoch'] ?? '')])) { $out[$name] = $entry; }
+		}
+		return $out;
 	}
 
 	/**
@@ -719,9 +760,12 @@ class BackupObjects {
 	 * objects/{epoch}/{name} is ignored, where a name is a stored file name
 	 * (no slash) or one namespace segment and a file ('mailbox/12.eml').
 	 * 'envelopes' marks each epoch that has one; 'envelope_names' lists them.
+	 * 'objects' has one entry a name, its copy under the latest epoch; 'at'
+	 * has every copy there is, 'epoch/name' => bytes, because a name can sit
+	 * under more than one epoch (it changed, or was stored again).
 	 */
 	public static function parse_listing(array $objects, $prefix) {
-		$out = array('objects' => array(), 'envelopes' => array(), 'envelope_names' => array());
+		$out = array('objects' => array(), 'envelopes' => array(), 'envelope_names' => array(), 'at' => array());
 		$prefix = ltrim((string)$prefix, '/');
 		foreach ($objects as $obj) {
 			$key = ltrim((string)($obj['key'] ?? ''), '/');
@@ -735,6 +779,7 @@ class BackupObjects {
 				continue;
 			}
 			$name = $at['name'];
+			$out['at'][$epoch . '/' . $name] = (int)($obj['size'] ?? 0);
 			$out['objects'][$name] = array(
 				'epoch'         => $epoch,
 				'object_bytes'  => (int)($obj['size'] ?? 0),
@@ -826,7 +871,10 @@ class BackupObjects {
 	 *
 	 * Site profile: the listing is the authority on presence and size; hashes
 	 * come from the newest index in backup storage (fetched by key) and from
-	 * held.json (what the tick stored since). An object the listing shows with
+	 * held.json (what the tick stored since); a name both record is taken from
+	 * the one that is right as of later. The copy either records is held
+	 * when the listing shows it where it is recorded, at its recorded size,
+	 * whatever later copy of the name there is. An object the listing shows with
 	 * no hash from either source is reported under 'unhashed' — the run
 	 * re-stores it if it can, which costs one upload and is the price of a
 	 * lost record, never the store.
@@ -913,19 +961,34 @@ class BackupObjects {
 			}
 		}
 		$known = $held_file + $from_index;
+		// Named by both: the later record. held.json is the later one when the
+		// tick stored since the index, and the earlier one when a run was cut
+		// off after its index was in backup storage and before it wrote the
+		// file. Taken from the file then, the next run would store again over
+		// the very copies that finished backup's index names.
+		foreach ($from_index as $name => $entry) {
+			if ((string)($entry['as_of'] ?? '') > (string)($known[$name]['as_of'] ?? '')) { $known[$name] = $entry; }
+		}
 		$held = array();
 		$unhashed = array();
 		// What the previous index recorded stored that the listing lacks: lost.
+		// Lacks at the place recorded: a later copy of the name elsewhere
+		// (it changed since, or another machine stored it) takes nothing away.
 		$lost = array();
 		foreach ($from_index as $name => $entry) {
-			if (!isset($shelf['objects'][$name]) || $shelf['objects'][$name]['epoch'] !== $entry['epoch']) {
+			if (!isset($shelf['at'][$entry['epoch'] . '/' . $name])) {
 				$lost[] = $entry['epoch'] . '/' . $name;
 			}
 		}
 		foreach ($shelf['objects'] as $name => $seen) {
 			$entry = $known[$name] ?? null;
-			if ($entry && $entry['object_sha256'] !== '' && (int)$entry['object_bytes'] === (int)$seen['object_bytes']
-				&& $entry['epoch'] === $seen['epoch']) {
+			// The copy on record is the one held, wherever else the name sits:
+			// it is there, at the size recorded. Judged by the latest epoch
+			// alone, a copy another machine stored later under a key of its
+			// own would hide this machine's good one, and each would store
+			// the other's files again on every run.
+			if ($entry && $entry['object_sha256'] !== ''
+				&& ($shelf['at'][$entry['epoch'] . '/' . $name] ?? -1) === (int)$entry['object_bytes']) {
 				$held[$name] = $entry;
 				continue;
 			}
@@ -1109,7 +1172,7 @@ class BackupObjects {
 	 * A run that examined the epoch envelopes writes down the ones it could not
 	 * re-seal: sealed to a recovery key that is no longer this site's, and not
 	 * openable with the site key either. Those objects open only with the
-	 * retired key, and nothing re-copies them; Recovery Readiness says so from
+	 * retired key until a run has stored them again; Recovery Readiness says so from
 	 * this file rather than by reading backup storage on a page load. An empty list
 	 * is written too — the fact that every epoch opens is a fact.
 	 */
@@ -1405,50 +1468,65 @@ class BackupObjects {
 	}
 
 	/**
+	 * What a store step takes, in order, each as [object, has local bytes]:
+	 * every object not held, or held and named in $replace; local originals
+	 * first, then the ones to fetch from the file store. Behind all of those,
+	 * in the same two groups, come the ones named in $later (name =>
+	 * anything): copies made again of what backup storage does hold, which
+	 * take what the budget leaves. Reads only whether an original is on disk.
+	 */
+	public static function store_queue(array $objects, array $held, array $replace = array(), array $later = array()): array {
+		$replace = array_fill_keys($replace, true);
+		$groups = array(array(), array(), array(), array());
+		foreach ($objects as $obj) {
+			$name = (string)$obj['name'];
+			if (isset($held[$name]) && !isset($replace[$name])) { continue; }
+			$is_local = !empty($obj['original']) && is_file($obj['original']);
+			$groups[(isset($later[$name]) ? 2 : 0) + ($is_local ? 0 : 1)][] = array($obj, $is_local);
+		}
+		return array_merge($groups[0], $groups[1], $groups[2], $groups[3]);
+	}
+
+	/**
 	 * The run's store step: every cloud blob not held, one at a time, inside
-	 * one budget of bytes and seconds. Local originals first; then blobs with
-	 * no local bytes, fetched one at a time from the file store (catch-up for
-	 * files offloaded before the store existed). What the budget leaves is
-	 * indexed `stored: false` and taken next run.
+	 * one budget of bytes and seconds, in store_queue()'s order: local
+	 * originals first; then blobs with no local bytes, fetched one at a time
+	 * from the file store (catch-up for files offloaded before the store
+	 * existed); then, the same way, the copies made again of what backup
+	 * storage does hold ($later). What the budget leaves is indexed
+	 * `stored: false`, or under the copy from before, and taken next run.
 	 *
 	 * One object failing to store is logged and left for the next run. Every
 	 * shelf write failing is not one bad object, it is a shelf that cannot be
-	 * written, and the run fails so that it is seen. A catch-up fetch failing
+	 * written, and the run fails so that it is seen — unless all that failed
+	 * were copies made again ($later): backup storage holds those, and one
+	 * that cannot be made again must not stop the backup of everything else,
+	 * tonight and every night after. A catch-up fetch failing
 	 * — the file store unreachable, or an object it no longer has — is a fact
 	 * about the file store, counted and reported, never a reason to fail the
 	 * backup of everything else.
 	 *
 	 * @param callable|null $epoch_fn returns the epoch on first need, so a run
 	 *                                with nothing to store mints none
+	 * @param array $later name => anything: objects not in $held that backup
+	 *                     storage does hold a copy of, to be stored behind the rest
 	 * @return array ['stored' => name => entry, 'attempted' => n, 'failed' => n,
 	 *                'fetch_failed' => n, 'busy' => n, 'budget_hit' => bool,
 	 *                'bytes' => n, 'catchup_left' => n]
 	 */
 	public static function store_missing(array $plan, callable $epoch_fn, array $objects, array $held,
-	                                     $budget_bytes, $budget_seconds, array $replace = array()) {
-		$replace = array_fill_keys($replace, true);
-		$local = array();
-		$remote = array();
-		foreach ($objects as $obj) {
-			$name = (string)$obj['name'];
-			if (isset($held[$name]) && !isset($replace[$name])) { continue; }
-			if (!empty($obj['original']) && is_file($obj['original'])) {
-				$local[] = $obj;
-			} else {
-				$remote[] = $obj;
-			}
-		}
+	                                     $budget_bytes, $budget_seconds, array $replace = array(), array $later = array()) {
+		$queue = self::store_queue($objects, $held, $replace, $later);
 
 		$result = array('stored' => array(), 'attempted' => 0, 'failed' => 0, 'fetch_failed' => 0, 'busy' => 0,
 			'budget_hit' => false, 'bytes' => 0, 'catchup_left' => 0);
-		if (!$local && !$remote) {
+		if (!$queue) {
 			return $result;
 		}
+		// Failures to store what backup storage has no copy of at all.
+		$failed_unheld = 0;
 		$epoch = null;
 		$started = time();
-		$queue = array_merge(
-			array_map(function ($o) { return array($o, true); }, $local),
-			array_map(function ($o) { return array($o, false); }, $remote));
 
 		foreach ($queue as $i => $item) {
 			list($obj, $is_local) = $item;
@@ -1494,6 +1572,7 @@ class BackupObjects {
 				$result['bytes'] += (int)$r['bytes'];
 			} catch (\Throwable $e) {
 				$result['failed']++;
+				if (!isset($later[(string)$obj['name']])) { $failed_unheld++; }
 				$result['catchup_left'] += $is_local ? 0 : 1;
 				error_log('BackupObjects: could not store ' . $obj['name'] . ': ' . $e->getMessage());
 			} finally {
@@ -1501,7 +1580,7 @@ class BackupObjects {
 			}
 		}
 
-		if (!$result['stored'] && $result['failed'] > 0) {
+		if (!$result['stored'] && $failed_unheld > 0) {
 			throw new BackupObjectsException(
 				'None of the ' . $result['failed'] . ' offloaded files this run tried to copy to backup storage '
 				. 'could be stored. Backup storage cannot be written; see the error log for the provider\'s answer.');

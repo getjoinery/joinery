@@ -13,6 +13,8 @@
  *   - the PHP cipher and `openssl enc` open each other's output, at every
  *     awkward length, and a wrong key is refused
  *   - epoch decisions: none, kept, recovery rotated, site key cannot open
+ *   - what is held under an epoch this machine's key does not open, and the
+ *     order a run stores in when some of it is copied again
  *   - backup storage picture from a listing; the held set from an index
  *   - the index: every cloud blob, stored or not, ciphertext facts only
  *   - the exclude list names the original and every variant, in both
@@ -125,6 +127,45 @@ check(BackupObjects::epoch_decision($stored, $fpr_b, true) === 'recovery_rotated
 check(BackupObjects::epoch_decision($stored, $fpr_a, false) === 'envelope_unopenable', 'the site key cannot open it → envelope_unopenable');
 check(BackupObjects::epoch_decision($stored, '', false) === 'envelope_unopenable', 'with no current fingerprint the rotation test is skipped, not failed');
 
+section('What is held under an epoch this machine\'s key does not open');
+
+$held_mix = array(
+	'a.jpg' => array('epoch' => 'epoch-20260901_000000', 'object_bytes' => 10, 'object_sha256' => 'aa'),
+	'b.bin' => array('epoch' => 'epoch-20261223_000000', 'object_bytes' => 20, 'object_sha256' => 'bb'),
+	'mailbox/7.eml' => array('epoch' => 'epoch-20260901_000000', 'object_bytes' => 30, 'object_sha256' => 'cc'),
+);
+check(array_keys(BackupObjects::held_under($held_mix, array('epoch-20260901_000000'))) === array('a.jpg', 'mailbox/7.eml'),
+	'held_under() names the entries under those epochs, and no other');
+check(BackupObjects::held_under($held_mix, array()) === array() && BackupObjects::held_under(array(), array('epoch-20260901_000000')) === array(),
+	'no such epoch, or nothing held: none');
+check(BackupObjects::held_under($held_mix, array('epoch-20260901_000000'))['a.jpg'] === $held_mix['a.jpg'], 'each as it was held');
+check(BackupObjects::unopened_epochs(array()) === array(), 'no envelope read: no epoch is judged');
+// An envelope this machine's key does not open is judged in backup_objects_run_test.php, which reads that key.
+// The order a store step takes them in. Two have their original on disk, two do not.
+$qdir = harness_scratch_dir('backup_objects') . '/queue-' . getmypid();
+@mkdir($qdir, 0700, true);
+harness_defer(function () use ($qdir) { exec('rm -rf ' . escapeshellarg($qdir)); });
+file_put_contents($qdir . '/a.jpg', 'a');
+file_put_contents($qdir . '/new-local.bin', 'n');
+$q_objects = array(
+	array('name' => 'a.jpg', 'original' => $qdir . '/a.jpg'),                 // held under the old epoch, bytes here
+	array('name' => 'new-remote.bin', 'original' => $qdir . '/absent-1'),     // never stored, bytes in the file store
+	array('name' => 'mailbox/7.eml', 'original' => ''),                       // held under the old epoch, bytes in the file store
+	array('name' => 'new-local.bin', 'original' => $qdir . '/new-local.bin'), // never stored, bytes here
+	array('name' => 'b.bin', 'original' => $qdir . '/absent-2'),              // held under an epoch that opens
+);
+$again = BackupObjects::held_under($held_mix, array('epoch-20260901_000000'));
+$queue = BackupObjects::store_queue($q_objects, array_diff_key($held_mix, $again), array(), $again);
+check(array_map(function ($i) { return $i[0]['name']; }, $queue) === array('new-local.bin', 'new-remote.bin', 'a.jpg', 'mailbox/7.eml'),
+	'what backup storage has no copy of goes first, local then remote; the copies made again follow, local then remote',
+	json_encode(array_map(function ($i) { return $i[0]['name']; }, $queue)));
+check(array_map(function ($i) { return $i[1]; }, $queue) === array(true, false, true, false), 'each says whether its bytes are on disk');
+check(array_map(function ($i) { return $i[0]['name']; }, BackupObjects::store_queue($q_objects, $held_mix)) === array('new-local.bin', 'new-remote.bin'),
+	'with nothing to copy again, what is held is left out and local goes first');
+check(array_map(function ($i) { return $i[0]['name']; }, BackupObjects::store_queue($q_objects, $held_mix, array('b.bin'))) === array('new-local.bin', 'new-remote.bin', 'b.bin'),
+	'a held object named for replacement is taken with the rest');
+check(BackupObjects::store_queue(array(), $held_mix) === array(), 'no objects: nothing to take');
+
 // ── Shelf picture and held set ─────────────────────────────────────────────
 section('Backup storage picture from a listing');
 
@@ -143,6 +184,13 @@ check(array_keys($shelf['objects']) === array('beach.jpg', 'dune.png'), 'objects
 check($shelf['objects']['beach.jpg']['epoch'] === 'epoch-20260901_000000' && (int)$shelf['objects']['beach.jpg']['object_bytes'] === 4194352,
 	'each carries its epoch and encrypted size');
 check(array_keys($shelf['envelopes']) === array('epoch-20260901_000000', 'epoch-20260915_000000'), 'envelopes are listed by epoch');
+// A name under two epochs: 'objects' keeps the later copy, 'at' keeps both.
+$twice = BackupObjects::parse_listing(array_merge($listing, array(
+	array('key' => $prefix . 'epoch-20260915_000000/beach.jpg.enc', 'size' => 4194400, 'last_modified' => ''),
+)), $prefix);
+check($twice['objects']['beach.jpg']['epoch'] === 'epoch-20260915_000000', 'a name stored under two epochs is listed once, at the later');
+check(($twice['at']['epoch-20260901_000000/beach.jpg'] ?? null) === 4194352 && ($twice['at']['epoch-20260915_000000/beach.jpg'] ?? null) === 4194400
+	&& count($twice['at']) === 3, 'and every copy is listed by epoch and name, with its size', json_encode($twice['at']));
 check(!isset($shelf['objects']['stray']) && !isset($shelf['objects']['notes.txt']), 'anything not objects/{epoch}/{name}.enc is ignored');
 
 // Offloaded mail is named in a namespace no stored file name can be in.

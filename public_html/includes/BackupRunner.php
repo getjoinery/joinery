@@ -33,6 +33,8 @@
  * profile sweeps its own working directory by age, because the machine holding
  * the files is the only one that can.
  *
+ * @version 1.58 - an offloaded file held under an epoch this machine's own key does not open is stored again, after what
+ *                backup storage has no copy of; the index and held.json name the copy from before until then
  * @version 1.57 - a backup of this site's own that retention leans on is looked for in the bucket: one with a file gone
  *                 releases nothing (is_stored()); storage that does not answer lets nothing go in that pass
  * @version 1.56 - each restore point tells retention its type, and the other family's points go to BackupSafety whole, so a
@@ -2714,17 +2716,48 @@ class BackupRunner {
 		$picture = BackupObjects::held($plan, self::previous_index_key($plan), $objects, $as_of);
 		$held    = $picture['held'];
 
+		// The envelope of each epoch in backup storage: the site profile reads
+		// them off its listing, the manager profile reads the ones its request
+		// linked. $examined says the run looked, whatever it found.
+		$envelopes = array();
+		$examined = false;
+		if (($plan['objects_source'] ?? 'listing') === 'listing') {
+			if (!empty($picture['shelf']['envelopes'])) {
+				$envelopes = BackupObjects::envelopes_site($plan, $picture['shelf']);
+			}
+			$examined = is_array($picture['shelf'] ?? null);
+		} elseif (!empty($plan['epoch_envelope_urls'])) {
+			$envelopes = BackupObjects::envelopes_from_links($plan, $plan['epoch_envelope_urls']);
+			$examined = true;
+		}
+
+		// What is held under an epoch this machine's own key does not open is
+		// stored again. The key was replaced since (lost, or this is the site
+		// restored on another machine), and a copy only a recovery key opens
+		// is one the site can neither check nor bring back by itself. It is
+		// not counted as held for the store step; until the run has stored it
+		// again, the index and held.json go on naming the copy from before.
+		$unopened_epochs = BackupObjects::unopened_epochs($envelopes);
+		$unopened = BackupObjects::held_under($held, $unopened_epochs);
+		$held = array_diff_key($held, $unopened);
+
 		$project_dir = $plan['project_dir'] ?? PathHelper::getSiteRoot();
 		$exclude = BackupObjects::write_exclude_file($plan, $objects, $project_dir);
 
 		$epoch = null;
-		$lost_epochs = $picture['lost_epochs'];
+		// Nothing is stored under an epoch whose envelope in backup storage
+		// this machine's key does not open, whatever the node's own record of
+		// that epoch opens with: a copy made again there would be the same
+		// copy, and made again by every run after.
+		$lost_epochs = array_values(array_unique(array_merge($picture['lost_epochs'], $unopened_epochs)));
 		$epoch_fn = function () use ($plan, &$epoch, $lost_epochs) {
 			if ($epoch === null) { $epoch = BackupObjects::epoch($plan, $lost_epochs); }
 			return $epoch;
 		};
+		// What backup storage has no copy of at all goes first; the copies
+		// made again take what the budget leaves.
 		$store = BackupObjects::store_missing($plan, $epoch_fn, $objects, $held,
-			self::OBJECT_STORE_BUDGET_BYTES, self::OBJECT_STORE_BUDGET_SECONDS, $picture['unhashed']);
+			self::OBJECT_STORE_BUDGET_BYTES, self::OBJECT_STORE_BUDGET_SECONDS, $picture['unhashed'], $unopened);
 		$store['stored'] = array_map(function ($entry) use ($as_of) { return $entry + array('as_of' => $as_of); }, $store['stored']);
 
 		// The current epoch's envelope belongs on this destination, so every
@@ -2742,19 +2775,10 @@ class BackupRunner {
 		}
 
 		// Older epochs sealed to a previous recovery key are re-sealed to the
-		// current one: the site profile reads their envelopes off its backup storage,
-		// the manager profile reads the ones its request linked.
-		$resealed = array('resealed' => array(), 'unopenable' => array());
-		$examined = false;
-		if (($plan['objects_source'] ?? 'listing') === 'listing') {
-			if (!empty($picture['shelf']['envelopes'])) {
-				$resealed = BackupObjects::reseal_epochs($plan, BackupObjects::envelopes_site($plan, $picture['shelf']));
-			}
-			$examined = is_array($picture['shelf'] ?? null);
-		} elseif (!empty($plan['epoch_envelope_urls'])) {
-			$resealed = BackupObjects::reseal_epochs($plan, BackupObjects::envelopes_from_links($plan, $plan['epoch_envelope_urls']));
-			$examined = true;
-		}
+		// current one, from the envelopes read above.
+		$resealed = $envelopes
+			? BackupObjects::reseal_epochs($plan, $envelopes)
+			: array('resealed' => array(), 'unopenable' => array());
 		// What Recovery Readiness reports: the epochs only a retired recovery
 		// key opens, as this run found them. Written whenever the run looked.
 		if ($examined) {
@@ -2781,6 +2805,13 @@ class BackupRunner {
 		// before in the index and in held.json, as of the time it was right: a
 		// later run goes on trying, and its local bytes are kept.
 		$still_outdated = array_diff_key($picture['outdated'], $store['stored']);
+		// One under an epoch this machine's key does not open, not stored
+		// again yet (the budget ran out, or the site has no copy to read),
+		// keeps the copy from before in the index and in held.json: backup
+		// storage has it and a recovery key opens it. A later run goes on.
+		$still_unopened = array_diff_key($unopened, $store['stored']);
+		$listed = array();
+		foreach ($objects as $obj) { $listed[(string)$obj['name']] = true; }
 
 		return array(
 			'label'     => (string)$run_label,
@@ -2788,6 +2819,11 @@ class BackupRunner {
 			'held'      => $held,
 			'still_lost' => $still_lost,
 			'still_outdated' => $still_outdated,
+			'still_unopened' => $still_unopened,
+			// Of this run's copies, the ones made again for that reason; and
+			// of the site's files, the ones still waiting for it.
+			'copied_again'  => count(array_intersect_key($store['stored'], $unopened)),
+			'unopened_left' => count(array_intersect_key($still_unopened, $listed)),
 			'as_of'     => $as_of,
 			'held_file' => $picture['file'],
 			'stored'    => $store['stored'],
@@ -2808,7 +2844,8 @@ class BackupRunner {
 	/** Step 6: the index, from the enumeration, what was held and what this run stored. */
 	private static function write_index_artifact(array $plan, array &$ctx, $path) {
 		$index = BackupObjects::build_index($plan, $ctx['label'], $ctx['objects'],
-			$ctx['held'] + $ctx['still_lost'] + $ctx['still_outdated'], $ctx['stored'], $ctx['envelopes'] ?? array(), $ctx['as_of']);
+			$ctx['held'] + $ctx['still_lost'] + $ctx['still_outdated'] + $ctx['still_unopened'], $ctx['stored'],
+			$ctx['envelopes'] ?? array(), $ctx['as_of']);
 		$ctx['index'] = $index;
 		return BackupObjects::write_index($index, $path);
 	}
@@ -2821,7 +2858,8 @@ class BackupRunner {
 	 */
 	private static function finish_objects(array $plan, array $ctx) {
 		try {
-			BackupObjects::write_held($plan, $ctx['stored'] + $ctx['held'] + $ctx['still_outdated'], array_keys($ctx['held_file']), $ctx['as_of']);
+			BackupObjects::write_held($plan, $ctx['stored'] + $ctx['held'] + $ctx['still_outdated'] + $ctx['still_unopened'],
+				array_keys($ctx['held_file']), $ctx['as_of']);
 		} catch (\Throwable $e) {
 			error_log('BackupRunner: could not record the held set: ' . $e->getMessage());
 		}
@@ -2848,6 +2886,7 @@ class BackupRunner {
 		$note = ' — ' . $on_shelf . ' of ' . $total . ' offloaded file' . ($total === 1 ? '' : 's') . ' in backup storage';
 		if ($stored) { $note .= ', ' . $stored . ' copied this run (' . self::human($store['bytes']) . ')'; }
 		if (!empty($store['budget_hit'])) { $note .= ', budget reached'; }
+		if (!empty($ctx['unopened_left'])) { $note .= ', ' . $ctx['unopened_left'] . ' still under a key this machine no longer holds'; }
 		if (!empty($store['failed'])) { $note .= ', ' . $store['failed'] . ' failed'; }
 		if (!empty($store['fetch_failed'])) { $note .= ', ' . $store['fetch_failed'] . ' not in the file store'; }
 		return $note;
@@ -2860,10 +2899,19 @@ class BackupRunner {
 		if ($stored) {
 			$msg .= "; copied {$stored} offloaded file" . ($stored === 1 ? '' : 's') . ' (' . self::human($ctx['store']['bytes']) . ') to backup storage';
 		}
+		if (!empty($ctx['copied_again'])) {
+			$msg .= '; ' . $ctx['copied_again'] . ' of them copied again, because this machine\'s own backup key does not open the copy from before';
+		}
+		if (!empty($ctx['unopened_left'])) {
+			$n = (int)$ctx['unopened_left'];
+			$msg .= "; {$n} offloaded file" . ($n === 1 ? '' : 's') . ' still in backup storage only under a key this machine no longer holds, '
+				. 'to be copied again by the next runs';
+		}
 		if (!empty($ctx['store']['budget_hit'])) {
 			$left = 0;
 			foreach (($ctx['index']['objects'] ?? array()) as $e) { if (empty($e['stored'])) { $left++; } }
-			$msg .= "; {$left} still to copy (budget reached)";
+			// None left when only copies to make again were waiting: said above.
+			if ($left) { $msg .= "; {$left} still to copy (budget reached)"; }
 		}
 		if (!empty($ctx['store']['fetch_failed'])) {
 			$msg .= '; ' . $ctx['store']['fetch_failed'] . ' offloaded file' . ($ctx['store']['fetch_failed'] === 1 ? '' : 's')

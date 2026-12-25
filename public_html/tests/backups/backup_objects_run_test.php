@@ -31,9 +31,20 @@
  *     epoch, in both profiles, once; until then the index names the copy from
  *     before and the local bytes stay
  *   - site retention deletes an object only when no retained index names it
+ *   - what is held under an epoch this machine's own key does not open is
+ *     stored again under one it does; a file the site cannot read stays named
+ *     where it is until a run can
+ *   - never under the epoch whose envelope in backup storage does not open;
+ *     another machine's later copy of a name takes nothing from this
+ *     machine's own; a copy that cannot be made again does not fail the run
+ *   - a run cut off before it wrote held.json is taken from its index: the
+ *     next run stores nothing over what that index names
  *
  * Run: php tests/backups/backup_objects_run_test.php
  *
+ * @version 1.6 - a machine whose own backup key was replaced stores its offloaded files again; never under the epoch that
+ *                does not open; another machine's later copy; a copy that cannot be made again; a run cut off before
+ *                it wrote held.json; the still-to-copy count
  * @version 1.5 - epochs started in one second, and by two processes at once; a file that comes home during a run
  * @version 1.4 - an object that changed
  * @version 1.3 - a foreign site key is an X-Wing key (post-quantum sealing WP1)
@@ -819,11 +830,218 @@ check(strpos((string)$result['message'], '1 epoch envelope (' . $epoch . ') open
 	'the run message names the epoch only a retired key opens', $result['message']);
 $retired_file = $lost_plan['output_dir'] . '/objects/' . BackupObjects::RETIRED_FILE;
 check(BackupObjects::read_retired_file($retired_file) === array($epoch), 'retired-epochs.json names it', @file_get_contents($retired_file));
+// What it held is stored again, under an epoch this machine's key opens.
+$idx_lost = $newest_index();
+$under_lost = array();
+foreach (($idx_lost['objects'] ?? array()) as $e) { if (!empty($e['stored']) && $e['epoch'] === $epoch) { $under_lost[] = $e['name']; } }
+check($idx_lost !== null && !$under_lost, 'the files it held are stored again: the run\'s index names none of them under it', json_encode($under_lost));
+check(strpos((string)$result['message'], 'copied again, because this machine\'s own backup key does not open the copy from before') !== false,
+	'and the run says why it copied them', $result['message']);
 $retired = BackupObjects::retired_summary(array(BackupProfile::MANAGER), $lost_plan['base_dir']);
-check($retired['epochs'] === array($epoch) && $retired['count'] > 0 && $retired['bytes'] > 0,
-	'Recovery Readiness counts the objects in it from held.json', json_encode($retired));
+check($retired['epochs'] === array($epoch) && $retired['count'] === 0 && $retired['bytes'] === 0,
+	'so Recovery Readiness finds none left under it in held.json', json_encode($retired));
+check(BackupReadinessItems::retiredEpochsWarning($lost_plan['base_dir']) === '', 'and has nothing to warn of');
 check(json_decode((string)s3fx_object($fx, 'bkt', '/' . $env_key), true) === $lost_env, 'the envelope in backup storage is left as it was');
 unset(BackupObjects::$test_hooks['fetch']);
+
+section('A machine whose own backup key was replaced stores its offloaded files again');
+// As after a lost key, or a restore onto another machine: the epoch the files
+// are under is sealed to the recovery key in use and to a site key this
+// machine does not hold, in backup storage and in the node's own record. Every
+// copy under it opens with the recovery key alone, which this site never has.
+$now = BackupObjects::read_epoch($plan);
+$epoch2 = (string)$now['id'];
+$env2_key = $base . 'objects/' . $epoch2 . '/envelope.json';
+$replaced = BackupEnvelope::build(BackupEnvelope::open_as_site($now['envelope']), $epoch2, array(
+	array('kind' => 'recovery', 'pub' => $plan['recipients'][0]['pub']),
+	array('kind' => 'site',     'pub' => (new XWing())->publicKey(random_bytes(32))),
+));
+file_put_contents(s3fx_object_file($fx['dir'], 'bkt', '/' . $env2_key), json_encode($replaced));
+file_put_contents($plan['output_dir'] . '/objects/' . BackupObjects::EPOCH_FILE, json_encode(array('id' => $epoch2, 'envelope' => $replaced)));
+check(BackupObjects::unopened_epochs(array($epoch2 => $replaced, $epoch => $env_new)) === array($epoch2),
+	'unopened_epochs() names the epoch sealed to another machine\'s key, and not one this machine opens');
+$under2 = array();
+foreach (($idx_lost['objects'] ?? array()) as $e) { if (!empty($e['stored']) && $e['epoch'] === $epoch2) { $under2[] = $e['name']; } }
+check(count($under2) >= 2, 'the files are under that epoch to begin with', json_encode($under2));
+// One of them the site has no copy of left to read: it has to stay where it is.
+$gone = '';
+foreach ($under2 as $n) { if ($n !== 'c.pdf' && isset($store->objects[$n])) { $gone = $n; break; } }
+$gone_bytes = $store->objects[$gone] ?? null;
+unset($store->objects[$gone]);
+@unlink($blobs[$gone]['original']);
+
+list($result, $error, $history_k) = $run($plan);
+check($error === null && ($result['status'] ?? '') === 'success', 'the run succeeds', (string)$error);
+$idx_k = $newest_index();
+$still = array();
+foreach (($idx_k['objects'] ?? array()) as $e) { if (!empty($e['stored']) && $e['epoch'] === $epoch2) { $still[] = $e['name']; } }
+check($gone !== '' && $still === array($gone), 'every file but the one the site cannot read is named under another epoch', json_encode($still));
+$epoch3 = BackupObjects::read_epoch($plan);
+$opens3 = true;
+try { BackupEnvelope::open_as_site($epoch3['envelope']); } catch (Throwable $e) { $opens3 = false; }
+check($epoch3['id'] !== $epoch2 && strcmp($epoch3['id'], $epoch2) > 0 && $opens3, 'a new epoch, later than that one, which this machine\'s key opens', $epoch3['id']);
+check(strpos((string)$result['message'], (count($under2) - 1) . ' of them copied again, because this machine\'s own backup key does not open the copy from before') !== false,
+	'the run says how many it copied again, and why', $result['message']);
+check(strpos((string)$result['message'], '1 offloaded file still in backup storage only under a key this machine no longer holds') !== false,
+	'and that one still waits', $result['message']);
+check(strpos((string)$history_k->get('bkh_message'), '1 still under a key this machine no longer holds') !== false,
+	'the history row says so too', (string)$history_k->get('bkh_message'));
+$held_k = array_keys(BackupObjects::held_under((array)BackupObjects::read_held($plan), array($epoch2)));
+check($held_k === array($gone), 'held.json names that one alone under the old epoch', json_encode($held_k));
+
+// The file store has it again: the next run takes it, and the one after copies nothing.
+$store->objects[$gone] = $gone_bytes;
+list($result, $error) = $run($plan);
+check($error === null && strpos((string)$result['message'], 'copied 1 offloaded file') !== false
+	&& strpos((string)$result['message'], '1 of them copied again') !== false && strpos((string)$result['message'], 'no longer holds') === false,
+	'the next run copies the one that waited', (string)$error . ' ' . (string)($result['message'] ?? ''));
+$idx_k2 = $newest_index();
+$unopened_named = array();
+foreach (($idx_k2['epochs'] ?? array()) as $id) {
+	$file = (string)($idx_k2['envelopes'][$id] ?? BackupObjects::ENVELOPE_NAME);
+	$env = json_decode((string)s3fx_object($fx, 'bkt', '/' . $base . 'objects/' . $id . '/' . $file), true);
+	if (!is_array($env) || BackupObjects::unopened_epochs(array($id => $env))) { $unopened_named[] = $id; }
+}
+check($idx_k2 !== null && !empty($idx_k2['epochs']) && !in_array($epoch2, $idx_k2['epochs'], true) && !$unopened_named,
+	'this machine\'s own key opens every epoch the newest backup names', json_encode(array($idx_k2['epochs'] ?? null, $unopened_named)));
+list($result, $error) = $run($plan);
+check($error === null && strpos((string)$result['message'], 'copied') === false, 'and the run after it copies nothing', (string)$error . ' ' . (string)($result['message'] ?? ''));
+
+// What the next three sections read and change.
+$copied_of = function ($result) { return preg_match('/copied (\d+) offloaded/', (string)($result['message'] ?? ''), $m) ? (int)$m[1] : 0; };
+$stored_under = function ($index, $id) {
+	$out = array();
+	foreach (($index['objects'] ?? array()) as $e) { if (!empty($e['stored']) && $e['epoch'] === $id) { $out[] = $e['name']; } }
+	return $out;
+};
+$plant = function ($key, $bytes) use ($fx) {
+	$f = s3fx_object_file($fx['dir'], 'bkt', '/' . $key);
+	file_put_contents($f, $bytes);
+	file_put_contents($f . '.key', 'bkt/' . $key);
+};
+$foreign_for = function (array $record) use ($plan) {
+	return BackupEnvelope::build(BackupEnvelope::open_as_site($record['envelope']), (string)$record['id'], array(
+		array('kind' => 'recovery', 'pub' => $plan['recipients'][0]['pub']),
+		array('kind' => 'site',     'pub' => (new XWing())->publicKey(random_bytes(32))),
+	));
+};
+$enc_count = function () use ($object_keys, $base) {
+	return count(array_filter($object_keys('bkt/' . $base . 'objects/'), function ($k) { return substr($k, -4) === '.enc'; }));
+};
+
+section('Nothing is stored again under the epoch whose envelope in backup storage does not open');
+// The node's own record of the epoch still opens; the envelope in backup
+// storage does not. A copy made again under that same epoch would be the
+// copy already there, and every run after would make it again.
+$epoch3_id = (string)$epoch3['id'];
+$names3 = $stored_under($idx_k2, $epoch3_id);
+$env3_name = (string)($idx_k2['envelopes'][$epoch3_id] ?? BackupObjects::ENVELOPE_NAME);
+file_put_contents(s3fx_object_file($fx['dir'], 'bkt', '/' . $base . 'objects/' . $epoch3_id . '/' . $env3_name), json_encode($foreign_for($epoch3)));
+list($result, $error) = $run($plan);
+$idx_s = $newest_index();
+$epoch4 = BackupObjects::read_epoch($plan);
+check($error === null && count($names3) >= 2 && $copied_of($result) === count($names3), 'the run copies its files again', (string)$error . ' ' . (string)($result['message'] ?? ''));
+check($epoch4['id'] !== $epoch3_id && $stored_under($idx_s, $epoch3_id) === array() && count($stored_under($idx_s, (string)$epoch4['id'])) === count($names3),
+	'under a new epoch, not that one', json_encode(array($epoch3_id, $epoch4['id'], $stored_under($idx_s, $epoch3_id))));
+list($result, $error) = $run($plan);
+check($error === null && $copied_of($result) === 0, 'and the run after it copies nothing', (string)$error . ' ' . (string)($result['message'] ?? ''));
+
+section('A later copy under another machine\'s key takes nothing from this machine\'s own');
+// Two machines with keys of their own writing one place (the site restored
+// elsewhere while this one still runs): the other's copies sit under a later
+// epoch this machine cannot open. Its own are still where its record says.
+$theirs = 'epoch-20990101_000000';
+foreach ($names3 as $n) {
+	$plant($base . 'objects/' . $theirs . '/' . $n . '.enc', (string)s3fx_object($fx, 'bkt', '/' . $base . 'objects/' . $epoch4['id'] . '/' . $n . '.enc'));
+}
+$plant($base . 'objects/' . $theirs . '/envelope.json', json_encode($foreign_for(array('id' => $theirs, 'envelope' => $epoch4['envelope']))));
+$there_before = $enc_count();
+$copied_two = array();
+foreach (array(1, 2) as $i) {
+	list($result, $error) = $run($plan);
+	$copied_two[] = $error === null ? $copied_of($result) : (string)$error;
+}
+check($copied_two === array(0, 0), 'two runs copy nothing', json_encode($copied_two));
+check($enc_count() === $there_before, 'and backup storage holds no more than it did', $enc_count() . ' / ' . $there_before);
+$idx_t = $newest_index();
+check($stored_under($idx_t, $theirs) === array() && count($stored_under($idx_t, (string)$epoch4['id'])) === count($names3),
+	'the index goes on naming this machine\'s own copies', json_encode($stored_under($idx_t, $theirs)));
+
+section('A copy that cannot be made again does not stop the backup');
+// The key was replaced again, and none of the files can be read: one has a
+// local original this account cannot open, the rest are gone from the file
+// store. Backup storage holds every one of them, so the run goes on.
+$now4 = BackupObjects::read_epoch($plan);
+$sealed_away = $foreign_for($now4);
+file_put_contents(s3fx_object_file($fx['dir'], 'bkt', '/' . $base . 'objects/' . $now4['id'] . '/envelope.json'), json_encode($sealed_away));
+file_put_contents($plan['output_dir'] . '/objects/' . BackupObjects::EPOCH_FILE, json_encode(array('id' => $now4['id'], 'envelope' => $sealed_away)));
+$file_store = $store->objects;
+$store->objects = array();
+$locked = $blobs[$gone]['original'];
+file_put_contents($locked, (string)$gone_bytes);
+chmod($locked, 0000);
+$could_read = @file_get_contents($locked) !== false;
+list($result, $error, $history_c) = $run($plan);
+@chmod($locked, 0600);
+@unlink($locked);
+$store->objects = $file_store;
+check($could_read === false, 'this account could not read the one with a local original (the test does not run as root)');
+check($error === null && ($result['status'] ?? '') === 'success', 'the run succeeds', (string)$error);
+check(strpos((string)($result['message'] ?? ''), count($names3) . ' offloaded files still in backup storage only under a key this machine no longer holds') !== false,
+	'and says every one of them still waits', (string)($result['message'] ?? ''));
+check(strpos((string)$history_c->get('bkh_message'), '1 failed') !== false, 'the history row counts the one that failed', (string)$history_c->get('bkh_message'));
+$idx_c = $newest_index();
+check(count($stored_under($idx_c, (string)$now4['id'])) === count($names3), 'the index goes on naming the copies from before', json_encode($stored_under($idx_c, (string)$now4['id'])));
+// Readable again: the next run copies them, and the one after copies nothing.
+$held_path = $plan['output_dir'] . '/objects/' . BackupObjects::HELD_FILE;
+$held_before_copy = file_get_contents($held_path);
+list($result, $error) = $run($plan);
+$idx_copy = $newest_index();
+$epoch5_id = (string)BackupObjects::read_epoch($plan)['id'];
+check($error === null && $copied_of($result) === count($names3) && $stored_under($idx_copy, (string)$now4['id']) === array(),
+	'once the files can be read, the next run copies them all again', (string)$error . ' ' . (string)($result['message'] ?? ''));
+list($result, $error) = $run($plan);
+check($error === null && $copied_of($result) === 0, 'and the run after it copies nothing', (string)$error . ' ' . (string)($result['message'] ?? ''));
+
+section('A run cut off before it wrote held.json is taken from its index');
+// The machine stopped after the copying run's index was in backup storage and
+// before held.json was written: the file still names the copies under the
+// epoch that does not open. Stored again from that, the files would land on
+// the very places that run's index names, with other bytes.
+$differs = function ($index, $id) use ($fx, $base) {
+	$bad = array();
+	foreach (($index['objects'] ?? array()) as $e) {
+		if (empty($e['stored']) || $e['epoch'] !== $id) { continue; }
+		$bytes = s3fx_object($fx, 'bkt', '/' . $base . 'objects/' . $e['epoch'] . '/' . $e['name'] . '.enc');
+		if ($bytes === null || hash('sha256', $bytes) !== $e['object_sha256']) { $bad[] = $e['name']; }
+	}
+	return $bad;
+};
+check(count($stored_under($idx_copy, $epoch5_id)) === count($names3) && $differs($idx_copy, $epoch5_id) === array()
+	&& array_keys(BackupObjects::held_under((array)json_decode($held_before_copy, true)['objects'], array((string)$now4['id']))) !== array(),
+	'to begin with, the index names the copies as they are stored, and the file from before names the old ones');
+file_put_contents($held_path, $held_before_copy);
+list($result, $error) = $run($plan);
+check($error === null && $copied_of($result) === 0, 'the next run copies nothing', (string)$error . ' ' . (string)($result['message'] ?? ''));
+check($differs($idx_copy, $epoch5_id) === array(), 'what the run that was cut off recorded is still what is stored', json_encode($differs($idx_copy, $epoch5_id)));
+check(BackupObjects::held_under((array)BackupObjects::read_held($plan), array((string)$now4['id'])) === array(),
+	'and held.json names the copies that run made', json_encode(array_keys(BackupObjects::held_under((array)BackupObjects::read_held($plan), array((string)$now4['id'])))));
+
+section('A run that stopped at its limit counts only the files with no copy at all as still to copy');
+$objects_message = new ReflectionMethod('BackupRunner', 'objects_message');
+$said_of = function (array $index_objects, $unopened_left) use ($objects_message) {
+	return (string)$objects_message->invoke(null, array(
+		'stored' => array(), 'store' => array('bytes' => 0, 'budget_hit' => true, 'fetch_failed' => 0),
+		'copied_again' => 0, 'unopened_left' => $unopened_left, 'index' => array('objects' => $index_objects),
+		'resealed' => array('resealed' => array(), 'unopenable' => array()),
+	), 0);
+};
+$said = $said_of(array(array('name' => 'a.jpg', 'stored' => true), array('name' => 'b.bin', 'stored' => true)), 2);
+check(strpos($said, '2 offloaded files still in backup storage only under a key this machine no longer holds') !== false
+	&& strpos($said, 'still to copy') === false,
+	'with only copies to make again waiting, it says so and counts no file as still to copy', $said);
+$said = $said_of(array(array('name' => 'a.jpg', 'stored' => true), array('name' => 'b.bin', 'stored' => false)), 1);
+check(strpos($said, '; 1 still to copy (budget reached)') !== false, 'a file with no copy at all is counted', $said);
 
 section('What the file store answers is checked before it is kept (B595)');
 $bring = new ReflectionMethod('BackupObjects', 'fetch_from_store');

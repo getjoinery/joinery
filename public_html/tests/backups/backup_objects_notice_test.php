@@ -265,6 +265,13 @@ $w = BackupReadinessItems::retiredEpochsWarning($base);
 check(strpos($w, '1 offloaded file object (500 B) in backup storage opens only with a retired recovery key (epoch epoch-20260201_000000)') === 0,
 	'the readiness card warning: ' . $w);
 check(strpos($w, 'a check of any backup that lists them fails') !== false, 'and says the backup checks fail for it');
+check(strpos($w, 'The next backups copy them again under the current keys. Keep that key where you keep this one until they have, '
+	. 'and for as long as you keep a backup made before that.') !== false,
+	'that the next backups copy them again, and how long to keep the key');
+// Every file under a retired epoch stored again since: the epoch is still on record, and nothing waits under it.
+BackupObjects::write_retired_epochs(array('output_dir' => $base . '/manager', 'profile' => BackupProfile::MANAGER), array('epoch-20990101_000000'));
+check(BackupObjects::retired_summary(BackupProfile::names(), $base)['epochs'] === array('epoch-20990101_000000')
+	&& BackupReadinessItems::retiredEpochsWarning($base) === '', 'nothing once no file is left under a retired epoch');
 BackupObjects::write_retired_epochs(array('output_dir' => $base . '/manager', 'profile' => BackupProfile::MANAGER), array());
 check(BackupReadinessItems::retiredEpochsWarning($base) === '', 'and nothing when every epoch opens');
 

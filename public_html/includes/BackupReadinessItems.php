@@ -13,6 +13,7 @@
  *     the provider console login is the only non-circular way back to the
  *     backups, and the platform cannot check it for you.
  *
+ * @version 1.8.3 - the retired-key warning says the next backups copy those files again, and says nothing once none wait
  * @version 1.8.2 - the retired-key warning says a check of a backup that lists those files fails
  * @version 1.8.1 - the data root is compared by the key's whole fingerprint
  * @version 1.8.0 - the recovery-key card warns while a changed key waits for confirmation: backups still seal to
@@ -110,8 +111,10 @@ class BackupReadinessItems {
 	/**
 	 * Offloaded files copied to backup storage under an earlier recovery key that
 	 * this key does not open. A rotation re-seals every epoch the site key can
-	 * still open; one it cannot stays sealed to the retired key alone, and
-	 * nothing re-copies it. The run writes the list down; this reads it.
+	 * still open; one it cannot stays sealed to the retired key alone, and the
+	 * runs after it store its files again under the current keys, as much as
+	 * each run's budget takes. The run writes the list down; this reads it,
+	 * and counts the files still waiting. None waiting is nothing to say.
 	 * Public so the wording can be tested against a base directory.
 	 */
 	public static function retiredEpochsWarning($base_dir = null) {
@@ -121,14 +124,15 @@ class BackupReadinessItems {
 		} catch (\Throwable $e) {
 			return '';
 		}
-		if (!$summary['epochs']) {
+		$n = (int)$summary['count'];
+		if (!$summary['epochs'] || $n === 0) {
 			return '';
 		}
-		$n = (int)$summary['count'];
 		return $n . ' offloaded file object' . ($n === 1 ? '' : 's') . ' (' . BackupRunner::human((int)$summary['bytes']) . ') in backup storage '
 			. ($n === 1 ? 'opens' : 'open') . ' only with a retired recovery key (epoch' . (count($summary['epochs']) === 1 ? '' : 's') . ' '
-			. implode(', ', $summary['epochs']) . '). Keep that key where you keep this one; nothing copies them again under the current key. '
-			. 'This machine\'s own backup key does not open them either, so a check of any backup that lists them fails.';
+			. implode(', ', $summary['epochs']) . '). The next backups copy them again under the current keys. Keep that key where '
+			. 'you keep this one until they have, and for as long as you keep a backup made before that. This machine\'s own backup '
+			. 'key does not open them either, so a check of any backup that lists them fails.';
 	}
 
 	private static function targetItems() {

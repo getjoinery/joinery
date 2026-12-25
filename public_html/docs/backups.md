@@ -391,11 +391,11 @@ current, in the same `aes-256-cbc-pbkdf2` form as an archive, so the
 unchanged. A new epoch starts when there is none, when the recovery recipient
 changed, when the site key cannot open the current envelope (degrade, never
 fail every run), or when an object stored under the current epoch has to be
-stored again — backup storage is proven to have lost it, or it has changed
-since (below): a fresh encryption is never the ciphertext
+stored again — backup storage is proven to have lost it, it has changed
+since, or the epoch's envelope in backup storage is one this machine's key
+does not open (all below): a fresh encryption is never the ciphertext
 the backup sets naming the lost key recorded, so it is never written there. On recovery-key rotation the older epochs are **re-sealed**,
-not re-encrypted: each envelope the site key opens (the current one, or a
-retired one the converger kept, below) is rebuilt for the current recipients and
+not re-encrypted: each envelope the site key opens is rebuilt for the current recipients and
 uploaded **beside** it as `envelope-{fpr}.json`, named by the first 16 hex of
 the new recovery key's fingerprint — nothing in backup storage is written twice.
 Every run's objects index names, under `envelopes`, the re-sealed file for each
@@ -407,12 +407,34 @@ current envelope in backup storage, to a backup run, a verify and a restore
 alike: the one re-sealed to the node's recovery key on record when the folder
 holds it, else the newest written (`FleetBackupRetention::object_store()`). So the new key opens everything through those, and the old key still opens
 what it always did through `envelope.json`. An epoch whose envelope re-sealed to the current key is
-already there is left alone. An epoch no site key here can open stays sealed to
+already there is left alone. An epoch the site key cannot open stays sealed to
 the retired key alone; the run writes
 those down (`objects/retired-epochs.json`), names them in its message (so a
 management node's job result and this site's history say so), and **Recovery
 Readiness** says so on the recovery-key card — "N objects (X GB) open only
-with a retired recovery key" — with no automatic re-copy. Keep that key.
+with a retired recovery key" — counting the objects still under them. The runs
+store those objects again (next paragraph); keep that key until they have, and
+for as long as a backup set from before is kept.
+
+**An epoch this machine's key does not open.** The site key is the machine's
+own: it is replaced when it is lost, and a site restored on another machine
+has another. A copy stored under an epoch sealed to the key before opens only
+with a recovery key, so the site can neither check it nor bring it back by
+itself. Each run reads the envelope of every epoch in backup storage (the site
+profile off its listing, the manager profile by the links its request carried)
+and tries the site key on it (`BackupObjects::unopened_epochs()`); what is held
+under one that does not open is not counted as held for the store step, and is
+stored again under the current epoch, after everything backup storage has no
+copy of at all, inside the same budget. Nothing is stored under such an epoch:
+when the node's current epoch is one, a new one starts. Until a run has stored
+an object again, its index and `held.json` go on naming the copy from before,
+the run's message and history row say how many still wait, and a check of that
+backup fails on the epoch, as it should. A copy that cannot be made again (the
+site cannot read the file, or has no room for it) is logged and waits for the
+next run; it never fails the run, since backup storage holds the file. An
+epoch whose envelope the run could not read is not judged. The copies from
+before stay where the backup sets naming them look for them, until none kept
+does.
 
 **An object that changed.** A name outlives its bytes: a change of protection
 level rewrites a file, or a message's raw copy, under the name it has. What is
@@ -449,7 +471,15 @@ home keeps its bytes, which are the only ones.
 **The run.** Before the archive: the epoch; what backup storage holds (the site
 profile lists its `objects/` prefix; the manager profile reads the newest
 manager index through the presigned `objects_index_url` in its request, union
-`held.json`). `held.json` names the destination it describes — the target
+`held.json`). A name can sit under more than one epoch. The copy the site
+profile's records name is the one held, when the listing shows it under its
+epoch at its recorded size, whatever later copy of the name another epoch has
+(`BackupObjects::parse_listing()`, `at`): two machines with keys of their own
+writing one destination each keep their own copies, and neither stores the
+other's again. A name the index and `held.json` both record is taken from the
+one right as of later (`as_of`): `held.json` when the offload tick stored
+since the index, the index when a run was cut off before it wrote
+`held.json`. `held.json` names the destination it describes — the target
 for the site profile, the management node's space for the manager profile —
 and a run reads it only on that destination: a profile that moved storage, or
 a file that names no destination, starts from the new destination's own
@@ -481,9 +511,11 @@ keeps naming the lost location, and the check keeps reporting it.
 Then the exclude list; then the store — every `cloud` blob not held,
 one at a time under the offload engine's per-row lock, local originals first,
 then **catch-up**: a blob with no local bytes is fetched from the file bucket,
-encrypted and uploaded, both temporaries deleted. One budget covers the whole
+encrypted and uploaded, both temporaries deleted. Behind those, in the same
+two groups, come the copies made again of what sits under an epoch this
+machine's key does not open (`BackupObjects::store_queue()`). One budget covers the whole
 step, **2 GB or 20 minutes** (`BackupRunner::OBJECT_STORE_BUDGET_*`, constants);
-what it leaves is indexed `stored: false` and taken next run, and the Backups
+what it leaves is indexed `stored: false`, or under the copy from before, and taken next run, and the Backups
 page says "N files (X GB) still to copy from the file store" until it reaches
 zero. Then the engines with the exclude file, the index, the commit, and —
 after the run is offsite — `held.json` and the release. A run whose request
@@ -1064,7 +1096,10 @@ that key to two recipients:
   of base64, a 32-byte X-Wing seed. This is what lets a site restore itself
   unattended: routine restores need no operator. It is disposable — lose it and
   the recovery key still opens everything, and the host converger mints a new
-  one.
+  one. The backups after that start a new chain and store the offloaded files
+  again under the new key, a run's budget at a time (*An epoch this machine's
+  key does not open*, above); until they have, a check fails on the files that
+  still wait, and bringing those back takes the recovery key.
 
 Each seal is X-Wing (the CFRG hybrid of ML-KEM-768 and X25519; a 1216-byte
 public key, a 32-byte seed as the private key) followed by AES-256-GCM, keyed by
@@ -1424,9 +1459,9 @@ as a deliberate rotation. Three properties make it safe:
 - **Old backups keep opening.** Each chain's data key was sealed at chain
   start; rotation never touches it. Keep the old private key until every chain
   sealed to it has been retired. Offloaded files' epoch envelopes are
-  re-sealed to the new key by the next run where a site key here (current or
-  retired) opens them; one none opens is named on Recovery Readiness as opening only with the
-  retired key.
+  re-sealed to the new key by the next run where the site key opens them; the
+  files of one it does not open are stored again by the runs after, and
+  Recovery Readiness names how many still open only with the retired key.
 - **Nothing seals to the new key until it is proven.** An interrupted rotation
   leaves the key unproven, and backups refuse to run — loudly — until the
   ceremony is finished (or run again with a fresh key).
