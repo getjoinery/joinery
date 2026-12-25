@@ -156,7 +156,7 @@ $grant->save();
 harness_defer(function () use ($uid) { VaultUnlock::lockAll($uid); });
 
 $png = harness_unique_png(); // its own bytes: a fixed picture dedups onto the box's leftovers
-$pdf = "%PDF-1.4\n% a small pretend document\n%%EOF\n";
+$pdf = "%PDF-1.4\n% a small pretend document " . $suffix . "\n%%EOF\n"; // its own bytes too
 
 /** A multipart/mixed message carrying the given attachment parts. */
 $build_raw = function (string $mid, array $parts): string {

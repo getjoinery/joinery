@@ -75,6 +75,10 @@
  * most MAX_ANON_RECIPIENTS people, each counted against the visitor's
  * network (ANON_MAIL_FEATURE), and never send a batch.
  *
+ * A page drawn for somebody signed in by a GET (a page view) changes nothing,
+ * as core's own pages: viewGate().
+ *
+ * @version 1.14 - a page view changes nothing, whoever it is for (viewGate())
  * @version 1.13 - a webhook's network mail refusal names webhooks; the plugin's key is read only for one (reviewer2 R3, N5)
  * @version 1.12 - a webhook's call (envelope anonymous.webhook, spec sandboxed_plugin_api_actions phase 2): it reads,
  *                makes at most 10 changes and 5 outside requests, mails at most 3 people (never a batch, the network's
@@ -235,6 +239,12 @@ class SandboxRelay {
 	/** @var array|null core's word that this call is for a visitor not signed in: {checked_post} */
 	private $anonymous = null;
 
+	/** What a page view may not ask: these change something. An action is asked by what it says it does. */
+	const CHANGE_ASKS = array('record.create', 'record.update', 'record.delete', 'file.upload', 'file.bytes', 'email.send', 'email.batch');
+
+	/** @var bool whether this call draws a page for a GET (core's envelope says so) */
+	private $page_view = false;
+
 	/** @var int record writes this anonymous call made */
 	private $anon_writes = 0;
 
@@ -250,6 +260,7 @@ class SandboxRelay {
 		$this->viewer = is_int($id) && $id > 0 ? $id : null;
 		// Also core's: a public page's call for a visitor not signed in.
 		$this->anonymous = is_array($envelope['anonymous'] ?? null) ? $envelope['anonymous'] : null;
+		$this->page_view = ($envelope['export'] ?? null) === 'on_page' && ($envelope['input']['method'] ?? null) !== 'POST';
 		$memory = $envelope['limits']['memory_mb'] ?? null;
 		$this->memory_mb = is_int($memory) && $memory > 0 ? min($memory, SandboxManifest::memoryCeilingMb()) : SandboxManifest::DEFAULT_MEMORY_MB;
 		// The request's uploads, as core put them in the envelope (SandboxPages::requestFiles()).
@@ -280,7 +291,7 @@ class SandboxRelay {
 	public function handle(array $ask): array {
 		$kind = (string)$ask['ask'];
 		try {
-			$gate = $this->anonymousGate($kind, $ask);
+			$gate = $this->anonymousGate($kind, $ask) ?? $this->viewGate($kind, $ask);
 			if ($gate !== null) {
 				return $gate;
 			}
@@ -311,6 +322,30 @@ class SandboxRelay {
 			$this->note('ask', mb_substr($kind, 0, 40), 'error', 'failed');
 			return array('ok' => false, 'error' => 'The ask failed.');
 		}
+	}
+
+	// ---- a page view ------------------------------------------------------------
+
+	/**
+	 * Null when the ask may go on; otherwise the refusal. A page view changes
+	 * nothing (GuardedPdo holds core's own pages to the same): another site can
+	 * make a browser open an address, and the visitor's session goes with it.
+	 * A change belongs in a form the page posts, or a framed page's handler. An
+	 * action goes on only when its descriptor says it changes nothing. The
+	 * guard in the database does not see these asks: each reaches the site's
+	 * API as a request of its own.
+	 */
+	private function viewGate(string $kind, array $ask): ?array {
+		if (!$this->page_view) {
+			return null;
+		}
+		$changes = in_array($kind, self::CHANGE_ASKS, true);
+		$short = mb_substr($kind, 0, 40);
+		if ($kind === 'action' && is_string($ask['name'] ?? null)) {
+			$short = 'action ' . mb_substr($ask['name'], 0, 80);
+			$changes = (ApiLogicEndpoint::actionCatalog()[$ask['name']]['meta']['mutates'] ?? null) !== false;
+		}
+		return $changes ? $this->refuse('view', $short, 'A page view may not change anything (' . $short . '). Do it when a form is posted.') : null;
 	}
 
 	// ---- a visitor not signed in ----------------------------------------------

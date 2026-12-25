@@ -82,6 +82,7 @@ The value is opaque to `File` — it stores and filters on the string but attach
 | `entity_photo` | `File::SOURCE_ENTITY_PHOTO` | avatar / event / location / gallery photo (`entity_photos_ajax.php`) |
 | `drive` | `File::SOURCE_DRIVE` | member Drive item — the whole Drive surface (listings, trash, purge, quota) scopes to this tag |
 | `problem_report` | `File::SOURCE_PROBLEM_REPORT` | image a member attached to a problem report this site sends (`report_problem_submit_logic.php`) |
+| `direct_part` | `File::SOURCE_DIRECT_PART` | a large part of a waiting Joinery Direct delivery (`DirectSpoolService`); listed nowhere, and gone with its delivery |
 | `email_attachment` | `AttachmentByteCustody::FILE_SOURCE` (mailbox) | inbound-email attachment (`InboundEmailRouter.php`) |
 | `mailbox_search_index` | `MailboxIndex::FILE_SOURCE` (mailbox) | sealed FTS5 blob (`MailboxIndex`), read server-side only |
 | `mail_import_archive` | `MailImportService::FILE_SOURCE` (mailbox) | mbox/zip/tar uploaded to be imported into a mailbox (`MailImportService`) |

@@ -624,6 +624,15 @@ busy or did not respond; a call that could not be run shows why.
 lets it set `title($text)` or ask for `redirect($page, $query)`, honoured only
 to another of the plugin's own pages of the same kind.
 
+**A page view changes nothing**, as on core's own pages: another site can make
+a browser open an address, and the person's session goes with it. While a page
+is drawn for a GET, a create, update or delete, a file, mail, and an action
+whose descriptor does not say `'mutates' => false` are refused, and the call's
+log says so. Do it when a form is posted (`SandboxPage::isPost()`), or from a
+framed page's handler. A request to one of the plugin's outside hosts still goes
+out, since a page may need the answer to draw itself; do not have another service
+change something there.
+
 Core cleans the body before showing it (`SandboxHtmlCleaner`, run in the
 parser jail through `DocumentText::parseWith()`), with PHP's HTML5 parser
 and an allowlist: text structure, tables, lists, links, images, forms and

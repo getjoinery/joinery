@@ -308,7 +308,9 @@ class RecipeSeeder {
         // nothing happened for six days.
         $recipe->set('rcp_schedule_frequency', RecipeSchedule::FREQ_ARRIVAL);
         $recipe->set('rcp_allow_tainted_writes', $accepted_tainted_writes);
-        $recipe->save();
+        // Writing a recipe takes level 10. This one is the release's own words,
+        // switched on by the person it will belong to, which any member may do.
+        SystemBase::rule_checked_write(function () use ($recipe) { $recipe->save(); });
         $recipe->load();
         return $recipe;
     }

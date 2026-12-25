@@ -19,6 +19,7 @@
  * sender in either case — the sender was answered `accept` at receive, and the
  * no-bounce rule holds for every kind.
  *
+ * @version 1.4 - the sweep takes a part's file that no part names any more (purgeStrayFiles())
  * @version 1.3 - a held-mail window that is no whole number fails the rule, once the rest is swept (B543)
  * @version 1.2 - an account removed for good removes its spool rows through their own
  *               permanent_delete(), which takes their parts first: a flat delete was refused by the
@@ -182,17 +183,50 @@ class DirectSpool extends SystemBase {
 			), array(self::STATE_HELD));
 		}
 
+		$stray = self::purgeStrayFiles();
+
 		if ($window_days === null) {
 			throw new Exception('setting "joinery_direct_spool_retention_days" is not a whole number, so no held delivery was removed');
 		}
 
-		$removed = $abandoned + $held + $drained;
+		$removed = $abandoned + $held + $drained + $stray;
 		if ($removed === 0 && $sessions === 0 && $nonces === 0) {
 			return array('removed' => 0, 'message' => 'nothing to reclaim in the Direct spool');
 		}
 		return array('removed' => $removed, 'message' =>
-			$abandoned . ' abandoned, ' . $held . ' expired held, ' . $drained . ' drained; '
+			$abandoned . ' abandoned, ' . $held . ' expired held, ' . $drained . ' drained, '
+			. $stray . ' file(s) no delivery names; '
 			. $sessions . ' session(s) and ' . $nonces . ' nonce(s) cleared');
+	}
+
+	/**
+	 * Remove files made for a delivery's parts that no part names: a process
+	 * killed between storing one and naming it, or between naming a newer one
+	 * and removing the old. A day old at least, so none is one being named now.
+	 * One stored before its source was stamped is known by its title, the whole
+	 * of it: a person's file may well start with the same words.
+	 */
+	private static function purgeStrayFiles(): int {
+		$q = DbConnector::get_instance()->get_db_link()->prepare(
+			"SELECT fil_file_id FROM fil_files
+			  WHERE (fil_source = ? OR (fil_source IS NULL AND fil_title = ? AND fil_private))
+			    AND fil_create_time < now() - interval '1 day'
+			    AND NOT EXISTS (SELECT 1 FROM jda_direct_spool_parts WHERE jda_fil_file_id = fil_file_id)
+			  ORDER BY fil_file_id LIMIT 500");
+		$q->execute(array(File::SOURCE_DIRECT_PART, DirectSpoolPart::STORED_NAME));
+		$gone = 0;
+		foreach ($q->fetchAll(PDO::FETCH_COLUMN, 0) ?: array() as $id) {
+			try {
+				$file = new File(intval($id), TRUE);
+				if ($file->key) {
+					$file->permanent_delete();
+					$gone++;
+				}
+			} catch (\Throwable $e) {
+				error_log('DirectSpool::purgeSpool could not remove file ' . $id . ': ' . $e->getMessage());
+			}
+		}
+		return $gone;
 	}
 
 	/** Permanently delete each row the statement selects, parts and files included. */

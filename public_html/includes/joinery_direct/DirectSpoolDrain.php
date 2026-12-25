@@ -211,7 +211,10 @@ class DirectSpoolDrain {
 					try {
 						$old = new File($old_file_id, TRUE);
 						if ($old->key) {
-							$old->permanent_delete();
+							// In the member's own request (a key rotation), and
+							// destroying a file is above their level. The part
+							// names its new file; nothing names this one.
+							SystemBase::rule_checked_write(function () use ($old) { $old->permanent_delete(); });
 						}
 					} catch (\Throwable $e) {
 						error_log('Direct spool reseal: superseded part file ' . $old_file_id
@@ -317,10 +320,10 @@ class DirectSpoolDrain {
 			require_once(PathHelper::getIncludePath('data/users_class.php'));
 			$replacement = File::createFromBytes(
 				$sealed_bytes,
-				'direct-part',
+				DirectSpoolPart::STORED_NAME,
 				'application/octet-stream',
 				$owner_id > 0 ? $owner_id : User::USER_SYSTEM,
-				array('fil_private' => true)
+				array('fil_private' => true, 'fil_source' => File::SOURCE_DIRECT_PART)
 			);
 			$db->prepare('UPDATE jda_direct_spool_parts SET jda_fil_file_id = ?, jda_hash = ?, jda_bytes = ?
 				WHERE jda_direct_spool_part_id = ?')

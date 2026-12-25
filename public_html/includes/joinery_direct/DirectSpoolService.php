@@ -519,10 +519,10 @@ class DirectSpoolService {
 		require_once(PathHelper::getIncludePath('data/users_class.php'));
 		$file = File::createFromBytes(
 			$bytes,
-			'direct-part', // the part row says what it is, and may hold that sealed
+			DirectSpoolPart::STORED_NAME,
 			'application/octet-stream',
 			$owner_id > 0 ? $owner_id : User::USER_SYSTEM,
-			array('fil_private' => true)
+			array('fil_private' => true, 'fil_source' => File::SOURCE_DIRECT_PART)
 		);
 		$stmt = $db->prepare('UPDATE jda_direct_spool_parts SET jda_fil_file_id = ? WHERE jda_direct_spool_part_id = ?');
 		$stmt->execute(array(intval($file->key), $part_id));

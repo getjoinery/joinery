@@ -290,7 +290,9 @@ the domain seals content), so the tiers behave as:
   expires quietly with the spool's retention; nothing is ever returned to the
   sender. The attachment names and types, which the sender lists in the clear,
   are sealed to the same key as the delivery starts waiting
-  (`DirectSpoolService::sealNames()`). Held parts are sealed straight to the recipient's vault keypair, so
+  (`DirectSpoolService::sealNames()`). A part over 256 KB is held as a private
+  file of its own (`File::SOURCE_DIRECT_PART`), which goes with the part
+  however the delivery ends; the nightly spool sweep takes any left behind. Held parts are sealed straight to the recipient's vault keypair, so
   the spool is a `reseals: true` vault consumer: on a key rotation
   `DirectSpoolDrain::resealForUser()` re-seals every held delivery's sealed
   parts to the new keypair (each delivery atomically, alongside its

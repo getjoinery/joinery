@@ -450,7 +450,7 @@ try {
 	};
 	$nine = File::createFromBytes(str_repeat('n', 9000000), 'nine.bin', 'application/octet-stream', (int)$admin->key, array('fil_private' => true));
 	harness_defer(function () use ($nine) { $nine->permanent_delete(); });
-	$result = SandboxHost::page($granted, 'admin', 'grant', 'GET', array('foreign' => (string)$foreign->key, 'huge' => (string)$nine->key), array(), $admin);
+	$result = SandboxHost::page($granted, 'admin', 'grant', 'POST', array('foreign' => (string)$foreign->key, 'huge' => (string)$nine->key), array(), $admin);
 	SandboxRunner::$command_override = null;
 	$o = json_decode((string)($result['output']['body'] ?? ''), true) ?: array();
 	check(($o['read']['ok'] ?? null) === "not the plugin's\n", 'With the grant, it reads a file it did not make', json_encode($o['read'] ?? null));

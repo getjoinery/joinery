@@ -54,7 +54,7 @@ function spool_row(int $user_id, int $generation, string $state): DirectSpool {
 	$spool->set('jdp_key_generation', $generation);
 	$spool->set('jdp_state', $state);
 	$spool->save();
-	harness_register_row('jdp_direct_spool', 'jdp_direct_spool_id', (int)$spool->key);
+	harness_register_model('DirectSpool', (int)$spool->key);
 	return $spool;
 }
 
@@ -118,7 +118,11 @@ check(strpos($readable, 'lab-results') === false && strpos($readable, 'applicati
 	'a waiting delivery shows no attachment name or type', $readable);
 check($named->openNames($old_secret)[0]['filename'] === 'lab-results.pdf', 'its recipient\'s key opens them');
 
+// As a rotation runs it: in the member's own request, at level 0.
+$signed = array($_SESSION['loggedin'] ?? null, $_SESSION['usr_user_id'] ?? null, $_SESSION['permission'] ?? null);
+list($_SESSION['loggedin'], $_SESSION['usr_user_id'], $_SESSION['permission']) = array(1, $user_id, 0);
 DirectSpoolDrain::resealForUser($user_id, $old_secret, 1, $new_public, 2);
+list($_SESSION['loggedin'], $_SESSION['usr_user_id'], $_SESSION['permission']) = $signed;
 $named->load();
 check($named->openNames($new_secret)[0] === array('filename' => 'lab-results.pdf', 'content_id' => '', 'content_type' => 'application/pdf'),
 	'after a key rotation the new key opens them');
@@ -179,14 +183,62 @@ check((int)$broken_after->get('jdp_key_generation') === 3,
 check(DirectSpoolPart::forSpool((int)$broken->key)[0]->bytes() === $garbage,
 	'with its bytes untouched — the per-delivery transaction rolled back');
 
-// Cleanup: the spool rows own part rows and file bytes.
-foreach (array($spool, $other, $broken) as $row) {
-	try {
-		(new DirectSpool((int)$row->key, TRUE))->permanent_delete();
-	} catch (Throwable $e) {
-		// harness_register_row cleanup remains as the fallback
-	}
-}
+// ---------------------------------------------------------------------------
+section('A large part\'s file goes with the part, however the delivery ends');
+// ---------------------------------------------------------------------------
+/** A held delivery with one part too large for its row. @return array{0:DirectSpool, 1:int} it and the part's file */
+$with_file = function (int $owner_id) use ($crypto, $new_public): array {
+	$row = spool_row($owner_id, 2, DirectSpool::STATE_HELD);
+	$bytes = $crypto->sealBulkDelivery(random_bytes(DirectSpoolPart::INLINE_MAX_BYTES + 32), $new_public);
+	DirectSpoolService::storeRelayedPart((int)$row->key, 0, array('role' => 'attachment', 'content_type' => 'application/pdf', 'filename' => 'scan.pdf'),
+		$bytes, true, DirectProtocol::hashBytes($bytes), $owner_id);
+	$file_id = (int)DirectSpoolPart::forSpool((int)$row->key)[0]->get('jda_fil_file_id');
+	harness_register_model('File', $file_id);
+	return array($row, $file_id);
+};
+$there = function (int $file_id): bool { return (bool)(new File($file_id, TRUE))->key; };
+
+list($row, $file_id) = $with_file($user_id);
+$blob_id = (int)(new File($file_id, TRUE))->get('fil_fbb_file_blob_id');
+$was = $there($file_id);
+DirectSpoolService::dropParts($row);
+check($was && !$there($file_id) && !(new FileBlob($blob_id, TRUE))->key, 'a delivery taken in: its file is gone, and the stored bytes with it');
+
+list($row, $file_id) = $with_file($user_id);
+(new DirectSpool((int)$row->key, TRUE))->permanent_delete();
+check(!$there($file_id), 'one refused or expired: gone');
+
+$leaver = make_user('SpoolLeaver');
+list($row, $file_id) = $with_file((int)$leaver->key);
+$leaver->permanent_delete();
+check(!$there($file_id) && !(new DirectSpool((int)$row->key, TRUE))->key, 'one whose recipient is removed: gone, not handed to another account');
+
+list($row, $file_id) = $with_file($user_id);
+(new File($file_id, TRUE))->permanent_delete();
+check(!$there($file_id) && DirectSpoolPart::forSpool((int)$row->key) === array(), 'the file deleted by itself takes the part along');
+
+// A process that was killed between storing a file and naming it, or between
+// naming a newer one and removing the old.
+$store = function (string $name, array $set) use ($user_id): int {
+	$f = File::createFromBytes(random_bytes(64), $name, 'application/octet-stream', $user_id, $set + array('fil_private' => true));
+	harness_register_model('File', (int)$f->key);
+	return (int)$f->key;
+};
+$age = function (int $file_id): int { File::updateColumns($file_id, array('fil_create_time' => gmdate('Y-m-d H:i:s', time() - 2 * 86400))); return $file_id; };
+list(, $named_id) = $with_file($user_id);
+$age($named_id);
+check((new File($named_id, TRUE))->get('fil_source') === File::SOURCE_DIRECT_PART && in_array(File::SOURCE_DIRECT_PART, File::internal_sources(), true),
+	'a part\'s file says what made it, and no page lists it');
+$stray = $age($store(DirectSpoolPart::STORED_NAME, array('fil_source' => File::SOURCE_DIRECT_PART)));
+$unstamped = $age($store(DirectSpoolPart::STORED_NAME, array()));
+$fresh = $store(DirectSpoolPart::STORED_NAME, array('fil_source' => File::SOURCE_DIRECT_PART));
+$upload = $age($store(DirectSpoolPart::STORED_NAME, array('fil_source' => File::SOURCE_USER_UPLOAD)));
+$named_alike = $age($store('direct-part list.pdf', array()));
+$swept = DirectSpool::purgeSpool();
+check(!$there($stray) && !$there($unstamped) && $swept['removed'] >= 2, 'the sweep takes a file no part names, also one from before its source was stamped', json_encode($swept));
+check($there($named_id) && $there($fresh), 'and leaves one a waiting delivery names and one stored today', json_encode(array($there($named_id), $there($fresh))));
+check($there($upload) && $there($named_alike), 'and a person\'s file: an upload of the same name, or one whose name starts with it',
+	json_encode(array($there($upload), $there($named_alike))));
 
 harness_finish();
 ?>

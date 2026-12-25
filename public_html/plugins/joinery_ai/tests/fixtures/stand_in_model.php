@@ -7,7 +7,7 @@
  * out), so the loop comes back with its result. What the second call gets is
  * the model's name: `breaks` answers 500, `works` answers in words (50 in, 5 out).
  * `garbles` answers words where a verdict is asked for (30 in, 7 out), and 500
- * when it is asked again.
+ * when it is asked again. `judges` gives a mail summary as its verdict (40 in, 9 out).
  */
 $path = parse_url($_SERVER['REQUEST_URI'], PHP_URL_PATH);
 if ($path !== '/v1/chat/completions') {
@@ -34,7 +34,10 @@ $chunk = function (array $delta, ?string $finish = null, ?array $usage = null) {
 	if ($usage !== null) $c['usage'] = $usage;
 	echo 'data: ' . json_encode($c) . "\n\n";
 };
-if ($garbles) {
+if (($body['model'] ?? '') === 'judges') {
+	$chunk(array('content' => json_encode(array('summary' => 'A summary from the stand-in.'))));
+	$chunk(array(), 'stop', array('prompt_tokens' => 40, 'completion_tokens' => 9));
+} elseif ($garbles) {
 	$chunk(array('content' => 'No verdict from me.'));
 	$chunk(array(), 'stop', array('prompt_tokens' => 30, 'completion_tokens' => 7));
 } elseif ($second) {

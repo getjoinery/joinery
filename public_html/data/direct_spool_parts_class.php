@@ -22,7 +22,12 @@
  * transfer as raw bytes, which is exactly the base64 inflation Direct exists to
  * avoid.
  *
- * @version 1.0
+ * A part's file is its own: nothing else names it, and whoever takes the
+ * delivery in stores its own copy. So it goes with the part.
+ *
+ * @version 1.1 - permanent_delete() takes the part's file along: a delivery that was read, refused, expired
+ *               or whose recipient was removed left its large parts in the file store for good
+ * @changelog 1.0 - first version
  */
 require_once(__DIR__ . '/../includes/PathHelper.php');
 
@@ -46,8 +51,10 @@ class DirectSpoolPart extends SystemBase {
 	public static $pkey_column = 'jda_direct_spool_part_id';
 
 	protected static $foreign_key_actions = array(
-		'jda_jdp_direct_spool_id' => array('action' => 'cascade'),
-		'jda_fil_file_id'         => array('action' => 'permanent_delete'),
+		// Through each part's own permanent_delete(), which takes its file.
+		'jda_jdp_direct_spool_id' => array('action' => 'permanent_delete'),
+		// The other way round only the row goes: the file is what is being deleted.
+		'jda_fil_file_id'         => array('action' => 'cascade'),
 	);
 
 	public static $field_specifications = array(
@@ -80,6 +87,33 @@ class DirectSpoolPart extends SystemBase {
 
 	/** Parts above this ride in the file store rather than on the row. */
 	const INLINE_MAX_BYTES = 262144;
+
+	/**
+	 * What a part's file is called in the file store, whatever the attachment
+	 * is called: the part row says that, and may hold it sealed. What made the
+	 * file is its source (File::SOURCE_DIRECT_PART).
+	 */
+	const STORED_NAME = 'direct-part';
+
+	/** The row, and with it the file that holds its bytes. */
+	function permanent_delete($debug = false) {
+		$file_id = intval($this->get('jda_fil_file_id'));
+		if ($file_id <= 0 || $debug) {
+			return parent::permanent_delete($debug);
+		}
+		$own_tx = !DbConnector::get_instance()->get_db_link()->inTransaction();
+		DbConnector::transaction(function () use ($file_id, $debug) {
+			// The row first: a file's delete takes the rows that name it along.
+			parent::permanent_delete($debug);
+			$file = new File($file_id, TRUE);
+			if ($file->key) {
+				$file->permanent_delete();
+			}
+		});
+		// The file let go of its bytes inside this transaction, which is over.
+		if ($own_tx) { FileBlob::flushDeferredReclaims(); }
+		return true;
+	}
 
 	/** The delivered bytes, wherever they were put. */
 	public function bytes(): string {

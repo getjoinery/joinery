@@ -179,6 +179,7 @@ class File extends SystemBase {	public static $prefix = 'fil';
 	const SOURCE_ENTITY_PHOTO     = 'entity_photo';      // avatar / event / location / gallery photo
 	const SOURCE_DRIVE            = 'drive';             // member Drive item — the whole Drive surface (listings, trash, purge, quota) scopes to this tag
 	const SOURCE_PROBLEM_REPORT   = 'problem_report';    // image a member attached to a problem report this site sent (prr_problem_reports)
+	const SOURCE_DIRECT_PART      = 'direct_part';       // a large part of a Joinery Direct delivery on its way in (jda_direct_spool_parts)
 
 	/** The catalog key standing in for "no origin tag" (legacy rows). */
 	const SOURCE_UNCLASSIFIED = '_none';
@@ -263,6 +264,9 @@ class File extends SystemBase {	public static $prefix = 'fil';
 			// report's retention window removes them, so they stay listable.
 			self::SOURCE_PROBLEM_REPORT     => array('label' => 'Problem report images', 'internal' => false, 'default_view' => false),
 			self::SOURCE_DRIVE              => array('label' => 'Drive',                'internal' => false, 'default_view' => false),
+			// Goes with its delivery (DirectSpoolPart); removed by hand from a
+			// listing, the delivery would arrive without it.
+			self::SOURCE_DIRECT_PART        => array('label' => 'Waiting deliveries',   'internal' => true,  'default_view' => false, 'owner_only' => true),
 		);
 	}
 

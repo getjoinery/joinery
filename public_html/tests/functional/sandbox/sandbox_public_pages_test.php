@@ -427,6 +427,39 @@ try {
 	check(strpos((string)($a['error'] ?? ''), 'in the last hour') !== false, 'Each recipient counts against the network\'s 10 an hour', json_encode($a));
 	$from('198.51.100.7');
 
+	section('The relay, for a page view by somebody signed in');
+	$drawing = function (string $method, string $export = 'on_page') use ($name, $member) {
+		return new SandboxRelay($name, array('export' => $export, 'input' => array('method' => $method,
+			'user' => array('id' => (int)$member->key, 'permission' => 0))));
+	};
+	$changes_nothing = 'A page view may not change anything';
+	$asks = array(
+		'a create' => array('ask' => 'record.create', 'model' => 'Note', 'fields' => array('nothing_so_named' => 'x')),
+		'an update' => array('ask' => 'record.update', 'model' => 'Note', 'id' => 0, 'fields' => array('text' => 'x')),
+		'a delete' => array('ask' => 'record.delete', 'model' => 'Note', 'id' => 0),
+		'an action that changes something' => array('ask' => 'action', 'name' => 'store/change_tier', 'input' => array()),
+		'an action nobody has' => array('ask' => 'action', 'name' => 'no_such_action_here', 'input' => array()),
+		'mail' => array('ask' => 'email.send', 'message' => array()),
+		'a batch of mail' => array('ask' => 'email.batch', 'message' => array(), 'recipients' => array()),
+		'an upload' => array('ask' => 'file.upload', 'tmp_name' => '/nowhere', 'name' => 'a.txt'),
+	);
+	foreach ($asks as $what => $ask) {
+		$a = $drawing('GET')->handle($ask);
+		check(empty($a['ok']) && strpos((string)($a['error'] ?? ''), $changes_nothing) === 0, 'A page view is refused ' . $what, json_encode($a));
+		$a = $drawing('POST')->handle($ask);
+		check(strpos((string)($a['error'] ?? ''), $changes_nothing) === false, '- which a posted form is not refused for that', json_encode($a));
+	}
+	$a = $drawing('', 'on_ui')->handle($asks['a delete']);
+	check(strpos((string)($a['error'] ?? ''), $changes_nothing) === false, 'nor is a framed page\'s handler', json_encode($a));
+	foreach (array(
+		'read' => array('ask' => 'record.get', 'model' => 'Note', 'id' => 0),
+		'ask an action that changes nothing' => array('ask' => 'action', 'name' => 'notification_unread_count', 'input' => array()),
+		'log' => array('ask' => 'log', 'level' => 'info', 'message' => 'hi'),
+	) as $what => $ask) {
+		$a = $drawing('GET')->handle($ask);
+		check(strpos((string)($a['error'] ?? ''), $changes_nothing) === false, 'A page view may ' . $what, json_encode($a));
+	}
+
 	section('The cache');
 	$dir = harness_scratch_dir('sbx_public_cache');
 	StaticPageCache::setCacheDirForTests($dir);

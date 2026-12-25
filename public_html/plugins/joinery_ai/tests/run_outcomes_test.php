@@ -47,13 +47,13 @@ for ($i = 0; $i < 50 && !($up = @fsockopen('127.0.0.1', $port, $en, $es, 0.2)); 
 if ($up) fclose($up);
 
 /** Serve these stand-in models and no others, so there is no sibling to fall over to. */
-function ro_catalog(array $ids): void {
+function ro_catalog(array $ids, string $trust = 'cloud'): void {
 	global $port;
 	static $previous = null;
 	$dir = harness_scratch_dir('run_outcomes_catalog');
 	file_put_contents($dir . '/ai_endpoints.json', json_encode(array('endpoints' => array(array(
 		'key' => 'standin', 'label' => 'Stand-in', 'dialect' => 'openai', 'base_url' => "http://127.0.0.1:$port/v1",
-		'api_key_setting' => null, 'trust' => 'cloud', 'trust_note' => 'A stand-in.',
+		'api_key_setting' => null, 'trust' => $trust, 'trust_note' => 'A stand-in.',
 		'models' => array_map(function (string $id): array {
 			return array('id' => $id, 'label' => 'Stand-in ' . $id, 'tier' => 'capable', 'thinking' => 'none', 'tools' => true,
 				'context' => 32768, 'max_output' => 4096, 'cost' => array('input' => 10, 'output' => 50));
@@ -156,6 +156,124 @@ try {
 	$run = new RecipeRun((int)$run->key, TRUE);
 	check($run->get('rcr_status') === RecipeRun::STATUS_SUCCESS && (int)$run->get('rcr_input_tokens') === 150,
 		'the same recipe on a provider that answers succeeds', $run->get('rcr_status') . ' ' . $run->get('rcr_error'));
+
+	// -----------------------------------------------------------------------
+	section('A member\'s own copy of a shipped mail recipe');
+
+	ro_catalog(array('judges'), 'local'); // mail is read by a model on this server
+	$mail = array();
+	$member = make_user('RunOutcomesMember', 0);
+	$domain = new InboundEmailDomain(NULL);
+	$domain->set('ied_domain', 'ro-' . bin2hex(random_bytes(4)) . '.example');
+	$domain->set('ied_is_enabled', true);
+	$domain->set('ied_ai_processing_enabled', true);
+	$domain->save();
+	harness_register_row('ied_inbound_email_domains', 'ied_inbound_email_domain_id', (int)$domain->key);
+	/** One mailbox somebody holds, with one letter in it. */
+	$mailbox = function (string $local, int $holder_id) use ($domain): array {
+		$alias = new InboundEmailAlias(NULL);
+		$alias->set('iea_ied_inbound_email_domain_id', (int)$domain->key);
+		$alias->set('iea_alias', $local);
+		$alias->set('iea_delivery_mode', InboundEmailAlias::MODE_STORE);
+		$alias->set('iea_is_enabled', true);
+		$alias->save();
+		harness_register_row('iea_inbound_email_aliases', 'iea_inbound_email_alias_id', (int)$alias->key);
+		$grant = new InboundEmailMailboxGrant(NULL);
+		$grant->set('ieg_iea_inbound_email_alias_id', (int)$alias->key);
+		$grant->set('ieg_usr_user_id', $holder_id);
+		$grant->save();
+		harness_register_row('ieg_inbound_email_mailbox_grants', 'ieg_inbound_email_mailbox_grant_id', (int)$grant->key);
+		$letter = new InboundEmailMessage(NULL);
+		$letter->set('iem_ied_inbound_email_domain_id', (int)$domain->key);
+		$letter->set('iem_iea_inbound_email_alias_id', (int)$alias->key);
+		$letter->set('iem_direction', 'inbound');
+		$letter->set('iem_sender', 'sender@elsewhere.example');
+		$letter->set('iem_recipient', $local . '@' . $domain->get('ied_domain'));
+		$letter->set('iem_subject', 'Letter for ' . $local);
+		$letter->set('iem_body_plain', 'Hello ' . $local);
+		$letter->set('iem_message_id_header', 'ro-' . bin2hex(random_bytes(8)) . '@example.com');
+		$letter->set('iem_received_time', gmdate('Y-m-d H:i:s', time() - 600));
+		$letter->save();
+		harness_register_model('InboundEmailMessage', (int)$letter->key);
+		return array($local . '@' . $domain->get('ied_domain'), (int)$letter->key, $grant);
+	};
+	list($mine, $my_letter, $my_grant) = $mailbox('mine', (int)$member->key);
+	list($theirs, $their_letter) = $mailbox('theirs', (int)$owner->key);
+	$summary = function (int $id): string { return trim((string)(new InboundEmailMessage($id, TRUE))->get('iem_ai_summary')); };
+
+	// The switch is pressed by the member, signed in.
+	$before = array($_SESSION['loggedin'] ?? null, $_SESSION['usr_user_id'] ?? null, $_SESSION['permission'] ?? null);
+	list($_SESSION['loggedin'], $_SESSION['usr_user_id'], $_SESSION['permission']) = array(1, (int)$member->key, 0);
+	try {
+		$card = AiPanelService::toggle((int)$member->key, 0, 'mailbox', array('mailbox' => $mine), null, 'email_triage_default', true, true);
+		$said = 'on';
+	} catch (Throwable $e) {
+		$said = get_class($e) . ': ' . $e->getMessage();
+	}
+	$written = new Recipe(NULL);
+	$written->set('rcp_name', harness_fixture_name('outcomes a member wrote'));
+	$written->set('rcp_owner_user_id', (int)$member->key);
+	$written->set('rcp_prompt', 'Do the thing.');
+	$asked = new ReflectionMethod('SystemBase', 'authenticate_write');
+	try { $asked->invoke($written, array('current_user_id' => (int)$member->key, 'current_user_permission' => 0)); $refused = false; }
+	catch (SystemAuthenticationError $e) { $refused = true; }
+	list($_SESSION['loggedin'], $_SESSION['usr_user_id'], $_SESSION['permission']) = $before;
+	$own = (new MultiRecipe(array('owner_user_id' => (int)$member->key, 'deleted' => false)))->first();
+	check($own !== null && ($card['covered'] ?? null) === true, 'a member switches a card on', $said);
+	check($refused, 'and may still not write a recipe of their own');
+	harness_register_row('rcp_recipes', 'rcp_recipe_id', (int)$own->key);
+
+	// It runs in the background worker, whose writes no person makes
+	// (docs/permissions.md: the command line is not checked).
+	Access::$check_cli_persons = false;
+	harness_defer(function () { Access::$check_cli_persons = true; });
+	$run = ro_run($own, RecipeRun::STATUS_PENDING);
+	RecipeRunner::run($run);
+	$run = new RecipeRun((int)$run->key, TRUE);
+	check($run->get('rcr_status') === RecipeRun::STATUS_SUCCESS, 'switched on from the mail page, it runs', $run->get('rcr_status') . ' ' . $run->get('rcr_error'));
+	check($summary($my_letter) === 'A summary from the stand-in.', 'and the member\'s letter has its summary', $summary($my_letter));
+
+	// Pointed at a mailbox somebody else holds, behind the panel's back.
+	$own->load();
+	$db->prepare('UPDATE rcp_recipes SET rcp_source_config = ? WHERE rcp_recipe_id = ?')
+		->execute(array(json_encode(array('mailbox_aliases' => array($theirs))), (int)$own->key));
+	$run = ro_run(new Recipe((int)$own->key, TRUE), RecipeRun::STATUS_PENDING);
+	RecipeRunner::run($run);
+	check($summary($their_letter) === '', 'a mailbox the member does not hold is not read', $summary($their_letter));
+
+	$owner_check = new ReflectionMethod('RecipeRunner', 'checkOwnerActive');
+	foreach (array(
+		'one a member owns that names no shipped recipe' => array('rcp_template_key' => null),
+		'one that names a recipe nobody ships' => array('rcp_template_key' => 'nobody_ships_this'),
+		'a copy pointed at another job' => array('rcp_pipeline_job' => 'email_schedule'),
+		'a copy turned into a free prompt' => array('rcp_mode' => Recipe::MODE_AGENT),
+	) as $which => $columns) {
+		$other = new Recipe((int)$own->key, TRUE);
+		foreach ($columns as $column => $value) $other->set($column, $value);
+		check(strpos((string)$owner_check->invoke(null, $other), 'no longer a permission-10 admin') !== false,
+			$which . ' does not run', var_export($owner_check->invoke(null, $other), true));
+	}
+	$member->set('usr_is_disabled', true);
+	$member->save();
+	check(strpos((string)$owner_check->invoke(null, $own), 'has been disabled') !== false, 'nor does a disabled member\'s copy');
+	$member->set('usr_is_disabled', false);
+	$member->save();
+
+	// What each is told when it fails.
+	ro_catalog(array());
+	$bodies = array();
+	EmailSender::$capture = function ($template, $to, $vars, $message) use (&$bodies) { $bodies[] = (string)$message->getTextBody(); return true; };
+	RecipeRunner::run(ro_run(new Recipe((int)$own->key, TRUE), RecipeRun::STATUS_PENDING));
+	RecipeRunner::run(ro_run(ro_recipe((int)$owner->key, 'nomodel2', ''), RecipeRun::STATUS_PENDING));
+	check(count($bodies) === 2 && strpos($bodies[0], '/admin/') === false, 'a member\'s failure email names no admin page', json_encode($bodies));
+	check(preg_match('#Run details: https?://[^/\s]+/admin/joinery_ai/run\?#', $bodies[1] ?? '') === 1, 'an administrator\'s gives the run\'s whole address', $bodies[1] ?? '');
+	EmailSender::$capture = function ($template, $to, $vars, $message) use (&$mail) {
+		$mail[] = array('to' => $to, 'subject' => (string)$message->getSubject());
+		return true;
+	};
+
+	SessionControl::get_instance()->clear_api_user();
+	Access::$check_cli_persons = true;
 
 	// -----------------------------------------------------------------------
 	section('An item whose provider stops answering on the second try');

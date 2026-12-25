@@ -596,6 +596,10 @@ toggle edits that instance; the seeded row is never mutated by the panel.
 Members still cannot *create* recipes — the dashboard needs level 8 (`config`) and the recipe
 editor level 10 (`keys`);
 instantiating and steering the shipped ones is the whole member surface.
+The runner holds the same line at every start (`RecipeRunner::checkOwnerActive()`):
+a recipe somebody wrote runs only while its owner is an active level-10 person;
+an own copy (`rcp_template_key` names a shipped declaration, on that declaration's
+own area job) runs for any active owner.
 
 The mounts: the member mailbox page (`/profile/mailbox/mailbox`) mounts the
 panel when the joinery_ai plugin is active. The admin oversight reader does

@@ -105,6 +105,7 @@ function lu_message(int $domain_id, int $alias_id, string $direction, string $su
 	$msg->set('iem_body_plain', $body);
 	$msg->save();
 	$msg->load();
+	// It takes its attachments and their files along, also those a later pass stored.
 	harness_register_model('InboundEmailMessage', intval($msg->key));
 	return intval($msg->key);
 }
@@ -170,7 +171,6 @@ try {
 	$att->set('ima_is_sealed', true);
 	$att->save();
 	$att->load();
-	harness_register_row('ima_inbound_message_attachments', 'ima_inbound_message_attachment_id', intval($att->key));
 
 	// -----------------------------------------------------------------------
 	section('a sealing domain is never unsealed');
@@ -457,7 +457,6 @@ try {
 			$atts[$what]->set($column, $value);
 		}
 		$atts[$what]->save();
-		harness_register_row('ima_inbound_message_attachments', 'ima_inbound_message_attachment_id', intval($atts[$what]->key));
 	}
 	$opened_att = InboundEmailMessage::openSealedAttachment(new InboundEmailMessage($stopped['attachment'], TRUE), $atts['attachment'], $att_plain);
 	check($opened_att === $att_plain, 'an attachment opened before the stop reads too');
@@ -481,7 +480,6 @@ try {
 		$edge_att->set($column, $value);
 	}
 	$edge_att->save();
-	harness_register_row('ima_inbound_message_attachments', 'ima_inbound_message_attachment_id', intval($edge_att->key));
 	check(strlen(chunk_split(base64_encode($small), 76, "\r\n")) === strlen($edge_bytes), 'an encoded size that is the length of the sealed bytes (precondition)');
 
 	$dom4->set('ied_security_level', InboundEmailDomain::LEVEL_STANDARD);
@@ -563,7 +561,6 @@ try {
 			$att->set($column, $value);
 		}
 		$att->save();
-		harness_register_row('ima_inbound_message_attachments', 'ima_inbound_message_attachment_id', intval($att->key));
 		return $att;
 	};
 	$path_of = function (int $id): string { return RawMessageStore::localPathForKey(RawMessageStore::keyFor($id)); };
