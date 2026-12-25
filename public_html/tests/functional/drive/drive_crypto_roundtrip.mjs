@@ -6,8 +6,9 @@
  *
  * Loads the real assets/js/vault-crypto.js + drive-crypto.js under a minimal
  * window shim and asserts: chunked content round-trip, metadata round-trip,
- * file-key seal/open to a vault keypair, empty-file handling, and the AAD
- * tamper/transplant defenses. Exits non-zero on any failure (shell-gate contract).
+ * file-key seal/open to a vault keypair, empty-file handling, the AAD
+ * tamper/transplant defenses, and that stored bytes cut, emptied or mixed from
+ * two versions are refused against their recorded length and hash. Exits non-zero on any failure (shell-gate contract).
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -141,6 +142,49 @@ async function main() {
 	threw = false;
 	try { await DC.decryptContent(await reordered.arrayBuffer(), packed.fkKey, packed.contentId); } catch (e) { threw = true; }
 	check(threw, 'reordered chunks fail the per-index AAD — no reorder');
+
+	// ---- the stored bytes are the recorded ones (S101) ------------------------
+	// A chunk is bound to its file and its place and nothing more, so a
+	// container cut after a whole chunk, or made of chunks of two versions (each
+	// keeps the key and content id), decrypts without a word. Every reader holds
+	// what it fetched to the length and SHA-256 the server recorded first.
+	const hexOf = async (buf) => Buffer.from(await crypto.subtle.digest('SHA-256', buf)).toString('hex');
+	const blocksOf = (buf) => {
+		const v = new DataView(buf), out = [];
+		for (let pos = 0; pos < buf.byteLength;) { const n = v.getUint32(pos); out.push(new Uint8Array(buf, pos, 4 + n)); pos += 4 + n; }
+		return out;
+	};
+	const joined = (parts) => new Blob(parts).arrayBuffer();
+	const recSize = cipher.byteLength, recSha = await hexOf(cipher);
+	const storedRefusal = async (buf) => { try { await DC.checkStored(buf, recSize, recSha); return null; } catch (e) { return e; } };
+
+	check((await storedRefusal(cipher)) === null, 'the stored container as recorded passes');
+
+	const v1Blocks = blocksOf(cipher);
+	const cut = await joined(v1Blocks.slice(0, -1));
+	check(bytesEq(await DC.decryptContent(cut, packed.fkKey, packed.contentId), data.subarray(0, DC.CHUNK_BYTES * 2)),
+		'a container cut after a whole chunk still decrypts on its own (the gap)');
+	check((await storedRefusal(cut))?.stored === true, 'a container missing its last chunk is refused');
+
+	check((await storedRefusal(new ArrayBuffer(0)))?.stored === true, 'an emptied container is refused');
+	let noChunk = null;
+	try { await DC.decryptContent(new ArrayBuffer(0), packed.fkKey, packed.contentId); } catch (e) { noChunk = e; }
+	check(noChunk?.stored === true, 'decryptContent itself refuses a container with no chunk');
+
+	const v2Blocks = blocksOf(await v2.blob.arrayBuffer());
+	const mixed = await joined([v2Blocks[0], ...v1Blocks.slice(1)]);
+	check(mixed.byteLength === recSize, 'a container mixed from two versions can have the stored length');
+	check((await DC.decryptContent(mixed, packed.fkKey, packed.contentId)).length === size,
+		'and decrypts on its own (the gap)');
+	check((await storedRefusal(mixed))?.stored === true, 'a container mixed from two versions is refused by its hash');
+
+	const ebuf = await ep.blob.arrayBuffer();
+	let emptyOk = true;
+	try { await DC.checkStored(ebuf, ebuf.byteLength, await hexOf(ebuf)); } catch (e) { emptyOk = false; }
+	check(emptyOk && ebuf.byteLength > 0, 'a 0-byte file is one empty chunk and passes with its own numbers');
+	let unrecorded = true;
+	try { await DC.checkStored(cipher, 0, null); } catch (e) { unrecorded = false; }
+	check(unrecorded, 'a file with no recorded numbers is not refused');
 
 	console.log(failed === 0 ? '\nALL PASS' : `\n${failed} FAILURE(S)`);
 	process.exit(failed === 0 ? 0 : 1);

@@ -8,6 +8,7 @@
  * The page's #drive-config and #drive-initial JSON blocks carry its settings and
  * first listing.
  *
+ * @version 1.5 - an encrypted file's stored bytes are held to their recorded length and hash before it is opened (S101)
  * @version 1.4 - an encrypted file's windows show its real name (B659); a person no longer shared with is said so, not "no member found" (S45)
  * @version 1.3 - uploads go through the shared transport (assets/js/drive-upload.js, JoineryDriveUpload)
  * @version 1.2 - notices show inside an open dialog and stay longer for longer messages */
@@ -478,15 +479,46 @@
 		});
 	}
 
+	// An encrypted file's stored bytes, held to the length and hash the server
+	// recorded (S101): a copy cut, emptied or mixed in the store would decrypt
+	// without a word. A listing goes stale once another device saves, so a
+	// mismatch asks once more for the file's numbers and bytes before refusing.
+	// `fetchFirst` fetches by the listing's own link; the second try uses the
+	// fresh one drive_stat signs.
+	async function storedBytes(it, fetchFirst) {
+		var buf = await fetchFirst(it);
+		try {
+			await DC.checkStored(buf, Number(it.size), it.content_sha256);
+			return buf;
+		} catch (e) {
+			if (!e.stored) throw e;
+		}
+		var r = await api.post('drive_stat', { entities: [{ entity_type: 'file', entity_id: it.id }], urls: true });
+		var fresh = (r.items || [])[0];
+		if (!fresh || !fresh.download_url) throw new Error('This file is no longer here.');
+		buf = await fetchByLink(fresh);
+		try {
+			await DC.checkStored(buf, Number(fresh.size), fresh.content_sha256);
+		} catch (e) {
+			if (e.stored) e.message += ' It was not opened: what is stored is not the file that was saved.';
+			throw e;
+		}
+		return buf;
+	}
+
+	async function fetchByLink(it) {
+		var resp = await fetch(it.download_url);
+		if (!resp.ok) throw new Error('Download failed.');
+		return resp.arrayBuffer();
+	}
+
 	// Fetch ciphertext, decrypt in the browser, and hand the plaintext to the user
 	// as a download under its real name. The server never sees a key or plaintext.
 	async function downloadEncrypted(it) {
 		try {
 			var entry = await fileKeyFor(it);
 			toast('Decrypting ' + (entry.meta.name || 'file') + '…');
-			var resp = await fetch(it.download_url);
-			if (!resp.ok) throw new Error('Download failed.');
-			var buf = await resp.arrayBuffer();
+			var buf = await storedBytes(it, fetchByLink);
 			var plain = await DC.decryptContent(buf, entry.fkKey, entry.meta.cid);
 			var blob = new Blob([plain], { type: entry.meta.mime || 'application/octet-stream' });
 			var url = URL.createObjectURL(blob);
@@ -621,8 +653,10 @@
 			progress.set('Zipping ' + e.path.split('/').pop() + '… (' + (files + 1) + ')');
 			var plain;
 			try {
-				var buf = await fetchFileBytes(e.item, e.folderId);
-				plain = e.item.encrypted ? await DC.decryptContent(buf, e.key.fkKey, e.key.meta.cid) : buf;
+				// A refused file goes in the note with the rest left out.
+				plain = e.item.encrypted
+					? await DC.decryptContent(await storedBytes(e.item, function (f) { return fetchFileBytes(f, e.folderId); }), e.key.fkKey, e.key.meta.cid)
+					: await fetchFileBytes(e.item, e.folderId);
 			} catch (x) {
 				// One file that will not come down or open does not cost the rest.
 				missing.push(e.path);

@@ -41,6 +41,15 @@ only in the browser, never held in server RAM (unlike the server-custody
 mail/chat scopes, whose unlock window is the right tradeoff for those and the
 wrong one here).
 
+Stored bytes changed where they are kept — by the storage provider, by someone
+holding the bucket's key, or by a failing disk — are refused rather than opened
+as the file: cut, emptied, or pieced together from two versions, a container
+no longer has the length and hash recorded for it, which every web reader and
+the server compare. Those numbers come from the same server as the bytes, so a
+taken-over server can make them agree with bytes of its choosing, as it can
+send the page's script; and a whole older version handed back with its own
+details looks exactly like a restore of it.
+
 Does not fully defend: the **served-JS problem** — an attacker who can alter the
 JavaScript this server serves can capture credentials at the next unlock. This is
 forward-looking only; snapshots (a stolen backup, a dumped database) stay
@@ -514,8 +523,17 @@ callback: a Private read streams from the container and caches no plaintext.
   the encrypted metadata blob, the encrypted thumbnail (`decryptThumbnail` takes
   the raw ciphertext bytes a thumb-URL fetch yields), and the seal/open of a
   file key to a vault public key. The ciphertext container is self-delimiting
-  (`uint32 blockLen || IV || ciphertext` per chunk), so decryption needs no size
-  metadata.
+  (`uint32 blockLen || IV || ciphertext` per chunk). A chunk carries no count
+  and no end mark, so a container cut after a whole chunk, or built from chunks
+  of two versions (which share the key and content id), still decrypts chunk by
+  chunk. `checkStored()` therefore holds what a reader fetched to the stored
+  length and SHA-256 the listing carries (`size`, `content_sha256`), and every
+  web reader calls it before `decryptContent()`: the download, the folder zip
+  (a refused file goes in its note of files left out) and the share page. On a
+  mismatch the Drive page asks `drive_stat` once more and fetches again, since
+  another device may have saved a newer version; then it refuses.
+  `decryptContent()` itself refuses a container with no chunk: a 0-byte file is
+  one empty chunk.
 - `assets/js/drive.js` — the Drive UI: the drive session through
   `JoinerySealed.session('drive')` (setup and unlock are the core ceremony;
   the page has no dialog of its own), encrypted-folder upload with reader-set

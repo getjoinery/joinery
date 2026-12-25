@@ -10,6 +10,7 @@
  * Depends on VaultCrypto + DriveCrypto. The page's #share-enc-config block carries the ciphertext
  * download URL, the encrypted metadata blob, and the ciphertext size.
  *
+ * @version 1.2 - the fetched bytes are held to the stored length and hash before they are opened (S101)
  * @version 1.1 - the details come from a JSON block (no inline script)
  */
 (function () {
@@ -83,6 +84,14 @@
 			var resp = await fetch(CFG.downloadUrl);
 			if (!resp.ok) throw new Error('Could not fetch the file.');
 			var buf = await resp.arrayBuffer();
+			// The stored bytes must be the ones recorded for this file (S101): a
+			// copy cut, emptied or mixed in the store would decrypt without a word.
+			try {
+				await DC.checkStored(buf, Number(CFG.size), CFG.sha256);
+			} catch (e) {
+				if (e.stored) e.message += ' It was not opened. Reload the page to try again.';
+				throw e;
+			}
 			var plain = await DC.decryptContent(buf, fkKey, meta.cid);
 			var blob = new Blob([plain], { type: meta.mime || 'application/octet-stream' });
 			var url = URL.createObjectURL(blob);

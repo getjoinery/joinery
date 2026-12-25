@@ -12,15 +12,21 @@
  * in the browser. The server stores and streams opaque ciphertext. This module
  * never fetch()es — callers move ciphertext; DriveCrypto only transforms bytes.
  *
- * Ciphertext container (self-delimiting, so decryption needs no size metadata):
+ * Ciphertext container (self-delimiting):
  *   repeated per plaintext chunk:  uint32be(blockLen) || IV[12] || AES-GCM(ct+tag)
  *   where blockLen = 12 + ciphertextLength, AAD = utf8(contentId + ':' + index).
  * The random per-file FK plus the per-chunk AAD mean a chunk can neither be
  * reordered within a file nor transplanted to another (different FK, different
- * contentId).
+ * contentId). A chunk carries no count and no end mark, so a container cut
+ * after a whole chunk, or made of chunks of two versions of one file (each
+ * version keeps the key and content id), still opens chunk by chunk; even a
+ * 0-byte file is one empty chunk, so a container with none is never a file.
+ * checkStored() holds the stored bytes to the length and SHA-256 the server
+ * recorded for them, which every reader calls before decryptContent().
  *
  * Depends on VaultCrypto (assets/js/vault-crypto.js).
  *
+ * @version 1.4 - checkStored(): the stored bytes have the recorded length and hash; a container with no chunk is refused (S101)
  * @version 1.3 - comments: the vault key is X-Wing
  * @version 1.2 - contentSupported(): the share page's check, which needs no X-Wing module
  * @version 1.1
@@ -167,7 +173,36 @@ window.DriveCrypto = (function () {
 			out.push(new Uint8Array(pt));
 			index++;
 		}
+		if (index === 0) throw storedError('This file came back empty.');
 		return concat(out);
+	}
+
+	/** An error that says the stored bytes are not the file's (`stored: true`). */
+	function storedError(message) {
+		var e = new Error(message);
+		e.stored = true;
+		return e;
+	}
+
+	/**
+	 * Are these the bytes the server recorded for the file? `size` and
+	 * `sha256` are the listing's (`size`, `content_sha256`): the stored
+	 * container's own length and hash, recorded when it was uploaded. A copy cut,
+	 * emptied or mixed in the store decrypts without a word, so each reader asks
+	 * this first; a missing number is not checked. Throws a `stored` error.
+	 */
+	async function checkStored(cipherBuf, size, sha256) {
+		var n = cipherBuf.byteLength;
+		if (n === 0) throw storedError('This file came back empty.');
+		if (typeof size === 'number' && size > 0 && n !== size) {
+			throw storedError('This file came back ' + n + ' bytes long where ' + size + ' were stored.');
+		}
+		if (sha256) {
+			var digest = new Uint8Array(await subtle.digest('SHA-256', cipherBuf));
+			var hex = '';
+			for (var i = 0; i < digest.length; i++) hex += (digest[i] < 16 ? '0' : '') + digest[i].toString(16);
+			if (hex !== String(sha256).toLowerCase()) throw storedError('This file came back changed.');
+		}
 	}
 
 	// ---- metadata -----------------------------------------------------------
@@ -243,6 +278,7 @@ window.DriveCrypto = (function () {
 		encryptFile: encryptFile,
 		encryptFileWith: encryptFileWith,
 		decryptContent: decryptContent,
+		checkStored: checkStored,
 		encryptMetadata: encryptMetadata,
 		decryptMetadata: decryptMetadata,
 		decryptThumbnail: decryptThumbnail,

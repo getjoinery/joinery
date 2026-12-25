@@ -105,6 +105,9 @@ function share_logic(array $input): LogicResult {
 					'is_image'           => false,
 					'encrypted'          => true,
 					'encrypted_metadata' => $file->get('fil_encrypted_metadata'),
+					// The stored container's hash: the page holds what it fetches to
+					// it and to `size` before it opens a byte (S101).
+					'content_sha256'     => DriveHelper::sync_meta_for((int)$file->key)['content_sha256'],
 					'download_url'       => $file->mintSignedUrl('original', 900),
 					'preview_url'        => null,
 				),
