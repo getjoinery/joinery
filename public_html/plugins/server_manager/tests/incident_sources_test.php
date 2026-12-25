@@ -203,6 +203,19 @@ $set(array('mgn_last_host_report' => $hk(array('state' => 'drift', 'pinned' => 3
 $v = $ks->evaluate($node);
 check($v !== null && $v['detail']['Settings'] === 'kernel.kptr_restrict is unknown, not 2',
 	'A key that is not a sysctl name is dropped, and a value that is not a word reads unknown', json_encode($v));
+$after_boot = function ($seconds) {
+	return JobResultProcessor::sanitise_host_report(array(
+		'generated_at' => 1798102000 + $seconds,
+		'last_boot'    => array('booted_at' => 1798102000, 'previous_end' => 'reboot'),
+		'hardening'    => array('state' => 'drift', 'pinned' => 41, 'unread' => 0, 'drift' => array(
+			array('key' => 'net.ipv6.conf.eth0.accept_redirects', 'live' => '1', 'want' => '0')))));
+};
+$set(array('mgn_last_host_report' => $after_boot(89)));
+check($ks->evaluate($node) === null, 'A minute and a half after a boot, before the converger\'s first run: the kernel\'s own values are not a loosened setting (heartloom, 2026-12-25)');
+check(strpos($ks->cleared_text($node), 'just restarted') !== false, '  and an incident it closes does not say the settings are held', $ks->cleared_text($node));
+$set(array('mgn_last_host_report' => $after_boot(IncidentSourceKernelSettings::BOOT_GRACE_SECONDS)));
+$v = $ks->evaluate($node);
+check($v !== null && $v['title'] === 'A kernel setting is looser than pinned', '  past the grace, the same report is a warning', json_encode($v));
 $set(array('mgn_last_host_report' => $hk(array('state' => 'ok', 'pinned' => 38, 'unread' => 1, 'drift' => array()))));
 check($ks->evaluate($node) === null, 'Every setting held: nothing');
 $set(array('mgn_last_host_report' => $hk('unknown')));
