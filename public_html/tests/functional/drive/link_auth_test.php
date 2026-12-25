@@ -263,6 +263,43 @@ try {
 		'error: ' . var_export($r->error, true));
 
 	// -------------------------------------------------------------------------
+	section('Wrong passwords on a link are capped per network and per link (S64)');
+
+	require_once(PathHelper::getIncludePath('logic/share_logic.php'));
+	$pw = FileShareLink::mint('file', $target->key, $owner->key, null, 'right-' . $run_id);
+	$made_links[] = $pw['link']->key;
+	$saved_server = array('REQUEST_METHOD' => $_SERVER['REQUEST_METHOD'] ?? null, 'REMOTE_ADDR' => $_SERVER['REMOTE_ADDR'] ?? null);
+	$guess = function ($password, $network) use ($pw) {
+		$_SERVER['REQUEST_METHOD'] = 'POST';
+		$_SERVER['REMOTE_ADDR'] = $network;
+		return (string)(share_logic(array('token' => $pw['token'], 'drv_link_password' => $password))->data['password_error'] ?? '');
+	};
+	// Documentation networks of their own, so no earlier run's count is met.
+	$net_a = '2001:db8:' . substr($run_id, 0, 4) . ':a::7';
+	$net_b = '2001:db8:' . substr($run_id, 0, 4) . ':b::7';
+	$said = array();
+	for ($i = 0; $i < 10; $i++) { $said[] = $guess('wrong-' . $i, $net_a); }
+	check(count(array_unique($said)) === 1 && $said[0] === 'Incorrect password.', 'ten wrong guesses are each told so', json_encode(array_unique($said)));
+	check(strpos($guess('wrong-10', $net_a), 'Too many wrong passwords') === 0, 'the eleventh from that network is refused unchecked');
+	check(strpos($guess('right-' . $run_id, $net_a), 'Too many wrong passwords') === 0, 'even the right password waits out the limit');
+	check(strpos($guess('wrong-11', $net_b), 'Too many wrong passwords') === 0, 'another network gets no fresh tries at the same link');
+	$other = FileShareLink::mint('file', $target->key, $owner->key, null, 'other-' . $run_id);
+	$made_links[] = $other['link']->key;
+	// The wrong guesses this section logged, under its two links' keys.
+	$guess_keys = array('share-link-' . (int)$pw['link']->key, 'share-link-' . (int)$other['link']->key);
+	harness_defer(function () use ($guess_keys) {
+		foreach ($guess_keys as $key) {
+			foreach (new MultiRequestLog(array('feature' => 'share_link_password', 'rql_key' => $key)) as $row) {
+				$row->permanent_delete();
+			}
+		}
+	});
+	$_SERVER['REMOTE_ADDR'] = $net_a;
+	$at_other = (string)(share_logic(array('token' => $other['token'], 'drv_link_password' => 'wrong'))->data['password_error'] ?? '');
+	check(strpos($at_other, 'Too many wrong passwords') === 0, 'and that network gets no fresh tries at another link', $at_other);
+	foreach ($saved_server as $k => $v) { if ($v === null) { unset($_SERVER[$k]); } else { $_SERVER[$k] = $v; } }
+
+	// -------------------------------------------------------------------------
 	section('A folder link exposes only that folder, not private siblings elsewhere');
 
 	if ($folder_token) {

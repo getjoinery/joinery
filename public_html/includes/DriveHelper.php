@@ -1775,6 +1775,25 @@ class DriveHelper {
 	}
 
 	// ------------------------------------------------------------------
+	// Names
+	// ------------------------------------------------------------------
+
+	/**
+	 * Why a Drive file or folder may not take $name, or '' when it may.
+	 *
+	 * '.' and '..' name the folder itself and the folder above it on every
+	 * computer, so a synced item wearing one would be written somewhere other
+	 * than its own place. The sync client escapes them as well; this keeps
+	 * them from being stored at all.
+	 */
+	public static function name_refusal(string $name): string {
+		if ($name === '.' || $name === '..') {
+			return 'A name cannot be only . or ..';
+		}
+		return '';
+	}
+
+	// ------------------------------------------------------------------
 	// Sibling-name uniqueness
 	// ------------------------------------------------------------------
 

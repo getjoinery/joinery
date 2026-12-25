@@ -25,6 +25,10 @@ function drive_folder_create_logic(array $input): LogicResult {
 	if (mb_strlen($name) > 255) {
 		return LogicResult::error('Folder name is too long.', array('reason' => 'name_too_long', 'standing' => true));
 	}
+	$refusal = DriveHelper::name_refusal($name);
+	if ($refusal !== '') {
+		return LogicResult::error($refusal, array('reason' => 'invalid_request', 'standing' => true));
+	}
 
 	$parent_id = (isset($input['parent_id']) && (int)$input['parent_id'] > 0) ? (int)$input['parent_id'] : 0;
 

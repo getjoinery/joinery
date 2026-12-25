@@ -18,6 +18,7 @@ require_once(PathHelper::getIncludePath('logic/drive_folder_create_logic.php'));
 require_once(PathHelper::getIncludePath('logic/drive_rename_logic.php'));
 require_once(PathHelper::getIncludePath('logic/drive_move_logic.php'));
 require_once(PathHelper::getIncludePath('logic/drive_trash_logic.php'));
+require_once(PathHelper::getIncludePath('logic/drive_upload_init_logic.php'));
 require_once(PathHelper::getIncludePath('logic/drive_restore_logic.php'));
 
 // ---- helpers -------------------------------------------------------------
@@ -83,6 +84,25 @@ check(res_ok($rRen), 'rename Alpha/Child to ChildRenamed');
 
 $rRenDup = drive_rename_logic(array('entity_type' => 'folder', 'entity_id' => $beta_id, 'name' => 'Alpha'));
 check(res_err($rRenDup), 'rename Beta to an existing sibling name (Alpha) is rejected');
+
+// -------------------------------------------------------------------------
+section('A name of only . or .. is refused (S46)');
+
+// On a computer that syncs it, such a name is the folder itself or the one
+// above it: what lands under it would be written outside its own place.
+foreach (array('.', '..', ' .. ') as $dots) {
+	$rDots = mk_folder($dots);
+	check(res_err($rDots) && ($rDots->data['reason'] ?? '') === 'invalid_request',
+		'folder create refuses ' . json_encode($dots));
+	$rDotsRen = drive_rename_logic(array('entity_type' => 'folder', 'entity_id' => $beta_id, 'name' => $dots));
+	check(res_err($rDotsRen) && ($rDotsRen->data['reason'] ?? '') === 'invalid_request',
+		'rename refuses ' . json_encode($dots));
+	$rDotsUp = drive_upload_init_logic(array('name' => $dots, 'size_bytes' => 1));
+	check(res_err($rDotsUp) && ($rDotsUp->data['reason'] ?? '') === 'invalid_request',
+		'upload refuses ' . json_encode($dots));
+}
+$rDotted = mk_folder('...');
+check(res_ok($rDotted), 'three dots is an ordinary name');
 
 // -------------------------------------------------------------------------
 section('Move + cycle rejection');

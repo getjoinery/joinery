@@ -437,7 +437,10 @@ Newly-granted users get a `drive_share` notification, gated by their
 Public links (`drive_link_create`, owner-only, gated by the `drive_share_links`
 tier feature) mint a `FileShareLink`: the raw token is returned once, only its
 SHA-256 is stored. A live link (not revoked, not past `fsl_expires_time`, password
-satisfied) grants **view** at `/s/{token}` — anonymous, no login. The page streams
+satisfied) grants **view** at `/s/{token}` — anonymous, no login. Wrong link
+passwords are counted for the caller's network and for the link, ten in fifteen
+minutes each; past either, the page refuses before the password is tried
+([Sign-in limits](account_security.md#sign-in-limits)). The page streams
 files through a short-lived signed URL and renders folders as a read-only listing
 scoped to the shared subtree; the link is the durable revocable grant, the signed
 URL is the transport. `drive_link_revoke` stamps `fsl_revoked_time`.
@@ -891,7 +894,7 @@ on the message, which is prose for people.
 | `move_into_self` | a folder moved into its own subtree |
 | `too_deep` | the folder depth limit |
 | `name_too_long` | the name is over the server's limit |
-| `invalid_request` | the request itself is malformed: a field missing or out of range, an unknown scope or cursor, encrypted metadata or keys missing |
+| `invalid_request` | the request itself is malformed: a field missing or out of range, an unknown scope or cursor, encrypted metadata or keys missing, a name of only `.` or `..` |
 | `drive_disabled`, `signed_out` | Drive is off on the site, or there is no session |
 | `idempotency_key_reused` | the key was spent on a different request |
 | `action_failed` | the action itself broke (an exception, for any action) |

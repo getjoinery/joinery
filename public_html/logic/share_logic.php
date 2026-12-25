@@ -33,10 +33,26 @@ function share_logic(array $input): LogicResult {
 	$authed = !empty($_SESSION[$sess_key]);
 	if ($link->requires_password() && !$authed) {
 		if (LibraryFunctions::isFormSubmission() && isset($input['drv_link_password'])) {
+			// Wrong guesses are counted as sign-in counts them: for the caller's
+			// network, and for the link, so guessing from many addresses buys no
+			// more tries at one link (S64).
+			$link_key = 'share-link-' . (int)$link->key;
+			$limits = array(
+				RequestLogger::attempt_limit_state('share_link_password', 10, 900, false),
+				RequestLogger::rate_limit_state('share_link_password', 10, 900, false, null, $link_key),
+			);
+			foreach ($limits as $limit) {
+				if (!$limit['allowed']) {
+					$minutes = max(1, (int)ceil($limit['retry_after'] / 60));
+					return LogicResult::render(array('title' => 'Password required', 'link' => $link, 'token' => $token, 'need_password' => true,
+						'password_error' => 'Too many wrong passwords. Try again in ' . $minutes . ($minutes === 1 ? ' minute.' : ' minutes.')));
+				}
+			}
 			if ($link->check_password($input['drv_link_password'])) {
 				$_SESSION[$sess_key] = true;
 				$authed = true;
 			} else {
+				RequestLogger::log('share_link_password', 'share_link_password', false, array('key' => $link_key));
 				return LogicResult::render(array('title' => 'Password required', 'link' => $link, 'token' => $token, 'need_password' => true, 'password_error' => 'Incorrect password.'));
 			}
 		} else {

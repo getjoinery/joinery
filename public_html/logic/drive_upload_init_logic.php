@@ -15,6 +15,7 @@
  * refused here, before a byte is sent (head_moved / moved_since), and again,
  * authoritatively, where the version is written (FileVersion::save_new_content).
  *
+ * @version 1.5 - a name of only . or .. is refused (S46)
  * @version 1.4 - an upload shares stored bytes only while they are still the ones it matched (B577)
  * @version 1.3 - text cut to a length is cut between characters, never inside one
  * @version 1.1 - base_sha256 / base_metadata_sha256 guard a new version (B10)
@@ -71,6 +72,10 @@ function drive_upload_init_logic(array $input): LogicResult {
 
 	if ($name === '' && !$file_id) {
 		return LogicResult::error('A file name is required.', array('reason' => 'invalid_request', 'standing' => true));
+	}
+	$refusal = DriveHelper::name_refusal($name);
+	if ($refusal !== '') {
+		return LogicResult::error($refusal, array('reason' => 'invalid_request', 'standing' => true));
 	}
 	if ($size_bytes < 0) {
 		return LogicResult::error('Invalid file size.', array('reason' => 'invalid_request', 'standing' => true));

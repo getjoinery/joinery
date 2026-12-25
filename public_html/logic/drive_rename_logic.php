@@ -30,6 +30,10 @@ function drive_rename_logic(array $input): LogicResult {
 	if (mb_strlen($name) > 255) {
 		return LogicResult::error('That name is too long.', array('reason' => 'name_too_long', 'standing' => true));
 	}
+	$refusal = DriveHelper::name_refusal($name);
+	if ($refusal !== '') {
+		return LogicResult::error($refusal, array('reason' => 'invalid_request', 'standing' => true));
+	}
 
 	$entity = DriveHelper::load_entity($entity_type, $entity_id);
 	if (!$entity) {

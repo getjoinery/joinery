@@ -1128,6 +1128,12 @@ Every other limit that guards an account — second factor, step-up, password
 reset, sign-up, passkey sign-in, vault unlock, recovery checks, device-link
 codes — counts by network too (`RequestLogger::check_attempt_limit`).
 
+A Drive share link's password (`/s/{token}`) is counted twice, each 10 wrong in
+15 minutes: from the caller's network, and for the link, so many networks buy
+no more guesses at one link. Past either, the page refuses before the password
+is tried. Someone holding the link can shut it for 15 minutes by failing on
+purpose; its owner can make a new link.
+
 **Wrong authenticator and backup codes count for the account too.** A 6-digit
 code has a million values and a window of three is accepted at a time, so a
 count by network alone leaves an account open to a caller with many networks.
