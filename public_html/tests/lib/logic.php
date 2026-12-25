@@ -33,6 +33,28 @@ if (!defined('JOINERY_HARNESS_LOGIC_LOADED')) {
  * Useful LogicResult fields: ->redirect (carries a new record's id on create),
  * ->error, ->validation_errors / ->hasValidationErrors().
  */
+/**
+ * Run $f as a page being viewed runs it: a write it makes meets GuardedPdo's
+ * page-view check, unless the server started it (SystemBase::server_initiated_write()).
+ * For the code under a page that no logic call reaches. What $f throws comes out.
+ */
+function harness_page_view(callable $f) {
+	$sapi = GuardedPdo::$sapi;
+	$method = $_SERVER['REQUEST_METHOD'] ?? null;
+	GuardedPdo::$sapi = 'fpm-fcgi';
+	$_SERVER['REQUEST_METHOD'] = 'GET';
+	try {
+		return $f();
+	} finally {
+		GuardedPdo::$sapi = $sapi;
+		if ($method === null) {
+			unset($_SERVER['REQUEST_METHOD']);
+		} else {
+			$_SERVER['REQUEST_METHOD'] = $method;
+		}
+	}
+}
+
 function harness_call_logic($logic_path, $logic_fn, array $data = array(), $method = 'POST') {
 	$method = strtoupper($method);
 
@@ -48,8 +70,8 @@ function harness_call_logic($logic_path, $logic_fn, array $data = array(), $meth
 	$_REQUEST = $data;
 	$_SERVER['REQUEST_METHOD'] = $method;
 	// A GET is a page view, exactly as on the web: a write the logic makes
-	// meets GuardedPdo's page-view check ([GET_WRITE] while it logs, a refusal
-	// once it refuses), so a suite finds a GET that writes before a person does.
+	// meets GuardedPdo's page-view check and is refused, so a suite finds a GET
+	// that writes before a person does.
 	$saved_sapi = GuardedPdo::$sapi;
 	if ($method === 'GET' || $method === 'HEAD') {
 		GuardedPdo::$sapi = 'fpm-fcgi';

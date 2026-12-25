@@ -21,6 +21,7 @@
  * registration while a slot exists. The Setup tab's ownership row re-verifies
  * them on every check pass — publishing the TXT record is all the user does.
  *
+ * @version 1.13 - applyCoordinates() keeps what the fleet answered on a page view too
  * @version 1.12 - enroll() stores receive mode 'relay', whichever way a site enrolls
  * @version 1.11 - autoEnroll() files the new domain's claim through itself, not a fresh client
  * @version 1.10 - refreshCoordinates(): the hourly question; applyCoordinates() keeps the shard a moved slot still
@@ -302,7 +303,9 @@ class FleetClient extends ServiceClient {
 		$relay->set('mrl_drain_identity_fingerprint', $has_drain ? $drain_pin : null);
 		$relay->set('mrl_drain_authserv_id', $has_drain ? substr((string)($drain['authserv_id'] ?? ''), 0, 255) : null);
 		$relay->set('mrl_coordinates_check_time', gmdate('Y-m-d H:i:s'));
-		$relay->save();
+		// What the fleet just answered, on whatever request asked it: the Setup
+		// page finds a relay that moved while it is being viewed.
+		SystemBase::server_initiated_write(function () use ($relay) { $relay->save(); });
 		return $relay;
 	}
 

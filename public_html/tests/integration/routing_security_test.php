@@ -5,6 +5,7 @@
  * parallel: true
  * env: any
  * needs: []
+ * covers: [public_html/views/components/*.php]
  */
 /**
  * Security unit test for RouteHelper::validatePath() — the front controller's
@@ -178,6 +179,14 @@ foreach (array('/login%23x', '/%256cogin', '/login%26a=1', '/login%3Fa=1') as $t
 foreach (array('/serve.php?__route=login', '/%73erve.php', '//serve.php', '/./serve.php', '/serve%2Ephp', 'https://site.test/serve.php?__route=login') as $typed) {
 	$match = harness_match_route($typed);
 	ok("$typed is a .php address, not found", empty($match['matched']) && ($match['type'] ?? '') === 'php_extension', json_encode($match));
+}
+
+section('a page block has no address');
+$blocks = glob(PathHelper::getIncludePath('views/components') . '/*.php');
+foreach (array_merge(array_map(function ($f) { return '/components/' . basename($f, '.php'); }, array_slice($blocks, 0, 3)), array('/./components/accordion', '//components/accordion',
+	'/components%2Faccordion', '/Components/accordion', '/components/list_signup', '/email_lists/components/list_signup')) as $typed) {
+	$match = harness_match_route($typed);
+	ok("$typed is not a page", empty($match['matched']), json_encode($match));
 }
 
 harness_finish();

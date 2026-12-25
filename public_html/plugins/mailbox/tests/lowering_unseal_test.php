@@ -50,6 +50,7 @@
  */
 
 require_once(__DIR__ . '/../../../tests/lib/harness.php');
+require_once(__DIR__ . '/../../../tests/lib/logic.php'); // harness_page_view()
 harness_boot();
 require_once(__DIR__ . '/../../../tests/lib/vault_fixtures.php');
 require_once(__DIR__ . '/../../../tests/lib/cloud_fixtures.php'); // InMemoryBlobDriver
@@ -388,7 +389,8 @@ try {
 		RawMessageStore::write($id, $original);
 		$keep_raw($id, $where, $ciphers[$where], false);
 		$msg = new InboundEmailMessage($id, TRUE);
-		$part = $msg->getRawMimePart('2');
+		// Opened on a page view, as the reader's download link does.
+		$part = harness_page_view(function () use ($msg) { return $msg->getRawMimePart('2'); });
 		check(($part['content'] ?? '') === 'a;b;c' && $msg->getRawMessage() === $original,
 			'kept in ' . $where . ': read from the file the lowering wrote', json_encode($part));
 		check($names_file($id) && (new InboundEmailMessage($id, TRUE))->getRawMessage() === $original, 'which the row names from then on');
@@ -438,8 +440,8 @@ try {
 			return $reads($id) === $original && in_array($source, SealedEgressGuard::sources(), true);
 		}), 'its copy in ' . $where . ', opened or not, is guarded as sealed mail (B584)');
 		InboundEmailMessage::updateColumns($id, array('iem_raw_sealed' => true));
-		check(!empty(lu_row($id)['iem_raw_sealed']) && $reads($id) === $original,
-			'its sealed copy in ' . $where . ', stopped once the opened one was written: the message reads', $reads($id));
+		$viewed = empty(lu_row($id)['iem_raw_sealed']) ? 'not said to be sealed' : harness_page_view(function () use ($reads, $id) { return $reads($id); });
+		check($viewed === $original, 'its sealed copy in ' . $where . ', stopped once the opened one was written: the message reads on a page view', $viewed);
 	}
 	$keep_raw($stopped['neither'], 'a file', 'no message, and not sealed', true);
 	$keep_raw($stopped['cut short'], 'a file', substr($original, 0, -20), true);
@@ -676,7 +678,9 @@ try {
 	check(mailbox_protection_backlog_count(intval($dom5->key)) === 0, 'raised again, neither is counted (precondition)');
 	$seen = $sealed_message();
 	$seen_att = $attach($seen, $att_plain, array());
-	check(InboundEmailMessage::openSealedAttachment(new InboundEmailMessage($seen, TRUE), $seen_att, $att_plain) === $att_plain
+	check(harness_page_view(function () use ($seen, $seen_att, $att_plain) {
+			return InboundEmailMessage::openSealedAttachment(new InboundEmailMessage($seen, TRUE), $seen_att, $att_plain);
+		}) === $att_plain
 		&& (string)lu_row($seen)['iem_unseal_attempt_time'] !== '', 'an opened attachment that somebody reads opens, and its message says so from then on',
 		json_encode(lu_row($seen)['iem_unseal_attempt_time']));
 	$level5(InboundEmailDomain::LEVEL_STANDARD);

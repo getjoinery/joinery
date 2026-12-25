@@ -175,13 +175,13 @@ class SupportWidget {
 
 	/**
 	 * The member opened their conversation on the page: a person's reply is
-	 * read (B35).
+	 * read (B35). Noted on the view that shows it, so the server's own write.
 	 */
 	public static function mark_read(SupportThread $thread): void {
 		if (!$thread->get('sth_unread_reply') || (int)$thread->get('sth_account_user_id') !== self::member()) {
 			return;
 		}
-		SystemBase::rule_checked_write(function () use ($thread) {
+		SystemBase::server_initiated_write(function () use ($thread) {
 			SupportThread::updateColumns((int)$thread->key, array('sth_unread_reply' => false));
 		});
 	}

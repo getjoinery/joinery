@@ -148,7 +148,8 @@ class DirectSettings {
 	private static function persist(string $name, string $value): void {
 		try {
 			require_once(PathHelper::getIncludePath('data/settings_class.php'));
-			Setting::put($name, $value);
+			// Whatever first needs it, a page view too: the site's own secret.
+			SystemBase::server_initiated_write(function () use ($name, $value) { Setting::put($name, $value); });
 		} catch (\Throwable $e) {
 			error_log('DirectSettings: could not persist ' . $name . ': ' . $e->getMessage());
 		}

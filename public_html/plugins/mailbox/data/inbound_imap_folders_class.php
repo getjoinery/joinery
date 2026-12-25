@@ -17,6 +17,7 @@
  *
  * See specs/two_way_imap_sync.md (§5, §6) and ImapSyncer.
  *
+ * @version 1.7 - ensureLabel() and upsert() write as the server's own, on a page view too
  * @version 1.6 - text cut to a length is cut between characters, never inside one
  * @version 1.5 - access_owner_is(): a feed folder is its feed's mailbox's grant holders'
  * @version 1.4 - ensureLabel() binds the feed's mailbox's label and replaces a binding to a gone or
@@ -147,6 +148,9 @@ class InboundImapFolder extends SystemBase {
 	 * mailbox's label of the folder's name: two mailboxes' feeds with a folder of the
 	 * same name get two labels. A binding to a label that is gone, or that is not the
 	 * feed's mailbox's (the account was pointed at another mailbox), is replaced.
+	 *
+	 * The reader asks for the label as it lists a mailbox's folders, before the sync
+	 * has bound a folder just tracked: the server's own write, on a page view too.
 	 */
 	function ensureLabel(): ?int {
 		if (!$this->bindsLabel()) {
@@ -157,14 +161,16 @@ class InboundImapFolder extends SystemBase {
 		if ($existing && $alias_id !== null && InboundEmailLabel::aliasOf($existing) === $alias_id) {
 			return $existing;
 		}
-		$label = $alias_id !== null ? InboundEmailLabel::findOrCreate($alias_id, (string)$this->get('iif_name')) : null;
-		$label_id = $label !== null ? intval($label->key) : null;
-		if ($label_id !== $existing) {
-			$this->set('iif_ilb_inbound_email_label_id', $label_id);
-			$this->prepare();
-			$this->save();
-		}
-		return $label_id;
+		return SystemBase::server_initiated_write(function () use ($alias_id, $existing): ?int {
+			$label = $alias_id !== null ? InboundEmailLabel::findOrCreate($alias_id, (string)$this->get('iif_name')) : null;
+			$label_id = $label !== null ? intval($label->key) : null;
+			if ($label_id !== $existing) {
+				$this->set('iif_ilb_inbound_email_label_id', $label_id);
+				$this->prepare();
+				$this->save();
+			}
+			return $label_id;
+		});
 	}
 
 	/** The mailbox this folder's feed (account) delivers to, or null. */
@@ -304,6 +310,9 @@ class InboundImapFolder extends SystemBase {
 	 * Upsert the (feed, folder) row, returning it. Sets the role when supplied and
 	 * not already set. Does not change iif_is_tracked on an existing row (the
 	 * operator's tracking choice is preserved across rediscovery).
+	 *
+	 * A row says what the source server just answered, and the page that connects an
+	 * account asks it as it opens: the server's own write, on a page view too.
 	 */
 	static function upsert(int $accountId, string $name, ?string $role = null, bool $trackedDefault = true): InboundImapFolder {
 		$existing = new MultiInboundImapFolder(array('account_id' => $accountId, 'name' => $name));
@@ -313,7 +322,7 @@ class InboundImapFolder extends SystemBase {
 			if ($role !== null && $folder->get('iif_role') !== $role) {
 				$folder->set('iif_role', $role);
 				$folder->prepare();
-				$folder->save();
+				SystemBase::server_initiated_write(function () use ($folder) { $folder->save(); });
 			}
 			return $folder;
 		}
@@ -325,7 +334,7 @@ class InboundImapFolder extends SystemBase {
 		// Discovered/seeded folders already exist on the source.
 		$folder->set('iif_pending_remote_create', false);
 		$folder->prepare();
-		$folder->save();
+		SystemBase::server_initiated_write(function () use ($folder) { $folder->save(); });
 		$folder->load();
 		return $folder;
 	}

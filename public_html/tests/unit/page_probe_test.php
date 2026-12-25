@@ -138,7 +138,7 @@ SystemBase::$allow_get_mutation = false;
 GuardedPdo::$read_only = false;
 check(!$threw('INSERT INTO x VALUES (1)'), 'and outside a probe nothing is refused');
 
-section('A page view does not write (GuardedPdo 1.3)');
+section('A page view does not write');
 
 $saved_server = $_SERVER;
 $saved_sapi = GuardedPdo::$sapi;
@@ -167,20 +167,14 @@ check($trail === array('logic/foo_logic.php:30', 'views/foo.php:4'), 'the place 
 $log_file = tempnam(sys_get_temp_dir(), 'getwrite');
 $saved_log = ini_set('error_log', $log_file);
 $_SERVER['REQUEST_URI'] = '/admin/admin_user?usr_user_id=5&action=delete';
-$threw = null;
-try {
-	for ($i = 0; $i < 3; $i++) { GuardedPdo::assertMayRun('DELETE FROM probe_test_rows WHERE id = 1'); }
-} catch (RuntimeException $e) {
-	$threw = $e->getMessage();
+$refusals = array();
+for ($i = 0; $i < 3; $i++) {
+	try { GuardedPdo::assertMayRun('DELETE FROM probe_test_rows WHERE id = 1'); } catch (RuntimeException $e) { $refusals[] = $e->getMessage(); }
 }
 $logged = (string)file_get_contents($log_file);
-if (GuardedPdo::PAGE_VIEW_WRITES === 'refuse') {
-	check($threw !== null && strpos($threw, 'DELETE FROM probe_test_rows') !== false, 'a page view\'s write is refused, naming what it was');
-} else {
-	check(GuardedPdo::PAGE_VIEW_WRITES === 'log' && $threw === null, 'while logging, the write goes on');
-	check(substr_count($logged, '[GET_WRITE]') === 1, 'one line per place, not one per statement', (string)substr_count($logged, '[GET_WRITE]'));
-	check(strpos($logged, 'GET /admin/admin_user wrote (DELETE FROM probe_test_rows)') !== false, 'the line names the request without its query, and the write');
-}
+check(count($refusals) === 3 && strpos($refusals[0], 'DELETE FROM probe_test_rows') !== false, 'a page view\'s write is refused every time, naming what it was', json_encode($refusals));
+check(substr_count($logged, '[GET_WRITE]') === 1, 'one line per place, not one per statement', (string)substr_count($logged, '[GET_WRITE]'));
+check(strpos($logged, 'GET /admin/admin_user refused (DELETE FROM probe_test_rows)') !== false, 'the line names the request without its query, and the write', $logged);
 $logged_before = substr_count((string)file_get_contents($log_file), '[GET_WRITE]');
 $threw = null;
 try {

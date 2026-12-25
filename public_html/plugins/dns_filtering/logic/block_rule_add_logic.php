@@ -15,6 +15,7 @@
  * The web editor's page JS calls
  * POST /api/v1/action/dns_filtering/block_rule_add.
  *
+ * @version 1.2 - the device's owner is checked before its always-on block is asked for
  * @version 1.1 - an Allow rule waits for Sunday on a device locked to Sundays (DeviceLock)
  * @version 1.0
  */
@@ -53,21 +54,28 @@ function block_rule_add_logic(array $input): LogicResult{
 		return LogicResult::error('Missing block_id or device_id.');
 	}
 
-	// Resolve block — either directly or via device's always-on block
+	$block = null;
 	if ($block_id) {
 		try {
 			$block = new SdScheduledBlock($block_id, TRUE);
 		} catch (Exception $e) {
 			return LogicResult::error('Block not found.');
 		}
-	}
-	else {
-		$block = SdScheduledBlock::getOrCreateAlwaysOnBlock($device_id);
+		$device_id = (int)$block->get('sdb_sdd_device_id');
 	}
 
-	$device = new SdDevice($block->get('sdb_sdd_device_id'), TRUE);
+	// Whose device it is comes before its always-on block: asking for the block
+	// makes it on a device that has none, and that write asks nobody's right.
+	try {
+		$device = new SdDevice($device_id, TRUE);
+	} catch (Exception $e) {
+		return LogicResult::error('Not authorized.');
+	}
 	if ($device->get('sdd_usr_user_id') != $session->get_user_id() && !$device->can_write($session)) {
 		return LogicResult::error('Not authorized.');
+	}
+	if ($block === null) {
+		$block = SdScheduledBlock::getOrCreateAlwaysOnBlock((int)$device->key);
 	}
 
 	// Feature gate

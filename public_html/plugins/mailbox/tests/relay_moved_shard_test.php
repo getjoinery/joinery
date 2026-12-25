@@ -12,6 +12,7 @@
  * not. New coordinates make the site send its address map again.
  */
 require_once(__DIR__ . '/../../../tests/lib/harness.php');
+require_once(__DIR__ . '/../../../tests/lib/logic.php'); // harness_page_view()
 harness_boot();
 harness_test_mode();
 require_once(PathHelper::getIncludePath('plugins/mailbox/data/mailbox_relays_class.php'));
@@ -107,6 +108,10 @@ $after->save();
 $coords['identity_fingerprint'] = str_repeat('b', 43);
 $after = $client->applyCoordinates($coords);
 ok('a new pin: the map is owed again', (string)$after->get('mrl_map_content_hash') === '');
+$coords['shard_public_ip'] = '192.0.2.30';
+harness_page_view(function () use ($client, $coords) { return $client->applyCoordinates($coords); });
+ok('a new address the Setup page learns while it is viewed is kept',
+	(string)(new MailboxRelay(intval($row->key), TRUE))->get('mrl_public_ip') === '192.0.2.30');
 
 section('A remembered push counts only for the machine it went to');
 // A save from a copy of the row loaded before the move can put the old hash

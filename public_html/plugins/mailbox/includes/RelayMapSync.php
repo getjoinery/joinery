@@ -17,6 +17,7 @@
  * periodic reconcile (the relay reconcile scheduled task), so freshness beats the
  * reject_unmatched gate.
  *
+ * @version 2.8 - what a push came to is kept on a page view too
  * @version 2.7 - pushedHash(): the stored map hash includes the relay's identity pin, so a map pushed to one
  *                machine is owed again to another (a moved slot's new shard never went without its addresses)
  * @version 2.6 - every push attempt records its outcome on the relay row (mrl_last_push_attempt_time,
@@ -172,11 +173,13 @@ class RelayMapSync {
 			return;
 		}
 		try {
-			MailboxRelay::updateColumns(intval($relay->key), array(
-				'mrl_last_push_attempt_time' => gmdate('Y-m-d H:i:s'),
-				'mrl_last_push_result'       => in_array($result['status'] ?? '', array('success', 'skipped', 'error'), true) ? $result['status'] : 'error',
-				'mrl_last_push_reason'       => self::outcomeCode($result),
-			));
+			SystemBase::server_initiated_write(function () use ($relay, $result) {
+				MailboxRelay::updateColumns(intval($relay->key), array(
+					'mrl_last_push_attempt_time' => gmdate('Y-m-d H:i:s'),
+					'mrl_last_push_result'       => in_array($result['status'] ?? '', array('success', 'skipped', 'error'), true) ? $result['status'] : 'error',
+					'mrl_last_push_reason'       => self::outcomeCode($result),
+				));
+			});
 		} catch (\Throwable $e) {
 			error_log('RelayMapSync: could not record the push outcome: ' . $e->getMessage());
 		}
@@ -256,7 +259,9 @@ class RelayMapSync {
 		$relay->set('mrl_map_version', $version);
 		$relay->set('mrl_map_content_hash', $hash);
 		$relay->set('mrl_last_push_time', gmdate('Y-m-d H:i:s'));
-		$relay->save();
+		// The relay has the map now, whatever request sent it, a page view too
+		// (the Mail Apps page settles its switch as it opens).
+		SystemBase::server_initiated_write(function () use ($relay) { $relay->save(); });
 
 		return array('status' => 'success', 'message' => 'map v' . $version . ' pushed', 'version' => $version);
 	}

@@ -33,6 +33,7 @@
  */
 
 require_once(__DIR__ . '/../lib/harness.php');
+require_once(__DIR__ . '/../lib/logic.php'); // harness_page_view()
 harness_boot();
 require_once(__DIR__ . '/../lib/vault_fixtures.php');
 
@@ -791,6 +792,12 @@ $decoy_prior = $secret_db->query(
 harness_defer(function () use ($decoy_prior) {
 	direct_test_set_raw('joinery_direct_decoy_secret', $decoy_prior === false ? null : (string)$decoy_prior);
 });
+
+// The first need of one may be a page view (the mail health page compares the
+// map a relay should hold).
+direct_test_set_raw('joinery_direct_decoy_secret', '');
+$first = harness_page_view(function () { return DirectSettings::decoySecret(); });
+check($first !== '' && DirectSettings::decoySecret() === $first, 'one first needed by a page view is kept, not made again at the next');
 
 direct_test_set_raw('joinery_direct_decoy_secret', 'not-valid-secretbox-ciphertext');
 $decoy_threw = false;

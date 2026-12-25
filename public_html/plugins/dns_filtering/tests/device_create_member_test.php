@@ -18,12 +18,14 @@
  * @version 1.0
  */
 require_once(__DIR__ . '/../../../tests/lib/harness.php');
+require_once(__DIR__ . '/../../../tests/lib/logic.php'); // harness_page_view()
 harness_boot();
 harness_test_mode();
 
 $db = DbConnector::get_instance()->get_db_link();
 $run_id = strtoupper(LibraryFunctions::random_string(6));
 $member = make_user('SdDevMember' . $run_id, 0);
+$other = make_user('SdDevOther' . $run_id, 0);
 
 $tier = new SubscriptionTier(NULL);
 $tier->set('sbt_name', 'SdDevice ' . $run_id);
@@ -101,5 +103,29 @@ $device->load();
 check($error === null && strpos((string)$device->get('sdd_device_name'), 'Tablet') !== false, 'the rename is saved', (string)$error);
 check($device->get('sdd_timezone') === 'America/New_York', 'its time zone stays', var_export($device->get('sdd_timezone'), true));
 check((int)$device->get('sdd_allow_device_edits') === 1, 'and so does the choice of when it may be edited', var_export($device->get('sdd_allow_device_edits'), true));
+
+section('a rule for a device that is not theirs');
+require_once(PathHelper::getIncludePath('plugins/dns_filtering/logic/block_rule_add_logic.php'));
+$theirs = new SdDevice(NULL);
+$theirs->set('sdd_usr_user_id', (int)$other->key);
+$theirs->set('sdd_device_name', 'Theirs');
+SystemBase::rule_checked_write(function () use ($theirs) { $theirs->save(); });
+$nobodys = 1999999999;
+harness_defer(function () use ($theirs, $nobodys) {
+	$db = DbConnector::get_instance()->get_db_link();
+	$db->prepare('DELETE FROM sdb_scheduled_blocks WHERE sdb_sdd_device_id IN (?, ?)')->execute(array((int)$theirs->key, $nobodys));
+	$db->prepare('DELETE FROM sdd_devices WHERE sdd_device_id = ?')->execute(array((int)$theirs->key));
+});
+foreach (array('another member\'s device' => (int)$theirs->key, 'a device number nobody has' => $nobodys) as $which => $device_id) {
+	$said = block_rule_add_logic(array('device_id' => $device_id, 'hostname' => 'example.com', 'action' => 0))->error;
+	check($said === 'Not authorized.' && (new MultiSdScheduledBlock(array('device_id' => $device_id)))->count_all() === 0,
+		$which . ' is refused, and no block is made for it', json_encode($said));
+}
+
+section('a device left without its always-on block');
+$on = SdScheduledBlock::getOrCreateAlwaysOnBlock((int)$device->key);
+SystemBase::rule_checked_write(function () use ($on) { $on->permanent_delete(); });
+$got = harness_page_view(function () use ($device) { return SdScheduledBlock::getOrCreateAlwaysOnBlock((int)$device->key); });
+check($got->key && (int)$got->key !== (int)$on->key && $got->get('sdb_is_always_on'), 'gets one from the page that lists it');
 
 harness_finish();

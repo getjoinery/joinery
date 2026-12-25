@@ -1218,11 +1218,17 @@ check(!$result->error, 'save succeeded', (string)$result->error);
 
 `harness_call_logic($path, $fn, $data, $method)` simulates the request method
 (`REQUEST_METHOD`, `$_POST`/`$_GET`/`$_REQUEST`) and restores the superglobals
-afterwards — `$method` matters, since form saves are gated on a POST while GET
-actions (e.g. `new_version`) must not be sent as a form save. It does **not**
+afterwards — `$method` matters: every save and every action is gated on a POST,
+and `'GET'` tests what opening the page shows. It does **not**
 throw on failure, so a test can assert on the result; `harness_call_logic_ok()`
 is the variant that throws, for fixture-setup steps where a failure should stop
 the run.
+
+A call sent as `'GET'` is a page view as on the site: a write it makes is
+refused unless the server started it
+([Logic Architecture](logic_architecture.md#get-is-read-only-invariant-enforced-at-the-database-layer)).
+For code under a page that no logic call reaches, `harness_page_view($f)` in the
+same file runs `$f` under that rule and gives back what it returns.
 
 The call runs as a web request for the model check: every save it makes is
 asked against the session and refused below the model's level, as on the site

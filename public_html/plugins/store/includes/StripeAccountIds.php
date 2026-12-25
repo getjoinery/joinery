@@ -22,6 +22,7 @@
  * may not read its account leaves the ids as they are, and says so in the error
  * log once.
  *
+ * @version 1.1.0 - the exchange is the server's own write, on a page view too
  * @version 1.0.0
  */
 class StripeAccountIds {
@@ -74,7 +75,11 @@ class StripeAccountIds {
 		}
 		// Inside a caller's transaction it can still be undone, so the next id
 		// reads the record again.
-		if (self::exchange($account, $print, $test_mode)) {
+		// The local rows follow what Stripe just answered, on whatever request
+		// noticed the new key: the server's own write, on a page view too.
+		if (SystemBase::server_initiated_write(function () use ($account, $print, $test_mode): bool {
+			return self::exchange($account, $print, $test_mode);
+		})) {
 			self::$settled[$print] = null;
 		}
 	}

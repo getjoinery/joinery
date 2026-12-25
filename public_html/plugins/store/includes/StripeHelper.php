@@ -919,12 +919,12 @@ class StripeHelper {
 		return $this->test_mode ? $sc->get('stc_customer_id_test') : $sc->get('stc_customer_id');
 	}
 
-	/** Persist the Stripe customer id for a user in the current mode. */
+	/** Persist the Stripe customer id for a user in the current mode: what Stripe just answered, on a page view too. */
 	public function write_customer_id($user, $customer_id) {
 		require_once(PathHelper::getIncludePath('plugins/store/data/stripe_customers_class.php'));
 		$sc = StripeCustomer::GetForUser($user->key);
 		$sc->set($this->test_mode ? 'stc_customer_id_test' : 'stc_customer_id', $customer_id);
-		$sc->save();
+		SystemBase::server_initiated_write(function () use ($sc) { $sc->save(); });
 	}
 
 	public function get_stripe_customer_id($user) {

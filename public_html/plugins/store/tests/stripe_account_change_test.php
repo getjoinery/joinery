@@ -34,6 +34,7 @@
 if (php_sapi_name() !== 'cli') { echo "This test must be run from the command line.\n"; exit(1); }
 
 require_once(__DIR__ . '/../../../tests/lib/harness.php');
+require_once(__DIR__ . '/../../../tests/lib/logic.php'); // harness_page_view()
 harness_boot();
 harness_test_mode();
 
@@ -41,7 +42,7 @@ $run_id = substr(md5(uniqid('sac', true)), 0, 8);
 
 /** A Stripe account: knows only the products it made, as Stripe does. */
 class SacAccount {
-	public $id, $made = array(), $asked = 0, $refuse = null;
+	public $id, $made = array(), $asked = 0, $refuse = null, $customers = array();
 	public function __construct($id) { $this->id = $id; }
 }
 
@@ -72,7 +73,7 @@ class SacClient {
 			'create' => function ($p) { return (object)array('id' => 'price_of_' . $p['product']); },
 		));
 		$this->customers = new SacService(array(
-			'all' => function ($p) { return array('data' => array()); },
+			'all' => function ($p) use ($a) { return array('data' => $a->customers); },
 			'create' => function ($p) use ($a) { return array('id' => 'cus_' . $a->id); },
 		));
 		$this->billingPortal = (object)array('configurations' => new SacService(array(
@@ -250,5 +251,20 @@ try { (new SacStripe($two, 'sk_test_two'))->settle_account(); } catch (\Throwabl
 check($error === '' && $ids() === $twos, 'the exchange goes through', $error);
 (new SacStripe($one, 'sk_test_one'))->settle_account();
 check($ids() === $ones, 'and the ids that were in use are the ones kept', json_encode($ids()));
+
+section('A page view that is the first to use another account\'s key');
+$three = new SacAccount('acct_three');
+$stripe = new SacStripe($three, 'sk_test_three');
+$read = harness_page_view(function () use ($stripe, $buyer) {
+	$stripe->read_customer_id($buyer);
+	return $stripe->read_customer_id($buyer);
+});
+check($recorded() === $three->id && (string)$read === '', 'exchanges the ids and shows none of the account before', json_encode($read) . ' ' . $recorded());
+check($three->asked === 1, 'and Stripe is asked once', (string)$three->asked);
+$three->customers = array(array('id' => 'cus_held'));
+$buyer->set('usr_email_is_verified', true);
+harness_page_view(function () use ($stripe, $buyer) { return $stripe->get_customer($buyer); });
+check($stripe->read_customer_id($buyer) === 'cus_held', 'a customer Stripe holds under the buyer\'s address is kept',
+	json_encode($stripe->read_customer_id($buyer)));
 
 harness_finish();

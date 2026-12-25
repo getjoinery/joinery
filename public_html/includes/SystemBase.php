@@ -270,7 +270,7 @@ abstract class SystemBase {
 
 	/**
 	 * Set true only around a write the server itself initiated while serving a
-	 * page view. See assert_not_get_mutation(). Prefer server_initiated_write(),
+	 * page view. See GuardedPdo::assertMayRun(). Prefer server_initiated_write(),
 	 * which owns the flag and always resets it; setting it by hand is for the
 	 * one handler whose guarded region is a whole function body.
 	 */
@@ -2973,7 +2973,6 @@ abstract class SystemBase {
 	}
 
 	function soft_delete(){
-		self::assert_not_get_mutation('soft_delete');
 		if (self::$remote_store !== null) {
 			if ($this->key === NULL) {
 				throw new SystemBaseNoKeyError('Cannot delete a ' . static::$tablename . ' row that was never saved.');
@@ -3002,7 +3001,6 @@ abstract class SystemBase {
 	}
 	
 	function undelete(){
-		self::assert_not_get_mutation('undelete');
 		if (self::$remote_store !== null) {
 			throw new SystemBaseException('Restoring a row from the trash is for an admin, not a sandboxed plugin.');
 		}
@@ -3220,7 +3218,6 @@ abstract class SystemBase {
 	}
 
 	private function permanent_delete_row($debug) {
-		self::assert_not_get_mutation('permanent_delete');
 		if (self::$remote_store !== null) {
 			throw new SystemBaseException('A sandboxed plugin deletes a row to the trash (soft_delete()); it never removes one.');
 		}
@@ -3444,38 +3441,6 @@ abstract class SystemBase {
 	}
 	
 	
-	/**
-	 * GET-is-read-only invariant. A GET request must never persist data — that is
-	 * always either a misfired submission guard (see LibraryFunctions::isFormSubmission)
-	 * or a link that acts, which must be a button (a POST). A write the server makes
-	 * for itself goes through server_initiated_write().
-	 *
-	 * Enforced at the single chokepoint every mutation passes through (save /
-	 * soft_delete / permanent_delete), so it catches the whole bug class — including
-	 * plugin, dynamic, and non-`if($input)` code a text lint can't see.
-	 *
-	 * CLI/cron/scheduled contexts (no REQUEST_METHOD) are exempt. Currently
-	 * log-only everywhere while the GET-mutation worklist is burned down; once the
-	 * logs are clean the dev (`debug` setting) throw below is re-enabled.
-	 */
-	private static function assert_not_get_mutation(string $op): void {
-		if (PHP_SAPI === 'cli' || !isset($_SERVER['REQUEST_METHOD']))  return;
-		if (self::$allow_get_mutation)                                 return;
-		if ($_SERVER['REQUEST_METHOD'] !== 'GET')                      return;
-
-		$msg = "GET-request mutation ({$op} on " . static::class . ') at '
-		     . GuardedPdo::addressShown((string)($_SERVER['REQUEST_URI'] ?? '?')) . ' — a GET must not persist data. '
-		     . 'Guard the save with LibraryFunctions::isFormSubmission(): what a person asks for is a POST. '
-		     . 'Only a write the server makes for itself goes through SystemBase::server_initiated_write().';
-		error_log('[GET_MUTATION] ' . $msg . "\n" . (new Exception())->getTraceAsString());
-
-		// LOG-ONLY ROLLOUT: throw is intentionally disabled until the log-only
-		// burndown is clean (spec rollout step 5). To flip dev to throw, uncomment:
-		// if (Globalvars::get_instance()->get_setting('debug')) {
-		//     throw new SystemBaseException($msg);
-		// }
-	}
-
 	// And to save it to the database
 	/** save() under a delete verb's check instead of the write check. */
 	private function save_checked_as(string $verb) {
@@ -3676,7 +3641,6 @@ abstract class SystemBase {
 	}
 
 	private function save_row($debug) {
-		self::assert_not_get_mutation('save');
 		if ($this->data === NULL) {
 			throw new SystemBaseException('This '.static::$tablename.' object has no data.');
 		}
@@ -4373,11 +4337,10 @@ abstract class SystemBase {
 	/**
 	 * For a model method that writes this row with its own SQL instead of
 	 * save() or a delete (a membership's remove(), an undelete that brings
-	 * children back): the same checks those paths make, the GET guard and the
+	 * children back): the check those paths make, the
 	 * caller's rule for $op ('write', 'soft_delete' or 'permanent_delete').
 	 */
 	protected function guard_raw_write(string $op): void {
-		self::assert_not_get_mutation($op);
 		$this->enforce_access($op);
 		$this->access_guarded[$op] = true;
 	}

@@ -13,6 +13,7 @@
  * cannot open it, and a guest is told where to write instead.
  */
 require_once(__DIR__ . '/../../../tests/lib/harness.php');
+require_once(__DIR__ . '/../../../tests/lib/logic.php'); // harness_page_view()
 harness_boot();
 
 if (!class_exists('SupportWidget') || SupportDesk::systemUserId() <= 0) {
@@ -44,6 +45,9 @@ check(SupportWidget::member() === (int)$member->key, 'the signed-in member is re
 check((int)SupportWidget::open((int)$thread->key)->key === (int)$thread->key, 'it opens with no token in this browser');
 $listed = array_map(function ($t) { return (int)$t->key; }, SupportWidget::mine());
 check(in_array((int)$thread->key, $listed, true), 'and is listed among their conversations');
+SupportThread::updateColumns((int)$thread->key, array('sth_unread_reply' => true));
+harness_page_view(function () use ($thread) { SupportWidget::mark_read(SupportWidget::open((int)$thread->key)); });
+check(!(new SupportThread((int)$thread->key, TRUE))->get('sth_unread_reply'), 'and opening the page that shows an answer marks it read');
 
 section('What this node records about the member reaches the assistant');
 $known = (int)$member->key;

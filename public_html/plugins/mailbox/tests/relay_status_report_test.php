@@ -22,6 +22,7 @@
  */
 
 require_once(__DIR__ . '/../../../tests/lib/harness.php');
+require_once(__DIR__ . '/../../../tests/lib/logic.php'); // harness_page_view()
 harness_boot();
 harness_test_mode();
 
@@ -113,5 +114,27 @@ check($res['status'] === 'error' && (string)$after->get('mrl_last_push_result') 
 	&& (string)$after->get('mrl_last_push_reason') === 'no_identity'
 	&& (string)$after->get('mrl_last_push_attempt_time') !== '2026-11-01 16:25:00',
 	'a relay with no identity pin: the attempt, its error and its code are recorded', json_encode($res));
+
+section('A map sent while a page is being viewed (the Mail Apps page settles its switch)');
+class PushedRelayClient extends RelayClient {
+	public static $puts = 0;
+	public function putFragment(string $fragment_json): array {
+		self::$puts++;
+		return array('status' => 'ok', 'merge' => array('status' => 'ok', 'installed' => true,
+			'fragment_version' => (int)json_decode($fragment_json, true)['version']));
+	}
+}
+class PushedRelay extends MailboxRelay {
+	public function client(): RelayClient { return (new ReflectionClass('PushedRelayClient'))->newInstanceWithoutConstructor(); }
+}
+$relay->load();
+$relay->set('mrl_public_ip', '192.0.2.40');
+$relay->set('mrl_identity_fingerprint', str_repeat('a', 43));
+$relay->save();
+$res = harness_page_view(function () use ($relay) { return RelayMapSync::push(new PushedRelay(intval($relay->key), TRUE)); });
+$after = new MailboxRelay(intval($relay->key), TRUE);
+check(PushedRelayClient::$puts === 1 && $res['status'] === 'success' && (int)$after->get('mrl_map_version') === 42,
+	'the relay is sent the map, and the site keeps that it was', json_encode($res) . ' version ' . $after->get('mrl_map_version'));
+check((string)$after->get('mrl_last_push_reason') === 'pushed', 'and how the sending went', (string)$after->get('mrl_last_push_reason'));
 
 harness_finish();

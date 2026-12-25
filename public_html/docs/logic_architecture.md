@@ -282,11 +282,10 @@ does is a POST button — an `altlinks` entry describing a `post`, or
 
 The rule is checked below every model and every raw query, in `GuardedPdo`
 (`includes/GuardedPdo.php`): on a web GET, HEAD or OPTIONS, a statement that
-writes is caught wherever it comes from — a model's `save()`, a raw `INSERT`, a
-plugin, a helper. `GuardedPdo::PAGE_VIEW_WRITES` says what it meets: `'log'`
-writes one `[GET_WRITE]` line per place per request to the error log, naming the
-request, the statement's verb and table (never its values) and the file:line
-that wrote; `'refuse'` throws, naming the same.
+writes is refused wherever it comes from — a model's `save()`, a raw `INSERT`, a
+plugin, a helper. The refusal throws, and one `[GET_WRITE]` line per place per
+request goes to the error log, naming the request, the statement's verb and
+table (never its values) and the file:line that tried.
 
 **The server's own writes during a page view** go through
 `SystemBase::server_initiated_write()`, the one way past the check:
@@ -304,6 +303,11 @@ it), or lazy processing a scheduled task would otherwise do. Every caller is
 listed in `tests/unit/core_api_mechanical_test.php`, which fails on a new one. A
 refused save is almost never one of these: the fix is to make the thing doing
 the saving a POST.
+
+A write made this way asks nobody's right: the model's own check
+([Permissions](permissions.md#every-write-is-checked)) does not apply to it. So
+a function that wraps its write is called only once the caller has decided whose
+row it is: load the device, check its owner, then ask for its block.
 
 **Maintenance never belongs in page logic.** Work that changes state as a side
 effect of *displaying* a page — external-API sweeps, bulk reconciliation — runs

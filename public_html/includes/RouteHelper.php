@@ -1989,6 +1989,12 @@ class RouteHelper {
             }
         }
 
+        // A page block (views/components/) is a piece a page includes with its
+        // own data, never a page: its file has no address.
+        if ($view_full_path && strpos(str_replace('\\', '/', $view_full_path), '/views/components/') !== false) {
+            $view_full_path = null;
+        }
+
         // Under an admin address only a page AdminPageAccess names is served,
         // and its level was asked above: a theme's or core's views/admin/ file
         // the gate maps to nothing never answers there.

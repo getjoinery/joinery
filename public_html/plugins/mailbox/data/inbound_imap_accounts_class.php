@@ -629,10 +629,10 @@ class InboundImapAccount extends SystemBase {
 		return $this->isOAuth() && $this->hasOAuthToken() && (bool)$this->get('iia_needs_reauth');
 	}
 
-	/** Flag this OAuth account as needing reconnection and persist it. */
+	/** Flag this OAuth account as needing reconnection and persist it: what the provider just answered, on a page view too. */
 	function markNeedsReauth(): void {
 		$this->set('iia_needs_reauth', true);
-		$this->save();
+		SystemBase::server_initiated_write(function () { $this->save(); });
 	}
 
 	/**

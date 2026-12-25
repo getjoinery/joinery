@@ -106,6 +106,7 @@
  * cleared last). aliasSealedContentActive() is the search-path key: the sealed FTS index
  * serves a mailbox only while sealed content actually remains.
  *
+ * @version 1.68 - a stopped lowering's row put right on a page view too, as the server's own write
  * @version 1.67 - an opened raw copy and the row that names it change under the row's lock (B565); a lowering says on the row
  *   that it has begun, and settleStoppedLowering() seals again what a stopped one left open once the mailbox seals again
  *   (B539, B573); an opened attachment is told by its decoded length, whatever it begins with (B568, B574); sealStoredRaw()
@@ -2314,8 +2315,10 @@ class InboundEmailMessage extends SystemBase {
 	 * was stopped and did not fail.
 	 */
 	private static function markLoweringBegun(int $message_id): void {
-		self::updateColumns($message_id, array('iem_unseal_attempt_time' =>
-			gmdate('Y-m-d H:i:s', time() - MailboxUnsealConvergence::RETRY_SECONDS - 1)));
+		SystemBase::server_initiated_write(function () use ($message_id) {
+			self::updateColumns($message_id, array('iem_unseal_attempt_time' =>
+				gmdate('Y-m-d H:i:s', time() - MailboxUnsealConvergence::RETRY_SECONDS - 1)));
+		});
 	}
 
 	/**
@@ -2495,7 +2498,9 @@ class InboundEmailMessage extends SystemBase {
 				// Sealed content all the same; and the row says what the copy is from
 				// here on, so that a pass that seals this message takes it up.
 				SealedEgressGuard::markHot(self::rawAd(intval($this->key)));
-				self::updateColumns(intval($this->key), array('iem_raw_sealed' => false));
+				SystemBase::server_initiated_write(function () {
+					self::updateColumns(intval($this->key), array('iem_raw_sealed' => false));
+				});
 				$this->set('iem_raw_sealed', false);
 				return $raw;
 			}
@@ -2611,9 +2616,12 @@ class InboundEmailMessage extends SystemBase {
 		}
 		$was = RawMessageStore::descriptorOf($this);
 		$columns = RawMessageStore::columnsFor($opened);
-		RawMessageStore::holding($id, function () use ($id, $columns, $was) {
-			self::updateColumns($id, $columns);
-			RawMessageStore::removeOffloaded($id, $was);
+		// Whoever reads it: the lowering's own work, finished late.
+		SystemBase::server_initiated_write(function () use ($id, $columns, $was) {
+			RawMessageStore::holding($id, function () use ($id, $columns, $was) {
+				self::updateColumns($id, $columns);
+				RawMessageStore::removeOffloaded($id, $was);
+			});
 		});
 		foreach ($columns as $column => $value) {
 			$this->set($column, $value);

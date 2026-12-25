@@ -22,6 +22,7 @@
  * Runs in the test database (harness_test_mode): the fixtures are a domain,
  * mailbox and feed per scenario, all torn down through the domain.
  *
+ * @version 1.4 - what the source or the provider answers while a page is being viewed is kept
  * @version 1.3 - a message that left its place while a folder could not be searched is found at its next sight; one without
  *                a Message-ID is not called gone; a home folder that is not there any more holds nothing (B540)
  * @version 1.2 - a message is marked gone only when every folder could be searched (B502)
@@ -30,6 +31,7 @@
  */
 
 require_once(__DIR__ . '/../../../tests/lib/harness.php');
+require_once(__DIR__ . '/../../../tests/lib/logic.php'); // harness_page_view()
 harness_boot();
 harness_test_mode();
 require_once(PathHelper::getIncludePath('plugins/mailbox/data/inbound_email_domains_class.php'));
@@ -39,6 +41,7 @@ require_once(PathHelper::getIncludePath('plugins/mailbox/data/inbound_imap_accou
 require_once(PathHelper::getIncludePath('plugins/mailbox/data/inbound_imap_folders_class.php'));
 require_once(PathHelper::getIncludePath('plugins/mailbox/data/inbound_imap_ingest_failures_class.php'));
 require_once(PathHelper::getIncludePath('plugins/mailbox/data/inbound_label_members_class.php'));
+require_once(PathHelper::getIncludePath('includes/oauth/providers/GoogleOAuthProvider.php'));
 require_once(PathHelper::getIncludePath('plugins/mailbox/includes/ImapClient.php'));
 require_once(PathHelper::getIncludePath('plugins/mailbox/includes/ImapIngestor.php'));
 require_once(PathHelper::getIncludePath('plugins/mailbox/includes/ImapSyncer.php'));
@@ -265,6 +268,14 @@ class HardeningImapServer implements ImapClient {
 	}
 }
 
+/** Google's sign-in, with its token address on this machine. */
+class HardeningTokenProvider extends GoogleOAuthProvider {
+	public static $port = 0;
+	public static function getTokenEndpoint(): string { return 'http://127.0.0.1:' . self::$port . '/t'; }
+	public static function getClientId(): string { return 'client'; }
+	public static function getClientSecret(): string { return 'secret'; }
+}
+
 class ImapHardeningTest {
 
 	private function db() { return DbConnector::get_instance()->get_db_link(); }
@@ -367,6 +378,7 @@ class ImapHardeningTest {
 		$this->testFailingFeedBacksOff();
 		$this->testMovedMessagesAreFollowedOrMarkedGone();
 		$this->testMarkedGoneOnlyWhenCertain();
+		$this->testWhatTheSourceAnswersAPageIsKept();
 		$this->testAMoveMissedByTheSearchHealsAtTheNextSight();
 		$this->testGoneIsSaidOnlyWhenCertain();
 		$this->testNamespacedRoleNames();
@@ -760,12 +772,84 @@ class ImapHardeningTest {
 			json_encode(array($M['iem_imap_folder'], $M['iem_imap_uid'])));
 
 		$srv->searchFails = array();
-		$got = (new ImapIngestor($fx['account'], $srv))->fetchPart('1', 0, null, 'INBOX', '<moved@x.test>');
+		$look = function (string $mid) use ($fx, $srv): array {
+			// As the reader opens an attachment: a page view.
+			return harness_page_view(function () use ($fx, $srv, $mid) {
+				return (new ImapIngestor($fx['account'], $srv))->fetchPart('1', 0, null, 'INBOX', $mid);
+			});
+		};
+		$got = $look('<moved@x.test>');
 		$M = $this->row($al, '<moved@x.test>');
 		check($got['ok'] && $got['content'] === 'the body' && $M['iem_imap_folder'] === 'Kept' && intval($M['iem_imap_uid']) === 5,
 			'the next look at the moved one finds it where it is', json_encode($got));
-		(new ImapIngestor($fx['account'], $srv))->fetchPart('1', 0, null, 'INBOX', '<deleted@x.test>');
+		$got = $look('<deleted@x.test>');
+		check(!empty($got['gone']), 'a look at the deleted one says it is gone', json_encode($got));
 		check($this->row($al, '<deleted@x.test>')['iem_source_gone_time'] !== null, 'and the deleted one is marked, once every folder answered');
+	}
+
+	private function testWhatTheSourceAnswersAPageIsKept() {
+		section('What the source answers while a page is being viewed is kept');
+		$srv = new HardeningImapServer(); $srv->caps['CONDSTORE'] = true;
+		$srv->addFolder('INBOX', 100); $srv->addFolder('Kept', 600);
+		$new = $this->fixture()['account'];
+		$inbox = InboundImapFolder::upsert((int)$new->key, 'INBOX');
+		$found = harness_page_view(function () use ($new, $srv) {
+			$ingestor = new ImapIngestor($new, $srv);
+			$ingestor->detectCapabilities();
+			return count($ingestor->discoverFolders());
+		});
+		check($found === 2 && (new InboundImapAccount((int)$new->key, TRUE))->supportsCondstore(),
+			'the page that connects an account finds its folders and what its server can do', (string)$found);
+		check((new InboundImapFolder((int)$inbox->key, TRUE))->get('iif_role') === InboundImapFolder::ROLE_INBOX,
+			'and says which one is the inbox on the row that was there');
+
+		// A provider that has let the access token run out and gives a new pair
+		// has ended the old one: a pair not kept is a sign-in lost.
+		$socket = stream_socket_server('tcp://127.0.0.1:0');
+		$port = (int)substr(strrchr(stream_socket_get_name($socket, false), ':'), 1);
+		fclose($socket);
+		$dir = sys_get_temp_dir() . '/imap_token_' . bin2hex(random_bytes(6));
+		mkdir($dir);
+		file_put_contents($dir . '/t.php', '<?php header("Content-Type: application/json"); echo json_encode('
+			. '$_POST["refresh_token"] === "first" ? array("access_token" => "new-access", "refresh_token" => "second", "expires_in" => 3600)'
+			. ' : array("error" => "invalid_grant"));');
+		HardeningTokenProvider::$port = $port;
+		$server = proc_open(array(PHP_BINARY, '-S', '127.0.0.1:' . $port, $dir . '/t.php'),
+			array(1 => array('file', '/dev/null', 'w'), 2 => array('file', '/dev/null', 'w')), $pipes);
+		for ($i = 0; $i < 50 && !($up = @fsockopen('127.0.0.1', $port)); $i++) { usleep(100000); }
+		if ($up) { fclose($up); }
+		$acc = $this->fixture(array('iia_provider_key' => 'imap_gmail'))['account'];
+		$acc->set('iia_auth_method', InboundImapAccount::AUTH_OAUTH2);
+		$providers = new ReflectionProperty('OAuth2ProviderRegistry', 'providers');
+		OAuth2ProviderRegistry::all();
+		$were = $providers->getValue();
+		$providers->setValue(null, array($acc->getOAuthProviderKey() => 'HardeningTokenProvider') + $were);
+		$token = new ReflectionMethod('ImapIngestor', 'freshAccessToken');
+		$ask = function () use ($acc, $token): string {
+			return harness_page_view(function () use ($acc, $token) {
+				return $token->invoke(new ImapIngestor(new InboundImapAccount((int)$acc->key, TRUE)));
+			});
+		};
+		try {
+			$acc->setOAuthToken(new OAuth2Token('old-access', 'first', gmdate('Y-m-d H:i:s', time() - 30)));
+			$acc->save();
+			$got = $ask();
+			$kept = (new InboundImapAccount((int)$acc->key, TRUE))->getOAuthToken();
+			check($got === 'new-access' && $kept->getAccessToken() === 'new-access' && $kept->getRefreshToken() === 'second',
+				'a fresh pair of tokens is kept', $got . ': ' . $kept->getAccessToken() . '/' . $kept->getRefreshToken());
+
+			$acc->setOAuthToken(new OAuth2Token('old-access', 'ended', gmdate('Y-m-d H:i:s', time() - 30)));
+			$acc->save();
+			$refused = '';
+			try { $ask(); } catch (ImapIngestorException $e) { $refused = $e->getMessage(); }
+			check($refused !== '' && (new InboundImapAccount((int)$acc->key, TRUE))->needsReauth(),
+				'and a refused one marks the account as needing to be connected again', $refused);
+		} finally {
+			proc_terminate($server); proc_close($server);
+			$providers->setValue(null, $were);
+			unlink($dir . '/t.php');
+			rmdir($dir);
+		}
 	}
 
 	private function testAMoveMissedByTheSearchHealsAtTheNextSight() {

@@ -53,6 +53,8 @@
  * interactive fetch (the reader's Refresh, the admin's Fetch now) stays inside
  * the time a browser, and the proxy in front of it, will wait.
  *
+ * @version 1.29 - what the source answered (its folders and capabilities, where a message is now, a fresh token) is
+ *                 written as the server's own, on a page view too
  * @version 1.28 - a message that left its place while a folder could not be searched forgets that place, so the next sight
  *                 of it gives the new one; one without a Message-ID is never called gone, as nothing was searched; a home
  *                 folder that is not there any more holds nothing (B540)
@@ -503,8 +505,10 @@ class ImapIngestor {
 		}
 
 		if ($fresh->getAccessToken() !== $token->getAccessToken()) {
+			// Kept on a page view too (an attachment opened, an account being
+			// connected): the provider may have ended the old refresh token.
 			$this->account->setOAuthToken($fresh);
-			$this->account->save();
+			SystemBase::server_initiated_write(function () { $this->account->save(); });
 		}
 
 		return $fresh->getAccessToken();
@@ -547,7 +551,7 @@ class ImapIngestor {
 			$changed = true;
 		}
 		if ($changed) {
-			$this->account->save();
+			SystemBase::server_initiated_write(function () { $this->account->save(); });
 		}
 	}
 
@@ -2504,8 +2508,9 @@ class ImapIngestor {
 			 SET iem_imap_folder = ?, iem_imap_uid = ?, iem_imap_uidvalidity = ?, iem_source_gone_time = NULL
 			 WHERE iem_iia_inbound_imap_account_id = ? AND iem_imap_folder = ?
 			   AND iem_imap_uid IS NOT DISTINCT FROM ? AND iem_message_id_header = ?');
-		$stmt->execute(array($folder, $uid ?: null, $uidvalidity, intval($this->account->key), $oldFolder,
-			$oldUid > 0 ? $oldUid : null, DocumentText::clip($messageId, 255)));
+		$values = array($folder, $uid ?: null, $uidvalidity, intval($this->account->key), $oldFolder,
+			$oldUid > 0 ? $oldUid : null, DocumentText::clip($messageId, 255));
+		SystemBase::server_initiated_write(function () use ($stmt, $values) { $stmt->execute($values); });
 	}
 
 	/** Mark this feed's row at ($folder, $uid) with that Message-ID as gone from the source. */
@@ -2515,8 +2520,8 @@ class ImapIngestor {
 			'UPDATE iem_inbound_email_messages SET iem_source_gone_time = COALESCE(iem_source_gone_time, now())
 			 WHERE iem_iia_inbound_imap_account_id = ? AND iem_imap_folder = ?
 			   AND iem_imap_uid IS NOT DISTINCT FROM ? AND iem_message_id_header = ?');
-		$stmt->execute(array(intval($this->account->key), $folder, $uid > 0 ? $uid : null,
-			DocumentText::clip($messageId, 255)));
+		$values = array(intval($this->account->key), $folder, $uid > 0 ? $uid : null, DocumentText::clip($messageId, 255));
+		SystemBase::server_initiated_write(function () use ($stmt, $values) { $stmt->execute($values); });
 	}
 
 	/** The current UID of the message carrying this Message-ID, or null when the folder has none. */

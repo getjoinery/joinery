@@ -26,6 +26,7 @@
  */
 
 require_once(__DIR__ . '/../../../tests/lib/harness.php');
+require_once(__DIR__ . '/../../../tests/lib/logic.php'); // harness_page_view()
 harness_boot();
 require_once(PathHelper::getIncludePath('includes/LogicResult.php'));
 require_once(PathHelper::getIncludePath('plugins/mailbox/logic/thread_action_logic.php'));
@@ -169,6 +170,12 @@ $acc_a = $mk_account($a, 'a');
 $acc_b = $mk_account($b, 'b');
 $fa = new InboundImapFolder(InboundImapFolder::upsert(intval($acc_a->key), 'Work', null, true)->key, TRUE);
 $fb = new InboundImapFolder(InboundImapFolder::upsert(intval($acc_b->key), 'Work', null, true)->key, TRUE);
+$acc_a->set('iia_is_enabled', true); $acc_a->save();
+$listed = harness_page_view(function () use ($service) { return $service->listMailboxes(); });
+$fa = new InboundImapFolder(intval($fa->key), TRUE);
+check(count($listed) > 0 && $fa->labelId() !== null, 'Opening the mail page gives a folder just tracked its label',
+	json_encode($fa->labelId()));
+$acc_a->set('iia_is_enabled', false); $acc_a->save();
 $la = $fa->ensureLabel(); $lb = $fb->ensureLabel();
 $track_label($la); $track_label($lb);
 check($la && $lb && $la !== $lb && InboundEmailLabel::aliasOf($la) === $a && InboundEmailLabel::aliasOf($lb) === $b,

@@ -15,6 +15,7 @@
  * Connection details for a known provider come from the preset catalog; the
  * app/basic password is a non-model field stored encrypted via setPassword().
  *
+ * @version 2.14 - a folder ticked gets its label at the save
  * @version 2.13 - a save is a POST only: a link to the editor opens it and changes nothing
  * @version 2.12 - the mailbox's own AI switch (iea_ai_processing_enabled): saved while it seals, off otherwise;
  *   turning it on for an existing mailbox asks a fresh identity check, like the domain's switch
@@ -527,6 +528,10 @@ function admin_mailbox_imap_edit_logic(array $input): LogicResult {
 						$folder->set('iif_is_tracked', $want);
 						$folder->prepare();
 						$folder->save();
+						if ($want) {
+							// Its label now, not at the next sync: the reader lists it at once.
+							$folder->ensureLabel();
+						}
 					}
 				}
 			}

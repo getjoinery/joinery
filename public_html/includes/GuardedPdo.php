@@ -19,6 +19,7 @@ require_once(__DIR__ . '/SealedEgressGuard.php');
  * Cost when the process is cold, which is nearly always: one static boolean
  * check per executed statement.
  *
+ * @version 1.5 - a page view's write is refused: it was logged and let through (PAGE_VIEW_WRITES is gone)
  * @version 1.4 - noteSettingsChange(): a statement that writes to stg_settings, or a rollback, drops the
  *                request's copy of the settings table (Globalvars), so a setting read after it is read again
  * @version 1.3 - a page view does not write: on a web GET, HEAD or OPTIONS a statement that writes, and
@@ -43,21 +44,10 @@ class GuardedPdo extends PDO {
 	 */
 	public static $read_only = false;
 
-	/**
-	 * What a page view's write meets. A page view (a web GET, HEAD or OPTIONS)
-	 * persists nothing a user asked for: a link is a GET, and a browser follows
-	 * one whenever it is told to, from any site, with the session cookie
-	 * (SameSite=Lax). Anything a person does is a POST button (CLAUDE.md rule 7).
-	 * The server's own writes during a view go through
-	 * SystemBase::server_initiated_write. 'log' names each other write in the
-	 * error log as [GET_WRITE]; 'refuse' throws, once the log has none.
-	 */
-	const PAGE_VIEW_WRITES = 'log';
-
 	/** The SAPI, a property so a test can stand in a web request. */
 	public static $sapi = PHP_SAPI;
 
-	/** Places already logged this request: one line each, not one per statement. */
+	/** Places already logged this request: one line each, however often the page tries. */
 	private static $logged = array();
 
 	/** A web request whose method only reads. The CLI (cron, tasks, scripts) never is. */
@@ -117,7 +107,15 @@ class GuardedPdo extends PDO {
 		return (string)preg_replace("/'(?:[^']|'')*'/", "''", $sql);
 	}
 
-	/** Throw when this process is read-only and the statement would write; on a page view, log or refuse it. */
+	/**
+	 * Refuse a statement that writes, on a page view or while this process is
+	 * read-only. A page view (a web GET, HEAD or OPTIONS) persists nothing a
+	 * user asked for: a link is a GET, and a browser follows one whenever it is
+	 * told to, from any site, with the session cookie (SameSite=Lax). Anything
+	 * a person does is a POST button; the server's own writes during a view go
+	 * through SystemBase::server_initiated_write. Each refusal is also named in
+	 * the error log as [GET_WRITE], so one that something catches is seen.
+	 */
 	public static function assertMayRun(string $sql): void {
 		if (!self::$read_only && !self::isPageView()) {
 			return;
@@ -139,18 +137,14 @@ class GuardedPdo extends PDO {
 		}
 		$trail = self::writer(debug_backtrace(DEBUG_BACKTRACE_IGNORE_ARGS, 16));
 		$what = self::statementName($sql);
-		if (self::PAGE_VIEW_WRITES === 'refuse') {
-			throw new RuntimeException('A page view may not write to the database (' . $what . ' at ' . ($trail[0] ?? '?')
-				. '). Make the action a POST button; a write the server makes on its own goes through SystemBase::server_initiated_write.');
-		}
 		$where = $trail[0] ?? '?';
-		if (isset(self::$logged[$where])) {
-			return;
+		if (!isset(self::$logged[$where])) {
+			self::$logged[$where] = true;
+			error_log('[GET_WRITE] ' . strtoupper((string)($_SERVER['REQUEST_METHOD'] ?? '')) . ' '
+				. self::pathShown((string)($_SERVER['REQUEST_URI'] ?? '?')) . ' refused (' . $what . ') at ' . implode(' < ', $trail));
 		}
-		self::$logged[$where] = true;
-		error_log('[GET_WRITE] ' . strtoupper((string)($_SERVER['REQUEST_METHOD'] ?? '')) . ' '
-			. self::pathShown((string)($_SERVER['REQUEST_URI'] ?? '?')) . ' wrote (' . $what . ') at ' . implode(' < ', $trail)
-			. ' - a page view must not write: make the action a POST button, or wrap a write the server makes on its own in SystemBase::server_initiated_write');
+		throw new RuntimeException('A page view may not write to the database (' . $what . ' at ' . $where
+			. '). Make the action a POST button; a write the server makes on its own goes through SystemBase::server_initiated_write.');
 	}
 
 	/**

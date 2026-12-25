@@ -375,7 +375,9 @@ class SdScheduledBlock extends SystemBase {
 
 	/**
 	 * Get or create the always-on block for a device.
-	 * Every device has exactly one always-on block, created on demand if missing.
+	 * Every device has exactly one always-on block, created on demand if missing,
+	 * by whichever page first lists the device: the server's own write, which asks
+	 * nobody's right. A caller decides whose device it is before it calls.
 	 */
 	static function getOrCreateAlwaysOnBlock($device_id) {
 		$existing = new MultiSdScheduledBlock(
@@ -393,7 +395,7 @@ class SdScheduledBlock extends SystemBase {
 		$block->set('sdb_name', 'Always-On Rules');
 		$block->set('sdb_is_always_on', true);
 		$block->set('sdb_is_active', true);
-		$block->save();
+		SystemBase::server_initiated_write(function () use ($block) { $block->save(); });
 		$block->load();
 		return $block;
 	}
