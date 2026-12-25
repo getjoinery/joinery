@@ -18,7 +18,12 @@
  * mail and chat use. The 'drive' scope is CLIENT custody and belongs to Fortress
  * folders, whose keys the server must never hold.
  *
- * @version 1.5.3 - a resumed raise or lower records the length of the bytes it finds (B660)
+ * @version 1.6.0 - a raise or lower makes a new blob of the converted bytes and points the file at it with its
+ *   level and key in one short write under the file's row hold (File::commit_head()), refused when a save moved
+ *   the head or the level since the bytes were read: the save keeps its content and the next pass converts it (B668);
+ *   the file's old versions are converted with it, under the same key and in the same write, and a lower drops the
+ *   key only with no sealed version left (B671)
+ * @changelog 1.5.3 - a resumed raise or lower records the length of the bytes it finds (B660)
  * @version 1.5.2 - a raise or lower reads a file whose bytes only the file store holds, fetched to disk, not memory,
  *   and only at the size and hash the blob records (B589, B597); a lower refuses a container shorter than the row
  *   says (B593)
@@ -218,28 +223,29 @@ class DriveSealed {
 	}
 
 	/**
-	 * Seal an EXISTING plaintext file in place — the Standard -> Private raise.
-	 * Public key only, so it runs from any owner session, window open or not.
+	 * Seal an EXISTING plaintext file — the Standard -> Private raise. Public
+	 * key only, so it runs from any owner session, window open or not.
 	 *
-	 * Copy-on-write aware through replace_bytes_from_path(): a deduped blob is
-	 * split before it is rewritten, so a plaintext twin somewhere else in the
-	 * system is never turned into ciphertext behind its owner's back.
+	 * The sealed bytes become a NEW blob; the plaintext one is never written
+	 * over. The file is pointed at it, with its level, its key wrapping and its
+	 * plaintext size, in one short write under the file's row hold
+	 * (File::commit_head()), so the key and the bytes it opens commit together:
+	 * a pass killed anywhere leaves the file wholly plaintext or wholly sealed.
+	 * A plaintext twin elsewhere that shared the old blob through dedup keeps it
+	 * untouched.
 	 *
-	 * THE ORDER OF THE LAST TWO WRITES IS THE WHOLE DURABILITY ARGUMENT. The
-	 * wrapping is recorded BEFORE the bytes are swapped, because the two failure
-	 * states are not symmetric:
+	 * The bytes are read and sealed before that hold, so a save of the file
+	 * never waits for a large file's seal. A save that lands in between moved
+	 * the head: the write is refused (FileHeadMovedException), the save keeps
+	 * what it wrote, the new blob goes back, and the next pass seals the head as
+	 * it stands.
 	 *
-	 *   key first  — a pass that dies between them leaves a plaintext file
-	 *                carrying a spare wrapping. Harmless: the next pass mints a
-	 *                fresh key and writes over it.
-	 *   bytes first — a pass that dies between them leaves ciphertext whose key
-	 *                existed only in this process's memory. Unrecoverable.
+	 * Every old version is sealed too, under the same key (a version reuses the
+	 * file's key), and repointed in the same write, so a version restored later
+	 * opens as the file does. A version, a prune or a restore that lands in
+	 * between changes the versions the pass read, and refuses it the same way.
 	 *
-	 * A raise is a batch job on a byte budget with no time budget, so "this pass
-	 * is killed halfway through a large file" is an ordinary event, not a
-	 * disaster scenario.
-	 *
-	 * @return int plaintext bytes sealed
+	 * @return int plaintext bytes sealed, the old versions' included
 	 */
 	public static function sealExistingFile(File $file) {
 		if ($file->is_sealed()) {
@@ -251,11 +257,15 @@ class DriveSealed {
 		$owner_id = (int)$file->get('fil_usr_user_id');
 		$vault = self::requireVault($owner_id);
 
-		$src = self::localPathFor($file, 'original');
+		$head = (int)$file->get('fil_fbb_file_blob_id');
+		$src = null;
 		try {
+			$src = self::localPathFor($file, 'original');
 			return self::sealFrom($file, $vault, $src);
+		} catch (Throwable $e) {
+			throw self::movedOr($e, $file, $head);
 		} finally {
-			self::releaseTempCopy($file, $src, 'original');
+			if ($src !== null) { self::releaseTempCopy($file, $src, 'original'); }
 		}
 	}
 
@@ -272,7 +282,10 @@ class DriveSealed {
 			return self::finishInterruptedRaise($file, $src);
 		}
 
+		$read = self::asRead($file);
+		$versions = self::versionsAsRead($file);
 		$plain_size = (int)filesize($src);
+		self::assertRoomFor($file, $versions, $plain_size);
 		$mime = (string)$file->get('fil_type');
 
 		// The thumbnail has to be rendered while the plaintext is still in place.
@@ -283,36 +296,41 @@ class DriveSealed {
 		try {
 			SealedFileContainer::sealStream($src, $tmp, $fk);
 			$thumb_plain = self::renderThumbnail($file, $src, $mime);
-
-			// Durable key first (see the note above), then reload so the instance
-			// knows it is sealed — save() protects a sealed row's wrapping columns
-			// from being written back as the NULLs this copy still holds.
-			File::recordSealedKey($file->key, $vault, $fk);
-			$file->load();
-
-			// A copy fetched from the file store has served its turn; drop it before
-			// the rewrite brings the blob home, so a big file is not held three times.
+			// A copy fetched from the file store has served its turn; drop it
+			// before the sealed bytes are placed, so a big file is not held three times.
 			self::releaseTempCopy($file, $src, 'original');
-			if (!$file->replace_bytes_from_path($tmp)) {
-				throw new DriveSealedException('Could not write the sealed bytes for file ' . (int)$file->key . '.');
-			}
+			// Sealed bytes never go to the fast-serve directory.
+			$blob = FileBlob::createFromPath($tmp, 'application/octet-stream', true);
 		} finally {
 			if (is_file($tmp)) { @unlink($tmp); }
 		}
 
-		$file->set('fil_protection_level', ProtectionLevel::PRIVATE_);
-		$file->set('fil_plain_size_bytes', $plain_size);
-		$file->save();
-		self::markBlobSealed($file);
+		try {
+			$made = self::convertVersions($file, $versions, ProtectionLevel::PRIVATE_, $fk);
+		} catch (Throwable $e) {
+			self::giveBack(array(array('blob' => $blob)), (int)$file->key);
+			throw $e;
+		}
+
+		$id = (int)$file->key;
+		self::commitConversion($file, $read, $blob, $versions, $made, function () use ($id, $vault, $fk, $plain_size) {
+			// A sealed row is checked before this raw write and re-sealed after
+			// (FortressAnchorRows; a Private file carries no seal, so today both do nothing).
+			FortressAnchorRows::write('file', $id, function () use ($id, $vault, $fk, $plain_size) {
+				File::recordSealedKey($id, $vault, $fk);
+				DbConnector::get_instance()->get_db_link()->prepare(
+					'UPDATE fil_files SET fil_protection_level = ?, fil_plain_size_bytes = ? WHERE fil_file_id = ?')
+					->execute(array(ProtectionLevel::PRIVATE_, $plain_size, $id));
+			});
+		});
 		$file->load();
 
-		// replace_bytes_from_path dropped every plaintext variant with the old
-		// bytes; the sealed thumb replaces them.
+		// The plaintext variants went with the old blob; the sealed thumb replaces them.
 		if ($thumb_plain !== null) {
 			self::storeSealedThumbnailBytes($file, $thumb_plain, $fk);
 			unset($thumb_plain);
 		}
-		return $plain_size;
+		return $plain_size + self::bytesOf($made);
 	}
 
 	/**
@@ -326,6 +344,10 @@ class DriveSealed {
 	 * No thumbnail: the plaintext it would be rendered from is gone. The file
 	 * shows a type icon, which is a better answer than reading the content back
 	 * in-window during a ceremony designed to run locked.
+	 *
+	 * Nor its old versions: they would have to be sealed under the key the
+	 * killed pass minted, and only its wrapping is left, which the window opens.
+	 * They stay plaintext, and lose nothing: a lower leaves them as they are.
 	 */
 	private static function finishInterruptedRaise(File $file, $src) {
 		if ((string)$file->get('fil_sealed_key') === '') {
@@ -338,12 +360,23 @@ class DriveSealed {
 				. 'Sealing it again would bury the bytes under a second key, so it is left untouched.');
 		}
 		$plain_size = SealedFileContainer::plainSize($src);
+		$read = self::asRead($file);
 		// The record first, as the lower's resume does: stopped between the
 		// two, the row still says Standard and the next pass comes back to it.
 		self::recordBlobLength($file, @filesize($src));
-		$file->set('fil_protection_level', ProtectionLevel::PRIVATE_);
-		$file->set('fil_plain_size_bytes', $plain_size);
-		$file->save();
+		$id = (int)$file->key;
+		// The level is written only while the head is still the blob these bytes
+		// were read from: a save since then holds other bytes.
+		$done = $file->commit_head($read['blob'], null, $read['expect'], function () use ($id, $plain_size) {
+			FortressAnchorRows::write('file', $id, function () use ($id, $plain_size) {
+				DbConnector::get_instance()->get_db_link()->prepare(
+					'UPDATE fil_files SET fil_protection_level = ?, fil_plain_size_bytes = ? WHERE fil_file_id = ?')
+					->execute(array(ProtectionLevel::PRIVATE_, $plain_size, $id));
+			});
+		});
+		if (!$done) {
+			throw new FileHeadMovedException('head_moved', $id);
+		}
 		self::markBlobSealed($file);
 		$file->load();
 		error_log('Drive level change: file ' . (int)$file->key
@@ -361,9 +394,9 @@ class DriveSealed {
 	 * variant-cleanup and offload paths all branch on fbb_mime_type and would
 	 * otherwise try to decode ciphertext as a JPEG.
 	 *
-	 * Called AFTER the rewrite, never before: replace_bytes_from_path() splits a
-	 * shared blob first, so this only ever re-types bytes this file owns, and the
-	 * variant cleanup inside the rewrite still runs against the old, honest type.
+	 * Only for a resumed raise, whose bytes an earlier pass sealed in place (a
+	 * raise since makes a new blob, already typed so). That pass split a shared
+	 * blob first, so this only ever re-types bytes this file owns.
 	 */
 	private static function markBlobSealed(File $file) {
 		$blob = $file->_blob();
@@ -418,11 +451,15 @@ class DriveSealed {
 		// The window before the bytes: a locked vault is said at once, not after a
 		// whole file has come down from the file store.
 		$fk = self::fileKey($file); // throws VaultLockedException when locked
-		$src = self::localPathFor($file, 'original');
+		$head = (int)$file->get('fil_fbb_file_blob_id');
+		$src = null;
 		try {
+			$src = self::localPathFor($file, 'original');
 			return self::unsealFrom($file, $src, $fk);
+		} catch (Throwable $e) {
+			throw self::movedOr($e, $file, $head);
 		} finally {
-			self::releaseTempCopy($file, $src, 'original');
+			if ($src !== null) { self::releaseTempCopy($file, $src, 'original'); }
 		}
 	}
 
@@ -433,6 +470,11 @@ class DriveSealed {
 	 * Both branches check the bytes against the plaintext size the raise put on
 	 * the row before the key is dropped: past finishLower() nothing can open a
 	 * container, so a short one would be lost for good.
+	 *
+	 * Both open every sealed old version too, in the same write, because the
+	 * key they are sealed under is the one finishLower() drops. A version that
+	 * does not open refuses the whole lower and the key stays: the owner can
+	 * delete that version, and the next pass lowers the file.
 	 */
 	private static function unsealFrom(File $file, $src, $fk) {
 		$recorded = $file->get('fil_plain_size_bytes');
@@ -447,13 +489,20 @@ class DriveSealed {
 					. ' bytes that are not a container, where ' . (int)$recorded
 					. ' were sealed; the key is kept rather than taken as an interrupted lower.');
 			}
+			$read = self::asRead($file);
+			$versions = self::versionsAsRead($file);
+			self::assertRoomFor($file, $versions, 0);
 			self::recordBlobLength($file, $restored);
-			self::finishLower($file);
+			$made = self::convertVersions($file, $versions, ProtectionLevel::STANDARD, $fk);
+			self::finishLower($file, $read, null, $versions, $made);
 			error_log('Drive level change: file ' . (int)$file->key
 				. ' resumed from an interrupted lower (bytes were already plaintext).');
-			return $restored;
+			return $restored + self::bytesOf($made);
 		}
 		self::assertContainerIsWhole($file, $src, 'original');
+		$read = self::asRead($file);
+		$versions = self::versionsAsRead($file);
+		self::assertRoomFor($file, $versions, (int)filesize($src));
 
 		$tmp = self::tempPath('lower');
 		$out = @fopen($tmp, 'wb');
@@ -466,61 +515,327 @@ class DriveSealed {
 			$out = null;
 			$plain_size = (int)filesize($tmp);
 			self::releaseTempCopy($file, $src, 'original'); // a fetched copy has served its turn
-			if (!$file->replace_bytes_from_path($tmp)) {
-				throw new DriveSealedException('Could not write the opened bytes for file ' . (int)$file->key . '.');
-			}
+			// A new blob in the old one's visibility class. Plaintext may match a
+			// twin stored elsewhere, and dedup then hands that blob back: it is
+			// shared from here on, so nothing below re-types it or drops its sizes.
+			$old = $file->_blob();
+			$blob = FileBlob::createFromPath($tmp, (string)$file->get('fil_type'),
+				($old && $old->key) ? $old->is_private_bool() : true);
 		} finally {
 			if ($out !== null) { fclose($out); }
 			if (is_file($tmp)) { @unlink($tmp); }
 		}
 
-		self::finishLower($file);
-		return $plain_size;
+		try {
+			$made = self::convertVersions($file, $versions, ProtectionLevel::STANDARD, $fk);
+		} catch (Throwable $e) {
+			self::giveBack(array(array('blob' => $blob)), (int)$file->key);
+			throw $e;
+		}
+		self::finishLower($file, $read, $blob, $versions, $made);
+		return $plain_size + self::bytesOf($made);
 	}
 
 	/**
-	 * The row-and-variant half of a lower, once the bytes on disk are plaintext.
-	 * Shared by the ordinary path and by the resume, so an interrupted lower
-	 * converges to exactly the same state a clean one produces.
+	 * The row-and-variant half of a lower: point the file at $new_blob, the
+	 * opened bytes, and say Standard, in one short write under the row hold
+	 * (File::commit_head()), refused when a save moved the head or the level
+	 * since $read. Shared by the ordinary path and by the resume (no $new_blob:
+	 * an earlier pass opened the bytes in place), so an interrupted lower
+	 * converges to the state a clean one produces. The old versions $made
+	 * opened are repointed in the same write (commitConversion()).
 	 */
-	private static function finishLower(File $file) {
-		// Drop the wrapping with the seal: a row that is no longer sealed must not
-		// keep a key that opens nothing, and the rotation sweep selects on these.
-		$db = DbConnector::get_instance()->get_db_link();
-		// A sealed row is checked before this raw write and re-sealed after
-		// (FortressAnchorRows; a Private file carries no seal, so today both do nothing).
-		FortressAnchorRows::write('file', (int)$file->key, function () use ($db, $file) {
-			$db->prepare(
-				"UPDATE fil_files SET fil_protection_level = ?, fil_content_sealed = false,
-				 fil_sealed_key = NULL, fil_sealed_owner_user_id = NULL, fil_key_generation = 0,
-				 fil_plain_size_bytes = NULL WHERE fil_file_id = ?")
-				->execute(array(ProtectionLevel::STANDARD, (int)$file->key));
+	private static function finishLower(File $file, array $read, ?FileBlob $new_blob, array $versions, array $made) {
+		$id = (int)$file->key;
+		self::commitConversion($file, $read, $new_blob, $versions, $made, function () use ($id) {
+			// Drop the wrapping with the seal: a row that is no longer sealed must not
+			// keep a key that opens nothing, and the rotation sweep selects on these.
+			// A sealed row is checked before this raw write and re-sealed after
+			// (FortressAnchorRows; a Private file carries no seal, so today both do nothing).
+			FortressAnchorRows::write('file', $id, function () use ($id) {
+				DbConnector::get_instance()->get_db_link()->prepare(
+					"UPDATE fil_files SET fil_protection_level = ?, fil_content_sealed = false,
+					 fil_sealed_key = NULL, fil_sealed_owner_user_id = NULL, fil_key_generation = 0,
+					 fil_plain_size_bytes = NULL WHERE fil_file_id = ?")
+					->execute(array(ProtectionLevel::STANDARD, $id));
+			});
 		});
 		$file->load();
 
-		// Plaintext bytes get plaintext variants again — but the blob has to be
-		// told what it is holding first, in this order:
-		//
-		//  1. Drop the sealed thumbnail EXPLICITLY. The rewrite called
-		//     delete_resized(), which does nothing on a blob typed
-		//     application/octet-stream — so without this the container in the
-		//     thumb slot survives, and once fbb_encrypted_variant_key is cleared
-		//     no lifecycle path knows it is there. It would then be served, as an
-		//     image, to anyone who asked for the thumbnail.
-		//  2. Restore the real type, so the blob is a decodable image again.
-		//  3. Regenerate, which is a no-op unless step 2 made it one.
-		$blob = $file->_blob();
-		if ($blob && $blob->key) {
-			$blob->delete_encrypted_variant();
-			$real_mime = (string)$file->get('fil_type');
-			if ($real_mime !== '' && (string)$blob->get('fbb_mime_type') !== $real_mime) {
-				$blob->set('fbb_mime_type', substr($real_mime, 0, 128));
-				$blob->save();
+		if ($new_blob === null) {
+			// Opened in place by an earlier pass: the blob still says what it held
+			// before, so it is told what it holds now, in this order:
+			//
+			//  1. Drop the sealed thumbnail EXPLICITLY. delete_resized() does
+			//     nothing on a blob typed application/octet-stream, so without this
+			//     the container in the thumb slot survives, and once
+			//     fbb_encrypted_variant_key is cleared no lifecycle path knows it is
+			//     there. It would then be served, as an image, to anyone who asked
+			//     for the thumbnail.
+			//  2. Restore the real type, so the blob is a decodable image again.
+			// A new blob needs neither: it was typed from the plaintext, and the
+			// sealed one took its thumbnail with it when it was released.
+			$blob = $file->_blob();
+			if ($blob && $blob->key) {
+				$blob->delete_encrypted_variant();
+				$real_mime = (string)$file->get('fil_type');
+				if ($real_mime !== '' && (string)$blob->get('fbb_mime_type') !== $real_mime) {
+					$blob->set('fbb_mime_type', substr($real_mime, 0, 128));
+					$blob->save();
+				}
 			}
 		}
+		// Regenerate, which is a no-op unless the bytes are a decodable image.
 		if ($file->is_image()) {
 			$file->resize('all');
 		}
+	}
+
+	/**
+	 * What a conversion read the file as, from the one load its bytes were read
+	 * through: the head blob, and the level and key wrapping those bytes were
+	 * converted from. File::commit_head() writes only while all three still hold.
+	 */
+	private static function asRead(File $file) {
+		return array(
+			'blob'   => (int)$file->get('fil_fbb_file_blob_id'),
+			'expect' => array(
+				'fil_protection_level' => (string)$file->get('fil_protection_level'),
+				'fil_sealed_key'       => (string)$file->get('fil_sealed_key'),
+			),
+		);
+	}
+
+	/** The file's old versions as a conversion reads them: version id => [blob id, stored size, recorded plaintext size]. */
+	private static function versionsAsRead(File $file) {
+		$q = DbConnector::get_instance()->get_db_link()->prepare(
+			'SELECT fvr_file_version_id, fvr_fbb_file_blob_id, fvr_size_bytes, fvr_plain_size_bytes FROM fvr_file_versions
+			  WHERE fvr_fil_file_id = ? ORDER BY fvr_file_version_id');
+		$q->execute(array((int)$file->key));
+		$out = array();
+		foreach ($q->fetchAll(PDO::FETCH_ASSOC) as $row) {
+			$out[(int)$row['fvr_file_version_id']] = array(
+				'blob'  => (int)$row['fvr_fbb_file_blob_id'],
+				'size'  => (int)$row['fvr_size_bytes'],
+				'plain' => ($row['fvr_plain_size_bytes'] === null) ? null : (int)$row['fvr_plain_size_bytes'],
+			);
+		}
+		return $out;
+	}
+
+	/**
+	 * Seal ($to Private) or open ($to Standard) each old version under $fk into
+	 * a new blob, with no hold, as the head's are. A version whose bytes are
+	 * already what $to says is left as it is: on a raise, a container no key of
+	 * this file opens (sealing it again would bury it deeper); on a lower,
+	 * plaintext. A sealed version that does not open, or is shorter than the
+	 * size it was sealed at, refuses the conversion: past a lower nothing
+	 * could open it. A version whose stored bytes have no record any more has
+	 * nothing to convert or to lose, and never keeps the file at its level.
+	 *
+	 * @return array version id => [from blob id, new FileBlob, plaintext size it records, plaintext bytes]
+	 */
+	private static function convertVersions(File $file, array $versions, $to, $fk) {
+		$made = array();
+		$reading = 0; // the blob being read when something fails
+		try {
+			foreach ($versions as $vid => $v) {
+				$reading = (int)$v['blob'];
+				$old = new FileBlob($v['blob'], true);
+				if (!$old->key) {
+					// Deleted or pruned since it was read: the versions moved, and
+					// the next pass converts what is left. Still there, its bytes
+					// are gone for good.
+					if (!self::stillHolds($file, $v['blob'])) {
+						throw new FileHeadMovedException('head_moved', (int)$file->key);
+					}
+					error_log('Drive level change: version ' . $vid . ' of file ' . (int)$file->key
+						. ' has no stored bytes; the file is converted without it.');
+					continue;
+				}
+				$src = self::localPathFor($file, 'original', $old);
+				$tmp = self::tempPath($to === ProtectionLevel::PRIVATE_ ? 'raise' : 'lower');
+				try {
+					$sealed = SealedFileContainer::looksSealed($src);
+					if ($to === ProtectionLevel::PRIVATE_) {
+						if ($sealed) {
+							error_log('Drive level change: version ' . $vid . ' of file ' . (int)$file->key
+								. ' is already a container under a key this file no longer has; it is left as it is.');
+							continue;
+						}
+						$plain = (int)filesize($src);
+						SealedFileContainer::sealStream($src, $tmp, $fk);
+						self::releaseTempCopy($file, $src, 'original');
+						$made[$vid] = array('from' => $v['blob'], 'plain' => $plain, 'bytes' => $plain,
+							'blob' => FileBlob::createFromPath($tmp, 'application/octet-stream', true));
+						continue;
+					}
+					if (!$sealed) {
+						continue;
+					}
+					if ($v['plain'] !== null && (int)SealedFileContainer::plainSize($src) !== $v['plain']) {
+						throw new DriveSealedException('Version ' . $vid . ' of file ' . (int)$file->key
+							. ' is shorter than it was sealed at, so the file keeps its key.');
+					}
+					$out = @fopen($tmp, 'wb');
+					if ($out === false) {
+						throw new DriveSealedException('Could not stage the opened bytes of version ' . $vid . ' of file ' . (int)$file->key . '.');
+					}
+					try {
+						SealedFileContainer::openStream($src, $fk, $out);
+					} catch (Throwable $e) {
+						throw new DriveSealedException('Version ' . $vid . ' of file ' . (int)$file->key
+							. ' could not be opened, so the file keeps its key; deleting that version lets it be lowered.', 0, $e);
+					} finally {
+						fclose($out);
+					}
+					$plain = (int)filesize($tmp);
+					self::releaseTempCopy($file, $src, 'original');
+					$made[$vid] = array('from' => $v['blob'], 'plain' => null, 'bytes' => $plain,
+						'blob' => FileBlob::createFromPath($tmp, (string)$file->get('fil_type'), $old->is_private_bool()));
+				} finally {
+					self::releaseTempCopy($file, $src, 'original');
+					if (is_file($tmp)) { @unlink($tmp); }
+				}
+			}
+		} catch (Throwable $e) {
+			self::giveBack($made, (int)$file->key);
+			throw self::movedOr($e, $file, $reading);
+		}
+		return $made;
+	}
+
+	/** Is $blob_id still the head of $file, or the bytes of one of its old versions? */
+	private static function stillHolds(File $file, int $blob_id): bool {
+		$q = DbConnector::get_instance()->get_db_link()->prepare(
+			'SELECT 1 FROM fil_files WHERE fil_file_id = ? AND fil_fbb_file_blob_id = ?
+			 UNION ALL SELECT 1 FROM fvr_file_versions WHERE fvr_fil_file_id = ? AND fvr_fbb_file_blob_id = ? LIMIT 1');
+		$q->execute(array((int)$file->key, $blob_id, (int)$file->key, $blob_id));
+		return (bool)$q->fetchColumn();
+	}
+
+	/**
+	 * What a conversion that failed on the bytes of $blob_id says. When the file
+	 * let go of them since it was read (a save, a deleted version, another pass
+	 * that finished first), they went from under the reader: that is no
+	 * failure, and the next pass takes the file as it is.
+	 */
+	private static function movedOr(Throwable $e, File $file, int $blob_id): Throwable {
+		if ($e instanceof FileHeadMovedException || $e instanceof VaultLockedException || $blob_id <= 0) {
+			return $e;
+		}
+		try {
+			if (self::stillHolds($file, $blob_id)) {
+				return $e;
+			}
+		} catch (Throwable $unasked) {
+			return $e; // a broken transaction or a lost link: what failed first stands
+		}
+		error_log('Drive level change: file ' . (int)$file->key . ' changed while it was converted: ' . $e->getMessage());
+		return new FileHeadMovedException('head_moved', (int)$file->key);
+	}
+
+	/**
+	 * Refuse a conversion the disk has no room for, by the rule an upload is
+	 * held to. The head and every old version are stored a second time before
+	 * the one write lets the first go, so a file with a long history needs many
+	 * times its own size.
+	 */
+	private static function assertRoomFor(File $file, array $versions, int $head_bytes) {
+		if (!$versions) {
+			return; // the file alone: as much as one save of it
+		}
+		$bytes = $head_bytes;
+		foreach ($versions as $v) {
+			$bytes += $v['size'];
+		}
+		$no_room = FileUpload::space_refusal($bytes);
+		if ($no_room !== '') {
+			throw new DriveSealedException('File ' . (int)$file->key . ' and its old versions were not converted. ' . $no_room);
+		}
+	}
+
+	/**
+	 * The one write of a conversion (File::commit_head()): the head moves to
+	 * $new_blob, $write sets the level and key, and each old version $made
+	 * converted takes its new blob, while the head, the level, the key and the
+	 * versions are all as the pass read them. Otherwise nothing is written,
+	 * every new blob goes back, and FileHeadMovedException says so.
+	 */
+	private static function commitConversion(File $file, array $read, ?FileBlob $new_blob, array $versions, array $made, callable $write) {
+		$id = (int)$file->key;
+		try {
+			$done = $file->commit_head($read['blob'], $new_blob, $read['expect'], function () use ($id, $versions, $made, $write) {
+				$write();
+				return self::repointVersions($id, $versions, $made);
+			});
+		} catch (Throwable $e) {
+			self::giveBack($made, $id);
+			throw $e;
+		}
+		if (!$done) {
+			self::giveBack($made, $id);
+			throw new FileHeadMovedException('head_moved', $id);
+		}
+	}
+
+	/**
+	 * Inside the conversion's hold: the file's versions are still the ones the
+	 * pass read (every version write takes the same hold), and each converted one
+	 * takes its new blob, size and plaintext size. Returns the blobs whose
+	 * references went, for commit_head() to release.
+	 */
+	private static function repointVersions(int $file_id, array $versions, array $made) {
+		$db = DbConnector::get_instance()->get_db_link();
+		$q = $db->prepare('SELECT fvr_file_version_id, fvr_fbb_file_blob_id FROM fvr_file_versions
+		                    WHERE fvr_fil_file_id = ? ORDER BY fvr_file_version_id');
+		$q->execute(array($file_id));
+		$now = array();
+		foreach ($q->fetchAll(PDO::FETCH_ASSOC) as $row) {
+			$now[(int)$row['fvr_file_version_id']] = (int)$row['fvr_fbb_file_blob_id'];
+		}
+		$was = array();
+		foreach ($versions as $vid => $v) {
+			$was[(int)$vid] = (int)$v['blob'];
+		}
+		if ($now !== $was) {
+			throw new FileHeadMovedException('head_moved', $file_id);
+		}
+		$released = array();
+		$u = $db->prepare('UPDATE fvr_file_versions SET fvr_fbb_file_blob_id = ?, fvr_size_bytes = ?, fvr_plain_size_bytes = ?
+		                    WHERE fvr_file_version_id = ?');
+		foreach ($made as $vid => $m) {
+			$u->execute(array((int)$m['blob']->key, (int)$m['blob']->get('fbb_size_bytes'), $m['plain'], (int)$vid));
+			$released[] = (int)$m['from'];
+		}
+		return $released;
+	}
+
+	/**
+	 * New blobs a conversion made and did not use: their references go back.
+	 * Called on the way out of a failure, so a failure here (a caller's own
+	 * transaction that broke, a lost link) is logged and the caller hears what
+	 * failed first.
+	 */
+	private static function giveBack(array $made, int $file_id) {
+		try {
+			foreach ($made as $m) {
+				FileBlob::release($m['blob']->key);
+			}
+			FileBlob::flushDeferredReclaims();
+		} catch (Throwable $kept) {
+			$ids = array_map(function ($m) { return (int)$m['blob']->key; }, $made);
+			error_log('DriveSealed: blobs ' . implode(',', $ids) . ', made converting file ' . $file_id
+				. ', could not be given back: ' . $kept->getMessage());
+		}
+	}
+
+	private static function bytesOf(array $made) {
+		$n = 0;
+		foreach ($made as $m) {
+			$n += (int)$m['bytes'];
+		}
+		return $n;
 	}
 
 	// ------------------------------------------------------------------
@@ -536,14 +851,16 @@ class DriveSealed {
 	 * everything already inside, and this is the count of the disagreement. New
 	 * uploads land at the folder's level immediately, so the backlog only
 	 * shrinks. A Fortress file is never the server's to convert, so it never
-	 * counts.
+	 * counts. The bytes are the work left: each file's and its old versions'.
 	 */
 	public static function transitionBacklog($folder_id, $target_level) {
 		require_once(PathHelper::getIncludePath('includes/DriveHelper.php'));
 		$ids = self::subtreeFolderIds($folder_id);
 		$db = DbConnector::get_instance()->get_db_link();
 		$stmt = $db->prepare(
-			"SELECT COUNT(*), COALESCE(SUM(COALESCE(fil_plain_size_bytes, fbb_size_bytes)), 0)
+			"SELECT COUNT(*), COALESCE(SUM(COALESCE(fil_plain_size_bytes, fbb_size_bytes)
+			        + COALESCE((SELECT SUM(COALESCE(fvr_plain_size_bytes, fvr_size_bytes)) FROM fvr_file_versions
+			                     WHERE fvr_fil_file_id = fil_file_id), 0)), 0)
 			 FROM fil_files LEFT JOIN fbb_file_blobs ON fbb_file_blob_id = fil_fbb_file_blob_id
 			 WHERE fil_fol_folder_id IN (" . DriveHelper::int_in_list($ids) . ")
 			   AND fil_protection_level <> ? AND fil_protection_level <> '" . ProtectionLevel::FORTRESS . "'
@@ -707,21 +1024,20 @@ class DriveSealed {
 	 * an original must also come back at the size the blob records and with its
 	 * content hash where it records one, which catches an object that is itself
 	 * wrong. Only a read: a raise or
-	 * lower that then rewrites the bytes goes through
-	 * File::replace_bytes_from_path(), which brings the blob home and drops the
-	 * store's objects.
+	 * lower then makes a new blob of the converted bytes, and the old one, once
+	 * released, takes its objects in the store with it.
 	 *
 	 * Ranges still cost only what they read for LOCAL blobs; a cloud range read
 	 * is a separate optimization the storage driver has to answer for.
 	 */
-	private static function localPathFor(File $file, $size_key) {
-		$path = $file->get_filesystem_path($size_key);
+	private static function localPathFor(File $file, $size_key, ?FileBlob $of = null) {
+		$path = ($of !== null) ? $of->filesystem_path($size_key) : $file->get_filesystem_path($size_key);
 		if ($path !== '' && $path !== null && is_file($path)) {
 			return $path;
 		}
 		// Where the bytes are now, not where they were when the file was loaded:
-		// an offload tick may have moved them since.
-		$blob_id = (int)$file->get('fil_fbb_file_blob_id');
+		// an offload tick may have moved them since. $of: an old version's blob.
+		$blob_id = ($of !== null) ? (int)$of->key : (int)$file->get('fil_fbb_file_blob_id');
 		$blob = $blob_id ? new FileBlob($blob_id, true) : null;
 		$driver = ($blob && $blob->key && $blob->get('fbb_storage_driver') === 'cloud') ? $blob->cloud_driver() : null;
 		if ($driver === null) {

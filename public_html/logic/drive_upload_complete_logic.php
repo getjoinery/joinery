@@ -13,12 +13,16 @@
  * encrypted file `base_metadata_sha256`); one whose file moved past that is
  * refused (head_moved / moved_since) where the version is written, under the
  * file's row lock, its staged bytes discarded and its blob reference given back.
+ * A file whose level or key changed after it was read here (a level change of
+ * its folder) is refused the same way, as level_changing, answered 409.
  *
  * @version 1.1 - the response carries `warning` when a photo was saved but its sizes refused
  *                (specs/image_decode_memory.md)
  * @version 1.2 - base_sha256 / base_metadata_sha256 guard a new version (B10)
  * @version 1.3 - a collaborator's new version of the owner's file is written under rule_checked_write() behind can_write()
  * @version 1.4 - the warning also covers sizes not made just then (the image decoder could not start): File::resize_for_upload()
+ * @version 1.5 - a new version refuses a file whose level or key changed since it was read (level_changing, 409); a
+ *                sealed version's plaintext size is written with its head, its thumbnail only under the same key (B670)
  */
 
 function drive_upload_complete_logic(array $input): LogicResult {
@@ -292,19 +296,32 @@ function drive_upload_complete_logic(array $input): LogicResult {
 					$owner_locked = true;
 					// can_write() above admitted the uploader; the file is the
 					// folder owner's, and pruning old versions destroys rows.
+					// The plaintext size goes with the head, and the save checks,
+					// under the row hold, that the file still has the level and the
+					// key these bytes were sealed under.
 					try {
-						SystemBase::rule_checked_write(function () use ($target_file, $blob, $user_id) {
-							FileVersion::save_new_content($target_file, $blob, $user_id);
+						SystemBase::rule_checked_write(function () use ($target_file, $blob, $user_id, $info) {
+							FileVersion::save_new_content($target_file, $blob, $user_id,
+								array('plain_size_bytes' => (int)$info['plain_size']));
 						});
+					} catch (FileHeadMovedException $moved) {
+						// A level change since the file was read (level_changing):
+						// the bytes are sealed for a file that is no longer so.
+						// Nothing keeps them, and the staged plaintext goes too:
+						// asked again, the upload is made for the file as it is.
+						FileBlob::release($blob->key);
+						$up->discard();
+						return LogicResult::error($moved->getMessage(), $moved->refusal_data());
 					} catch (Exception $e) {
 						FileBlob::release($blob->key);
 						throw $e;
 					}
 					$fresh_target = DriveHelper::load_file($target_file->key);
-					if ($fresh_target) {
-						$fresh_target->set('fil_plain_size_bytes', (int)$info['plain_size']);
+					// The thumbnail is sealed under the same key, so only while the
+					// file still has it: a level change since takes the head over.
+					if ($fresh_target && $fresh_target->is_sealed()
+							&& (string)$fresh_target->get('fil_sealed_key') === (string)$target_file->get('fil_sealed_key')) {
 						SystemBase::rule_checked_write(function () use ($fresh_target, $part, $fk) {
-							$fresh_target->save();
 							DriveSealed::storeSealedThumbnail($fresh_target, $part, $fk);
 						});
 					}

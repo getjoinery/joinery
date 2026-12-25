@@ -908,4 +908,25 @@ if (!function_exists('proc_open')) {
 	check(version_count($pfile->key) === $depth, 'and the next save prunes it', (string)version_count($pfile->key));
 }
 
+// ---------------------------------------------------------------------------
+section('a save into a file deleted for good since it was loaded is refused (B667)');
+
+$gfile = File::createFromBytes('gone-' . bin2hex(random_bytes(6)), 'gone.txt', 'text/plain', $user->key,
+	array('fil_private' => true, 'fil_source' => File::SOURCE_DRIVE));
+$gfile_id = (int)$gfile->key;
+$g_copy = new File($gfile_id, true);       // the upload's own check passed on this
+(new File($gfile_id, true))->permanent_delete();
+$g_blob = make_blob('into-the-gone-' . bin2hex(random_bytes(12)));
+$threw = null;
+try { FileVersion::save_new_content($g_copy, $g_blob, $user->key); } catch (FileHeadMovedException $e) { $threw = $e; }
+check($threw !== null && $threw->reason === 'gone', 'the save is refused', $threw ? $threw->reason : 'it went through');
+check((int)$dblink->query('SELECT COUNT(*) FROM fvr_file_versions WHERE fvr_fil_file_id = ' . $gfile_id)->fetchColumn() === 0,
+	'and leaves no version row for a file that is not there');
+$data = $threw ? $threw->refusal_data() : array();
+check(($data['reason'] ?? null) === 'forbidden' && ($data['standing'] ?? null) === true,
+	'answered as the upload answers a file it can no longer update', json_encode($data));
+FileBlob::release($g_blob->key);
+FileBlob::flushDeferredReclaims();
+check(blob_ledger((int)$g_blob->key) === null, 'the caller gives the new bytes back, and nothing else holds them');
+
 harness_finish();

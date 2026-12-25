@@ -395,6 +395,39 @@ does nothing until the caller confirms, and a prerequisite that refuses the
 change anyway answers before that prompt. Each change records a
 `level_changed` row in the change feed.
 
+**A conversion never writes over a file's bytes.** It reads the head, seals or
+opens it into a new blob, and then, in one short write under the file's row
+hold (`File::commit_head()`), points the file at the new blob with its level,
+its key wrapping and its plaintext size; the old blob is released. The write
+goes through only while the head, the level and the key are what the
+conversion read: a save that landed meanwhile keeps its content, the new blob
+is given back, and the next pass converts the head as it then stands. A save
+never waits for a conversion's byte work, and a pass killed at any point leaves
+the file wholly at its old level or wholly at its new one. The other side
+holds too: a new version (`FileVersion::save_new_content`,
+`replace_head_content`) is written only while the file's level and key are
+what the caller read before it made the bytes, under the same hold. Otherwise
+the bytes would land as plaintext under a Private row, or sealed under a key a
+lower drops, and could never be opened; the save is refused with
+`level_changing` and the staged upload is discarded.
+
+**Old versions change level with their file.** A raise seals every old version
+under the file's key and a lower opens every one, in the same write as the
+head, so a version restored later reads as the file does and no plaintext copy
+of a Private file is left on disk. The write goes through only while the
+file's versions are the ones the pass read: a version saved, restored, pruned
+or deleted meanwhile refuses it, and the next pass converts what is there. A
+lower drops the key only once no version is left sealed: a version that does
+not open, or is shorter than the size it was sealed at, refuses the whole lower
+and the key stays. Deleting that version lets the file be lowered. A version
+whose stored bytes are gone has nothing left to convert and stops neither.
+The file and all its old versions are stored a second time before the first go,
+so a conversion the disk has no room for is refused before it writes, by the
+rule an upload is held to, and one runs without the request's time limit. A raise
+resumed from a pass that died after sealing the head leaves the old versions
+in plaintext, since only the window opens the key that pass minted; a lower
+leaves them as they are.
+
 Private is described in full in [Drive Encryption](drive_encryption.md), which
 covers both custody models.
 
@@ -669,6 +702,12 @@ and leaving the head one of them installed referenced by nothing. The same hold
 serialises `fvr_version_number`, which is `MAX + 1` against a unique index. Restoring swaps the roles back: the
 version is read again under the hold, and one pruned or deleted since the
 caller loaded it is refused (`restore_version` returns false, writing nothing).
+A version of a Private file keeps the plaintext size its head had
+(`fvr_plain_size_bytes`), and a restore puts it back on the file
+(`fil_plain_size_bytes`), against which the file's bytes are read. A save into
+a file deleted for good since its caller loaded it writes nothing, and the
+upload answers it as it answers any file it can no longer update (`forbidden`,
+standing).
 Both prune, under the same hold, to the depth `FileVersion::retained_depth`
 gives for the file's current size (oldest versions released and deleted). The
 prune runs once the save or restore is committed, so one that fails is logged
@@ -689,7 +728,9 @@ file that still points at the same bytes. The file's `fvr_fil_file_id` rule is
 back to head; `drive_version_delete` deletes one old version (`version_id`) or
 all of them (`all`) for good, with no trash. Only the file's owner deletes
 versions; those it is shared with see and restore what is left. The current
-content is not touched, and the owner's usage is counted again. The web UI
+content is not touched, and the owner's usage is counted again. In the web
+Version history the owner has a Delete button on each old version and a Delete
+all old versions button; both ask first and say it is for good. The web UI
 uploads a new version by sending `file_id` to `drive_upload_init`.
 
 `FileVersion::replace_head_content($file, $new_blob, $expected_head_blob_id)`
@@ -900,6 +941,7 @@ on the message, which is prose for people.
 | `changed_since` | something in it changed after the client's cursor |
 | `moved_since` | the item stands in another folder, or under another name (for an encrypted file, another metadata blob), than the move, rename or new version was decided against |
 | `head_moved` | a new version's file holds other content than the head it was based on (with the head: `head_sha256`, `head_size`, `head_change_id`) |
+| `level_changing` | the file's protection level or key changed while the new version was being stored, or a file being converted for a move changed meanwhile; answered 409, not standing: asked again, the request is made for the file as it then is |
 | `upload_incomplete` | the upload's bytes are missing, the wrong size or fail their checksum |
 | `quota`, `file_too_large` | the account's storage or per-file limit |
 | `no_room` | the server's disk is short of space |

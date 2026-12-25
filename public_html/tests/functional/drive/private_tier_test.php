@@ -406,12 +406,19 @@ try {
 		check(file_get_contents($cfile->get_filesystem_path('original')) === $cbody, 'its original bytes came back exactly');
 		drvpriv_lock($owner->key);
 
-		// A rewrite clears the blob's content hash, so for the next raise only the
+		// The lower made a new blob of the opened bytes, which records their hash.
+		$cblob = new FileBlob((int)$cfile->get('fil_fbb_file_blob_id'), true);
+		check((string)$cblob->get('fbb_sha256') === hash('sha256', $cbody), 'the lowered blob records the content hash of its bytes');
+
+		// A blob rewritten in place (an attachment sealed, a conversion finished
+		// in place) keeps no content hash, and for a raise of one only the
 		// recorded size can tell a short answer from the file.
+		DbConnector::get_instance()->get_db_link()->prepare('UPDATE fbb_file_blobs SET fbb_sha256 = NULL WHERE fbb_file_blob_id = ?')
+			->execute(array((int)$cblob->key));
 		$ckey = drvpriv_offload($cfile, $store, $store_target);
 		$cfile = new File($cfile->key, true);
 		$cblob = new FileBlob((int)$cfile->get('fil_fbb_file_blob_id'), true);
-		check((string)$cblob->get('fbb_sha256') === '', 'the setup holds: the lowered blob keeps no content hash');
+		check((string)$cblob->get('fbb_sha256') === '', 'the setup holds: the blob keeps no content hash');
 		$store->wrong = 'half';
 		list($ret, $err) = drvpriv_try(function () use ($cfile) { return DriveSealed::sealExistingFile($cfile); });
 		$cfile = new File($cfile->key, true);

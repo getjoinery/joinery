@@ -31,6 +31,9 @@
  * visitor and refuses the version row.
  *
  * @version 0.1.0
+ * @version 0.2.3 - a save of a file made Private while the editor held it is refused, not_openable, also when the
+ *                  level changes while the save is stored (B670); a file deleted for good while it is stored is a 404
+ *                  (B667)
  * @version 0.2.2 - a password change ends an open document
  * @version 0.2.1 - a disabled or deleted account's token opens nothing
  * @version 0.2.0 - PutFile's writes run under rule_checked_write(); $body_path lets the suite send a body
@@ -308,6 +311,13 @@ class OfficeEditorWopi {
 			if (!$fresh || ($fresh->get('fil_delete_time') !== null && $fresh->get('fil_delete_time') !== '')) {
 				return array('status' => 404, 'body' => array('error' => 'no such file'));
 			}
+			// The level is asked again on the copy the save is checked against:
+			// the editor's bytes are plaintext, and a file made Private since the
+			// request began must not take them (B670). Past here the save itself
+			// refuses one whose level changes before it is stored.
+			if (!OfficeEditor::isStandard($fresh)) {
+				return self::notOpenable($file->key);
+			}
 			$now_meta = self::headMeta($fresh);
 			if ($checked && $timestamp_header !== $now_meta['modified']) {
 				return self::conflict($file->key);
@@ -320,7 +330,11 @@ class OfficeEditorWopi {
 
 			$wrote = false;
 			if ($span !== null && $span['head_blob_id'] > 0) {
-				$wrote = FileVersion::replace_head_content($fresh, $blob, $span['head_blob_id']);
+				try {
+					$wrote = FileVersion::replace_head_content($fresh, $blob, $span['head_blob_id']);
+				} catch (FileHeadMovedException $moved) {
+					return self::notOpenable($file->key); // level_changing: made Private meanwhile
+				}
 				if (!$wrote && $checked) {
 					return self::conflict($file->key);
 				}
@@ -332,7 +346,10 @@ class OfficeEditorWopi {
 				try {
 					$wrote = FileVersion::save_new_content($fresh, $blob, $user->key, $guard);
 				} catch (FileHeadMovedException $moved) {
-					return self::conflict($file->key);
+					if ($moved->reason === 'gone') {
+						return array('status' => 404, 'body' => array('error' => 'no such file'));
+					}
+					return ($moved->reason === 'level_changing') ? self::notOpenable($file->key) : self::conflict($file->key);
 				}
 				if (!$wrote) {
 					return self::unchanged($fresh, $now_meta, $exit_save);
@@ -367,6 +384,12 @@ class OfficeEditorWopi {
 			}
 			DriveHelper::quota_unlock($owner_id);
 		}
+	}
+
+	/** The editor opens Standard files only: the file is Private or Fortress now, and the page is told why. */
+	private static function notOpenable($file_id) {
+		OfficeEditorSession::recordRefusal($file_id, 'not_openable');
+		return array('status' => 403, 'body' => array('error' => 'not openable'));
 	}
 
 	private static function conflict($file_id) {

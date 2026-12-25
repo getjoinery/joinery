@@ -62,7 +62,13 @@ interface FileRemote {
  * File — uploaded file records: storage (local/cloud), visibility, resizing,
  * serving gates, and signed URLs (docs/file_signed_urls.md).
  *
- * @version 1.29.9 - a source that is owner_only (mail attachments and archives, files in chats and messages) opens at no
+ * @version 1.30.0 - commit_head(): a file takes new bytes by pointing at a new blob, under its row hold and only
+ *                   while its head (and the columns the caller read) are as the caller read them (B668); a split
+ *                   for replace_bytes() or move_to_correct_directory() is repointed the same way and made again when
+ *                   the head moved; replace_bytes_from_path() is gone (a level change makes a new blob); the
+ *                   caller's write may return other blobs it took references from (a level change's old versions),
+ *                   released with the old head in ascending id order (B671)
+ * @changelog 1.29.9 - a source that is owner_only (mail attachments and archives, files in chats and messages) opens at no
  *                   staff level, and no AI read names it (ai_travel_filter()); files_to_pick(); settle_bytes()
  * @version 1.29.8 - served_type(): stored bytes are never sent as a script (an uploaded file named in a script tag ran)
  * @version 1.29.7 - pictures_to_pick() and picker_options(): what a list of site pictures offers; its labels escape a name
@@ -876,54 +882,147 @@ public static function get_by_name($name, $search_deleted = false) {
 	}
 
 	/**
-	 * Replace this file's stored bytes from a file on disk, with the same
-	 * copy-on-write protection replace_bytes() gives — and without ever holding
-	 * the content in memory. A protection-level change rewrites entire files, so
-	 * the string form is not an option there.
+	 * The body of replace_bytes(): split a shared blob before mutating it, then
+	 * let the caller write. $write receives the now-exclusive blob; $write_direct
+	 * handles the legacy blob-less row that owns its bytes 1:1.
 	 *
-	 * @param string $src_path replacement bytes; MOVED into place (gone on success)
-	 * @return bool
-	 */
-	function replace_bytes_from_path($src_path) {
-		return $this->_replace_bytes_with(function ($blob) use ($src_path) {
-			return $blob->overwriteBytesFromPath($src_path);
-		}, function ($path) use ($src_path) {
-			return @rename($src_path, $path);
-		});
-	}
-
-	/**
-	 * The shared half of the two replace_bytes forms: split a shared blob before
-	 * mutating it, then let the caller write. $write receives the now-exclusive
-	 * blob; $write_direct handles the legacy blob-less row that owns its bytes 1:1.
+	 * The head is read from the row, never from this copy. A split is repointed
+	 * through commit_head(), so a head that moved since it was read keeps what it
+	 * holds: the copy goes back and the split is made again from the head as it
+	 * stands. The write itself runs outside any hold. The files these callers
+	 * rewrite (mail and chat attachments) take no saves of their own.
 	 */
 	private function _replace_bytes_with(callable $write, callable $write_direct) {
 		require_once(PathHelper::getIncludePath('data/file_blobs_class.php'));
-		$blob_id = (int)$this->get('fil_fbb_file_blob_id');
-		if (!$blob_id) {
-			// Legacy blob-less row owns its bytes 1:1 — write straight through.
-			$path = $this->get_filesystem_path('original');
-			return ($path !== '' && $path !== null && $write_direct($path));
+		for ($attempt = 0; $attempt < 3; $attempt++) {
+			$blob_id = $this->_stored_head_blob_id();
+			if (!$blob_id) {
+				// Legacy blob-less row owns its bytes 1:1 — write straight through.
+				$path = $this->get_filesystem_path('original');
+				return ($path !== '' && $path !== null && $write_direct($path));
+			}
+			// Load fresh (not the memoized copy) so the reference count is current.
+			$blob = new FileBlob($blob_id, true);
+			if (!$blob->key) {
+				return false;
+			}
+			if ((int)$blob->get('fbb_reference_count') > 1) {
+				// Shared bytes: split off a private copy before mutating, so no sibling
+				// or future dedup candidate sees this file's rewritten content.
+				$copy = $blob->splitCopy($blob->is_private_bool());
+				if (!$this->commit_head($blob_id, $copy)) {
+					continue; // the head moved: commit_head gave the copy back
+				}
+				$blob = $copy;
+			}
+			$this->set_as_stored('fil_fbb_file_blob_id', (int)$blob->key);
+			$this->_blob_cache = $blob;
+			$this->_blob_cache_id = (int)$blob->key;
+			return $write($blob);
 		}
-		// Load fresh (not the memoized copy) so the reference count is current.
-		$blob = new FileBlob($blob_id, true);
-		if (!$blob->key) {
-			return false;
+		throw new FileException('File ' . (int)$this->key . ' kept changing while its bytes were being replaced.');
+	}
+
+	/** The file's head blob as the row holds it now, not as this copy was loaded. */
+	private function _stored_head_blob_id() {
+		$q = DbConnector::get_instance()->get_db_link()->prepare('SELECT fil_fbb_file_blob_id FROM fil_files WHERE fil_file_id = ?');
+		$q->execute(array((int)$this->key));
+		$id = $q->fetchColumn();
+		return ($id === false) ? (int)$this->get('fil_fbb_file_blob_id') : (int)$id;
+	}
+
+	/**
+	 * Point this file at $new_blob in place of $from_blob_id, the head the caller
+	 * read before it made the new bytes. Under the file's row hold, in one
+	 * transaction: the head, and each column named in $expect, are read again;
+	 * when any is not what the caller read, nothing is written and false comes
+	 * back. Otherwise the head moves to $new_blob, $write runs (the columns that
+	 * describe the new bytes, so they and the head commit together), and the
+	 * old head's reference is released. $write may return the ids of other
+	 * blobs whose references it took away (a level change repointing old
+	 * versions): they are released with the old head, all in ascending id
+	 * order, so two writers releasing blobs they share never deadlock.
+	 *
+	 * $new_blob already counts the reference the head is about to hold. Whatever
+	 * the answer, it is taken care of here: held by the head, or given back on
+	 * false and on a throw. With no $new_blob only the check and $write run,
+	 * under the hold (a resumed level change finishing its row).
+	 *
+	 * The bytes are made before this and outside it, so a save of the file never
+	 * waits for them, and a process killed at any point leaves the file wholly as
+	 * it was or wholly as it is now.
+	 *
+	 * @param array $expect column => value as the caller read it (compared as text)
+	 * @return bool whether the head moved to $new_blob (or, with none, $write ran)
+	 */
+	function commit_head(int $from_blob_id, ?FileBlob $new_blob, array $expect = array(), ?callable $write = null) {
+		require_once(PathHelper::getIncludePath('data/file_blobs_class.php'));
+		foreach (array_keys($expect) as $col) {
+			if (!array_key_exists($col, static::$field_specifications)) {
+				throw new FileException('commit_head(): ' . $col . ' is not a column of fil_files.');
+			}
 		}
-		if ((int)$blob->get('fbb_reference_count') > 1) {
-			// Shared bytes: split off a private copy before mutating, so no sibling
-			// or future dedup candidate sees this file's rewritten content.
-			$copy = $blob->splitCopy($blob->is_private_bool());
-			$dblink = DbConnector::get_instance()->get_db_link();
-			$q = $dblink->prepare("UPDATE fil_files SET fil_fbb_file_blob_id = ? WHERE fil_file_id = ?");
-			$q->execute([$copy->key, $this->key]);
-			$this->set_as_stored('fil_fbb_file_blob_id', $copy->key);
-			FileBlob::release($blob->key);
-			$blob = $copy;
+		$file_id = (int)$this->key;
+		// A row with no blob record keeps its bytes under its own name, and nothing
+		// counts them: once the head is a blob they go, or a raise would leave them
+		// readable beside the sealed ones.
+		$unrecorded = ($new_blob !== null && $from_blob_id === 0) ? $this->get_filesystem_path('original') : '';
+		try {
+			$done = DbConnector::transaction(function ($dblink) use ($file_id, $from_blob_id, $new_blob, $expect, $write) {
+				$cols = array_merge(array('fil_fbb_file_blob_id'), array_keys($expect));
+				$q = $dblink->prepare('SELECT ' . implode(', ', $cols) . ' FROM fil_files WHERE fil_file_id = ? FOR UPDATE');
+				$q->execute(array($file_id));
+				$row = $q->fetch(PDO::FETCH_ASSOC);
+				if (!$row || (int)$row['fil_fbb_file_blob_id'] !== $from_blob_id) {
+					return false;
+				}
+				foreach ($expect as $col => $value) {
+					if ((string)$row[$col] !== (string)$value) {
+						return false;
+					}
+				}
+				if ($new_blob !== null) {
+					$dblink->prepare('UPDATE fil_files SET fil_fbb_file_blob_id = ? WHERE fil_file_id = ?')
+						->execute(array((int)$new_blob->key, $file_id));
+				}
+				$released = ($write !== null) ? $write() : null;
+				$released = is_array($released) ? array_map('intval', $released) : array();
+				if ($new_blob !== null && $from_blob_id > 0) {
+					$released[] = $from_blob_id;
+				}
+				sort($released);
+				foreach ($released as $blob_id) {
+					FileBlob::release($blob_id);
+				}
+				return true;
+			});
+		} catch (Throwable $e) {
+			try {
+				if ($new_blob !== null) {
+					FileBlob::release($new_blob->key);
+				}
+				FileBlob::flushDeferredReclaims();
+			} catch (Throwable $kept) {
+				// A caller's own transaction that broke here, or a lost link, takes no
+				// more writes: the caller hears what failed first.
+				error_log('File: blob ' . (int)$new_blob->key . ', made for file ' . $file_id . ', could not be given back: ' . $kept->getMessage());
+			}
+			throw $e;
 		}
-		$this->_blob_cache = $blob;
-		$this->_blob_cache_id = (int)$blob->key;
-		return $write($blob);
+		if (!$done && $new_blob !== null) {
+			FileBlob::release($new_blob->key);
+		}
+		FileBlob::flushDeferredReclaims();
+		FortressAnchorRows::afterCommit();
+		if ($done && $new_blob !== null) {
+			$this->set_as_stored('fil_fbb_file_blob_id', (int)$new_blob->key);
+			$this->_blob_cache = $new_blob;
+			$this->_blob_cache_id = (int)$new_blob->key;
+			if ($unrecorded !== '' && is_file($unrecorded) && !FileBlob::stored_name_exists(basename($unrecorded))) {
+				@unlink($unrecorded);
+			}
+		}
+		return $done;
 	}
 
 	/** @var FileBlob|null Memoized blob for this file's physical bytes. */
@@ -1826,7 +1925,7 @@ public static function get_by_name($name, $search_deleted = false) {
 	 * shared blob private — the deleted file's own URLs are already gated by
 	 * is_viewable(), and the siblings keep serving the public bytes.
 	 */
-	function move_to_correct_directory() {
+	function move_to_correct_directory($depth = 0) {
 		if (self::remote() !== null) {
 			// The site moves the blob when it carries out the save or the trash.
 			return;
@@ -1875,15 +1974,17 @@ public static function get_by_name($name, $search_deleted = false) {
 			return;
 		}
 
-		// A live restriction change on a shared blob: copy-on-write split.
+		// A live restriction change on a shared blob: copy-on-write split. The
+		// copy takes the head's place only while the head is still the blob it
+		// was made from (commit_head()); a save that moved the head since keeps
+		// its bytes, the copy goes back, and the new head is placed instead.
 		$new = $blob->splitCopy($desired_private);
-		$dblink = DbConnector::get_instance()->get_db_link();
-		$q = $dblink->prepare("UPDATE fil_files SET fil_fbb_file_blob_id = ? WHERE fil_file_id = ?");
-		$q->execute([$new->key, $this->key]);
-		$this->set_as_stored('fil_fbb_file_blob_id', $new->key);
-		$this->_blob_cache = $new;
-		$this->_blob_cache_id = (int)$new->key;
-		FileBlob::release($blob->key);
+		if (!$this->commit_head((int)$blob->key, $new)) {
+			$this->set_as_stored('fil_fbb_file_blob_id', $this->_stored_head_blob_id());
+			if ($depth < 3) {
+				$this->move_to_correct_directory($depth + 1);
+			}
+		}
 	}
 
 	/**

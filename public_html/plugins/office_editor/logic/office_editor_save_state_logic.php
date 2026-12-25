@@ -4,6 +4,7 @@
  * file land? The editor tells its page "saved" for a save the site refused just
  * as for one it kept, so the page asks here each time the editor says so.
  *
+ * @version 0.1.2 - not_openable: the file was made Private while the document was open
  * @version 0.1.1 - signed_out: the password was changed since the document was opened
  * @version 0.1.0
  */
@@ -21,6 +22,7 @@ function office_editor_save_state_logic(array $input): LogicResult {
 		'too_large' => 'Not saved: the file is larger than your plan allows.',
 		'read_only' => 'Not saved: the editor no longer has write access to this file.',
 		'signed_out' => 'Not saved: a password was changed since the document was opened. Download your copy from the editor, then open the document again.',
+		'not_openable' => 'Not saved: the file was made Private while it was open, and the document editor edits Standard files only. Download your copy from the editor.',
 	);
 	$state = OfficeEditorSession::saveState($file->key);
 	$refusal = $state['refusal'];
@@ -36,7 +38,7 @@ function office_editor_save_state_logic(array $input): LogicResult {
 
 function office_editor_save_state_logic_descriptor(): array {
 	return array(
-		'description'      => 'Whether the document editor\'s last save of a Drive file landed, and if not, why (conflict, quota, too_large, read_only, signed_out).',
+		'description'      => 'Whether the document editor\'s last save of a Drive file landed, and if not, why (conflict, quota, too_large, read_only, signed_out, not_openable).',
 		'requires_session' => true,
 		'requires_setting' => 'drive_active',
 		'mutates'          => false,

@@ -11,6 +11,8 @@
  *
  * Raising needs only the owner's public key, so it runs from any of the owner's
  * sessions, locked or not. Lowering decrypts and therefore needs the window.
+ *
+ * @version 1.1 - runs without the request's time limit: a file is converted with every old version it keeps (B671)
  */
 
 function drive_level_batch_logic(array $input): LogicResult {
@@ -35,6 +37,12 @@ function drive_level_batch_logic(array $input): LogicResult {
 	if (!$folder->is_owned_by($user_id)) {
 		return LogicResult::error('Only the owner can convert this folder\'s files.');
 	}
+
+	// One file is converted with every old version it keeps, in one piece, which
+	// can take longer than a request is allowed. Stopped part-way it would leave
+	// what it had stored behind, held by nothing, and start over next time.
+	@set_time_limit(0);
+	@ignore_user_abort(true);
 
 	// The target is the folder's CURRENT level, never a parameter: the promise was
 	// already made by drive_level_change, and this action only catches the files

@@ -379,6 +379,21 @@ list($st) = oe_request('GET', $shared->key, false, $t_own = OfficeEditorToken::m
 check($st === 403, 'a file that went Private mid-session is refused (' . $st . ')');
 File::updateColumns((int)$shared->key, array('fil_protection_level' => ProtectionLevel::STANDARD));
 
+// The save step asks again, on the copy it saves through: a file made Private
+// after its request was let in does not take the editor's plaintext (B670).
+$late = oe_file($owner->key, 'Late.docx');
+$let_in = DriveHelper::load_file($late->key);
+$late_head = oe_head_bytes($late->key);
+File::updateColumns((int)$late->key, array('fil_protection_level' => ProtectionLevel::PRIVATE_));
+$late_tmp = tempnam(sys_get_temp_dir(), 'oe_put_test_');
+file_put_contents($late_tmp, 'plaintext from the editor ' . bin2hex(random_bytes(8)));
+$r = OfficeEditorWopi::save($let_in, $owner, $late_tmp, null);
+if (is_file($late_tmp)) { @unlink($late_tmp); }
+check($r['status'] === 403 && oe_head_bytes($late->key) === $late_head,
+	'a save of a file made Private after its request was let in writes nothing (' . $r['status'] . ')');
+check(OfficeEditorSession::refusal($late->key) === 'not_openable', 'the page is told why', (string)OfficeEditorSession::refusal($late->key));
+File::updateColumns((int)$late->key, array('fil_protection_level' => ProtectionLevel::STANDARD));
+
 $trash_me = oe_file($owner->key, 'Gone.docx');
 $tt = OfficeEditorToken::mint($owner->key, $trash_me->key, true, 'https://example.org')['token'];
 $trash_me->soft_delete();

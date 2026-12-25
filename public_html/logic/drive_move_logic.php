@@ -13,7 +13,9 @@
  * files' key holders already match their readers at the destination needs no
  * keys.
  *
- * @version 1.2 - the destination folder starts null for a move to the root
+ * @version 1.4 - a move that converts its file runs without the request's time limit: the old versions go with it (B671)
+ * @changelog 1.3 - a file a save changed while it was converted for its new folder is answered level_changing, 409 (B668)
+ * @changelog 1.2 - the destination folder starts null for a move to the root
  * @version 1.1 - a Fortress move re-keys its files to their new readers, or is refused as keys_needed
  */
 
@@ -259,6 +261,10 @@ function drive_move_logic(array $input): LogicResult {
 		// Convert before the move lands, so a failure leaves the file where it was
 		// at the level it was, rather than in a folder whose promise it breaks.
 		if ($convert_file_to !== null) {
+			// The file and every old version, in one piece: not stopped by the
+			// request's time limit part-way (drive_level_batch).
+			@set_time_limit(0);
+			@ignore_user_abort(true);
 			try {
 				if ($convert_file_to === ProtectionLevel::PRIVATE_) {
 					DriveSealed::sealExistingFile($entity);   // public key only
@@ -267,6 +273,11 @@ function drive_move_logic(array $input): LogicResult {
 				}
 			} catch (VaultLockedException $e) {
 				return LogicResult::error('Unlock your vault to move a Private file out of its folder.', array('reason' => 'vault_needed'));
+			} catch (FileHeadMovedException $e) {
+				// A save landed while the bytes were converted: it keeps what it
+				// wrote, nothing of the move happened, and asked again it converts.
+				return LogicResult::error('That file changed while it was being converted for its new folder. Try again.',
+					array('reason' => 'level_changing', 'http_status' => 409));
 			} catch (Exception $e) {
 				error_log('Drive move conversion failed for file ' . $entity_id . ': ' . $e->getMessage());
 				return LogicResult::error('That file could not be converted for its new folder.', array('reason' => 'storage_failed'));

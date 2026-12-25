@@ -6,23 +6,37 @@ require_once(PathHelper::getIncludePath('includes/SystemBase.php'));
  * A new version refused because the file moved past what its uploader based
  * the edit on (FileVersion::save_new_content's guard). `reason` is the refusal
  * reason the API answers with: head_moved for content, moved_since for an
- * encrypted file's metadata (its name). The head is read after the refusal, so
- * the client can take it as the change feed would have told it.
+ * encrypted file's metadata (its name), level_changing for a file whose level
+ * or key wrapping changed since the bytes were made for it (answered 409: asked
+ * again, the upload is made for the file as it then is). The head is read after
+ * the refusal, so the client can take it as the change feed would have told it.
+ *
+ * A level change that finds the head moved under it throws the same, as
+ * head_moved: nothing was written, and its next pass converts the new head.
+ * A save into a file deleted for good since its caller loaded it throws it as
+ * gone, answered as the upload's own check of the file answers (forbidden,
+ * standing).
  */
 class FileHeadMovedException extends Exception {
 	public $reason;
 	public $file_id;
 
 	public function __construct($reason, $file_id) {
-		parent::__construct($reason === 'moved_since'
-			? 'That file has been renamed since this version was saved.'
-			: 'That file has changed since this version was based on it.');
+		$messages = array(
+			'moved_since'    => 'That file has been renamed since this version was saved.',
+			'level_changing' => 'That file\'s protection level changed while this version was being stored. Try again.',
+			'gone'           => 'You can no longer update that file.',
+		);
+		parent::__construct(isset($messages[$reason]) ? $messages[$reason] : 'That file has changed since this version was based on it.');
 		$this->reason = $reason;
 		$this->file_id = (int)$file_id;
 	}
 
 	/** The refusal's data: the reason and the head as it stands now. */
 	public function refusal_data() {
+		if ($this->reason === 'gone') {
+			return array('reason' => 'forbidden', 'file_id' => $this->file_id, 'standing' => true);
+		}
 		require_once(PathHelper::getIncludePath('includes/DriveHelper.php'));
 		DriveHelper::forget_sync_meta($this->file_id);
 		$meta = DriveHelper::sync_meta_for($this->file_id);
@@ -30,13 +44,17 @@ class FileHeadMovedException extends Exception {
 		$q = $dblink->prepare('SELECT b.fbb_size_bytes FROM fil_files f JOIN fbb_file_blobs b ON b.fbb_file_blob_id = f.fil_fbb_file_blob_id WHERE f.fil_file_id = ?');
 		$q->execute(array($this->file_id));
 		$size = $q->fetchColumn();
-		return array(
+		$data = array(
 			'reason'         => $this->reason,
 			'file_id'        => $this->file_id,
 			'head_sha256'    => $meta['content_sha256'],
 			'head_size'      => $size === false ? null : (int)$size,
 			'head_change_id' => (int)$meta['head_change_id'],
 		);
+		if ($this->reason === 'level_changing') {
+			$data['http_status'] = 409;
+		}
+		return $data;
 	}
 }
 
@@ -55,7 +73,13 @@ class FileHeadMovedException extends Exception {
  * nothing. Blobs are shared (dedup), so one released twice is taken from
  * another file still pointing at it.
  *
- * @version 1.5.0 - delete_versions: the owner deletes one old version or all
+ * @version 1.6.0 - save_new_content and replace_head_content refuse (level_changing) a file whose level or key
+ *                  wrapping is not what the caller's copy was loaded with, under the row hold; a sealed
+ *                  version's plaintext size is written with its head (B670); fvr_plain_size_bytes: a version
+ *                  keeps the plaintext size its head had, and a restore puts it back on the row (B672);
+ *                  save_new_content refuses (gone) a file deleted for good since its caller loaded it: no version
+ *                  row is left behind and the caller gives back the new blob (B667)
+ * @changelog 1.5.0 - delete_versions: the owner deletes one old version or all
  *                  of them; prune, restore and permanent_delete release a
  *                  version's blob only when they remove its row (B666)
  * @changelog 1.4.0 - retained_depth: a tierless owner and a tier with no depth
@@ -97,6 +121,10 @@ class FileVersion extends SystemBase {
 		'fvr_version_number'  => array('type' => 'int4', 'is_nullable' => false, 'required' => true, 'unique_with' => array('fvr_fil_file_id')),
 		'fvr_usr_user_id'     => array('type' => 'int4', 'is_nullable' => false, 'required' => true),
 		'fvr_size_bytes'      => array('type' => 'int8', 'is_nullable' => false, 'required' => true),
+		// A sealed version's plaintext size, as the file row keeps its head's
+		// (fil_plain_size_bytes): what a restore puts back on the row. NULL for a
+		// plaintext version, and for one made before it was kept.
+		'fvr_plain_size_bytes'=> array('type' => 'int8', 'is_nullable' => true),
 		'fvr_create_time'     => array('type' => 'timestamp(6)', 'is_nullable' => false, 'default' => 'now()'),
 	);
 
@@ -148,6 +176,15 @@ class FileVersion extends SystemBase {
 	 *     (moved_since), because the new blob carries the name the uploader last
 	 *     agreed and would put it back over the rename.
 	 *   - 'encrypted_metadata': the new blob, written in the same transaction.
+	 *   - 'plain_size_bytes': a sealed version's plaintext size, written with
+	 *     the head, so no level change lands between the two.
+	 * Always, guard or none: the file's level and key wrapping, as $file was
+	 * loaded. The caller made its bytes for those (plaintext for a Standard
+	 * file, sealed under that key for a Private one). Changed since -- a level
+	 * change raised or lowered the file (DriveFolderLevel) -- the bytes would
+	 * land as plaintext under a Private row, or sealed under a key the lower
+	 * drops, and that save could never be opened: refused (level_changing).
+	 * The caller made its bytes from this copy, so it passes this copy.
 	 * With a base given, content the head already holds is no new version: the
 	 * upload landed before (a retry after a lost answer) or two devices saved
 	 * the same bytes. Nothing is written and false comes back; the caller gives
@@ -160,6 +197,7 @@ class FileVersion extends SystemBase {
 		$base = isset($guard['base_sha256']) ? strtolower((string)$guard['base_sha256']) : '';
 		$base_metadata = isset($guard['base_metadata_sha256']) ? strtolower((string)$guard['base_metadata_sha256']) : '';
 		$new_metadata = isset($guard['encrypted_metadata']) ? (string)$guard['encrypted_metadata'] : '';
+		$plain_size = array_key_exists('plain_size_bytes', $guard) ? $guard['plain_size_bytes'] : false;
 		DbConnector::BeginTransaction();
 		try {
 			// Hold the file row for the whole demotion, and read the head from
@@ -171,7 +209,10 @@ class FileVersion extends SystemBase {
 			// version number has the same race in miniature, since MAX + 1 read
 			// outside a lock hands the same number to both and the unique index
 			// then refuses one of them.
-			self::_lock_file((int)$file->key);
+			if (!self::_lock_file((int)$file->key)) {
+				throw new FileHeadMovedException('gone', (int)$file->key);
+			}
+			self::_assert_level_as_loaded($file);
 			$head_blob_id = self::_head_blob_id((int)$file->key);
 			$head_size = self::_blob_size($head_blob_id);
 
@@ -198,6 +239,7 @@ class FileVersion extends SystemBase {
 			$v->set('fvr_version_number', self::_next_version_number($file->key));
 			$v->set('fvr_usr_user_id', (int)$user_id);
 			$v->set('fvr_size_bytes', $head_size);
+			$v->set('fvr_plain_size_bytes', self::_head_plain_size((int)$file->key));
 			$v->save();
 
 			// The version now holds the head blob's reference; the file adopts the
@@ -210,6 +252,11 @@ class FileVersion extends SystemBase {
 			$q = $dblink->prepare('UPDATE fil_files SET fil_fbb_file_blob_id = ? WHERE fil_file_id = ?');
 			$q->execute(array((int)$new_blob->key, (int)$file->key));
 			$file->set_as_stored('fil_fbb_file_blob_id', (int)$new_blob->key);
+			if ($plain_size !== false) {
+				$q = $dblink->prepare('UPDATE fil_files SET fil_plain_size_bytes = ? WHERE fil_file_id = ?');
+				$q->execute(array($plain_size === null ? null : (int)$plain_size, (int)$file->key));
+				$file->set_as_stored('fil_plain_size_bytes', $plain_size === null ? null : (int)$plain_size);
+			}
 			if ($new_metadata !== '') {
 				$q = $dblink->prepare('UPDATE fil_files SET fil_encrypted_metadata = ? WHERE fil_file_id = ?');
 				$q->execute(array($new_metadata, (int)$file->key));
@@ -242,6 +289,10 @@ class FileVersion extends SystemBase {
 	 * replaced head blob's reference is released. On false the caller still
 	 * holds $new_blob's reference and gives it back.
 	 *
+	 * As for save_new_content, a file whose level or key wrapping is not what
+	 * $file was loaded with refuses (FileHeadMovedException, level_changing);
+	 * the caller still holds $new_blob's reference then too.
+	 *
 	 * @return bool whether the head was replaced
 	 */
 	public static function replace_head_content($file, $new_blob, $expected_head_blob_id) {
@@ -249,6 +300,7 @@ class FileVersion extends SystemBase {
 		DbConnector::BeginTransaction();
 		try {
 			self::_lock_file((int)$file->key);
+			self::_assert_level_as_loaded($file);
 			$head_blob_id = self::_head_blob_id((int)$file->key);
 			if ($head_blob_id !== (int)$expected_head_blob_id || $head_blob_id === (int)$new_blob->key) {
 				DbConnector::Commit();
@@ -325,12 +377,43 @@ class FileVersion extends SystemBase {
 	 * work against it is serialized. Locking the parent row (never the version
 	 * rows) keeps the order the same for every writer, which is what stops two
 	 * of them deadlocking against each other.
+	 *
+	 * @return bool false when there is no row to hold: the file was deleted for good
 	 */
 	private static function _lock_file($file_id) {
 		$dblink = DbConnector::get_instance()->get_db_link();
 		$q = $dblink->prepare('SELECT fil_file_id FROM fil_files WHERE fil_file_id = ? FOR UPDATE');
 		$q->execute(array((int)$file_id));
-		$q->fetchColumn();
+		return $q->fetchColumn() !== false;
+	}
+
+	/**
+	 * Refuse (level_changing) when the file's level or key wrapping, read inside
+	 * the hold, is not what $file was loaded with: the bytes the caller made from
+	 * that copy are for a file that is no longer there. A vault key rotation
+	 * rewraps the same key, so it refuses one save, which asked again goes
+	 * through.
+	 */
+	private static function _assert_level_as_loaded($file) {
+		$q = DbConnector::get_instance()->get_db_link()->prepare(
+			'SELECT fil_protection_level, fil_sealed_key FROM fil_files WHERE fil_file_id = ?');
+		$q->execute(array((int)$file->key));
+		$row = $q->fetch(PDO::FETCH_ASSOC);
+		if (!$row) {
+			return;
+		}
+		if (ProtectionLevel::normalize($row['fil_protection_level']) !== ProtectionLevel::normalize($file->get('fil_protection_level'))
+				|| (string)$row['fil_sealed_key'] !== (string)$file->get('fil_sealed_key')) {
+			throw new FileHeadMovedException('level_changing', (int)$file->key);
+		}
+	}
+
+	/** The plaintext size the row keeps for the head (a Private file's), read inside the hold. */
+	private static function _head_plain_size($file_id) {
+		$q = DbConnector::get_instance()->get_db_link()->prepare('SELECT fil_plain_size_bytes FROM fil_files WHERE fil_file_id = ?');
+		$q->execute(array((int)$file_id));
+		$size = $q->fetchColumn();
+		return ($size === false || $size === null) ? null : (int)$size;
 	}
 
 	/** The file's current head blob, read fresh rather than from a caller's copy. */
@@ -361,15 +444,16 @@ class FileVersion extends SystemBase {
 			// head made of it would point at bytes nothing counts.
 			$dblink = DbConnector::get_instance()->get_db_link();
 			$vq = $dblink->prepare(
-				'SELECT fvr_fbb_file_blob_id FROM fvr_file_versions
+				'SELECT fvr_fbb_file_blob_id, fvr_plain_size_bytes FROM fvr_file_versions
 				  WHERE fvr_file_version_id = ? AND fvr_fil_file_id = ? FOR UPDATE');
 			$vq->execute(array((int)$version->key, (int)$file->key));
-			$restored_blob_id = $vq->fetchColumn();
-			if ($restored_blob_id === false) {
+			$restored = $vq->fetch(PDO::FETCH_ASSOC);
+			if ($restored === false) {
 				DbConnector::Commit();
 				return false;
 			}
-			$restored_blob_id = (int)$restored_blob_id;
+			$restored_blob_id = (int)$restored['fvr_fbb_file_blob_id'];
+			$restored_plain = ($restored['fvr_plain_size_bytes'] === null) ? null : (int)$restored['fvr_plain_size_bytes'];
 
 			$head_blob_id = self::_head_blob_id((int)$file->key);
 			$head_size = self::_blob_size($head_blob_id);
@@ -381,15 +465,20 @@ class FileVersion extends SystemBase {
 			$nv->set('fvr_version_number', self::_next_version_number($file->key));
 			$nv->set('fvr_usr_user_id', (int)$user_id);
 			$nv->set('fvr_size_bytes', $head_size);
+			$nv->set('fvr_plain_size_bytes', self::_head_plain_size((int)$file->key));
 			$nv->save();
 
 			// Promote the restored blob to head: the consumed version row's
 			// reference becomes the file's, so the count does not change.
 			$dq = $dblink->prepare('DELETE FROM fvr_file_versions WHERE fvr_file_version_id = ?');
 			$dq->execute(array((int)$version->key));
-			$rq = $dblink->prepare('UPDATE fil_files SET fil_fbb_file_blob_id = ? WHERE fil_file_id = ?');
-			$rq->execute(array($restored_blob_id, (int)$file->key));
+			// The row's plaintext size follows the restored content: a Private
+			// file's bytes are read against it, and refused as cut short when it
+			// is the size of the content it replaced (B672).
+			$rq = $dblink->prepare('UPDATE fil_files SET fil_fbb_file_blob_id = ?, fil_plain_size_bytes = ? WHERE fil_file_id = ?');
+			$rq->execute(array($restored_blob_id, $restored_plain, (int)$file->key));
 			$file->set_as_stored('fil_fbb_file_blob_id', $restored_blob_id);
+			$file->set_as_stored('fil_plain_size_bytes', $restored_plain);
 
 			DbConnector::Commit();
 		} catch (Throwable $e) {

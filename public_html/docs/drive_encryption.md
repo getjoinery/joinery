@@ -463,10 +463,25 @@ because past the lower the key is gone and a short container could never be read
 whole again. It applies to the original only — a variant's plaintext size is
 known to nothing but its own container.
 
-**Level changes** stream through a temp file and are copy-on-write aware
-(`File::replace_bytes_from_path()`), so a deduped blob is split before it is
-rewritten and a plaintext twin elsewhere is never turned into ciphertext behind
-its owner's back.
+**A level change makes a new blob.** It streams the bytes through a temp file
+into a new blob and never writes over the old one, so a plaintext twin
+elsewhere that shared it through dedup is never turned into ciphertext behind
+its owner's back. The file is pointed at the new blob with its level, its key
+wrapping and its plaintext size in one short write under its row hold
+(`File::commit_head()`), and only while the head, the level and the key are
+what the conversion read: a save that landed meanwhile keeps its content, and
+the next pass converts it. A new version is refused (`level_changing`) when the
+file's level or key is no longer the one its bytes were made for
+([Drive](drive.md), Changing a level).
+
+**Old versions are converted with the head.** A version reuses the file's key,
+so a raise seals each old version under the key it mints and a lower opens each
+under the key it drops, in the same write as the head; the write is refused when
+the versions changed since the pass read them. Each sealed version records the
+plaintext size it was sealed at (`fvr_plain_size_bytes`), which a restore puts
+back on the row and a lower checks before it opens the version. A version that
+does not open, or is short, refuses the lower and the key stays, since past it
+nothing could open that version again.
 
 **A level change reads the bytes wherever they are.** An offloaded private blob
 keeps no bytes on the server once every backup holds it, so
@@ -475,37 +490,39 @@ fetches it from the file store into the account's private temporary folder,
 straight to disk. The fetched copy is held to what the store says it holds
 (`CloudOffloadEngine::fetch()`), and an original also to the size and content
 hash the blob records, so a wrong answer or a wrong object is refused rather
-than sealed or opened as the file. The copy is dropped before the rewrite and on
-any refusal; the rewrite brings the blob home and drops the store's objects. A
-lower asks for the owner's window before it fetches anything.
+than sealed or opened as the file. The copy is dropped before the new blob is
+stored and on any refusal. The new blob is stored on the server, and the old
+one, once released, takes its objects in the store with it. A lower asks for
+the owner's window before it fetches anything.
 
-**A conversion resumes from the bytes, never from the row alone.** A raise writes
-the key wrapping *before* it swaps the bytes, so the worst a killed pass can
-leave behind is a plaintext file carrying a spare wrapping, which the next pass
-mints over. On entry both directions check what is actually on disk
-(`SealedFileContainer::looksSealed()`): a Standard row over a container is a
-raise that got as far as the swap and is finished in place (the plaintext size
-comes from the container's length, so this stays locked-safe); a Private row over
-plaintext is a lower in the same position, when that plaintext is the size the
-raise recorded; any other bytes are refused and the key stays. Either resume
-leaves the blob as a whole rewrite does: the length of the bytes it found, and
-no content hash. A rewrite records its new length last, so a pass killed
-between the two left the old record, and a copy fetched back from the file
-store, or the file served whole, would be refused against it. A container with no wrapping on its
+**A conversion reads the bytes, never the row alone.** The key wrapping, the
+head and the level commit together, so a pass killed at any point leaves the
+file wholly at one level. On entry both directions still check what is actually
+on disk (`SealedFileContainer::looksSealed()`), because the row is not what
+says what the bytes are: a Standard row over a container that carries its key
+wrapping is finished in place (the plaintext size comes from the container's
+length, so this stays locked-safe); a Private row over plaintext is finished
+the same way, when that plaintext is the size the raise recorded; any other
+bytes are refused and the key stays. Finishing in place leaves the blob the
+length of the bytes it found, and no content hash, since a copy fetched back
+from the file store, or the file served whole, is refused against a record that
+disagrees with its bytes; the row is written under the hold, only while the
+head is the blob those bytes were read from. A container with no wrapping on its
 row is refused rather than sealed again — a second layer over an inner key that
 no longer exists would end the file — and the batch leaves it in the backlog with
-a log line. A resumed raise has no plaintext left to render a thumbnail from, so
-the file keeps its type icon.
+a log line. A raise finished in place has no plaintext left to render a
+thumbnail from, so the file keeps its type icon.
 
-**A blob's stored type describes its bytes.** Sealing sets `fbb_mime_type` to
-`application/octet-stream`, because that is what a container sniffs as and
+**A blob's stored type describes its bytes.** A sealed blob's `fbb_mime_type`
+is `application/octet-stream`, because that is what a container sniffs as and
 because the blob layer's resize, variant-cleanup and offload paths all branch on
 it. The file's own `fil_type` keeps the real type — that is what the member, the
-listings and the serve path read. Unsealing restores the blob's type from
-`fil_type`, after dropping the sealed thumbnail through
-`FileBlob::delete_encrypted_variant()`: the generic `delete_resized()` skips a
-non-image blob, so the sealed slot has to be removed by the one remover that does
-not ask.
+listings and the serve path read. A lower's new blob is typed from the
+plaintext, and the sealed blob takes its thumbnail with it when it is released.
+A lower finished in place restores the blob's type from `fil_type`, after
+dropping the sealed thumbnail through `FileBlob::delete_encrypted_variant()`:
+the generic `delete_resized()` skips a non-image blob, so the sealed slot has to
+be removed by the one remover that does not ask.
 
 **Rotation** re-wraps keys and never touches bytes: `DriveSealed`'s `onReseal`
 callback selects exactly `fil_key_generation = $old_generation` for that owner,

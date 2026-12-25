@@ -66,7 +66,7 @@ function dlv_folder($owner_id, $level, &$made_folders, $parent = null) {
 function dlv_file($owner_id, $folder_id, $body, &$made_files) {
 	$f = File::createFromBytes($body, 'f_' . bin2hex(random_bytes(3)) . '.txt', 'text/plain', (int)$owner_id,
 		array('fil_private' => true, 'fil_source' => File::SOURCE_DRIVE));
-	$f->set('fil_fol_folder_id', (int)$folder_id); $f->save(); $f->load();
+	$f->set('fil_fol_folder_id', $folder_id === null ? null : (int)$folder_id); $f->save(); $f->load();
 	$made_files[] = $f->key;
 	return $f;
 }
@@ -173,6 +173,18 @@ check($pass !== null && $pass->error === null && (int)$pass->data['remaining'] =
 	'drive_level_batch converges every file, window closed', (string)($pass ? $pass->error : 'no pass'));
 $raw = (string)$db->query("SELECT fil_protection_level FROM fil_files WHERE fil_fol_folder_id = " . (int)$sub->key . " LIMIT 1")->fetchColumn();
 check($raw === ProtectionLevel::PRIVATE_, 'the file in the subfolder is Private too');
+// A file goes over in one piece with every old version it keeps, which can take
+// longer than a request is allowed.
+set_time_limit(500);
+$pass = dlv_batch($tree->key);
+check($pass->error === null && ini_get('max_execution_time') === '0', 'a batch is not stopped part-way by the time limit', (string)ini_get('max_execution_time'));
+set_time_limit(500);
+$loose = dlv_file($owner->key, null, 'moved in ' . str_repeat('m', 50), $made_files);
+$r = harness_call_logic('logic/drive_move_logic.php', 'drive_move_logic',
+	array('entity_type' => 'file', 'entity_id' => (int)$loose->key, 'parent_id' => (int)$tree->key));
+$limit = (string)ini_get('max_execution_time');
+set_time_limit(0);
+check($r->error === null && (new File((int)$loose->key, true))->is_sealed() && $limit === '0', 'nor is a move that converts the file', (string)$r->error . ' ' . $limit);
 
 // ---------------------------------------------------------------------------
 section('Lowering needs the owner\'s window, before anything flips');

@@ -17,7 +17,9 @@
  * link made between the prompt and the flip does not survive it. Each member
  * who lost a grant is told through the change feed, as a share sync tells them.
  *
- * @version 1.5 - flip() runs as one sealed unit (FortressAnchorRows::atomically()), so the proof gate judges each folder once (reviewer2 T1)
+ * @version 1.6 - convertOne(): a file whose head or level a save moved while its bytes were converted is left for
+ *   the next pass, without the wait a failure takes (B668)
+ * @changelog 1.5 - flip() runs as one sealed unit (FortressAnchorRows::atomically()), so the proof gate judges each folder once (reviewer2 T1)
  * @version 1.4 - revokeSharing() re-seals the Fortress rows its grants fed (reviewer2 R7)
  * @version 1.3 - a lowering marks the drain each folder owes, a raise ends it, and pending() unseals
  *   only where one is owed (spec D3)
@@ -165,7 +167,9 @@ class DriveFolderLevel implements ProtectionLevelScope {
 	/**
 	 * Raising needs only the owner's public key; lowering decrypts, so it needs
 	 * the window. A failure is stamped, so passes take the files behind it (and
-	 * the deferred work stops waking for it) for RETRY_SECONDS.
+	 * the deferred work stops waking for it) for RETRY_SECONDS. A file a save
+	 * changed while it was being converted is no failure: nothing was written,
+	 * and the next pass converts the head as it then stands.
 	 */
 	public function convertOne($item): ?int {
 		$file = $this->file((int)$item);
@@ -179,6 +183,9 @@ class DriveFolderLevel implements ProtectionLevelScope {
 				: DriveSealed::unsealExistingFile($file);
 		} catch (VaultLockedException $e) {
 			throw $e;
+		} catch (FileHeadMovedException $e) {
+			unset($this->files[(int)$item]);
+			return null;
 		} catch (Throwable $e) {
 			$db->prepare("UPDATE fil_files SET fil_level_attempt_time = NOW() AT TIME ZONE 'UTC' WHERE fil_file_id = ?")
 				->execute(array((int)$item));

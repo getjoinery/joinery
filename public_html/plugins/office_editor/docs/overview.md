@@ -136,7 +136,7 @@ site  <──http 127.0.0.1:9981 (WOPI, signed)───────────
 |---|---|---|
 | `GET /office_editor/wopi/files/{id}` | CheckFileInfo | name, size, owner and user ids, `UserCanWrite`, `LastModifiedTime`, `PostMessageOrigin`; no Save As, renames or locks |
 | `GET …/contents` | GetFile | the head bytes; starts the file's editing span |
-| `POST …/contents`, `X-WOPI-Override: PUT` | PutFile | saves; 409 `{"COOLStatusCode":1010}` when changed underneath, 413 past quota or the tier's file size limit |
+| `POST …/contents`, `X-WOPI-Override: PUT` | PutFile | saves; 409 `{"COOLStatusCode":1010}` when changed underneath, 413 past quota or the tier's file size limit, 403 `not openable` when the file was made Private meanwhile |
 
 These are a protocol surface whose paths and headers the editor dictates, not
 `/api/v1` actions.
@@ -166,6 +166,10 @@ everyone editing together shares one span.
   only the head the span wrote: anything else there, it is a conflict.
 - A save with no timestamp is the member choosing to keep their copy: it goes in
   as a new version, unguarded.
+- The editor's bytes are plaintext, so a save is refused, 403 `not openable`,
+  when the file is no longer Standard: asked on the copy the save is checked
+  against, and by the save itself, under the row hold, for a level change that
+  lands in between. The page says why (`not_openable`).
 
 ## Install and run
 

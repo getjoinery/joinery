@@ -15,6 +15,8 @@
  * refused here, before a byte is sent (head_moved / moved_since), and again,
  * authoritatively, where the version is written (FileVersion::save_new_content).
  *
+ * @version 1.6 - a new version made from stored bytes refuses a file whose level changed since it was read
+ *                (level_changing, 409, from FileVersion::save_new_content) (B670)
  * @version 1.5 - a name of only . or .. is refused (S46)
  * @version 1.4 - an upload shares stored bytes only while they are still the ones it matched (B577)
  * @version 1.3 - text cut to a length is cut between characters, never inside one
