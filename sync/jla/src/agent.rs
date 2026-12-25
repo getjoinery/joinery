@@ -547,7 +547,7 @@ impl Agent {
                 self.last_served = now;
                 if outcome == Outcome::Unpaired {
                     let base = self.sites[now].saved.base.clone();
-                    self.drop_site(now, &format!("{base} removed this computer. Pair again to use it there."));
+                    self.drop_site(now, &format!("{base} removed this computer. Add the site again to use it there."));
                 }
             }
             self.set_state(State::Ready);
@@ -623,7 +623,7 @@ impl Agent {
             Ok(d) => d,
             Err(SiteError::Unpaired(_)) => {
                 let base = self.sites[i].saved.base.clone();
-                self.drop_site(i, &format!("{base} removed this computer. Pair again to use it there."));
+                self.drop_site(i, &format!("{base} removed this computer. Add the site again to use it there."));
                 return Heard::Dropped;
             }
             Err(e) => {
@@ -812,7 +812,7 @@ impl Agent {
                 let _ = jd_platform::browser::open_url(&start.verify_url);
                 self.pairing = Some(Pairing { site, start, due: Instant::now() });
             }
-            Err(e) => self.notice = Some(format!("Could not start pairing with {}: {e}", site.base())),
+            Err(e) => self.notice = Some(format!("Could not add {}: {e}", site.base())),
         }
     }
 
@@ -831,11 +831,11 @@ impl Agent {
             }
             Ok(LinkPoll::Denied) => {
                 self.pairing = None;
-                self.notice = Some("The site refused this pairing.".into());
+                self.notice = Some("The site refused to add this computer.".into());
             }
             Ok(LinkPoll::Gone(why)) => {
                 self.pairing = None;
-                self.notice = Some(format!("The pairing code expired ({why}). Pair again for a new one."));
+                self.notice = Some(format!("The code to add this computer expired ({why}). Add the site again for a new one."));
             }
             Err(_) => p.due = Instant::now() + Duration::from_secs(5),
         }
@@ -867,7 +867,7 @@ impl Agent {
             if !self.sites.iter().any(|p| p.saved.id == id) {
                 self.store.remove_site(&id);
             }
-            self.notice = Some(format!("Paired, but the sign-in could not be kept: {e}"));
+            self.notice = Some(format!("Added, but the sign-in could not be kept: {e}"));
             return;
         }
         self.load_sites();
@@ -2023,8 +2023,10 @@ mod tests {
         }
         assert_eq!(status.lock().unwrap().state, State::Problem(WAITS_FOR_SIGN_INS.into()), "said while the question is open");
         assert!("Needs attention: ".len() + WAITS_FOR_SIGN_INS.chars().count() <= 90, "the menu cuts off the rest");
+        let answered = Instant::now();
         drop(allow);
         let agent = starting.join().unwrap();
+        assert!(agent.started >= answered && agent.slot_tried >= answered, "the wait for a person does not count: it would use up what the sites and the next read are given");
         assert!(matches!(status.lock().unwrap().state, State::Preparing { .. }), "and no longer once it is answered");
         assert!(agent.sites[0].client.has_secret());
         assert_eq!(while_it_waits(&status, || 7), 7);

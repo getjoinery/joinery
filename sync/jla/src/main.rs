@@ -98,7 +98,7 @@ fn main() {
             Some(site) => {
                 match jla::agent::leave_one(&store, site) {
                     Ok(true) => println!("Left {site}."),
-                    Ok(false) => println!("This computer is not paired with {site}."),
+                    Ok(false) => println!("This computer is not added to {site}."),
                     Err(e) => {
                         eprintln!("{e}");
                         std::process::exit(1);
@@ -416,7 +416,7 @@ mod menu {
         let Some(Ok(address)) = others.address() else { return };
         os::copy(&address.whole);
         others.copied(&address);
-        let reach = match address.network {
+        let reach = match !address.alone {
             true => format!("It works on your home network, while this {} is on. Whoever has it can use this AI, so send it in a private way, and take it out of an error message before you pass one on.", os::COMPUTER),
             false => format!("It works in programs on this {}.", os::COMPUTER),
         };
@@ -509,7 +509,7 @@ mod menu {
         pub use window::confirm;
 
         pub const COMPUTER: &str = "Mac";
-        pub const REMOVE_QUESTION: &str = "Remove Joinery Local AI from this Mac? It leaves every site it is paired with, and the app and its downloaded model are deleted. macOS asks for an administrator password.";
+        pub const REMOVE_QUESTION: &str = "Remove Joinery Local AI from this Mac? It leaves every site it was added to, and the app and its downloaded model are deleted. macOS asks for an administrator password.";
 
         pub struct App {
             app: Retained<NSApplication>,
@@ -698,7 +698,7 @@ mod menu {
         };
 
         pub const COMPUTER: &str = "PC";
-        pub const REMOVE_QUESTION: &str = "Remove Joinery Local AI from this PC? It leaves every site it is paired with, and the app, its Ollama and its downloaded model are deleted.";
+        pub const REMOVE_QUESTION: &str = "Remove Joinery Local AI from this PC? It leaves every site it was added to, and the app, its Ollama and its downloaded model are deleted.";
 
         /// The icon was clicked with the left button; the right one opens the menu.
         static CLICKED: AtomicBool = AtomicBool::new(false);

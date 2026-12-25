@@ -31,7 +31,7 @@ pub enum SiteError {
 impl std::fmt::Display for SiteError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            SiteError::Unpaired(m) => write!(f, "no longer paired: {m}"),
+            SiteError::Unpaired(m) => write!(f, "the site no longer has this computer: {m}"),
             SiteError::Refused(c, m) => write!(f, "the site refused ({c}): {m}"),
             SiteError::Network(m) => write!(f, "the site could not be reached: {m}"),
         }
@@ -101,7 +101,7 @@ impl Site {
         let d = &v["data"];
         let s = |k: &str| d[k].as_str().unwrap_or_default().to_string();
         if s("link_code").is_empty() || s("poll_token").is_empty() {
-            return Err(SiteError::Refused(200, "the site did not open a pairing".into()));
+            return Err(SiteError::Refused(200, "the site gave no code to add this computer".into()));
         }
         Ok(LinkStart {
             code: s("link_code"),

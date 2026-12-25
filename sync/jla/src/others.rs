@@ -96,6 +96,10 @@ const MAX_LINE: usize = 64 * 1024;
 const FULL: u64 = 2_000_000;
 const LOOK_EVERY: Duration = Duration::from_millis(100);
 const RETRY_PORT_AFTER: Duration = Duration::from_secs(1);
+/// How often it is looked whether its own addresses still lead here (`strays`).
+const LOOK_STRAY_EVERY: Duration = Duration::from_secs(60);
+/// How long a connection of this computer to itself may take.
+const OWN_LIMIT: Duration = Duration::from_millis(500);
 
 /// The switch, and the listening it turns on and off. One for the app.
 pub struct Others {
@@ -109,6 +113,8 @@ pub struct Others {
     switching: Mutex<()>,
     /// Why nobody can get in although it is on.
     trouble: Arc<Mutex<Option<String>>>,
+    /// The addresses of this computer where another program answers (`strays`).
+    theirs: Arc<Mutex<Vec<IpAddr>>>,
     at_once: Arc<AtomicUsize>,
     strangers: Arc<Mutex<Vec<IpAddr>>>,
 }
@@ -229,6 +235,10 @@ pub struct Address {
     pub changed: bool,
     /// Number and port on Tailscale, when those are others.
     pub tailscale: Option<String>,
+    /// Only programs on this computer can use this address.
+    pub alone: bool,
+    /// Numbers and port of this computer where another program answers.
+    pub theirs: Vec<String>,
 }
 
 /// What is kept beside the key. An app before 0.2.9 kept nothing: it let the
@@ -295,7 +305,7 @@ fn save_new_key(dir: &Path) -> Result<String, String> {
 pub fn save_on(dir: &Path) -> Result<String, String> {
     let key = saved_key(dir).map_or_else(|| save_new_key(dir), Ok)?;
     Kept { network: true, ..Kept::read(dir) }.write(dir)?;
-    Ok(address(&Numbers::now(), PORT, &key, true, None).whole)
+    address(&Numbers::now(), PORT, &key, true, None, &[]).map(|a| a.whole)
 }
 
 /// The file stays, empty: without it the next start would be a first one.
@@ -314,6 +324,7 @@ impl Others {
             open: Mutex::new(None),
             switching: Mutex::new(()),
             trouble: Arc::default(),
+            theirs: Arc::default(),
             at_once: Arc::default(),
             strangers: Arc::default(),
         };
@@ -368,6 +379,7 @@ impl Others {
     fn shut(&self) {
         drop(self.end());
         *self.trouble.lock().unwrap() = None;
+        self.theirs.lock().unwrap().clear();
     }
 
     fn end(&self) -> Vec<TcpListener> {
@@ -382,7 +394,8 @@ impl Others {
         if let Some(why) = &*self.trouble.lock().unwrap() {
             return Some(Err(why.clone()));
         }
-        Some(Ok(address(&Numbers::now(), self.port, &key, network, Kept::read(&self.dir).copied)))
+        let theirs = self.theirs.lock().unwrap().clone();
+        Some(address(&Numbers::now(), self.port, &key, network, Kept::read(&self.dir).copied, &theirs))
     }
 
     /// The address was copied: a change of its number is told from now on.
@@ -393,10 +406,17 @@ impl Others {
 
     /// A line for app.log; None while it is off.
     pub fn line(&self) -> Option<String> {
-        Some(match self.address()? {
-            Err(why) => format!("No program can use this AI: {why}"),
-            Ok(a) if a.network && !a.offline => format!("Programs on this network can use this AI at {}", a.place),
-            Ok(_) => "Programs on this computer can use this AI".into(),
+        let a = match self.address()? {
+            Err(why) => return Some(format!("No program can use this AI: {why}")),
+            Ok(a) => a,
+        };
+        let who = match a.alone {
+            true => "Programs on this computer can use this AI".into(),
+            false => format!("Programs on this network can use this AI at {}", a.place),
+        };
+        Some(match a.theirs.is_empty() {
+            true => who,
+            false => format!("{who}, but not at {}: another program here answers there", a.theirs.join(" and ")),
         })
     }
 
@@ -404,12 +424,23 @@ impl Others {
     fn listen(&self, key: String, network: bool, mut listeners: Vec<TcpListener>) {
         let closed = Arc::new(AtomicBool::new(false));
         let door = Door { key: key.clone(), closed: closed.clone(), status: self.status.clone(), commands: self.commands.clone(), at_once: self.at_once.clone() };
-        let (port, trouble, strangers) = (self.port, self.trouble.clone(), self.strangers.clone());
+        let (port, trouble, theirs, strangers) = (self.port, self.trouble.clone(), self.theirs.clone(), self.strangers.clone());
         let listening = std::thread::spawn(move || {
-            let mut tried: Option<Instant> = None;
+            let arrived = |stream: TcpStream, peer: SocketAddr| {
+                // Closed unanswered: from the Internet, or one too many.
+                if !stream.local_addr().is_ok_and(|own| nearby(peer.ip(), own.ip())) {
+                    return;
+                }
+                let Some(stranger) = Stranger::enter(&strangers, peer.ip()) else { return };
+                let door = door.clone();
+                std::thread::spawn(move || door.answer(stream, stranger));
+            };
+            let mut next_try = Instant::now();
+            let mut next_look = Instant::now();
             while !door.closed.load(Ordering::SeqCst) {
-                if listeners.is_empty() && tried.is_none_or(|t| t.elapsed() >= RETRY_PORT_AFTER) {
-                    tried = Some(Instant::now());
+                if listeners.is_empty() && Instant::now() >= next_try {
+                    next_try = Instant::now() + RETRY_PORT_AFTER;
+                    next_look = Instant::now();
                     let bound = bind(port, network);
                     *trouble.lock().unwrap() = bound.as_ref().err().map(|e| match taken(e) {
                         true => format!("another program here has its port, {port}"),
@@ -417,25 +448,70 @@ impl Others {
                     });
                     listeners = bound.unwrap_or_default();
                 }
-                for listener in &listeners {
-                    // Not without an end: the other listener and the switch wait.
-                    for _ in 0..MAX_STRANGERS {
-                        let Ok((stream, peer)) = listener.accept() else { break };
-                        // Closed unanswered: from the Internet, or one too many.
-                        if !stream.local_addr().is_ok_and(|own| nearby(peer.ip(), own.ip())) {
-                            continue;
-                        }
-                        let Some(stranger) = Stranger::enter(&strangers, peer.ip()) else { continue };
-                        let door = door.clone();
-                        std::thread::spawn(move || door.answer(stream, stranger));
-                    }
+                // For this computer alone it has the very addresses, so nobody else can.
+                if network && !listeners.is_empty() && Instant::now() >= next_look {
+                    let found = strays(&listeners, &own_addresses(port), &arrived);
+                    *theirs.lock().unwrap() = found;
+                    next_look = Instant::now() + LOOK_STRAY_EVERY;
                 }
+                take_all(&listeners, &arrived);
                 std::thread::sleep(LOOK_EVERY / 2);
             }
             listeners
         });
         *self.open.lock().unwrap() = Some(Open { key, network, closed, listening });
     }
+}
+
+/// Hand on the connections that wait. Not without an end: the switch waits.
+fn take_all(listeners: &[TcpListener], mut arrived: impl FnMut(TcpStream, SocketAddr)) {
+    for listener in listeners {
+        for _ in 0..MAX_STRANGERS {
+            let Ok((stream, peer)) = listener.accept() else { break };
+            arrived(stream, peer);
+        }
+    }
+}
+
+/// Where programs look for this computer: here, and at the numbers the address may have.
+fn own_addresses(port: u16) -> Vec<SocketAddr> {
+    let numbers = Numbers::now();
+    let here = [IpAddr::V4(Ipv4Addr::LOCALHOST), Ipv6Addr::LOCALHOST.into()];
+    here.into_iter().chain(numbers.network).chain(numbers.tailscale).map(|a| SocketAddr::new(a, port)).collect()
+}
+
+/// Those of `addresses` where another program answers. A Mac and Windows open
+/// the port at every address beside a program that has it at one of them, and
+/// say nothing: whoever uses that one reaches the other program and shows it
+/// the key. Closing the port would not stop that, so it is said, and that
+/// address is not handed out (`address`). To find them the app connects to each
+/// of its own: a connection that is made and does not arrive here went there.
+/// One that is not made tells nothing, and neither does one while another
+/// arrives from this computer: software that carries its connections on makes
+/// them anew, from another port. Everybody else who comes meanwhile is handed on.
+fn strays(listeners: &[TcpListener], addresses: &[SocketAddr], mut arrived: impl FnMut(TcpStream, SocketAddr)) -> Vec<IpAddr> {
+    let own = |ip: IpAddr| addresses.iter().any(|a| a.ip() == ip.to_canonical());
+    let mut leads_away = |at: &SocketAddr| {
+        // Held to the end, or it would be gone before it is taken.
+        let Ok((from, _held)) = TcpStream::connect_timeout(at, OWN_LIMIT).and_then(|s| Ok((s.local_addr()?, s))) else { return false };
+        let start = Instant::now();
+        let (mut here, mut carried_on) = (false, false);
+        loop {
+            take_all(listeners, |stream, peer| {
+                if (peer.ip().to_canonical(), peer.port()) == (from.ip().to_canonical(), from.port()) {
+                    here = true;
+                } else {
+                    carried_on |= own(peer.ip());
+                    arrived(stream, peer);
+                }
+            });
+            if here || start.elapsed() >= OWN_LIMIT {
+                return !here && !carried_on;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    addresses.iter().filter(|at| leads_away(at)).map(|at| at.ip()).collect()
 }
 
 /// Listen for the programs of this computer, or for the network's too.
@@ -525,21 +601,27 @@ impl Numbers {
     }
 }
 
-fn address(numbers: &Numbers, port: u16, key: &str, network: bool, copied: Option<IpAddr>) -> Address {
-    // On no network at all, its own programs still find it.
-    let number = numbers.network.or(numbers.tailscale).filter(|_| network);
+/// What a program is given, or why there is nothing to give: an address where
+/// another program answers (`theirs`) is not.
+fn address(numbers: &Numbers, port: u16, key: &str, network: bool, copied: Option<IpAddr>, theirs: &[IpAddr]) -> Result<Address, String> {
+    let ours = |a: &IpAddr| !theirs.contains(a);
     let place = |a: IpAddr| SocketAddr::new(a, port).to_string();
-    let here = place(number.unwrap_or(IpAddr::V4(Ipv4Addr::LOCALHOST)));
-    Address {
-        whole: format!("http://{here}/{key}/v1"),
-        shown: format!("http://{here}/…"),
+    let number = numbers.network.or(numbers.tailscale).filter(|_| network);
+    // On no network at all, its own programs still find it.
+    let here = number.into_iter().chain([Ipv4Addr::LOCALHOST.into()]).find(ours);
+    let here = here.ok_or_else(|| format!("another program here has its port, {port}"))?;
+    Ok(Address {
+        whole: format!("http://{}/{key}/v1", place(here)),
+        shown: format!("http://{}/…", place(here)),
+        place: place(here),
         network,
         offline: network && number.is_none(),
         // One copied for this computer alone goes on working on it.
-        changed: number.is_some() && copied.is_some_and(|c| !c.is_loopback() && Some(c) != numbers.network && Some(c) != numbers.tailscale),
-        tailscale: numbers.tailscale.filter(|t| number.is_some_and(|n| n != *t)).map(place),
-        place: here,
-    }
+        changed: number == Some(here) && copied.is_some_and(|c| !c.is_loopback() && Some(c) != numbers.network && Some(c) != numbers.tailscale),
+        tailscale: numbers.tailscale.filter(ours).filter(|t| number.is_some_and(|n| n != *t)).map(place),
+        alone: here.is_loopback(),
+        theirs: theirs.iter().copied().map(place).collect(),
+    })
 }
 
 /// The networks Windows' firewall lets through: those of `nearby`, so the port
@@ -1799,11 +1881,58 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn an_address_of_its_own_that_leads_to_another_program_is_found() {
+        let ours = TcpListener::bind("127.0.0.1:0").unwrap();
+        ours.set_nonblocking(true).unwrap();
+        let theirs = TcpListener::bind("127.0.0.1:0").unwrap();
+        let (here, there) = (ours.local_addr().unwrap(), theirs.local_addr().unwrap());
+        let nobody = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
+
+        // Somebody who comes at that moment is not lost.
+        let waiting = TcpStream::connect(here).unwrap();
+        let mut others = Vec::new();
+        let listeners = [ours];
+        assert!(strays(&listeners, &[nobody, here], |_, peer| others.push(peer)).is_empty());
+        assert_eq!(others, [waiting.local_addr().unwrap()], "its own connection is not one of them");
+        assert_eq!(strays(&listeners, &[here, there, here], |_, _| ()), [there.ip()]);
+
+        // Carried on by software of this computer, it arrives from another port.
+        let _carried_on = TcpStream::connect(here).unwrap();
+        assert!(strays(&listeners, &[there], |_, _| ()).is_empty());
+    }
+
+    /// What Linux refuses: the port at every address beside a program that has it at one.
+    #[cfg(not(target_os = "linux"))]
+    #[test]
+    fn a_port_another_program_has_at_one_address_is_said() {
+        let dir = temp_dir("others-stray");
+        let theirs = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = theirs.local_addr().unwrap().port();
+        let others = Others::new(&dir, port, first_status(), mpsc::channel().0);
+        others.switch_on(true).unwrap();
+        until("it is not said", || {
+            let line = others.line().unwrap();
+            line.contains(&format!("not at 127.0.0.1:{port}: another program here answers there")) || line.contains("another program here has its port")
+        });
+        // Everybody else still gets in, by an address that leads here.
+        if let Some(number) = Numbers::now().network {
+            assert!(others.address().unwrap().unwrap().place.starts_with(&SocketAddr::new(number, port).to_string()));
+            let mut stream = TcpStream::connect((number, port)).unwrap();
+            stream.write_all(b"GET /v1/models HTTP/1.1\r\n\r\n").unwrap();
+            assert!(rest_of(stream).starts_with("HTTP/1.1 401 "));
+        }
+        drop(theirs);
+        others.switch_off().unwrap();
+        assert!(others.theirs.lock().unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn the_address_has_the_home_number_and_says_when_that_changed() {
         let ip = |a: &str| a.parse::<IpAddr>().unwrap();
         let numbers = |network: &str, tailscale: &str| Numbers { network: network.parse().ok(), tailscale: tailscale.parse().ok() };
         let home = numbers("192.168.1.167", "");
-        let told = |numbers: &Numbers, network, copied: Option<&str>| address(numbers, PORT, "abc", network, copied.map(ip));
+        let told = |numbers: &Numbers, network, copied: Option<&str>| address(numbers, PORT, "abc", network, copied.map(ip), &[]).unwrap();
 
         let a = told(&home, true, None);
         assert_eq!((a.whole.as_str(), a.shown.as_str(), a.network, a.tailscale.as_deref()), ("http://192.168.1.167:11441/abc/v1", "http://192.168.1.167:11441/…", true, None));
@@ -1825,6 +1954,15 @@ pub(crate) mod tests {
         for (a, network) in [(told(&both, false, Some("192.168.1.20")), false), (told(&numbers("", ""), true, Some("192.168.1.20")), true)] {
             assert_eq!((a.whole.as_str(), a.network, a.offline, a.changed, a.tailscale), ("http://127.0.0.1:11441/abc/v1", network, network, false, None));
         }
+
+        // Another program answers at some of them: those are never given.
+        let beside = |numbers: &Numbers, theirs: &[&str]| address(numbers, PORT, "abc", true, None, &theirs.iter().map(|a| ip(a)).collect::<Vec<_>>());
+        let a = beside(&both, &["127.0.0.1"]).unwrap();
+        assert_eq!((a.place.as_str(), a.alone, a.theirs), ("192.168.1.167:11441", false, vec!["127.0.0.1:11441".to_string()]));
+        let a = beside(&both, &["192.168.1.167"]).unwrap();
+        assert_eq!((a.whole.as_str(), a.alone, a.offline, a.tailscale.as_deref()), ("http://127.0.0.1:11441/abc/v1", true, false, Some("100.69.133.69:11441")));
+        assert_eq!(beside(&both, &["100.69.133.69"]).unwrap().tailscale, None);
+        assert!(beside(&both, &["127.0.0.1", "192.168.1.167"]).unwrap_err().contains("another program here has its port, 11441"));
 
         let dir = temp_dir("others-copied");
         let others = Others::new(&dir, free_port(), first_status(), mpsc::channel().0);

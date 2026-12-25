@@ -1168,7 +1168,11 @@ Windows it works on that PC, and the app asks once whether other computers may u
 too; yes opens the firewall, which takes an administrator, and without one it stays with
 that PC. *Other computers too…* asks again. The app listens on port 11441, on loopback
 or at every address, IPv4 and IPv6; Ollama and Splash stay on loopback. It takes
-connections only from this computer, private networks and Tailscale. It does not encrypt:
+connections only from this computer, private networks and Tailscale. A Mac and Windows
+let another program hold the same port at one of the computer's addresses, and whoever
+uses that one reaches the other program and shows it the key. The app cannot prevent
+that, so once a minute it connects to its own addresses, names the one where another
+program answers, and does not hand that one out. The app does not encrypt:
 Tailscale does, a home network relies on its Wi-Fi. A Mac whose own firewall is on asks
 whether the app may accept connections. An app that was only ever paired with a site
 lets no program in until *Get the address…* is pressed.

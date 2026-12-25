@@ -124,9 +124,11 @@ fn address_item(s: &Status, address: Option<&Result<Address, String>>, computer:
             let item = Item::new(true, &a.shown).button("Copy the address", Act::Copy);
             let note = if a.changed {
                 format!("This {computer} has a new network address. Copy it into your programs again.")
+            } else if !a.theirs.is_empty() {
+                format!("Not at {}: another program here answers there.", a.theirs.join(" and "))
             } else if a.offline {
                 format!("This {computer} is on no network now, so only programs on it can use this AI.")
-            } else if a.network {
+            } else if !a.alone {
                 "For any program that lets you add your own AI. Works on your home network.".into()
             } else {
                 format!("For any program on this {computer} that lets you add your own AI.")
@@ -195,7 +197,7 @@ mod tests {
     }
 
     fn found(network: bool, changed: bool) -> Result<Address, String> {
-        Ok(Address { whole: "http://192.168.1.167:11441/SECRET/v1".into(), shown: "http://192.168.1.167:11441/…".into(), place: "192.168.1.167:11441".into(), network, offline: false, changed, tailscale: None })
+        Ok(Address { whole: "http://192.168.1.167:11441/SECRET/v1".into(), shown: "http://192.168.1.167:11441/…".into(), place: "192.168.1.167:11441".into(), network, offline: false, changed, tailscale: None, alone: !network, theirs: vec![] })
     }
 
     #[test]
@@ -249,6 +251,8 @@ mod tests {
         let home = item(found(true, false));
         assert_eq!((home.text.as_str(), home.note.as_str()), ("http://192.168.1.167:11441/…", "For any program that lets you add your own AI. Works on your home network."));
         assert_eq!(item(found(true, true)).note, "This PC has a new network address. Copy it into your programs again.");
+        let beside = found(true, false).map(|a| Address { theirs: vec!["127.0.0.1:11441".into(), "192.168.1.167:11441".into()], ..a });
+        assert_eq!(item(beside).note, "Not at 127.0.0.1:11441 and 192.168.1.167:11441: another program here answers there.");
         let here = item(found(false, false));
         assert_eq!(here.note, "For any program on this PC that lets you add your own AI.");
         assert_eq!(acts(&[here]), [Act::Copy, Act::AddressOn, Act::AddressOff]);

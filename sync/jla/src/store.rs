@@ -384,7 +384,7 @@ impl Store {
 }
 
 pub fn too_many() -> String {
-    format!("This computer is paired with {MAX_SITES} sites, the most it can keep. Leave one first.")
+    format!("This computer is added to {MAX_SITES} sites, the most it can keep. Leave one first.")
 }
 
 fn encode(map: &BTreeMap<String, String>) -> String {
