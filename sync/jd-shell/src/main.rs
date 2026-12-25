@@ -59,14 +59,13 @@ fn main() {
     let mut me = jd_platform::install::ExeWatch::current();
 
     loop {
-        if me.as_mut().is_some_and(|w| w.replaced()) {
-            if let Some(w) = &me {
-                if jd_platform::install::spawn_detached(w.path(), &[]).is_ok() {
-                    return;
-                }
+        // A new copy that will not start leaves this one drawing, and the next
+        // file put there is tried in its turn.
+        if let Some(w) = me.as_mut() {
+            let started = w.replacement(|p| jd_platform::install::spawn_detached(p, &[]).map(drop));
+            if let Some(Ok(())) = started {
+                return;
             }
-            // Could not start the new copy; keep drawing with this one.
-            me = None;
         }
 
         let status = fetch_status();

@@ -718,15 +718,19 @@ fn plan_swaps(
 /// does not have — which no start marker can catch, because such a program
 /// never reaches the line that would count the attempt. It runs the very
 /// bytes about to be installed, on this machine, before anything is moved.
+///
+/// The program has often just been written, by the unpacking or by whatever
+/// replaced it, so a start refused because it is still open for writing is
+/// asked again for a moment ([`install::spawn_once_written`]).
 pub fn preflight(program: &Path, expected: Option<Version>) -> Result<Version, UpdateError> {
     let fail = |why: String| Err(UpdateError::Preflight(why));
-    let mut child = match std::process::Command::new(program)
+    let mut command = std::process::Command::new(program);
+    command
         .arg("--version")
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-    {
+        .stderr(std::process::Stdio::null());
+    let mut child = match install::spawn_once_written(&mut command) {
         Ok(c) => c,
         Err(e) => return fail(format!("{} would not run: {e}", program.display())),
     };
@@ -1066,28 +1070,27 @@ impl Updater {
 
             // Replaced underneath us — by `apt upgrade`, or by dragging a new
             // app over the old one. Start the new copy, once it has proved it
-            // runs; a file that does not is reported and this copy carries on.
-            if let Some(w) = watch.as_mut() {
-                if !trial && w.replaced() {
-                    match preflight(w.path(), None) {
-                        Ok(_) => {
-                            request_restart(
-                                &handle,
-                                &shared,
-                                Restart::Reexec {
-                                    daemon: w.path().to_path_buf(),
-                                },
-                            );
-                            return;
-                        }
-                        Err(e) => {
-                            let why = format!(
-                                "the program file was replaced by one that does not start: {e}"
-                            );
-                            handle.set(|s| s.last_error = Some(why));
-                            watch = None;
-                        }
+            // runs; a file that does not is reported, this copy carries on, and
+            // the next file put there is tried in its turn.
+            if let Some(w) = watch.as_mut().filter(|_| !trial) {
+                match w.replacement(|p| preflight(p, None).map(drop)) {
+                    Some(Ok(())) => {
+                        request_restart(
+                            &handle,
+                            &shared,
+                            Restart::Reexec {
+                                daemon: w.path().to_path_buf(),
+                            },
+                        );
+                        return;
                     }
+                    Some(Err(e)) => {
+                        let why = format!(
+                            "the program file was replaced by one that does not start: {e}"
+                        );
+                        handle.set(|s| s.last_error = Some(why));
+                    }
+                    None => {}
                 }
             }
 
@@ -1459,6 +1462,34 @@ mod tests {
             // As root nothing is refused, and this asks nothing then.
             assert!(took >= STAGING_REMOVAL && took < STAGING_REMOVAL * 3, "{took:?}");
         }
+    }
+
+    /// A program checked the moment after it was written may still be open for
+    /// writing somewhere, and Linux will not start it then. The check waits for
+    /// it to be closed rather than calling the program one that does not run.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_new_program_still_open_for_writing_is_checked_once_it_is_closed() {
+        use std::io::Write;
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("jd-preflight-busy-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let program = dir.join("joinery-drive");
+        let mut writing = std::fs::File::create(&program).unwrap();
+        writing
+            .write_all(b"#!/bin/sh\necho 'joinery-drive 0.3.0'\n")
+            .unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let closer = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            drop(writing);
+        });
+
+        let checked = preflight(&program, Some(Version::release(0, 3, 0)));
+        closer.join().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(checked.unwrap(), Version::release(0, 3, 0));
     }
 
     fn newer(artifact: bool) -> Decision {

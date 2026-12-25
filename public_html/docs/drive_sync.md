@@ -2312,7 +2312,17 @@ different file and has looked the same twice in a row, starts the new copy and
 exits. The daemon does the same when its file is replaced underneath it — by a
 package manager, or a new app dragged over the old one — once the new file has
 answered `--version`. The second look keeps a half-written file from being
-started.
+started. A new file that does not start leaves the copy already running in
+place, still watching: the next file put at the path, a fixed package or a
+finished copy, is tried in its turn. A daemon file that does not start is
+reported once, as the daemon's last error.
+
+Linux will not start a program that something still holds open for writing
+(`Text file busy`), and a program just written may be held: by a child forked
+in that moment, which keeps a copy of every open file until it starts its own
+program, or by an installer still closing it. Each start of the client's own
+programs (the `--version` check, a restart, the tray starting the daemon) asks
+again for up to two seconds before it counts as failed.
 
 ### When the new copy does not start
 

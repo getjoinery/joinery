@@ -539,7 +539,36 @@ pub fn spawn_detached(exe: &Path, args: &[&str]) -> std::io::Result<std::process
         // not in the group a Ctrl+C to this process would reach.
         command.creation_flags(0x0000_0008 | 0x0000_0200);
     }
-    command.spawn()
+    spawn_once_written(&mut command)
+}
+
+/// How long a program that is still open for writing is waited for before
+/// starting it counts as failed.
+///
+/// Linux will not start a program while any process holds it open for writing
+/// ("Text file busy"). Just after a program is written, one may: a child forked
+/// in that moment, by this process or the one that wrote the file, holds a copy
+/// of every file open when it was made until it starts its own program, and an
+/// installer may still be closing it. Both are over in moments.
+pub const BUSY_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Start `command`, asking again while its program is busy being written, for
+/// up to [`BUSY_WAIT`]. Any other failure is returned at once.
+pub fn spawn_once_written(
+    command: &mut std::process::Command,
+) -> std::io::Result<std::process::Child> {
+    let deadline = std::time::Instant::now() + BUSY_WAIT;
+    loop {
+        match command.spawn() {
+            Err(e)
+                if e.kind() == std::io::ErrorKind::ExecutableFileBusy
+                    && std::time::Instant::now() < deadline =>
+            {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            started => return started,
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -583,6 +612,9 @@ pub struct ExeWatch {
     path: PathBuf,
     launched: Option<Stamp>,
     last: Option<Stamp>,
+    /// The last new file that would not start. It is not tried again; the next
+    /// file put at the path is.
+    refused: Option<Stamp>,
 }
 
 impl ExeWatch {
@@ -599,6 +631,7 @@ impl ExeWatch {
             path,
             last: launched.clone(),
             launched,
+            refused: None,
         }
     }
 
@@ -616,12 +649,30 @@ impl ExeWatch {
     /// and a program launched from the middle of that is a program that
     /// crashes. A missing file is never "replaced"; it is somebody partway
     /// through putting a new one there.
-    pub fn replaced(&mut self) -> bool {
+    fn replaced(&mut self) -> bool {
         let now = stamp(&self.path);
         let settled = now.is_some() && now == self.last;
-        let changed = now.is_some() && now != self.launched;
+        let changed = now.is_some() && now != self.launched && now != self.refused;
         self.last = now;
         settled && changed
+    }
+
+    /// The new file, once there is one, given to `start`. A file `start` fails
+    /// on is reported once and not tried again, and the watch goes on: the
+    /// next file put there, a fixed package or a finished copy, is tried in its
+    /// turn. None while nothing new has settled at the path.
+    pub fn replacement<E>(
+        &mut self,
+        start: impl FnOnce(&Path) -> Result<(), E>,
+    ) -> Option<Result<(), E>> {
+        if !self.replaced() {
+            return None;
+        }
+        let started = start(&self.path);
+        if started.is_err() {
+            self.refused = self.last.clone();
+        }
+        Some(started)
     }
 }
 
@@ -889,6 +940,73 @@ mod tests {
         std::fs::remove_file(&exe).unwrap();
         assert!(!watch.replaced());
         assert!(!watch.replaced());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_new_file_that_will_not_start_is_reported_once_and_the_next_one_is_tried() {
+        let dir = temp("refused");
+        let exe = dir.join("prog");
+        std::fs::write(&exe, b"version one").unwrap();
+        let mut watch = ExeWatch::new(&exe);
+        let put = |body: &[u8]| {
+            let tmp = dir.join("prog.new");
+            std::fs::write(&tmp, body).unwrap();
+            std::fs::rename(&tmp, &exe).unwrap();
+        };
+        let mut tried = Vec::new();
+        let mut look = |watch: &mut ExeWatch, starts: bool| {
+            watch.replacement(|p: &Path| {
+                tried.push(std::fs::read(p).unwrap());
+                if starts {
+                    Ok(())
+                } else {
+                    Err("would not start")
+                }
+            })
+        };
+
+        put(b"version two, broken");
+        assert_eq!(look(&mut watch, false), None, "not settled yet");
+        assert_eq!(look(&mut watch, false), Some(Err("would not start")));
+        // The broken file is said once, not again on every look.
+        assert_eq!(look(&mut watch, false), None);
+        assert_eq!(look(&mut watch, false), None);
+
+        // A fixed file in its place is tried, and started.
+        put(b"version two, fixed and longer");
+        assert_eq!(look(&mut watch, true), None, "not settled yet");
+        assert_eq!(look(&mut watch, true), Some(Ok(())));
+        assert_eq!(
+            tried,
+            vec![
+                b"version two, broken".to_vec(),
+                b"version two, fixed and longer".to_vec()
+            ]
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Linux will not start a program something still holds open for writing;
+    /// a start made in that moment waits for the writer to close it.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_program_still_open_for_writing_is_started_once_it_is_closed() {
+        use std::io::Write;
+        use std::os::unix::fs::PermissionsExt;
+        let dir = temp("busy");
+        let exe = dir.join("prog");
+        let mut writing = std::fs::File::create(&exe).unwrap();
+        writing.write_all(b"#!/bin/sh\nexit 0\n").unwrap();
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let closer = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            drop(writing);
+        });
+
+        let mut child = spawn_detached(&exe, &[]).expect("started once the writer closed it");
+        assert!(child.wait().unwrap().success());
+        closer.join().unwrap();
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
