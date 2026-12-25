@@ -2534,7 +2534,7 @@ impl MockServer {
     // ---- upload ------------------------------------------------------------
 
     /// `drive_public_keys` in folder mode: who can read this folder, and what to
-    /// seal a file key to for each of them.
+    /// seal a file key to for each of them. Without a folder it is refused.
     ///
     /// A reader with no Drive vault comes back with a null key rather than being
     /// left out. That distinction is the whole reason this returns rows instead
@@ -2542,12 +2542,17 @@ impl MockServer {
     /// a key" from "this person is not a reader", and only the first is worth
     /// telling anybody about.
     fn drive_public_keys(&self, body: &Value) -> ServerResult {
-        let folder = body.get("folder_id").and_then(Value::as_i64);
+        // A folder or nothing, as the platform (S80): it takes no list of
+        // members from the caller and answers no request without a folder.
+        let Some(id) = body.get("folder_id").and_then(Value::as_i64) else {
+            return Err(refused(
+                "invalid_request",
+                "Name a folder, or a file or folder to plan keys for.",
+            ));
+        };
         let st = self.state.lock().unwrap();
-        if let Some(id) = folder {
-            if !st.folders.contains_key(&id) {
-                return Err(refused("not_found", "That folder does not exist."));
-            }
+        if !st.folders.contains_key(&id) {
+            return Err(refused("not_found", "That folder does not exist."));
         }
         let keys = vec![json!({
             "identifier": OWNER_USER_ID.to_string(),
@@ -3681,6 +3686,23 @@ mod tests {
         assert!(s
             .action("drive_upload_complete", &json!({ "upload_token": token }))
             .is_err());
+    }
+
+    /// As the platform (S80): reader keys come for a folder, never for a
+    /// request that names none, and the refusal stands.
+    #[test]
+    fn reader_keys_are_given_for_a_folder_and_refused_without_one() {
+        let s = server();
+        let err = s.action("drive_public_keys", &json!({})).unwrap_err();
+        assert_eq!(
+            (err.status, err.data["reason"].as_str(), err.data["standing"].as_bool()),
+            (422, Some("invalid_request"), Some(true))
+        );
+        let folder = s.seed_folder(None, "Vault");
+        let keys = s
+            .action("drive_public_keys", &json!({ "folder_id": folder }))
+            .unwrap();
+        assert_eq!(keys["keys"][0]["user_id"].as_i64(), Some(OWNER_USER_ID));
     }
 
     #[test]

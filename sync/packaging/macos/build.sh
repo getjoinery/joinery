@@ -65,7 +65,7 @@ fi
 echo "=== Joinery Drive $JD_VERSION for macOS (universal2) ==="
 
 for target in "${TARGETS[@]}"; do
-	if ! rustup target list --installed | grep -qx "$target"; then
+	if ! grep -qx "$target" < <(rustup target list --installed); then
 		echo "error: the $target standard library is not installed: rustup target add $target" >&2
 		exit 1
 	fi

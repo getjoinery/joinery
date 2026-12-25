@@ -57,6 +57,9 @@ pub enum EscapeReason {
     IllegalCharacter,
     ReservedStem,
     TrailingDotOrSpace,
+    /// `.` or `..`, which every disk reads as the folder itself and the
+    /// folder above it, never as a name of their own.
+    DotName,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -266,6 +269,19 @@ pub fn to_local_name(remote_name: &str, p: &Personality) -> LocalName {
             let _ = stripped_count;
             reason.get_or_insert(EscapeReason::TrailingDotOrSpace);
         }
+    }
+
+    // `.` and `..` name this folder and the one above it on every disk, so an
+    // item wearing one would be written somewhere other than its own place:
+    // a `..` in another member's share, outside the sync folder (S46). Windows
+    // has already escaped them as trailing dots; every other disk gets the
+    // same spelling.
+    if escaped == "." || escaped == ".." {
+        escaped = escaped
+            .chars()
+            .map(|c| format!("%{:02X}", c as u32))
+            .collect();
+        reason.get_or_insert(EscapeReason::DotName);
     }
 
     if escaped.is_empty() {
@@ -633,6 +649,35 @@ mod tests {
         assert_eq!(
             to_local_name("report.", &Personality::linux()),
             LocalName::AsIs("report.".into())
+        );
+    }
+
+    /// `.` and `..` are never a name a disk holds as one: on every platform
+    /// they come out escaped, the same spelling Windows gives them, so a
+    /// folder called `..` stays inside the sync folder (S46).
+    #[test]
+    fn a_name_of_only_dots_is_escaped_on_every_disk() {
+        for p in [
+            Personality::linux(),
+            Personality::macos(),
+            Personality::hfs_plus(),
+            Personality::windows(),
+        ] {
+            for (name, local) in [(".", "%2E"), ("..", "%2E%2E")] {
+                match to_local_name(name, &p) {
+                    LocalName::Escaped { local: got, .. } => assert_eq!(got, local, "{name:?}"),
+                    other => panic!("{name:?} must be escaped, got {other:?}"),
+                }
+            }
+        }
+        // More dots than two is an ordinary name everywhere but Windows.
+        assert_eq!(
+            to_local_name("...", &Personality::linux()),
+            LocalName::AsIs("...".into())
+        );
+        assert_eq!(
+            to_local_name(".hidden", &Personality::linux()),
+            LocalName::AsIs(".hidden".into())
         );
     }
 

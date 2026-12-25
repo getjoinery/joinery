@@ -65,6 +65,12 @@ pub enum VfsError {
     /// volume; this is its answer, and no retry changes it.
     #[error("this disk cannot hold the name {0}")]
     NameRefused(PathBuf),
+    /// A path that is not inside the sync folder by names alone: a `..` part,
+    /// or a start somewhere else (S46). Nothing is read or written there. A
+    /// write would land outside the sync folder, and a read could send what
+    /// it found up to the server. No retry changes the path.
+    #[error("{0} is not inside the sync folder")]
+    OutsideSyncFolder(PathBuf),
     /// A rename between two volumes: a second disk mounted inside the sync
     /// root, and a move onto it or off it. `mount` is the folder where that
     /// disk starts. A rename never crosses, and no retry changes that; a copy

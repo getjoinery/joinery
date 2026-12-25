@@ -1629,6 +1629,14 @@ impl MemFs {
         let rel = path
             .strip_prefix(&root)
             .map_err(|_| VfsError::NotFound(path.to_path_buf()))?;
+        // As the real disk refuses it (`OsVfs::in_root`): a `..` part leads out
+        // of the sync folder, and nothing is read or written there.
+        if rel
+            .components()
+            .any(|c| !matches!(c, std::path::Component::Normal(_)))
+        {
+            return Err(VfsError::OutsideSyncFolder(path.to_path_buf()));
+        }
         let mut out = String::new();
         for seg in rel.iter() {
             let seg = self.store_name(&seg.to_string_lossy());
@@ -1668,6 +1676,14 @@ impl MemFs {
         let rel = path
             .strip_prefix(&root)
             .map_err(|_| VfsError::NotFound(path.to_path_buf()))?;
+        // As the real disk refuses it (`OsVfs::in_root`): a `..` part leads out
+        // of the sync folder, and nothing is read or written there.
+        if rel
+            .components()
+            .any(|c| !matches!(c, std::path::Component::Normal(_)))
+        {
+            return Err(VfsError::OutsideSyncFolder(path.to_path_buf()));
+        }
         let mut key = String::new();
         for seg in rel.iter() {
             let seg = seg.to_string_lossy().to_string();

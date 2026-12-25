@@ -862,6 +862,11 @@ fn blocker_for(error: &jd_core::ExecError) -> Blocker {
         jd_core::ExecError::Proto(ProtoError::Transport(text)) => {
             Blocker::ServerUnreachable { detail: the_connection_failure_in_words(text) }
         }
+        // Where it sent this computer stays in the log: a person needs only
+        // that it was sent somewhere and went nowhere.
+        jd_core::ExecError::Proto(ProtoError::Redirected { .. }) => Blocker::ServerTrouble {
+            detail: "it sent this computer to another address, which it never follows".into(),
+        },
         // It answered, so it can be reached: what it said, when it said anything.
         jd_core::ExecError::Proto(ProtoError::Api { status, message, .. }) => {
             let said = message.trim().trim_end_matches('.');
@@ -2234,6 +2239,10 @@ mod tests {
         assert_eq!(
             says(api(503, "(no errortype)", jd_proto::NO_ERROR_MESSAGE)),
             "The server reported a problem: it answered 503. Retrying."
+        );
+        assert_eq!(
+            says(ProtoError::Redirected { status: 302, location: "https://elsewhere.invalid/take".into() }),
+            "The server reported a problem: it sent this computer to another address, which it never follows. Retrying."
         );
         assert_eq!(
             says(api(429, "RateLimitError", "Nothing is wrong — try again in 14 minutes.")),

@@ -846,6 +846,12 @@ fn classify(e: &ExecError) -> OpOutcome {
             "this disk cannot hold the name {}; naming will park it",
             p.display()
         )),
+        // A path that leads out of the sync folder (S46): asked again, refused
+        // again, and nothing on it is touched. Held and said.
+        ExecError::Vfs(jd_vfs::VfsError::OutsideSyncFolder(p)) => OpOutcome::Withdrawn(format!(
+            "{} is not inside the sync folder, so nothing is read or written there",
+            p.display()
+        )),
         // A second disk mounted inside the sync folder, and a move onto it or
         // off it: a rename never crosses, so a retry asks the same question
         // of the same two disks for ever. Withdrawn and held (`held_here`)
@@ -1213,6 +1219,11 @@ enum Unplaced {
     /// chain left to build a path out of. Trying again cannot put it back; the
     /// next round plans afresh against the tree as it actually is.
     AncestorMissing,
+    /// A name on the way is not one name: `.`, `..`, empty, or holding a
+    /// separator. Naming escapes every such name before it is placed, so
+    /// meeting one here is a fault, and the path it would build leads out of
+    /// the folder it belongs in -- a `..` out of the sync folder itself.
+    NotOneName,
 }
 
 impl Unplaced {
@@ -1225,6 +1236,9 @@ impl Unplaced {
             // stopped tracking would be noise they cannot act on.
             Unplaced::AncestorMissing => {
                 OpOutcome::Overtaken("the folder it was in is no longer tracked".into())
+            }
+            Unplaced::NotOneName => {
+                OpOutcome::Withdrawn("a name on its path is not one this computer can place".into())
             }
         }
     }
@@ -1304,9 +1318,24 @@ fn walk_to(env: &ExecEnv, entry: &Entry, where_it_stands: bool) -> Result<Option
     }
     let mut path = root;
     for part in parts.iter().rev() {
+        if !one_name(part) {
+            return Ok(Some(Placed::Not(Unplaced::NotOneName)));
+        }
         path.push(part);
     }
     Ok(Some(Placed::At(path)))
+}
+
+/// Whether `part` is one name on this computer's disks, read by the platform's
+/// own path rules: not `.` or `..`, not empty, no separator, no drive prefix.
+/// What a walk pushes is joined onto the sync folder, and anything else would
+/// carry the path somewhere other than where the name stands.
+fn one_name(part: &str) -> bool {
+    let mut parts = std::path::Path::new(part).components();
+    matches!(
+        (parts.next(), parts.next()),
+        (Some(std::path::Component::Normal(name)), None) if name == std::ffi::OsStr::new(part)
+    )
 }
 
 /// Why `path`'s directory is not the directory of folder `parent`, when this
@@ -9524,6 +9553,32 @@ fn hex(bytes: &[u8]) -> String {
 
 #[cfg(test)]
 mod tests {
+
+    /// What a walk joins onto the sync folder is one name or nothing: `..`
+    /// would leave the folder, `.` and a separator would land elsewhere in it.
+    #[test]
+    fn only_one_name_is_joined_onto_a_path() {
+        for name in [
+            "report.txt",
+            "...",
+            ".hidden",
+            "%2E%2E",
+            "a b",
+            ".jd-swap-local-1",
+        ] {
+            assert!(super::one_name(name), "{name:?} is one name");
+        }
+        for name in ["", ".", "..", "a/b", "a/", "/etc", "./a", "../a"] {
+            assert!(!super::one_name(name), "{name:?} is not one name");
+        }
+        #[cfg(windows)]
+        for name in ["a\\b", "C:x", "C:\\"] {
+            assert!(
+                !super::one_name(name),
+                "{name:?} is not one name on Windows"
+            );
+        }
+    }
 
     /// Each reader with an X-Wing key is sealed to and a reader with no vault
     /// is counted. A 32-byte key is a broken answer (Contract), never a Retry

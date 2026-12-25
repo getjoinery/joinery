@@ -67,6 +67,15 @@ pub enum ProtoError {
     },
     #[error("transport: {0}")]
     Transport(String),
+    /// The server answered with a redirect, which this client never follows.
+    ///
+    /// Every request carries the device key, and a followed redirect hands it
+    /// to whatever address the answer names, then takes that address's reply
+    /// for the site's. The API never redirects and a file link never does, so
+    /// one is something to wait out and ask again, like a server that is
+    /// briefly wrong, and never a place to go.
+    #[error("the server answered {status}, sending this computer to {location}; it follows no redirect")]
+    Redirected { status: u16, location: String },
     #[error("response violated the API contract: {0}")]
     Contract(String),
     #[error("not authenticated — login first")]
@@ -413,8 +422,13 @@ impl Client {
     /// As `new`, with the silence limit chosen by the caller. Tests use a short
     /// one so they can watch the client give up without waiting a real minute.
     pub fn with_silence_limit(base_url: &str, silence_limit: std::time::Duration) -> Client {
+        // No redirect is followed (S102): ureq follows five to any host by
+        // default and keeps every header but three, the device key's among
+        // them. A 3xx then comes back as an answer, and `envelope()` and
+        // `download_range_to()` turn it into `Redirected`.
         let builder = || {
             ureq::AgentBuilder::new()
+                .redirects(0)
                 .timeout_connect(std::time::Duration::from_secs(15))
                 .timeout_read(silence_limit)
                 .timeout_write(silence_limit)
@@ -476,10 +490,23 @@ impl Client {
         Ok(req)
     }
 
+    /// A redirect answer as the error it is, or `None` for any other.
+    fn redirected(resp: &ureq::Response) -> Option<ProtoError> {
+        // The address is the server's to choose, and it goes into the log: at
+        // most 200 characters of it.
+        (300..400).contains(&resp.status()).then(|| ProtoError::Redirected {
+            status: resp.status(),
+            location: resp.header("location").unwrap_or("no address").chars().take(200).collect(),
+        })
+    }
+
     /// Unwrap a ureq outcome into the success envelope's `data`.
     fn envelope(outcome: std::result::Result<ureq::Response, ureq::Error>) -> Result<Value> {
         match outcome {
             Ok(resp) => {
+                if let Some(e) = Self::redirected(&resp) {
+                    return Err(e);
+                }
                 let body: Value = resp
                     .into_json()
                     .map_err(|e| ProtoError::Contract(format!("success body is not JSON: {e}")))?;
@@ -813,6 +840,11 @@ impl Client {
             }
             Err(e) => return Err(ProtoError::Transport(e.to_string())),
         };
+        // Before a byte is written: from 0, the redirect's own page would
+        // otherwise land in the file.
+        if let Some(e) = Self::redirected(&resp) {
+            return Err(e);
+        }
         if from > 0 && resp.status() != 206 {
             return Err(ProtoError::Contract(format!(
                 "resume from {from} was answered {} — the range was ignored",

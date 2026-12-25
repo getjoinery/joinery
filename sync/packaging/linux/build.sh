@@ -58,7 +58,7 @@ NFPM_SHA256=0660ca602b2d2d2ae4781a06c692b3eeb9d437ffea05b831d76e41f4a3188783
 
 echo "=== Joinery Drive $JD_VERSION for Linux (x86_64, static) ==="
 
-if ! rustup target list --installed | grep -qx "$TARGET"; then
+if ! grep -qx "$TARGET" < <(rustup target list --installed); then
 	echo "error: the $TARGET standard library is not installed: rustup target add $TARGET" >&2
 	exit 1
 fi
@@ -90,7 +90,7 @@ cargo build --release --locked --manifest-path "$JD_SYNC_DIR/Cargo.toml" \
 for bin in joinery-drive joinery-drive-tray; do
 	# Static means static: a dynamic section here would bring back exactly the
 	# glibc dependency this build exists to avoid.
-	if readelf -d "$BIN/$bin" 2>/dev/null | grep -q NEEDED; then
+	if grep -q NEEDED < <(readelf -d "$BIN/$bin" 2>/dev/null); then
 		echo "error: $bin links a shared library; the musl build is supposed to be static" >&2
 		exit 1
 	fi
@@ -144,7 +144,7 @@ nfpm_bin() {
 		echo "$NFPM"
 		return
 	fi
-	if command -v nfpm >/dev/null 2>&1 && nfpm --version 2>&1 | grep -q "$NFPM_VERSION"; then
+	if command -v nfpm >/dev/null 2>&1 && grep -q "$NFPM_VERSION" < <(nfpm --version 2>&1); then
 		command -v nfpm
 		return
 	fi

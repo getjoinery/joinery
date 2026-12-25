@@ -12113,6 +12113,51 @@ fn a_landing_left_by_a_download_that_never_finished_is_cleared() {
     assert!(!said[0].contains(".jd-land-"), "a landing is never the user's reserved name: {said:?}");
 }
 
+/// S46: a folder another member named `..` or `.` is a folder of that name,
+/// never the folder above the sync folder or the sync folder itself. Raw, Mac
+/// and Linux joined `..` onto the sync folder's path and wrote what it held
+/// beside the sync folder.
+#[test]
+fn a_folder_named_dot_dot_stays_inside_the_sync_folder() {
+    use jd_sim::scenario::Platform;
+    for platform in [Platform::Linux, Platform::MacOs, Platform::Windows] {
+        let world = World::of(9046, &[("box", platform)]);
+        let up = world.server.seed_folder(None, "..");
+        world
+            .server
+            .seed_file(Some(up), "above.txt", b"from a share named dot dot");
+        let here = world.server.seed_folder(None, ".");
+        world
+            .server
+            .seed_file(Some(here), "here.txt", b"from a share named dot");
+        let settled = world.settle().is_some();
+
+        let boxd = world.device("box");
+        let tree = jd_sim::scenario::disk_tree(boxd);
+        let names: Vec<&String> = tree.keys().collect();
+        assert!(
+            boxd.fs
+                .all_paths()
+                .iter()
+                .all(|p| p.split('/').all(|part| part != "." && part != "..")),
+            "{platform:?}: nothing is written under a part named . or ..: {names:?}"
+        );
+        assert!(settled, "{platform:?}: it settles");
+        assert!(
+            boxd.fs.peek("%2E%2E/above.txt").is_some() && boxd.fs.peek("%2E/here.txt").is_some(),
+            "{platform:?}: both folders land under their escaped names: {names:?}"
+        );
+        let mut on_server: Vec<String> =
+            world.server.folders().into_iter().map(|f| f.name).collect();
+        on_server.sort();
+        assert_eq!(
+            on_server,
+            vec![".".to_string(), "..".to_string()],
+            "{platform:?}: nothing renames them"
+        );
+    }
+}
+
 #[test]
 fn probe_escaped_name_lands_escaped() {
     let world = World::of(9001, &[("box", jd_sim::scenario::Platform::Linux), ("pc", jd_sim::scenario::Platform::Windows)]);

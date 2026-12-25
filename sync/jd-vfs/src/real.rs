@@ -82,6 +82,22 @@ impl OsVfs {
         &self.root
     }
 
+    /// `path` is the sync folder or inside it by names alone (S46). Every path
+    /// the engine hands this layer is built down from the root one name at a
+    /// time, so one that is not is a name leading out of it, such as a server
+    /// folder called `..`. Nothing is read or written there: a write would land
+    /// outside the sync folder, and a read could send what it found to the
+    /// server. Naming escapes such names first; this holds if one gets past.
+    fn in_root(&self, path: &Path) -> VfsResult<()> {
+        inside_root(&self.root, path, true)
+    }
+
+    /// [`Self::in_root`], and not the sync folder itself: what a rename, a
+    /// trash or a landing may touch. None of them is ever right for the root.
+    fn below_root(&self, path: &Path) -> VfsResult<()> {
+        inside_root(&self.root, path, false)
+    }
+
     /// Clear out spool files left behind by a previous run.
     ///
     /// These are always safe to remove: a spool file only ever becomes a real
@@ -986,14 +1002,17 @@ impl Vfs for OsVfs {
     }
 
     fn read_dir(&self, path: &Path) -> VfsResult<Vec<DirEntry>> {
+        self.in_root(path)?;
         list_dir(path, &self.personality, false)
     }
 
     fn read_dir_all(&self, path: &Path) -> VfsResult<Vec<DirEntry>> {
+        self.in_root(path)?;
         list_dir(path, &self.personality, true)
     }
 
     fn fingerprint(&self, path: &Path) -> VfsResult<Option<Fingerprint>> {
+        self.in_root(path)?;
         match path.symlink_metadata() {
             Ok(md) if md.is_file() => Ok(Some(as_seen(fingerprint_of(path, &md), &self.personality))),
             Ok(_) => Ok(None),
@@ -1003,6 +1022,7 @@ impl Vfs for OsVfs {
     }
 
     fn fingerprint_and_change_time(&self, path: &Path) -> VfsResult<Option<(Fingerprint, u64)>> {
+        self.in_root(path)?;
         match path.symlink_metadata() {
             Ok(md) if md.is_file() => {
                 // Read only where it decides something, and from the metadata
@@ -1021,6 +1041,7 @@ impl Vfs for OsVfs {
     }
 
     fn directory_id(&self, path: &Path) -> VfsResult<Option<u64>> {
+        self.in_root(path)?;
         match path.symlink_metadata() {
             // symlink_metadata, so a symlink to a directory is not a directory
             // here, exactly as it is not one in a listing.
@@ -1034,10 +1055,12 @@ impl Vfs for OsVfs {
     }
 
     fn directory_identity(&self, path: &Path) -> VfsResult<Option<crate::FileIdentity>> {
+        self.in_root(path)?;
         directory_identity_at(path, &self.personality)
     }
 
     fn tie_break_id(&self, path: &Path) -> VfsResult<u64> {
+        self.in_root(path)?;
         if self.personality.id_tie_break == crate::personality::IdTieBreak::None {
             return Ok(0);
         }
@@ -1052,6 +1075,7 @@ impl Vfs for OsVfs {
     }
 
     fn hash(&self, path: &Path) -> VfsResult<String> {
+        self.in_root(path)?;
         let file = File::open(path).map_err(|e| io_err(path, e))?;
         let mut reader = BufReader::new(file);
         let mut hasher = Sha256::new();
@@ -1067,6 +1091,7 @@ impl Vfs for OsVfs {
     }
 
     fn create_dir(&self, path: &Path) -> VfsResult<()> {
+        self.below_root(path)?;
         folder_on_disk(path)?;
         match fs::create_dir(as_written(path, &self.personality)) {
             Ok(()) => Ok(()),
@@ -1180,6 +1205,8 @@ impl Vfs for OsVfs {
     }
 
     fn rename(&self, from: &Path, to: &Path) -> VfsResult<()> {
+        self.below_root(from)?;
+        self.below_root(to)?;
         folder_on_disk(to)?;
         let to = as_written(to, &self.personality);
         rename_as_stored(from, &to, &self.personality, |from, to| fs::rename(from, to)).map_err(|e| {
@@ -1201,6 +1228,7 @@ impl Vfs for OsVfs {
     }
 
     fn trash(&self, path: &Path) -> VfsResult<()> {
+        self.below_root(path)?;
         if !path.exists() {
             // Already gone. The desired state holds, so this is success — a
             // retry after a crash must not fail on its own prior success.
@@ -1235,6 +1263,7 @@ impl Vfs for OsVfs {
     }
 
     fn spool(&self, target: &Path, op: i64) -> VfsResult<Box<dyn SpoolFile>> {
+        self.below_root(target)?;
         // The op in the name ties a spool a crash left behind to the download
         // that opened it.
         let name = format!(".jd-tmp-op{op}-{}", (self.next_token)());
@@ -1257,6 +1286,7 @@ impl Vfs for OsVfs {
         Ok(Box::new(OsSpoolFile {
             file: Some(file),
             path,
+            root: self.root.clone(),
             personality: self.personality,
             target: target.to_path_buf(),
             folder_at_open,
@@ -1268,11 +1298,13 @@ impl Vfs for OsVfs {
     }
 
     fn open_read(&self, path: &Path) -> VfsResult<Box<dyn crate::ReadSeek>> {
+        self.in_root(path)?;
         let f = File::open(path).map_err(|e| io_err(path, e))?;
         Ok(Box::new(BufReader::new(f)))
     }
 
     fn open_file(&self, path: &Path) -> VfsResult<Option<(Box<dyn crate::ReadSeek>, Fingerprint)>> {
+        self.in_root(path)?;
         // A symlink is not a file here, exactly as `fingerprint` says. Asked
         // of the path first, so that nothing else is opened at all; the open
         // itself then refuses a link put there since (`open_not_following`).
@@ -1398,9 +1430,27 @@ impl Drop for OsScratchReader {
     }
 }
 
+/// The rule under [`OsVfs::in_root`]: `path` is `root` followed by names
+/// alone, and is `root` itself only when `root_itself` allows it.
+fn inside_root(root: &Path, path: &Path, root_itself: bool) -> VfsResult<()> {
+    match path.strip_prefix(root) {
+        Ok(rel)
+            if (root_itself || !rel.as_os_str().is_empty())
+                && rel
+                    .components()
+                    .all(|c| matches!(c, std::path::Component::Normal(_))) =>
+        {
+            Ok(())
+        }
+        _ => Err(VfsError::OutsideSyncFolder(path.to_path_buf())),
+    }
+}
+
 struct OsSpoolFile {
     file: Option<File>,
     path: PathBuf,
+    /// The sync folder, which the file lands below and nowhere else.
+    root: PathBuf,
     personality: Personality,
     #[allow(dead_code)]
     target: PathBuf,
@@ -1797,6 +1847,10 @@ impl SpoolFile for OsSpoolFile {
         target: &Path,
         expect: Option<Fingerprint>,
     ) -> VfsResult<Fingerprint> {
+        if let Err(e) = inside_root(&self.root, target, false) {
+            let _ = fs::remove_file(&self.path);
+            return Err(e);
+        }
         let spool = self.path.clone();
         let result = self.try_commit(target, expect);
         if result.is_err() {
@@ -1940,6 +1994,85 @@ mod tests {
         OsVfs::new(root, dir.path().join("spool")).unwrap()
     }
 
+    /// Nothing is read or written outside the sync folder, whichever call is
+    /// asked (S46): a `..` below the root, a path that starts elsewhere, and,
+    /// for what moves, trashes or lands a thing, the root itself.
+    #[test]
+    fn every_call_refuses_a_path_outside_the_sync_folder() {
+        let dir = TempDir::new("outside");
+        let v = vfs(&dir);
+        let root = v.root_path().to_path_buf();
+        fs::write(dir.path().join("beside.txt"), "the member's own file").unwrap();
+        fs::write(root.join("inside.txt"), "a synced file").unwrap();
+        let out = |r: VfsResult<()>| matches!(r, Err(VfsError::OutsideSyncFolder(_)));
+        for p in [
+            root.join("../beside.txt"),
+            root.join("sub/../../beside.txt"),
+            dir.path().join("beside.txt"),
+        ] {
+            assert!(out(v.read_dir(&p).map(drop)), "read_dir {p:?}");
+            assert!(out(v.read_dir_all(&p).map(drop)), "read_dir_all {p:?}");
+            assert!(out(v.fingerprint(&p).map(drop)), "fingerprint {p:?}");
+            assert!(
+                out(v.fingerprint_and_change_time(&p).map(drop)),
+                "fingerprint_and_change_time {p:?}"
+            );
+            assert!(out(v.directory_id(&p).map(drop)), "directory_id {p:?}");
+            assert!(
+                out(v.directory_identity(&p).map(drop)),
+                "directory_identity {p:?}"
+            );
+            assert!(out(v.tie_break_id(&p).map(drop)), "tie_break_id {p:?}");
+            assert!(out(v.hash(&p).map(drop)), "hash {p:?}");
+            assert!(out(v.open_read(&p).map(drop)), "open_read {p:?}");
+            assert!(out(v.open_file(&p).map(drop)), "open_file {p:?}");
+            assert!(
+                out(v.create_dir(&p.with_extension("d"))),
+                "create_dir {p:?}"
+            );
+            assert!(
+                out(v.rename(&root.join("inside.txt"), &p)),
+                "rename onto {p:?}"
+            );
+            assert!(
+                out(v.rename(&p, &root.join("taken.txt"))),
+                "rename from {p:?}"
+            );
+            assert!(out(v.trash(&p)), "trash {p:?}");
+            assert!(out(v.spool(&p, 1).map(drop)), "spool {p:?}");
+        }
+        let mut landing = v.spool(&root.join("landed.txt"), 2).unwrap();
+        landing.write_all(b"from the server").unwrap();
+        assert!(
+            out(landing.commit(&root.join("../landed.txt"), None).map(drop)),
+            "a landing outside"
+        );
+        for (what, r) in [
+            ("trash the root", v.trash(&root)),
+            ("rename the root", v.rename(&root, &root.join("elsewhere"))),
+            (
+                "rename onto the root",
+                v.rename(&root.join("inside.txt"), &root),
+            ),
+            ("create the root", v.create_dir(&root)),
+        ] {
+            assert!(out(r), "{what}");
+        }
+        assert_eq!(
+            fs::read_to_string(dir.path().join("beside.txt")).unwrap(),
+            "the member's own file"
+        );
+        assert!(
+            !dir.path().join("landed.txt").exists() && root.join("inside.txt").exists(),
+            "nothing moved"
+        );
+        // Inside, everything still works.
+        v.create_dir(&root.join("a")).unwrap();
+        v.rename(&root.join("inside.txt"), &root.join("a/inside.txt"))
+            .unwrap();
+        assert!(v.read_dir(&root).is_ok() && v.hash(&root.join("a/inside.txt")).is_ok());
+    }
+
     /// A finished scratch file reads back what was written to it, from its
     /// start, and is gone once the reader is dropped. An encrypted upload
     /// sends its ciphertext this way; a write-only handle failed every one.
@@ -1950,7 +2083,7 @@ mod tests {
     fn a_folder_that_lists_but_will_not_be_entered_fails_the_listing() {
         use std::os::unix::fs::PermissionsExt;
         let dir = TempDir::new("no_execute");
-        let sub = dir.path().join("nox");
+        let sub = vfs(&dir).root_path().join("nox");
         fs::create_dir(&sub).unwrap();
         fs::write(sub.join("a.txt"), b"a").unwrap();
         fs::set_permissions(&sub, fs::Permissions::from_mode(0o444)).unwrap();
@@ -1968,7 +2101,7 @@ mod tests {
     #[test]
     fn a_file_listed_as_a_folder_is_not_found() {
         let dir = TempDir::new("file_as_folder");
-        let f = dir.path().join("f");
+        let f = vfs(&dir).root_path().join("f");
         fs::write(&f, b"f").unwrap();
         let listed = vfs(&dir).read_dir(&f);
         assert!(matches!(listed, Err(VfsError::NotFound(_))), "{listed:?}");
@@ -2015,9 +2148,9 @@ mod tests {
     fn a_landing_the_folder_refuses_names_the_file_not_the_spool() {
         use std::os::unix::fs::PermissionsExt;
         let dir = TempDir::new("no_landing");
-        let sub = dir.path().join("ro");
-        fs::create_dir(&sub).unwrap();
         let v = vfs(&dir);
+        let sub = v.root_path().join("ro");
+        fs::create_dir(&sub).unwrap();
         let target = sub.join("new.txt");
         let mut w = v.spool(&target, 0).unwrap();
         w.write_all(b"new").unwrap();
@@ -2068,9 +2201,9 @@ mod tests {
     fn a_landing_across_a_volume_names_the_file_not_the_landing() {
         use std::os::unix::fs::PermissionsExt;
         let dir = TempDir::new("no_landing_across");
-        let sub = dir.path().join("ro");
-        fs::create_dir(&sub).unwrap();
         let v = vfs(&dir);
+        let sub = v.root_path().join("ro");
+        fs::create_dir(&sub).unwrap();
         let target = sub.join("big.bin");
         let mut spool = spool_across(&v, &target, |_| {});
         spool.write_all(b"big").unwrap();
@@ -2094,10 +2227,12 @@ mod tests {
     fn a_name_that_is_not_text_is_listed_for_what_it_is() {
         use std::os::unix::ffi::OsStrExt;
         let dir = TempDir::new("not_text");
+        let v = vfs(&dir);
+        let root = v.root_path();
         let name = std::ffi::OsStr::from_bytes(b"dir\xff");
-        fs::create_dir(dir.path().join(name)).unwrap();
-        fs::write(dir.path().join("ok.txt"), b"a").unwrap();
-        let listed = vfs(&dir).read_dir_all(dir.path()).unwrap();
+        fs::create_dir(root.join(name)).unwrap();
+        fs::write(root.join("ok.txt"), b"a").unwrap();
+        let listed = v.read_dir_all(root).unwrap();
         let odd: Vec<_> = listed.iter().filter(|e| e.kind == EntryKind::NameNotText).collect();
         assert_eq!(odd.len(), 1, "{listed:?}");
         assert!(listed.iter().any(|e| e.name == "ok.txt" && e.kind == EntryKind::File), "{listed:?}");
@@ -2559,6 +2694,7 @@ mod tests {
         let mut spool = Box::new(OsSpoolFile {
             file: Some(File::create(&path).unwrap()),
             path,
+            root: v.root.clone(),
             personality: v.personality,
             target: target.clone(),
             folder_at_open: directory_identity_at(target.parent().unwrap(), &v.personality).unwrap().unwrap(),
@@ -2684,6 +2820,7 @@ mod tests {
         Box::new(OsSpoolFile {
             file: Some(File::create(&path).unwrap()),
             path,
+            root: v.root.clone(),
             personality: v.personality,
             target: target.to_path_buf(),
             folder_at_open: directory_identity_at(target.parent().unwrap(), &v.personality).unwrap().unwrap(),

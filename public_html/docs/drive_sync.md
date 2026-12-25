@@ -393,6 +393,13 @@ deadline covers a reused connection's reads and never its writes: a call's few
 hundred bytes fit the send buffer, and anything with a large body goes on a
 connection of its own.
 
+No connection follows a redirect. Every call carries the device key, and a
+followed redirect would hand it to whatever address the answer names and take
+that address's reply for the site's. Neither the API nor a file link redirects,
+so a 3xx is waited out and asked again, as a server error is: the log names the
+address it pointed to, and the tray says the server sent this computer to
+another address, which it never follows.
+
 The daemon's control thread says it (`Shared::send`), for the tray, the CLI,
 the settings page, and the update thread installing an update alike; the
 command still waits in the queue, and the loop acts on it once the pass is out.
@@ -612,8 +619,13 @@ answers:
 - **The same as on the server** — the overwhelming majority.
 - **An adjusted name**, recorded in the entry's `local_name`. `Q3: final.xlsx`
   becomes `Q3%3A final.xlsx` on Windows; `CON.txt` and `report.` are escaped for
-  the same reason. The recorded mapping is authoritative — the escape is not
-  relied on to be reversible, so a genuine `%3A` in a filename is not a trap.
+  the same reason. A name of only `.` or `..` is escaped on every computer, to
+  `%2E` and `%2E%2E`: a disk reads those as the folder itself and the folder
+  above it, so a folder another member named `..` would otherwise be written
+  outside the sync folder. The server refuses those two names as well, and
+  whatever a name says, the client reads and writes nothing outside the sync
+  folder. The recorded mapping is authoritative — the escape is not relied on
+  to be reversible, so a genuine `%3A` in a filename is not a trap.
 - **It cannot exist here** — recorded as `unsyncable` with a reason, and
   surfaced.
 

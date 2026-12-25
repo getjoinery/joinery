@@ -114,7 +114,7 @@ findings_for() {
 	local e at
 	while IFS= read -r e; do
 		[ -z "$e" ] && continue
-		echo "$e" | grep -qE 'green$' && continue
+		grep -qE 'green$' <<< "$e" && continue
 		at=$(entry_epoch "$e")
 		[[ "$at" =~ ^[0-9]+$ ]] && [ $(( now - at )) -gt $(( WINDOW_HOURS * 3600 )) ] && continue
 		echo "red: ${e:0:400}"
