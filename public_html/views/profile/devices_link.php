@@ -49,7 +49,7 @@
                     'action' => '/profile/devices/link',
                 ]);
                 $formwriter->begin_form();
-                devices_link_logic_form($formwriter, $page_vars, array_merge($_GET, $_POST));
+                devices_link_logic_form($formwriter, new User((int)SessionControl::get_instance()->get_user_id(), TRUE), array_merge($_GET, $_POST, $params ?? []));
                 echo '<button type="button" id="dlkDeny" class="btn btn-secondary">Not me — refuse</button>';
                 $formwriter->end_form();
                 ?>

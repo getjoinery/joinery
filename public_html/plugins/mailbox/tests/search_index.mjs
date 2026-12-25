@@ -14,9 +14,10 @@
  *     (fixtures/device_hits_vector.json, read by fortress_search_test.php);
  *   - the benchmark: 20,000 synthetic messages at the 32 KB search-text cap,
  *     held to what 100,000 may cost, in proportion: saved (gzip) size at most
- *     60 MB and a two-word query under 50 ms (best of three). The numbers are
+ *     60 MB and a two-word query under 50 ms (the fastest of twenty). The numbers are
  *     printed. SEARCH_BENCH_MESSAGES=100000 runs it at full size, in minutes.
  *
+ * @version 1.2 - a query's fastest of twenty tries, so a busy machine does not fail it
  * @version 1.1 - the benchmark takes 20,000 messages, against limits in proportion
  */
 
@@ -218,9 +219,10 @@ section('Benchmark');
 	const qs = ['w1 w2', 'w5 w9', 'w0 w3', 'w10 wa0', 'w2 w7'];
 	let worst = 0;
 	for (const q of qs) {
-		// Best of three: the gate shares the machine with the rest of the run.
+		// The fastest of twenty: a query takes 2 or 3 ms here, the most allowed is
+		// 10, and one wait for a processor in a full run is longer than that.
 		let best = Infinity;
-		for (let k = 0; k < 3; k++) {
+		for (let k = 0; k < 20; k++) {
 			const s = Date.now();
 			await idx.search(store, q);
 			best = Math.min(best, Date.now() - s);

@@ -23,7 +23,7 @@ import (
 	"time"
 )
 
-const daemonVersion = "1.2.0"
+const daemonVersion = "1.2.1"
 
 const (
 	maxWrap   = 64

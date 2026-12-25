@@ -30,6 +30,7 @@
  *
  * Run: php tests/run.php db --filter=sandbox_pages
  *
+ * @version 1.5 - its secret is refused at level 8 and saved at the level that may set one
  * @version 1.4 - its rows are named by harness_fixture_name(), so another run leaves them alone while this one lives
  * @version 1.3 - slots are filled in this run's own lock folder (sandbox_lock_dir())
  * @version 1.2 - its model is a model file; a table section names its own columns (spec sandboxed_plugin_model_files)
@@ -140,11 +141,17 @@ try {
 	$admin = make_user('SbxAdmin', 8);
 	$sign_in($admin);
 	$page_logic = 'adm/logic/admin_sandbox_page_logic.php';
-	$result = harness_call_logic($page_logic, 'admin_sandbox_page_logic', array(
+	$new_settings = array(
 		'plugin' => $name, 'page' => 'main', 'action' => 'settings',
 		$channel => 'random', $secret => 'https://hooks.example.com/abc', 'enabled' => '',
-	), 'POST');
-	check(!$result->error, 'The settings section saves', (string)$result->error);
+	);
+	$result = harness_call_logic($page_logic, 'admin_sandbox_page_logic', $new_settings, 'POST');
+	$forget_settings($name);
+	check(!$result->redirect && SandboxSettings::values($name) === array('channel' => 'general', 'webhook_url' => '', 'enabled' => '1'),
+		'A save that sets its secret is refused whole below level ' . SettingsWriter::SECRET_WRITE_PERMISSION, json_encode(SandboxSettings::values($name)));
+	$sign_in(make_user('SbxKeyAdmin', SettingsWriter::SECRET_WRITE_PERMISSION));
+	$result = harness_call_logic($page_logic, 'admin_sandbox_page_logic', $new_settings, 'POST');
+	check(!$result->error && $result->redirect, 'The settings section saves at that level', (string)$result->error);
 	$forget_settings($name);
 	$values = SandboxSettings::values($name);
 	check($values['channel'] === 'random' && $values['webhook_url'] === 'https://hooks.example.com/abc',
@@ -155,6 +162,7 @@ try {
 	), 'POST');
 	$forget_settings($name);
 	check(SandboxSettings::values($name)['webhook_url'] === 'https://hooks.example.com/abc', 'A value failing its declared rule is refused');
+	$sign_in($admin);
 
 	section('The admin page');
 	$class = SandboxManifest::classFor($name, 'Thing');

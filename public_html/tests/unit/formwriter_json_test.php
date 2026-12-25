@@ -308,9 +308,6 @@ foreach ($builders as $action => $logic_file) {
         continue;
     }
     $descriptor = call_user_func($descriptor_fn);
-    if (!empty($descriptor['auth']['requires_browser_session'])) {
-        continue;   // a web page's own builder: no app fetches its definition
-    }
     $form = new FormWriterV2JSON($action);
     // As ApiLogicEndpoint::serveForm() calls it: a signed-in form gets its
     // user (unsaved here, since this test writes nothing), a sessionless one null.

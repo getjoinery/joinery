@@ -126,6 +126,7 @@
         "/profile/dns_filtering/querylog",
         "/profile/dns_filtering/scheduled_block_edit",
         "/profile/dns_filtering/test",
+        "/profile/email_try_again",
         "/profile/event_register_finish",
         "/profile/events/sessions",
         "/profile/events/sessions_course",

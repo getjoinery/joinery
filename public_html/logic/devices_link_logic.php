@@ -18,6 +18,8 @@
  * linked computer is a Drive sync client), or the user holds a client-custody
  * content vault (a phone reading Fortress mail).
  *
+ * @version 1.5 - the form is built from the person, as every API form is: its own address was handed the User where
+ *                 it read the page's data, and failed
  * @version 1.4 - with Drive off the encrypted-folders checkbox is not offered, whatever vault is left over
  * @version 1.3 - open to anyone holding a content vault, not only with Drive on
  * @version 1.2 - content vaults only: the root vault is never handed to a device
@@ -26,7 +28,6 @@
 
 function devices_link_logic(array $input): LogicResult {
 	require_once(PathHelper::getIncludePath('includes/LogicResult.php'));
-	require_once(PathHelper::getIncludePath('includes/VaultClientCustody.php'));
 
 	$session = SessionControl::get_instance();
 	$session->check_permission(0);
@@ -35,6 +36,18 @@ function devices_link_logic(array $input): LogicResult {
 	if (!DeviceLink::linking_available($user_id)) {
 		return LogicResult::error('There is nothing to hand a device: turn on Drive or set up an end-to-end vault first.');
 	}
+
+	return LogicResult::render(array('code' => trim((string)($input['code'] ?? ''))) + devices_link_offers($user_id));
+}
+
+/**
+ * What this person can hand a device: Drive's encrypted folders, and each
+ * other client-custody vault they have set up.
+ *
+ * @return array{has_vault: bool, drive_on: bool, client_scopes: array}
+ */
+function devices_link_offers(int $user_id): array {
+	require_once(PathHelper::getIncludePath('includes/VaultClientCustody.php'));
 
 	// Whether to offer the encrypted-folders checkbox at all. Offering it to
 	// someone with no vault would be offering to share a key that does not
@@ -67,33 +80,33 @@ function devices_link_logic(array $input): LogicResult {
 		}
 	}
 
-	return LogicResult::render(array(
-		'code'          => trim((string)($input['code'] ?? '')),
+	return array(
 		'has_vault'     => $has_vault,
 		'drive_on'      => $drive_on,
 		'client_scopes' => $client_scopes,
-	));
+	);
 }
 
 /**
- * The approval form. Shared with GET /api/v1/form/devices_link so a native
- * client (or a future app screen) renders the same fields the website does.
+ * The approval form, for the page and for GET /api/v1/form/devices_link: the
+ * same fields in both, by what $user can hand a device.
  */
-function devices_link_logic_form($formwriter, $page_vars = array(), $input = array()) {
+function devices_link_logic_form($formwriter, $user = null, $input = array()) {
+	$offers = $user && $user->key ? devices_link_offers((int)$user->key) : array();
 	$formwriter->textinput('code', 'Code from the device', array(
 		'required' => true,
-		'value'    => $page_vars['code'] ?? '',
+		'value'    => trim((string)($input['code'] ?? '')),
 		'helptext' => 'Eight characters, shown on the computer or phone you are linking.',
 	));
 
-	if (!empty($page_vars['has_vault'])) {
+	if (!empty($offers['has_vault'])) {
 		$formwriter->checkboxinput('enable_vault', 'Let this device open my encrypted folders', array(
 			'helptext' => 'You will be asked to unlock your vault. Your key is sealed to this device in your browser — the server never sees it. Leave this off and the device syncs everything except encrypted folders.',
 		));
 	}
 
 	// One per other vault, named vault_scope_{scope}; each is its own unlock.
-	foreach (($page_vars['client_scopes'] ?? array()) as $cs) {
+	foreach (($offers['client_scopes'] ?? array()) as $cs) {
 		$formwriter->checkboxinput('vault_scope_' . $cs['scope'], 'Let this device open my ' . lcfirst($cs['label']), array(
 			'helptext' => 'You will be asked to unlock this vault too. Its key is sealed to this device in your browser, the same way.',
 		));

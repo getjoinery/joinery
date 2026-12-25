@@ -61,27 +61,30 @@ func (s *server) release(n int64) {
 // the one it made.
 type ownedSocket struct {
 	path string
-	ino  uint64
+	made *os.File // the socket file itself, held open (see openSocketFile)
 	lock *os.File
 }
 
-func inodeOf(path string) (uint64, bool) {
-	fi, err := os.Lstat(path)
-	if err != nil {
-		return 0, false
-	}
-	st, ok := fi.Sys().(*syscall.Stat_t)
-	if !ok {
-		return 0, false
-	}
-	return st.Ino, true
+// oPath is Linux's O_PATH, which package syscall does not name: a handle on
+// the file, not on what it does, so it opens a socket.
+const oPath = 0x200000
+
+// openSocketFile holds the socket file at path. While it is held its inode
+// number stays taken; a disk file system gives a freed number to the next
+// file, and a site container's /run is one, so the number alone could be
+// another socket's.
+func openSocketFile(path string) (*os.File, error) {
+	return os.OpenFile(path, oPath|syscall.O_NOFOLLOW, 0)
 }
 
 // release removes the socket if it is still this process's, and drops the lock.
 func (o *ownedSocket) release() {
-	if ino, ok := inodeOf(o.path); ok && ino == o.ino {
-		os.Remove(o.path)
+	if mine, err := o.made.Stat(); err == nil {
+		if now, err := os.Lstat(o.path); err == nil && os.SameFile(mine, now) {
+			os.Remove(o.path)
+		}
 	}
+	o.made.Close()
 	o.lock.Close()
 }
 
@@ -122,12 +125,12 @@ func listen(path string, mode os.FileMode) (*net.UnixListener, *ownedSocket, err
 		return fail(err)
 	}
 	l.SetUnlinkOnClose(false) // release() unlinks, and only its own socket
-	ino, ok := inodeOf(path)
-	if !ok {
+	made, err := openSocketFile(path)
+	if err != nil {
 		l.Close()
-		return fail(fmt.Errorf("cannot stat %s", path))
+		return fail(err)
 	}
-	own := &ownedSocket{path: path, ino: ino, lock: lock}
+	own := &ownedSocket{path: path, made: made, lock: lock}
 	if err := os.Chmod(path, mode); err != nil {
 		l.Close()
 		own.release()
