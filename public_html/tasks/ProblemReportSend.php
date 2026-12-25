@@ -2,11 +2,11 @@
 require_once(PathHelper::getIncludePath('includes/ScheduledTaskInterface.php'));
 
 /**
- * ProblemReportSend — retry problem reports that have not reached the upgrade
- * source yet.
+ * ProblemReportSend — retry problem reports that have not reached the
+ * support site yet.
  *
  * A report is sent once when the member presses Send. If that fails (the
- * upgrade source is down, the network is out) the row is left queued or
+ * support site is down, the network is out) the row is left queued or
  * failed, and this hourly pass tries again, up to ProblemReport::MAX_ATTEMPTS
  * tries in all. After that the row stays failed with its reason, which the
  * admin Problem Reports page shows. Nothing is sent while the operator's
@@ -16,10 +16,11 @@ require_once(PathHelper::getIncludePath('includes/ScheduledTaskInterface.php'));
  * fault goes as a report, and recurrences counted since the last send go as a
  * count the receiver adds to the report it holds.
  *
- * The same pass asks the upgrade source how the reports members sent stand
+ * The same pass asks the support site how the reports members sent stand
  * (ProblemReport::askStatus()) and tells each member whose problem is fixed in
  * the version this site runs (ProblemReport::tellFixed()).
  *
+ * @version 1.2.1 - wording: reports go to the support site (ProblemReport::destinationUrl())
  * @version 1.2.0 - asks the upgrade source how members' reports stand, and tells a member whose problem is fixed here
  * @version 1.1.0 - sends automatic reports and their counts
  * @version 1.0.0

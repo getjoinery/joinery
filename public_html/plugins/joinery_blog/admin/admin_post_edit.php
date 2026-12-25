@@ -5,6 +5,7 @@
 
 
 	$session = SessionControl::get_instance();
+	$settings = Globalvars::get_instance();
 
 	// CRITICAL: Check edit_primary_key_value (form submission) first, fallback to GET
 	if (isset($_POST['edit_primary_key_value'])) {

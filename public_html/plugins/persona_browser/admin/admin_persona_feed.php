@@ -38,9 +38,9 @@ $page->admin_header(array(
         .pb-toolbar { display:flex; justify-content:space-between; align-items:center; gap:1rem; margin-bottom:1rem; }
         .pb-toolbar form { margin:0; }
         .pb-post { border:1px solid var(--jy-border, #d9dbe0); border-radius:12px; padding:1rem 1.25rem; margin-bottom:1rem; background:var(--jy-surface, #fff); }
-        .pb-head { display:flex; justify-content:space-between; align-items:center; gap:1rem; margin-bottom:.4rem; }
+        .pb-head { display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:.25rem 1rem; margin-bottom:.4rem; }
         .pb-author { font-weight:600; }
-        .pb-headside { display:flex; align-items:center; gap:.15rem; flex-shrink:0; }
+        .pb-headside { display:flex; flex-wrap:wrap; align-items:center; gap:.15rem; max-width:100%; }
         .pb-date { font-size:.8rem; color:var(--jy-muted, #6b7280); white-space:nowrap; margin-right:.35rem; }
         .pb-iconbtn { border:0; background:none; cursor:pointer; color:var(--jy-muted, #6b7280); font-size:1.1rem; line-height:1; padding:.3rem .45rem; border-radius:6px; }
         .pb-iconbtn:hover { background:var(--jy-hover, #f1f2f4); color:inherit; }
@@ -62,7 +62,7 @@ $page->admin_header(array(
         .pb-badge-net { display:inline-flex; align-items:center; justify-content:center; width:18px; height:18px; border-radius:50%; margin-right:.45rem; vertical-align:-3px; }
         .pb-badge-net svg { width:10px; height:10px; fill:#fff; display:block; }
         .pb-net-facebook .pb-badge-net { background:#1877f2; }
-        .pb-message { white-space:pre-wrap; line-height:1.5; }
+        .pb-message { white-space:pre-wrap; overflow-wrap:anywhere; line-height:1.5; }
         .pb-message.pb-clamped { max-height:9em; overflow:hidden; position:relative; }
         .pb-message.pb-clamped::after { content:""; position:absolute; left:0; right:0; bottom:0; height:2.5em; background:linear-gradient(to bottom, transparent, var(--jy-surface, #fff)); }
         .pb-more { display:inline-block; margin-top:.35rem; border:0; background:none; padding:0; cursor:pointer; color:var(--jy-link, #1d4ed8); font-size:.9rem; font-weight:600; }

@@ -3,6 +3,15 @@
 
 	require_once(PathHelper::getIncludePath('includes/AdminPage.php'));
 
+	/**
+	 * Set by the file below, which reads the form's values and runs the query:
+	 * @var string $startdate
+	 * @var string $enddate
+	 * @var int|string $interval
+	 * @var int|string $usrdisabled
+	 * @var string $sql
+	 * @var array $intervals
+	 */
 	require_once(PathHelper::getIncludePath('data/admin_analytics_activitybydate_data.php'));
 
 $session = SessionControl::get_instance();

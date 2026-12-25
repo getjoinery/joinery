@@ -25,6 +25,7 @@
  * Runs as root under the automatic runner (WP9); nothing here writes outside
  * the clone directory.
  *
+ * @version 1.7 - folder_files(): a few files of one folder, without a clone (glibc's advisories)
  * @version 1.6 - owner 2026-12-12: for a trust=unsigned project, a fix commit its advisory names that this line has
  *                no copy of is taken from the branch that holds it (glibc: its main branch); a copy cherry-picked
  *                from another named commit is left out
@@ -51,6 +52,7 @@ class UpstreamFixFinder {
 	const CLONE_TIMEOUT = 3600;
 	const FETCH_TIMEOUT = 900;
 	const GIT_TIMEOUT = 300;
+	const FOLDER_TIMEOUT = 120;
 
 	/**
 	 * The commits that fix $cve in $source's upstream.
@@ -509,6 +511,61 @@ class UpstreamFixFinder {
 			return '';
 		} finally {
 			self::run(array('rm', '-rf', $home), 60);
+		}
+	}
+
+	/** Whether this machine has git: every server install does, a site container does not. */
+	public static function has_git(): bool {
+		return self::run(array('git', '--version'), 10)['code'] === 0;
+	}
+
+	/**
+	 * Some files of one folder at a branch's head, by name, without a clone:
+	 * the newest commit's folder lists alone, then the chosen files in one
+	 * request. Null when the folder or any chosen file cannot be read, or when
+	 * $choose names one the folder does not hold; empty when it takes none.
+	 *
+	 * @param callable(list<string>): list<string> $choose the file names to read, of those the folder holds
+	 * @return array<string, string>|null
+	 */
+	public static function folder_files(string $url, string $ref, string $folder, callable $choose): ?array {
+		$dir = rtrim(sys_get_temp_dir(), '/') . '/upstream-folder-' . getmypid() . '-' . bin2hex(random_bytes(4));
+		if (!@mkdir($dir, 0700)) {
+			return null;
+		}
+		try {
+			// Git looks for a login file in HOME, and every account may write in the folder above.
+			$home = array('HOME' => $dir);
+			$fetch = array('fetch', '--quiet', '--no-tags', '--depth=1', '--filter=blob:none', $url);
+			if (self::run(array('git', 'init', '--quiet', '--bare', $dir), 30)['code'] !== 0
+					|| self::git($dir, array_merge($fetch, array($ref)), self::FOLDER_TIMEOUT, $home)['code'] !== 0) {
+				return null;
+			}
+			$list = self::git($dir, array('ls-tree', '-z', 'FETCH_HEAD', trim($folder, '/') . '/'));
+			if ($list['code'] !== 0 || !preg_match_all('~(?:^|\0)\d+ blob ([0-9a-f]{40,64})\t([^\0]+)~', $list['out'], $m, PREG_SET_ORDER)) {
+				return null;
+			}
+			$ids = array();
+			foreach ($m as $f) { $ids[basename($f[2])] = $f[1]; }
+			$chosen = array_flip($choose(array_keys($ids)));
+			if (array_diff_key($chosen, $ids)) {
+				return null;
+			}
+			$ids = array_intersect_key($ids, $chosen);
+			if ($ids && self::git($dir, array_merge($fetch, array_values(array_unique($ids))), self::FOLDER_TIMEOUT, $home)['code'] !== 0) {
+				return null;
+			}
+			$files = array();
+			foreach ($ids as $name => $id) {
+				$r = self::git($dir, array('cat-file', 'blob', $id), 30, array('GIT_NO_LAZY_FETCH' => '1'));
+				if ($r['code'] !== 0) {
+					return null;
+				}
+				$files[$name] = $r['out'];
+			}
+			return $files;
+		} finally {
+			self::run(array('rm', '-rf', $dir), 60);
 		}
 	}
 

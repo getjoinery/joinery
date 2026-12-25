@@ -678,6 +678,9 @@ body.jy-chrome-min .jy-chrome-strip {
 .jy-social-links a:hover { color: var(--jy-color-text); }
 .jy-social-links svg { width: 20px; height: 20px; display: block; fill: currentColor; }
 
+/* A bare file picker is wider than a phone in most browsers */
+.jy-ui input[type="file"] { max-width: 100%; }
+
 /* Page structure helpers */
 .jy-container { max-width: 1200px; margin: 0 auto; padding: 0 var(--jy-space-5); }
 .page-content { max-width: 1200px; margin: 0 auto; padding: var(--jy-space-8) var(--jy-space-5); }
@@ -1699,7 +1702,7 @@ body.jy-default .jy-app-bar h1 { font-size: var(--jy-text-xl); font-weight: 600;
 }
 @media (max-width: 640px) {
   .jy-ui .grid-3,
-  .jy-ui .grid-2 { grid-template-columns: 1fr; }
+  .jy-ui .grid-2 { grid-template-columns: minmax(0, 1fr); }
   .jy-ui .auth-page,
   .jy-ui .auth-wrap { padding: var(--jy-space-4) var(--jy-space-3); }
   .jy-ui .auth-card { padding: var(--jy-space-5); }
@@ -2306,6 +2309,7 @@ dialog.jy-ui.cal-form-dialog[open] { display: block; overflow-y: auto; }
 
 /* ─── 404 page (views/404.php) ─────────────────────────────────── */
 .jy-ui .jy-e404-section { min-height: 75vh; display: flex; align-items: center; padding: 4rem 0; }
+.jy-ui .jy-e404-section > .jy-container { min-width: 0; }
 .jy-ui .jy-e404-grid { align-items: center; gap: 3rem; }
 .jy-ui .jy-e404-visual { text-align: center; }
 .jy-ui .jy-e404-num { font-size: 8rem; font-weight: 900; color: var(--jy-color-primary); opacity: .15; line-height: 1; }
@@ -2317,7 +2321,7 @@ dialog.jy-ui.cal-form-dialog[open] { display: block; overflow-y: auto; }
 .jy-ui .jy-e404-lead { font-size: 1.0625rem; color: var(--jy-color-text-muted); margin-bottom: 2rem; }
 .jy-ui .jy-e404-search { margin-bottom: 2rem; }
 .jy-ui .jy-e404-search-row { display: flex; gap: 0; }
-.jy-ui .jy-e404-search-input { flex: 1; padding: .75rem 1rem; border: 1px solid var(--jy-color-border); border-right: none; border-radius: 4px 0 0 4px; font-size: 1rem; }
+.jy-ui .jy-e404-search-input { flex: 1; min-width: 0; padding: .75rem 1rem; border: 1px solid var(--jy-color-border); border-right: none; border-radius: 4px 0 0 4px; font-size: 1rem; }
 .jy-ui .jy-e404-search-btn { border-radius: 0 4px 4px 0; }
 .jy-ui .jy-e404-btns { display: flex; gap: 1rem; flex-wrap: wrap; margin-bottom: 2rem; }
 .jy-ui .jy-e404-links-title { margin-bottom: 1rem; }

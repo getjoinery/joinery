@@ -20,10 +20,10 @@
  *   as undefined; that is rare, and naming it before the include is clearer
  *   anyway.
  * - Only the findings that mean a read of something never set are kept:
- *   UndefinedVariable (inside a function), PossiblyUndefinedVariable and
- *   PossiblyUndefinedGlobalVariable. UndefinedGlobalVariable is dropped: a
- *   view or admin page runs inside the router's scope, which sets variables
- *   such as $is_valid_page that Psalm cannot see. Superglobals are dropped,
+ *   UndefinedVariable (inside a function), PossiblyUndefinedVariable,
+ *   PossiblyUndefinedGlobalVariable, and UndefinedGlobalVariable (a page's own
+ *   code) but for the names a page is given by what includes it (undefvar_given()).
+ *   Superglobals are dropped,
  *   and so is a finding on the line Psalm first saw the variable: an array
  *   built by assignment ($page_vars['x'] = ...), which PHP allows.
  *
@@ -45,6 +45,7 @@
  *   the copy (undefvar_name_twins_apart()). It is as silent about a trait no
  *   checked class uses, so each gets one there (undefvar_use_traits()).
  *
+ * @version 1.6 - a page's read of a name it never sets is reported, but for the names a page is given (undefvar_given())
  * @version 1.5 - what Psalm learned is kept from one list of files, and one tree, to the next; a checked class that
  *   another file loads by path, or whose name another file uses too, is checked (Psalm met it twice and skipped it), and so
  *   is a trait; the size limit clears all of
@@ -427,6 +428,24 @@ function undefvar_check(array $files, string $repo_root, string $work, string $c
 	return undefvar_findings($issues, function ($path) use ($named) { return $named[$path] ?? null; });
 }
 
+/** What RouteHelper leaves in scope for every page it includes. */
+const UNDEFVAR_OF_A_ROUTE = array('$is_valid_page', '$params');
+/** What ComponentRenderer sets for a component's template. */
+const UNDEFVAR_OF_A_COMPONENT = array('$component_config', '$component_data', '$component', '$component_type_record', '$component_slug',
+	'$container_class', '$container_style', '$max_height_style');
+
+/**
+ * Is $variable one that whatever includes $file sets for it? A file in an includes/
+ * folder is part of a page, and what that page has set is unknown here: any name
+ * is given to it. Other names the router's function happens to hold ($settings) are
+ * its own, and a page that reads one breaks when it is opened another way.
+ */
+function undefvar_given(string $file, string $variable): bool {
+	return strpos($file, '/includes/') !== false
+		|| in_array($variable, UNDEFVAR_OF_A_ROUTE, true)
+		|| (strpos($file, '/views/components/') !== false && in_array($variable, UNDEFVAR_OF_A_COMPONENT, true));
+}
+
 /**
  * The findings kept out of Psalm's JSON issues, each array('file', 'line',
  * 'type', 'variable', 'message'). $repo_path maps an issue's file path to the
@@ -437,7 +456,7 @@ function undefvar_check(array $files, string $repo_root, string $work, string $c
  * ($page_vars['x'] = ...), which PHP allows without a warning.
  */
 function undefvar_findings(array $issues, callable $repo_path): array {
-	$keep = array('UndefinedVariable', 'PossiblyUndefinedVariable', 'PossiblyUndefinedGlobalVariable');
+	$keep = array('UndefinedVariable', 'PossiblyUndefinedVariable', 'PossiblyUndefinedGlobalVariable', 'UndefinedGlobalVariable');
 	$findings = array();
 	foreach ($issues as $issue) {
 		$type = (string)($issue['type'] ?? '');
@@ -449,6 +468,7 @@ function undefvar_findings(array $issues, callable $repo_path): array {
 		if (preg_match('/\$(_[A-Z]+|GLOBALS)\b/', $message)) { continue; }
 		if (preg_match('/first seen on line (\d+)/', $message, $m) && (int)$m[1] === $line) { continue; }
 		$variable = preg_match('/\$(\w+)/', $message, $m) ? '$' . $m[1] : '?';
+		if ($type === 'UndefinedGlobalVariable' && undefvar_given($file, $variable)) { continue; }
 		$findings[] = array('file' => $file, 'line' => $line, 'type' => $type, 'variable' => $variable, 'message' => $message);
 	}
 	usort($findings, function ($a, $b) { return array($a['file'], $a['line']) <=> array($b['file'], $b['line']); });

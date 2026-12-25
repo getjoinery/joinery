@@ -26,6 +26,7 @@
  *
  * Run: php tests/run.php --changed (or --filter=undefined_variables)
  *
+ * @version 1.6 - a planted page that reads a name nothing sets is found, and the names a page is given are not
  * @version 1.5 - a planted trait and a class of a name used twice are found; a planted class answers otherwise on every run, so a run that went by what Psalm remembered fails
  * @version 1.4 - each Psalm run has a memory limit, proven here with a small one
  * @version 1.3 - it runs alone, for the memory Psalm takes
@@ -160,6 +161,13 @@ file_put_contents($work . '/trait_probe.php', "<?php\ntrait UndefvarTrait {\n\tp
 	. "\t\tif (\$x) { \$a = 1; } else { \$b = 2; }\n\t\treturn \$a;\n\t}\n}\n");
 $planted[$trait_probe] = $work . '/trait_probe.php';
 
+// The page probe: code outside any function, which reads a name every page is given,
+// then one nothing sets. The same text in an includes/ folder is part of a page.
+$page_probe = 'public_html/views/undefvar_page_probe.php';
+$part_probe = 'public_html/includes/setup_steps/undefvar_part_probe.php';
+file_put_contents($work . '/page_probe.php', "<?php\necho \$is_valid_page;\necho \$undefvar_nobody_sets;\n");
+$planted[$page_probe] = $planted[$part_probe] = $work . '/page_probe.php';
+
 $by_file = array();
 $groups = array_chunk($files, UNDEFVAR_FILES_AT_ONCE) ?: array(array());
 foreach ($groups as $i => $group) {
@@ -191,7 +199,11 @@ foreach ($groups as $i => $group) {
 		json_encode($found[$memory_probe] ?? array()));
 	check($is_at($twin_probe, 5), 'the same read planted in a class whose name a class folder has too is found' . $of, json_encode($found[$twin_probe] ?? array()));
 	check($is_at($trait_probe, 6), 'the same read planted in a trait is found' . $of, json_encode($found[$trait_probe] ?? array()));
-	unset($found[$probe], $found[$class_probe], $found[$memory_probe], $found[$twin_probe], $found[$trait_probe]);
+	$f = $found[$page_probe] ?? array();
+	check(count($f) === 1 && $f[0]['line'] === 3 && $f[0]['variable'] === '$undefvar_nobody_sets' && !isset($found[$part_probe]),
+		'a page that reads a name nothing sets is found; the names a page is given, and a file that is part of a page, are not' . $of,
+		json_encode(array($f, $found[$part_probe] ?? array())));
+	unset($found[$probe], $found[$class_probe], $found[$memory_probe], $found[$twin_probe], $found[$trait_probe], $found[$page_probe]);
 	$by_file += $found;
 }
 

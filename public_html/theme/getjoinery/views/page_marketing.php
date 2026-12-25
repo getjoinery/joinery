@@ -24,6 +24,7 @@ require_once(PathHelper::getThemeFilePath('PublicPage.php', 'includes'));
 // A template, not a page: the route fallback resolves any bare path to a
 // theme view, so this file can be reached with no page bound. No Page, no
 // page - the same answer page_logic gives for a slug that matches nothing.
+/** @var Page|null $page */
 if (!isset($page) || !($page instanceof Page) || !$page->key) {
 	require_once(LibraryFunctions::display_404_page());
 }

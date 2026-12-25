@@ -104,6 +104,7 @@
 	$products->load();
 	$optionvals = $products->get_dropdown_array();
 
+	$coupon_code = new CouponCode(NULL);
 	if ($coupon_code->key) {
 		//FILL THE CHECKED VALUES
 		$checkedvals = array();

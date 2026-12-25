@@ -4,18 +4,17 @@
 	// PathHelper is already loaded
 require_once(PathHelper::getThemeFilePath('PublicPage.php', 'includes'));
 
-	if($receipts){
-		LibraryFunctions::redirect('/profile/dns_filtering/devices');
-		exit;
-	}
-
-	$session = SessionControl::get_instance();
-	$session_id = $_GET['session_id']; 
-
 	$settings = Globalvars::get_instance();
 
 	$cart = ShoppingCart::current();
 	$receipts = $cart->last_receipt;
+
+	// A payment taken but not made into an order is shown in place of any
+	// receipt, as on the platform's own page: the buyer has paid and must not
+	// be told that it did not go through.
+	$session = SessionControl::get_instance();
+	$not_completed = $session->get_messages(StoreAddress::get('cart', 'confirm'), DisplayMessage::MESSAGE_DISPLAY_IN_PAGE, ShoppingCart::PAYMENT_NOT_COMPLETED);
+	$session->mark_shown($not_completed);
 	
 	$page = new PublicPage(TRUE);
 	$page->public_header(array(
@@ -28,7 +27,21 @@ require_once(PathHelper::getThemeFilePath('PublicPage.php', 'includes'));
 	$settings = Globalvars::get_instance();
 	$defaultemail = $settings->get_setting('defaultemail');
 
-	if($receipts){
+	if($not_completed){
+		?>
+		<section class="space">
+			<div class="container">
+				<div class="error-content">
+					<h2 class="error-title">Payment Received</h2>
+					<?php foreach ($not_completed as $msg): ?>
+					<p class="error-text"><?php echo htmlspecialchars($msg->message, ENT_QUOTES, 'UTF-8'); ?></p>
+					<?php endforeach; ?>
+				</div>
+			</div>
+		</section>
+		<?php
+	}
+	elseif($receipts){
 		//IN SCROLLDADDY WE ONLY HAVE ONE ITEM PURCHASED
 		$receipt = $receipts[1];
 		

@@ -6,6 +6,7 @@
  * This class extracts the core functionality from update_database.php to make it
  * reusable for plugin installations and system repairs.
  *
+ * @version 1.12 - a private test copy never makes a table again that the site's own tree has dropped since
  * @version 1.11 - advanceSequence(): a sequence set forward to a number, for syncSequenceForward() and a plugin's install
  * @version 1.10 - schema work a page starts (plugin sync, install, activate) has no database time limits
  * @version 1.9 - isPrimaryKeyColumn() asks pg_catalog instead of information_schema, and a column whose nullability
@@ -196,6 +197,12 @@ class DatabaseUpdater {
             return $results;
         }
         
+        $refused = $this->refusedInPrivateCopy($table_name, $dblink);
+        if ($refused !== '') {
+            $results['errors'][] = $refused;
+            return $results;
+        }
+        
         try {
             // Create sequence for primary key
             $sequence_name = $table_name . '_' . $pkey_column . '_seq';
@@ -254,6 +261,20 @@ class DatabaseUpdater {
         }
         
         return $results;
+    }
+    
+    /**
+     * Why this table may not be made here, or ''. Only a private copy of the tree
+     * that the test runner made has a reason (private_copy_dropped_table()); the
+     * runner's lock file above the site root marks one.
+     */
+    private function refusedInPrivateCopy($table_name, $dblink) {
+        $site_root = PathHelper::getSiteRoot();
+        if (!is_file(dirname($site_root) . '/private-copy.lock')) {
+            return '';
+        }
+        require_once(PathHelper::getIncludePath('tests/lib/private_copy.php'));
+        return private_copy_dropped_table($site_root, $table_name, (string)$dblink->query('SELECT current_database()')->fetchColumn());
     }
     
     /**

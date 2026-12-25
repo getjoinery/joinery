@@ -1174,6 +1174,7 @@ a.form-check.jy-radio-card:hover {
 /* ===== Breadcrumb ===== */
 .breadcrumb {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     gap: 0.375rem;
     list-style: none;
@@ -1186,7 +1187,7 @@ a.form-check.jy-radio-card:hover {
 .breadcrumb-item.active { color: var(--body-color); }
 .breadcrumb-separator { color: var(--border); }
 /* In the top bar the page name gives way, never the buttons beside it */
-.topbar .breadcrumb { min-width: 0; }
+.topbar .breadcrumb { min-width: 0; flex-wrap: nowrap; }
 .topbar .breadcrumb-item { white-space: nowrap; }
 .topbar .breadcrumb-item.active { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 

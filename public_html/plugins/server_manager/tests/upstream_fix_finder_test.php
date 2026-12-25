@@ -18,6 +18,7 @@
  *
  * Run: php tests/run.php --only=plugins/server_manager/tests/upstream_fix_finder_test.php
  *
+ * @version 1.6 - glibc's advisories read with git, from a fixture repository
  * @version 1.5 - a trust=unsigned project's named fix on another branch; glibc's advisory files
  * @version 1.4 - a fix the base release already carries is 'in_base'
  * @version 1.3 - a fixed release with no tag is 'unreleased'
@@ -420,6 +421,35 @@ $gpartial = $gfiles;
 unset($gpartial[$graw . 'GLIBC-SA-2026-0035']);
 check((new UpstreamAdvisoryGlibc(function ($u) use ($gpartial) { return $gpartial[$u] ?? null; }, $gat))->advisories() === null,
 	'one advisory that cannot be fetched: not read at all, so the watch keeps its last good answer');
+// The same files in a git repository, read the way a machine with git reads them.
+$grepo = $scratch . '/glibc';
+mkdir($grepo . '/advisories', 0755, true);
+foreach (array('GLIBC-SA-2024-0001' => $adv_low, 'GLIBC-SA-2026-0036' => $adv_fixed, 'GLIBC-SA-2026-0035' => $adv_open,
+	'GLIBC-SA-2025-0002' => $adv_low, 'README' => 'about') as $name => $text) {
+	file_put_contents($grepo . '/advisories/' . $name, $text);
+}
+$sh('git -C ' . escapeshellarg($grepo) . ' init -q -b master . && git -C ' . escapeshellarg($grepo) . ' config uploadpack.allowFilter true'
+	. ' && git -C ' . escapeshellarg($grepo) . ' add -A && git -C ' . escapeshellarg($grepo) . ' commit -q -m advisories');
+$gurl = 'file://' . $grepo;
+$gleft = count(glob(sys_get_temp_dir() . '/upstream-folder-' . getmypid() . '-*'));
+check((new UpstreamAdvisoryGlibc(null, $gat, $gurl))->advisories() === $ga, 'read with git: the same advisories as the web view gives');
+$gsaw = null;
+$gread = UpstreamFixFinder::folder_files($gurl, 'refs/heads/master', 'advisories', function (array $names) use (&$gsaw) {
+	$gsaw = $names;
+	return array('GLIBC-SA-2026-0035');
+});
+sort($gsaw);
+check($gsaw === array('GLIBC-SA-2024-0001', 'GLIBC-SA-2025-0002', 'GLIBC-SA-2026-0035', 'GLIBC-SA-2026-0036', 'README')
+	&& $gread === array('GLIBC-SA-2026-0035' => $adv_open), 'the folder\'s names are offered, and only the chosen files come back', json_encode($gsaw));
+check(UpstreamFixFinder::folder_files($gurl, 'refs/heads/master', 'advisories', function ($n) { return array('GLIBC-SA-2026-0035', 'not-there'); }) === null,
+	'a chosen file the folder does not hold: not read, never a shorter answer');
+check(UpstreamFixFinder::folder_files($gurl, 'refs/heads/master', 'no-such-folder', function ($n) { return $n; }) === null
+	&& UpstreamFixFinder::folder_files($gurl, 'refs/heads/gone', 'advisories', function ($n) { return $n; }) === null
+	&& (new UpstreamAdvisoryGlibc(null, $gat, 'file://' . $scratch . '/no-such-repo'))->advisories() === null,
+	'a folder, a branch or a repository that is not there: not read');
+check((new UpstreamAdvisoryGlibc(null, gmmktime(0, 0, 0, 1, 1, 2030), $gurl))->advisories() === null, 'a folder with none of this year\'s or last year\'s: not read');
+check(count(glob(sys_get_temp_dir() . '/upstream-folder-' . getmypid() . '-*')) === $gleft, 'nothing is left in the temporary folder');
+
 check(UpstreamFixWatch::commitsFor(array('drivers' => array('glibc' => array('advisories' => $ga))), 'CVE-2026-146838') === array($fix_main, $fix_243), 'the watch hands its commits to the finder');
 
 $labels = array_map(function ($d) { return $d->label(); }, UpstreamFixWatch::drivers());

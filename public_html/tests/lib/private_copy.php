@@ -31,6 +31,7 @@
  * git, so only the first run of a session pays for making one. One unused for
  * PRIVATE_COPY_TTL_S is removed.
  *
+ * @version 1.5 - private_copy_dropped_table(): a copy never brings back a table the tree has dropped since
  * @version 1.4 - --files: the last commit plus the files named, and no others
  * @version 1.3 - --copy=HEAD: the last commit alone
  * @version 1.2 - a kept copy follows the tree it is asked for, not the one that first made it
@@ -68,6 +69,37 @@ function private_copy_shared_root($root) {
 	if (!is_string($shared) || $shared === '' || !is_file($shared . '/tests/run.php')) return null;
 	if (realpath($root) !== realpath(dirname(__DIR__, 2)) || realpath($root) === realpath($shared)) return null;
 	return $shared;
+}
+
+/**
+ * Why a copy may not make $table in $database, or '' when it may (DatabaseUpdater asks
+ * before it makes one). The site's database is the box's: a table the tree has dropped
+ * since this copy was made would come back, and the migration that dropped it does not
+ * run twice. Dropped means that the last commit the two share declares it and the tree's
+ * last commit does not, so work on a new table is never refused. A database made for
+ * tests is the copy's own to change.
+ *
+ * It goes by the copy itself, never by PRIVATE_COPY_ENV, which only the runner sets.
+ */
+function private_copy_dropped_table($copy_site_root, $table, $database) {
+	if (strpos($database, 'test_') === 0 || preg_match(WORKER_DATABASE_NAME, $database)) return '';
+	$no = "The table $table was not made: this is a private copy of the tree ($copy_site_root), and ";
+	list($rc, $out) = private_copy_git($copy_site_root, array('config', '--get', 'remote.origin.url'));
+	$site = $rc === 0 ? trim((string)end($out)) : '';
+	list($rc, $out) = $site === '' ? array(1, array()) : private_copy_git($site, array('rev-parse', 'HEAD'));
+	$head = $rc === 0 ? trim((string)end($out)) : '';
+	list($rc, $out) = $head === '' ? array(1, array()) : private_copy_git($copy_site_root, array('merge-base', 'HEAD', $head));
+	if ($rc !== 0) return $no . 'git cannot say whether the site\'s own tree still has it.';
+	$shared = trim((string)end($out));
+	if ($shared === $head) return '';
+	$declared = array();
+	foreach (array($shared, $head) as $commit) {
+		list($rc) = private_copy_git($copy_site_root, array('grep', '-qE', 'tablename[[:space:]]*=[[:space:]]*.' . preg_quote($table) . '[^a-z0-9_]', $commit, '--', 'public_html/*_class.php'));
+		if ($rc > 1) return $no . 'git cannot read commit ' . substr($commit, 0, 9) . '.';
+		$declared[] = $rc === 0;
+	}
+	return $declared === array(true, false)
+		? $no . $site . ' has dropped that table since (its last commit is ' . substr($head, 0, 9) . '). Bring the copy up to that commit first.' : '';
 }
 
 /** Where this process and the suites it starts find the agent's source. */

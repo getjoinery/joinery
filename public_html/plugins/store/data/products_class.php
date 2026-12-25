@@ -859,7 +859,7 @@ public function get_requirement_info($output='text') {
 			list($rules, $messages, $error_message_objects) = self::assemble_validation_rules($validation_info);
 
 			//ADD IN EXTRA DATA
-			if(count($extra_data)){
+			if($extra_data){
 				foreach($extra_data as $field=>$valuearray){
 						$value = $valuearray['required'];
 						$rules[$field] = array(key($valuearray)=>$value['value']);

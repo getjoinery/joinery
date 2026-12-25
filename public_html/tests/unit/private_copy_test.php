@@ -27,7 +27,9 @@ mkdir($tmp . '/site/public_html/tests', 0755, true);
 mkdir($tmp . '/site/config', 0755, true);
 harness_defer(function () use ($tmp) { exec('rm -rf -- ' . escapeshellarg($tmp)); });
 $site = $tmp . '/site';
-$git = function ($repo, $args) {
+$git = function ($repo, $args) use ($tmp) {
+	// Only repositories of this test's own: with no folder named, git takes the one it is started in.
+	if (strpos((string)$repo, $tmp) !== 0) throw new RuntimeException("not a repository of this test: '$repo' (git $args)");
 	exec('git -C ' . escapeshellarg($repo) . ' -c user.name=t -c user.email=t@example.com ' . $args . ' 2>&1', $out, $rc);
 	return $rc === 0 ? implode("\n", $out) : 'git failed: ' . implode("\n", $out);
 };
@@ -55,6 +57,25 @@ list($all) = private_copy_tree($site, null);
 check($all === gate_tree_id($site) && $all !== $tree, 'with no files named it is the whole tree as it stands');
 list($none, $err) = private_copy_tree($site, array('public_html/nowhere.php'));
 check($none === null && $err !== '', 'a file git does not know is an error, not a run without it', $err);
+
+section('A table the tree has dropped since');
+$put('public_html/old_class.php', "<?php class Old { public static \$tablename = 'old_things'; }\n");
+$git($site, 'add public_html/old_class.php');
+$was_head = $git($site, 'rev-parse HEAD');
+$git($site, 'commit -qm old');
+$git($tmp, 'clone -q --shared site behind');
+$dropped = function ($table, $db = 'site_db') use ($tmp) { return private_copy_dropped_table($tmp . '/behind', $table, $db); };
+check($dropped('old_things') === '', 'a copy at the tree\'s last commit makes what it has');
+$git($site, 'rm -q public_html/old_class.php');
+$git($site, 'commit -qm drops-it');
+$why = $dropped('old_things');
+check(strpos($why, 'has dropped that table since') !== false && strpos($why, substr($git($site, 'rev-parse HEAD'), 0, 9)) !== false, 'one behind it does not make a table dropped since, and says which commit to go to', $why);
+check($dropped('new_things') === '' && $dropped('old_thing') === '', 'it does make one the tree never had: a session\'s new work');
+check($dropped('old_things', 'test_site') === '' && $dropped('old_things', 'site_db_w2') === '', 'a database made for tests is its own to change');
+$git($tmp . '/behind', 'config remote.origin.url ' . escapeshellarg($tmp . '/nowhere'));
+check(strpos($dropped('old_things'), 'git cannot say') !== false, 'when git cannot answer the table is not made');
+$git($site, 'reset -q --soft ' . $was_head);
+$git($site, 'reset -q');
 
 section('Whose files are they');
 $log = array('mine' => array('public_html/a.php'), 'shared' => array('public_html/a.php' => array('other')),
@@ -287,8 +308,39 @@ check($head_tree !== null && $head_tree === private_copy_code_only(dirname($ROOT
 $rec = $records ? json_decode((string)file_get_contents($records[0]), true) : array();
 check(count($records) === 1 && ($rec['tree'] ?? '') !== '' && $rec['tree'] === gate_tree_id(dirname($copies[0], 3)), 'its record is in the gate everybody shares and names the tree it tested', json_encode($rec['tree'] ?? null));
 
-section('A suite nobody knew asks for a page');
+if (count($copies) !== 1) harness_finish(); // failed above; all that follows works in that copy
 $copy_root = dirname($copies[0], 2);
+
+section('The schema update asks before it makes a table');
+// Started by hand in the copy, as a person would, with nothing of the runner's set. The
+// tree the copy came from is a stand-in that has dropped one model, and the database is
+// one that only writes down what it is asked.
+$ahead = $tmp . '/ahead';
+$git($tmp, 'clone -q --shared --no-checkout ' . escapeshellarg(dirname($copy_root)) . ' ahead');
+$git($ahead, 'read-tree HEAD');
+$git($ahead, 'update-index --force-remove public_html/data/settings_class.php');
+$git($ahead, 'commit -qm drops-settings');
+$alternates = dirname($copy_root) . '/.git/objects/info/alternates';
+$store_was = (string)file_get_contents($alternates);
+$origin_was = $git(dirname($copy_root), 'config --get remote.origin.url');
+file_put_contents($alternates, $store_was . $ahead . "/.git/objects\n");
+$git(dirname($copy_root), 'config remote.origin.url ' . escapeshellarg($ahead));
+$by_hand = 'require ' . var_export($copy_root . '/includes/PathHelper.php', true) . ';
+	class NoDatabase { public $asked = array(); function query($sql) { return new class { function fetchColumn() { return "site_db"; } }; }
+		function prepare($sql) { $this->asked[] = $sql; throw new PDOException("not a database"); } }
+	$make = new ReflectionMethod("DatabaseUpdater", "createTableIfMissing");
+	foreach (array("Setting", "User") as $class) { $db = new NoDatabase(); $r = $make->invoke(new DatabaseUpdater(), $class, array(), $db); $said[$class] = array(count($db->asked), implode(" ", $r["errors"])); }
+	echo "said:" . json_encode($said);';
+$out = array();
+exec('env -u ' . PRIVATE_COPY_ENV . ' ' . WORKER_DATABASE_ENV . '=' . escapeshellarg((string)Globalvars::get_instance()->get_setting('dbname')) . ' ' . escapeshellarg(PHP_BINARY) . ' -r ' . escapeshellarg($by_hand) . ' 2>&1', $out);
+file_put_contents($alternates, $store_was);
+$git(dirname($copy_root), 'config remote.origin.url ' . escapeshellarg($origin_was));
+$out = implode("\n", $out);
+$said = json_decode((string)substr(strstr($out, 'said:'), 5), true);
+check(($said['Setting'][0] ?? null) === 0 && strpos($said['Setting'][1] ?? '', 'has dropped that table since') !== false, 'a dropped table is not made, and the run is told', $out);
+check(($said['User'][0] ?? 0) > 0, 'one the tree still has is', $out);
+
+section('A suite nobody knew asks for a page');
 // The real tree is a stand-in, whose version of the suite only reports a pass.
 mkdir($tmp . '/real/tests/unit', 0755, true);
 touch($tmp . '/real/tests/run.php');

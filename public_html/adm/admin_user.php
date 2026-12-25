@@ -357,6 +357,7 @@ array(
 									<?php echo AdminPage::action_button('Sign out trusted and remembered devices', '/admin/admin_user', array(
 										'hidden'  => array('action' => 'admin_revoke_trusted_devices', 'usr_user_id' => $user->key),
 										'confirm' => 'Sign out every trusted device on this account? Their enrolled factors are untouched.',
+										'class'   => 'btn btn-soft-default btn-sm btn-wrap',
 									)); ?>
 								</td>
 							</tr>

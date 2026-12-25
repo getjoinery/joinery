@@ -471,9 +471,12 @@ What it reports, and what it leaves out, is in
 `tests/lib/undefined_variables.php`: includes Psalm cannot resolve
 (`PathHelper::getIncludePath(...)`) are blanked line for line in the copy it
 analyzes, since Psalm otherwise stops checking variables after the first one;
-a name read at a file's top level that the file never assigns at all is not
-reported, because a view or admin page gets such names from the router's scope
-(`$is_valid_page`), and neither are superglobals. A name assigned on only some
+superglobals are not reported. Neither are the names a page is given by what
+includes it: `$is_valid_page` and `$params` from the router, and a component
+template's (`undefvar_given()` lists them). A page that reads any other name it
+never sets is reported, though the router may happen to hold one of that name
+(`$settings`): set it in the page. A file in an `includes/` folder is part of
+some page, so a name it never sets is not reported there. A name assigned on only some
 paths is reported wherever it is read. A file that is included with variables
 already in scope says which, in one docblock of `@var` lines at its top
 (`includes/setup_steps/encryption_key.php`), and a helper that always exits or
@@ -1315,6 +1318,13 @@ database the copy is about 16 MB, nearly all of which is the floor cost of
 Nothing should be written that expects to find real rows there. The model
 suites create their own — see [How the model suite satisfies foreign
 keys](#how-the-model-suite-satisfies-foreign-keys).
+
+**A private copy of the tree and the site's own database.** A schema update started
+in a private copy (`update_database`, a plugin sync) does not make a table in the
+site's database that the site's tree has dropped since the copy was made: it would
+come back, and its migration does not run twice. Bring the copy up to the last
+commit first. A new table, and any database made for tests, is not refused. A
+column dropped since, and a clone the runner did not make, are not looked at.
 
 **The runner keeps the copy current.** A copy goes stale the moment
 `update_database` adds a table or column, and a stale copy fails every

@@ -23,15 +23,24 @@
  * The rating is the advisory's CVSS base score in the usual bands (9.0
  * critical, 7.0 high, 4.0 medium, above 0 low).
  *
- * Read once an hour from sourceware's web view of the repository, with no
- * archive to unpack: one page lists the folder, and each advisory of this
- * year and last is read as plain text, the newest MAX_ADVISORIES of them.
- * Any of them that cannot be read makes the whole answer unread, so the watch
+ * Read once an hour with git, the way sourceware serves programs: the folder's
+ * list without its files, then the files of this year and last, the newest
+ * MAX_ADVISORIES of them, in one request (UpstreamFixFinder::folder_files()).
+ * A machine without git (a site in a container) reads sourceware's web view:
+ * one page lists the folder, and each advisory is a request of its own. That
+ * view stands behind a check for robots and turns some of them away. Any
+ * advisory that cannot be read makes the whole answer unread, so the watch
  * keeps its last good one.
  *
+ * @version 1.1 - read with git: the web view turned away one of its 31 requests in half the hours (dev, 12-24)
  * @version 1.0
  */
 class UpstreamAdvisoryGlibc implements UpstreamAdvisoryDriver {
+
+	/** The repository, its main branch and the folder in it. */
+	const GIT = 'https://sourceware.org/git/glibc.git';
+	const BRANCH = 'refs/heads/master';
+	const FOLDER = 'advisories';
 
 	/** The advisories folder on the master branch, as a page listing its files. */
 	const URL = 'https://sourceware.org/git/?p=glibc.git;a=tree;f=advisories;hb=refs/heads/master';
@@ -45,8 +54,11 @@ class UpstreamAdvisoryGlibc implements UpstreamAdvisoryDriver {
 	/** The most advisories read in one look, newest first. */
 	const MAX_ADVISORIES = 30;
 
-	/** @var callable(string $url): ?string */
+	/** @var callable(string $url): ?string|null how the web view is read */
 	protected $fetcher;
+
+	/** @var string the repository git reads; '' reads the web view */
+	protected $git;
 
 	/** @var int|null */
 	protected $now;
@@ -55,10 +67,12 @@ class UpstreamAdvisoryGlibc implements UpstreamAdvisoryDriver {
 	protected $read = null;
 
 	/**
-	 * @param callable|null $fetcher tests only: fn(string $url): ?string
+	 * @param callable|null $fetcher tests only: fn(string $url): ?string, which reads the web view
 	 * @param int|null      $now     tests only
+	 * @param string|null   $git     tests only: another repository
 	 */
-	public function __construct($fetcher = null, ?int $now = null) {
+	public function __construct($fetcher = null, ?int $now = null, ?string $git = null) {
+		$this->git = $git ?? ($fetcher === null && UpstreamFixFinder::has_git() ? self::GIT : '');
 		$this->fetcher = $fetcher ?? array('UbuntuCveTracker', 'httpGet');
 		$this->now = $now;
 	}
@@ -72,25 +86,16 @@ class UpstreamAdvisoryGlibc implements UpstreamAdvisoryDriver {
 	}
 
 	public function advisories(): ?array {
-		$page = call_user_func($this->fetcher, self::URL);
-		if (!is_string($page) || !preg_match_all('/\bGLIBC-SA-(\d{4})-(\d{4,6})\b/', $page, $m, PREG_SET_ORDER)) {
+		$texts = $this->git !== ''
+			? UpstreamFixFinder::folder_files($this->git, self::BRANCH, self::FOLDER, function (array $names): array {
+				return $this->wanted(implode("\n", $names));
+			})
+			: $this->web_files();
+		if (!$texts) {
 			return null;
 		}
-		$year = (int)gmdate('Y', $this->now ?? time());
-		$names = array();
-		foreach ($m as $f) {
-			if ((int)$f[1] === $year || (int)$f[1] === $year - 1) {
-				$names[sprintf('%04d-%08d', (int)$f[1], (int)$f[2])] = $f[0];
-			}
-		}
-		// Newest first, so the cap leaves out the oldest.
-		krsort($names);
 		$out = array();
-		foreach (array_slice(array_values($names), 0, self::MAX_ADVISORIES) as $name) {
-			$text = call_user_func($this->fetcher, self::RAW . $name);
-			if (!is_string($text)) {
-				return null;
-			}
+		foreach ($texts as $name => $text) {
 			$a = self::advisory($text, self::PAGE . $name);
 			if ($a !== null) {
 				$out[$a['cve']] = $a['advisory'];
@@ -98,6 +103,39 @@ class UpstreamAdvisoryGlibc implements UpstreamAdvisoryDriver {
 		}
 		ksort($out);
 		return $this->read = $out;
+	}
+
+	/**
+	 * The advisories a listing names that are read: this year's and last
+	 * year's, newest first, so the cap leaves out the oldest.
+	 *
+	 * @return list<string>
+	 */
+	private function wanted(string $listing): array {
+		preg_match_all('/\bGLIBC-SA-(\d{4})-(\d{4,6})\b/', $listing, $m, PREG_SET_ORDER);
+		$year = (int)gmdate('Y', $this->now ?? time());
+		$names = array();
+		foreach ($m as $f) {
+			if ((int)$f[1] === $year || (int)$f[1] === $year - 1) {
+				$names[sprintf('%04d-%08d', (int)$f[1], (int)$f[2])] = $f[0];
+			}
+		}
+		krsort($names);
+		return array_slice(array_values($names), 0, self::MAX_ADVISORIES);
+	}
+
+	/** The wanted advisories by name, from the web view; null when any cannot be read. */
+	private function web_files(): ?array {
+		$page = call_user_func($this->fetcher, self::URL);
+		$texts = array();
+		foreach (is_string($page) ? $this->wanted($page) : array() as $name) {
+			$text = call_user_func($this->fetcher, self::RAW . $name);
+			if (!is_string($text)) {
+				return null;
+			}
+			$texts[$name] = $text;
+		}
+		return $texts;
 	}
 
 	public function ids(string $cve): array {

@@ -9,6 +9,7 @@
  * to the page instead (before its script runs, or with none), the page's logic
  * sends it through the same action.
  *
+ * @version 1.1.1 - the page calls the receiving site the support site, which is where a report goes
  * @version 1.1.0 - with no error to report, the form asks whether this is a problem or a suggestion
  * @version 1.0.0
  */
@@ -23,7 +24,7 @@ function report_problem_render_body($page, array $page_vars, string $action): vo
 	?>
 	<?php if ($page_vars['sending_enabled']): ?>
 	<div class="jy-callout jy-callout-info">
-		<p>Your report goes to <strong><?php echo htmlspecialchars($page_vars['destination']); ?></strong>, the site this software is upgraded from, so the people who maintain it can fix the problem.</p>
+		<p>Your report goes to <strong><?php echo htmlspecialchars($page_vars['destination']); ?></strong>, the support site for this software, so the people who maintain it can fix the problem.</p>
 		<p>Nothing private is included. Email addresses, network addresses and secrets are masked on this site before anything is sent. Everything below is exactly what will be sent, together with your description and image.</p>
 	</div>
 	<?php else: ?>

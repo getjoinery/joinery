@@ -229,7 +229,7 @@ if (!empty($fleet_service_on)) {
 			}
 		}
 		$sform->textinput('shard_capacity', 'Capacity (tenants)', array('value' => '25'));
-		$sform->submitbutton('btn_provision_shard', 'Create shard in my cloud account');
+		$sform->submitbutton('btn_provision_shard', 'Create shard in my cloud account', array('class' => 'btn btn-primary btn-wrap'));
 		echo $sform->end_form();
 		echo '<p class="text-muted small">Creates one small server in your cloud account, billed to you; it builds itself and '
 			. 'reports in. Approve the account in the Relay section.</p>';

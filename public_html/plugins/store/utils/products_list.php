@@ -7,14 +7,15 @@
 	$_GET['numperpage'] = 100;
 	$_GET['sdirection'] = 'ASC';
 	$_GET['subscriptions'] = 'all';
-	$page_vars = products_logic(array_merge($_GET, $_POST, $params ?? []));
+	$page_vars = process_logic(products_logic(array_merge($_GET, $_POST, $params ?? [])));
 	
 	$session = SessionControl::get_instance();
+	$settings = Globalvars::get_instance();
 	$session->check_permission(5);
 	
 	$page = new PublicPage();
 	$page->public_header(array(
-		'is_valid_page' => $is_valid_page,
+		'is_valid_page' => true,
 		'title' => 'Products'
 	));
 	echo PublicPage::BeginPage('Products');
