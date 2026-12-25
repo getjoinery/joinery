@@ -46,9 +46,13 @@ function drive_version_restore_logic(array $input): LogicResult {
 	try {
 		// can_write() above: an editor restores a version of the owner's file,
 		// and pruning old versions destroys rows.
-		SystemBase::rule_checked_write(function () use ($file, $version, $user_id) {
-			FileVersion::restore_version($file, $version, $user_id);
+		$restored = SystemBase::rule_checked_write(function () use ($file, $version, $user_id) {
+			return FileVersion::restore_version($file, $version, $user_id);
 		});
+		if (!$restored) {
+			// Pruned or deleted since it was loaded above.
+			return LogicResult::error('Version not found for this file.');
+		}
 		DriveUsage::recompute($owner_id);
 		FileChange::record(FileChange::KIND_CONTENT, DriveHelper::ENTITY_FILE, $file->key, $owner_id, $user_id);
 	} finally {

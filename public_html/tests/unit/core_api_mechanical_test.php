@@ -394,6 +394,7 @@ $rule_permitted = array(
 	'logic/drive_upload_complete_logic.php' => 'a collaborator\'s version of the owner\'s file behind can_write',
 	'logic/drive_upload_init_logic.php' => 'a collaborator\'s dedup upload or version into the owner\'s tree behind can_write',
 	'logic/drive_version_restore_logic.php' => 'an editor restoring a version behind can_write',
+	'logic/drive_version_delete_logic.php' => 'the owner deleting their own file\'s old versions (owns): owners do not permanently delete by the owner rule',
 	'plugins/email_lists/includes/CampaignUnsubscribe.php' => 'the unsubscribe button of a campaign, signed out: the signed link names the person and what to stop, and only that subscription is ended, or that person\'s own opt-out written',
 	'plugins/email_lists/includes/EmailListSubscriptions.php' => 'mailing list consent: a pending request (admitted by the signup form\'s honeypot, anti-spam and CAPTCHA), the subscription and account its confirmation link creates (the link\'s token is the authority), and a registration\'s request confirmed by the account\'s verified address',
 	'plugins/event_manager/logic/event_waiting_list_logic.php' => 'a visitor joins a waiting list (new account, its list subscription, its waiting-list row), admitted by honeypot, anti-spam and CAPTCHA',

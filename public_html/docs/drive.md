@@ -666,14 +666,31 @@ retain/release. The demotion holds the file's row (`SELECT ... FOR UPDATE`) and
 reads the head from inside that hold rather than from the caller's copy, which
 is what stops two uploads finishing at once from demoting the same blob twice
 and leaving the head one of them installed referenced by nothing. The same hold
-serialises `fvr_version_number`, which is `MAX + 1` against a unique index. Restoring swaps the roles back. Both prune to the
-depth `FileVersion::retained_depth` gives for the file's current size (oldest
-versions released and deleted). Because a version
-IS a reference to its blob, `FileVersion::permanent_delete` releases it, and the
-file's `fvr_fil_file_id` rule is `permanent_delete` so deleting a file releases
-every version's bytes. `drive_versions` lists a file's history; `drive_version_restore`
-promotes one back to head. The web UI uploads a new version by sending `file_id`
-to `drive_upload_init`.
+serialises `fvr_version_number`, which is `MAX + 1` against a unique index. Restoring swaps the roles back: the
+version is read again under the hold, and one pruned or deleted since the
+caller loaded it is refused (`restore_version` returns false, writing nothing).
+Both prune, under the same hold, to the depth `FileVersion::retained_depth`
+gives for the file's current size (oldest versions released and deleted). The
+prune runs once the save or restore is committed, so one that fails is logged
+and leaves what it did not prune to the file's next prune: the write still
+stands, since a caller told it failed gives back the reference the new head
+holds. A prune or version delete releases the blobs it removed in ascending
+id order, so two of them on files sharing several blobs do not deadlock.
+
+Because a version IS a reference to its blob, the write that removes a
+version's row releases it, and no other: prune and `delete_versions` release
+the blobs their `DELETE ... RETURNING` names, and `FileVersion::permanent_delete`
+reads the row again under a hold and releases nothing for a row already gone.
+Blobs are shared by dedup, so a reference released twice is taken from another
+file that still points at the same bytes. The file's `fvr_fil_file_id` rule is
+`permanent_delete`, so deleting a file releases every version's bytes.
+
+`drive_versions` lists a file's history; `drive_version_restore` promotes one
+back to head; `drive_version_delete` deletes one old version (`version_id`) or
+all of them (`all`) for good, with no trash. Only the file's owner deletes
+versions; those it is shared with see and restore what is left. The current
+content is not touched, and the owner's usage is counted again. The web UI
+uploads a new version by sending `file_id` to `drive_upload_init`.
 
 `FileVersion::replace_head_content($file, $new_blob, $expected_head_blob_id)`
 replaces the head in place and adds no version: for the later saves of one

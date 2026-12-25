@@ -50,7 +50,15 @@ class FileHeadMovedException extends Exception {
  * demotion transfers the head's reference to the new version (no count change),
  * and pruning / permanent delete release it.
  *
- * @version 1.4.0 - retained_depth: a tierless owner and a tier with no depth
+ * A version's reference is released only by the write that removes its row,
+ * under the file's row hold: whoever finds the row already gone releases
+ * nothing. Blobs are shared (dedup), so one released twice is taken from
+ * another file still pointing at it.
+ *
+ * @version 1.5.0 - delete_versions: the owner deletes one old version or all
+ *                  of them; prune, restore and permanent_delete release a
+ *                  version's blob only when they remove its row (B666)
+ * @changelog 1.4.0 - retained_depth: a tierless owner and a tier with no depth
  *                  set keep the declared default (50); a file over
  *                  drive_large_file_bytes keeps at most
  *                  drive_large_file_versioning_depth (5)
@@ -96,14 +104,28 @@ class FileVersion extends SystemBase {
 	 * Release this version's blob reference, then delete the row. The blob↔version
 	 * relationship is code-managed (five-segment FK, no auto rule), so it must be
 	 * released explicitly on any permanent delete.
+	 *
+	 * The row is read again, held, inside the delete's transaction: a copy loaded
+	 * before a prune, a restore or delete_versions removed the row (a file's
+	 * delete loads its versions first) releases nothing, since that write
+	 * released it already.
 	 */
 	public function permanent_delete($debug = false) {
 		require_once(PathHelper::getIncludePath('data/file_blobs_class.php'));
-		$blob_id = (int)$this->get('fvr_fbb_file_blob_id');
-		if ($blob_id > 0) {
-			FileBlob::release($blob_id);
-		}
-		return parent::permanent_delete($debug);
+		$result = DbConnector::transaction(function ($dblink) use ($debug) {
+			$q = $dblink->prepare('SELECT fvr_fbb_file_blob_id FROM fvr_file_versions WHERE fvr_file_version_id = ? FOR UPDATE');
+			$q->execute(array((int)$this->key));
+			$blob_id = $q->fetchColumn();
+			if ($blob_id === false) {
+				return true;
+			}
+			if ((int)$blob_id > 0) {
+				FileBlob::release((int)$blob_id);
+			}
+			return parent::permanent_delete($debug);
+		});
+		FileBlob::flushDeferredReclaims();
+		return $result;
 	}
 
 	// ------------------------------------------------------------------
@@ -200,7 +222,7 @@ class FileVersion extends SystemBase {
 			throw $e;
 		}
 
-		self::prune($file, (int)$file->get('fil_usr_user_id'));
+		self::_prune_after_write($file);
 		return true;
 	}
 
@@ -322,18 +344,33 @@ class FileVersion extends SystemBase {
 	/**
 	 * Restore $version's content as the file's head. The current head is demoted
 	 * to a fresh version; the restored blob is promoted to head and the restored
-	 * version row is consumed.
+	 * version row is consumed, its reference becoming the head's.
+	 *
+	 * @return bool false, writing nothing, when the version is no longer there
 	 */
 	public static function restore_version($file, $version, $user_id) {
-		require_once(PathHelper::getIncludePath('data/file_blobs_class.php'));
-		$restored_blob_id = (int)$version->get('fvr_fbb_file_blob_id');
-
 		DbConnector::BeginTransaction();
 		try {
 			// Same hold as save_new_content, and the head is read inside it for
 			// the same reason: a restore racing an upload would otherwise demote
 			// a head that is no longer there and strand the one that is.
 			self::_lock_file((int)$file->key);
+
+			// The version as it stands under the hold, not as the caller loaded
+			// it: one pruned or deleted since has had its blob released, and a
+			// head made of it would point at bytes nothing counts.
+			$dblink = DbConnector::get_instance()->get_db_link();
+			$vq = $dblink->prepare(
+				'SELECT fvr_fbb_file_blob_id FROM fvr_file_versions
+				  WHERE fvr_file_version_id = ? AND fvr_fil_file_id = ? FOR UPDATE');
+			$vq->execute(array((int)$version->key, (int)$file->key));
+			$restored_blob_id = $vq->fetchColumn();
+			if ($restored_blob_id === false) {
+				DbConnector::Commit();
+				return false;
+			}
+			$restored_blob_id = (int)$restored_blob_id;
+
 			$head_blob_id = self::_head_blob_id((int)$file->key);
 			$head_size = self::_blob_size($head_blob_id);
 
@@ -346,16 +383,13 @@ class FileVersion extends SystemBase {
 			$nv->set('fvr_size_bytes', $head_size);
 			$nv->save();
 
-			// Promote the restored blob to head: the file gains a reference to it,
-			// then the consumed version row releases its own — net-neutral, but it
-			// keeps the blob alive across the row deletion.
-			FileBlob::retain($restored_blob_id);
-			$dblink = DbConnector::get_instance()->get_db_link();
+			// Promote the restored blob to head: the consumed version row's
+			// reference becomes the file's, so the count does not change.
+			$dq = $dblink->prepare('DELETE FROM fvr_file_versions WHERE fvr_file_version_id = ?');
+			$dq->execute(array((int)$version->key));
 			$rq = $dblink->prepare('UPDATE fil_files SET fil_fbb_file_blob_id = ? WHERE fil_file_id = ?');
 			$rq->execute(array($restored_blob_id, (int)$file->key));
 			$file->set_as_stored('fil_fbb_file_blob_id', $restored_blob_id);
-			FileBlob::release($restored_blob_id);
-			self::_delete_row((int)$version->key);
 
 			DbConnector::Commit();
 		} catch (Throwable $e) {
@@ -363,31 +397,87 @@ class FileVersion extends SystemBase {
 			throw $e;
 		}
 
-		self::prune($file, (int)$file->get('fil_usr_user_id'));
+		self::_prune_after_write($file);
+		return true;
+	}
+
+	/**
+	 * The prune that follows a save or a restore. The new head is committed by
+	 * then, so a prune that fails is not that write failing: a caller told so
+	 * gives back the reference the head holds, and the bytes just saved go. What
+	 * was not pruned goes with the next prune of this file.
+	 */
+	private static function _prune_after_write($file) {
+		try {
+			self::prune($file, (int)$file->get('fil_usr_user_id'));
+		} catch (Throwable $e) {
+			error_log('FileVersion: file ' . (int)$file->key . ' was saved, and its old versions are pruned at its next save: ' . $e->getMessage());
+		}
 	}
 
 	/**
 	 * Prune to the depth retained_depth() gives: keep the newest N versions,
-	 * release+delete the rest (MAX-cap style).
+	 * release+delete the rest (MAX-cap style). Under the file's row hold, so
+	 * two prunes after two saves of one file never pick the same rows.
 	 */
 	public static function prune($file, $owner_id) {
-		$depth = self::retained_depth($owner_id, self::_blob_size(self::_head_blob_id((int)$file->key)));
+		DbConnector::transaction(function ($dblink) use ($file, $owner_id) {
+			self::_lock_file((int)$file->key);
+			$depth = self::retained_depth($owner_id, self::_blob_size(self::_head_blob_id((int)$file->key)));
+			$q = $dblink->prepare(
+				"SELECT fvr_file_version_id
+				   FROM fvr_file_versions
+				  WHERE fvr_fil_file_id = ?
+				  ORDER BY fvr_version_number DESC");
+			$q->execute(array((int)$file->key));
+			$past = array_slice(array_map('intval', $q->fetchAll(PDO::FETCH_COLUMN)), $depth);
+			self::_drop_versions((int)$file->key, $past);
+		});
+		FileBlob::flushDeferredReclaims();
+	}
 
-		$dblink = DbConnector::get_instance()->get_db_link();
-		$q = $dblink->prepare(
-			"SELECT fvr_file_version_id, fvr_fbb_file_blob_id
-			   FROM fvr_file_versions
-			  WHERE fvr_fil_file_id = ?
-			  ORDER BY fvr_version_number DESC");
-		$q->execute(array((int)$file->key));
-		$rows = $q->fetchAll(PDO::FETCH_ASSOC);
+	/**
+	 * The owner deletes old versions for good: the one named, or every one. The
+	 * head is not touched. Owner only, checked by the caller (drive_version_delete).
+	 *
+	 * @return int how many versions went; 0 when the one named is not this file's
+	 *             or is already gone
+	 */
+	public static function delete_versions($file, $version_id = null) {
+		$gone = DbConnector::transaction(function () use ($file, $version_id) {
+			self::_lock_file((int)$file->key);
+			return self::_drop_versions((int)$file->key, $version_id === null ? null : array((int)$version_id));
+		});
+		FileBlob::flushDeferredReclaims();
+		return $gone;
+	}
 
-		$i = 0;
-		foreach ($rows as $row) {
-			if ($i < $depth) { $i++; continue; }
-			FileBlob::release((int)$row['fvr_fbb_file_blob_id']);
-			self::_delete_row((int)$row['fvr_file_version_id']);
+	/**
+	 * Delete these version rows of this file, or every one when $version_ids is
+	 * null, and release the blob of each row this delete removed. Run under the
+	 * file's row hold; ids of another file, or of rows already gone, remove and
+	 * release nothing.
+	 */
+	private static function _drop_versions($file_id, ?array $version_ids) {
+		require_once(PathHelper::getIncludePath('data/file_blobs_class.php'));
+		if ($version_ids !== null && empty($version_ids)) {
+			return 0;
 		}
+		$dblink = DbConnector::get_instance()->get_db_link();
+		$only = $version_ids === null ? '' : ' AND fvr_file_version_id IN (' . implode(',', array_fill(0, count($version_ids), '?')) . ')';
+		$q = $dblink->prepare(
+			"DELETE FROM fvr_file_versions
+			  WHERE fvr_fil_file_id = ?" . $only . "
+			  RETURNING fvr_fbb_file_blob_id");
+		$q->execute(array_merge(array((int)$file_id), $version_ids === null ? array() : array_values(array_map('intval', $version_ids))));
+		$blobs = array_map('intval', $q->fetchAll(PDO::FETCH_COLUMN));
+		// One order for everybody: each release holds its blob's row until the
+		// commit, and two files may share several blobs.
+		sort($blobs);
+		foreach ($blobs as $blob_id) {
+			FileBlob::release($blob_id);
+		}
+		return count($blobs);
 	}
 
 	/**
@@ -425,12 +515,6 @@ class FileVersion extends SystemBase {
 		$q = $dblink->prepare("SELECT COALESCE(MAX(fvr_version_number), 0) + 1 FROM fvr_file_versions WHERE fvr_fil_file_id = ?");
 		$q->execute(array((int)$file_id));
 		return (int)$q->fetchColumn();
-	}
-
-	private static function _delete_row($version_id) {
-		$dblink = DbConnector::get_instance()->get_db_link();
-		$q = $dblink->prepare("DELETE FROM fvr_file_versions WHERE fvr_file_version_id = ?");
-		$q->execute(array((int)$version_id));
 	}
 }
 

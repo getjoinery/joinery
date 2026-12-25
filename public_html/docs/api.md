@@ -1223,7 +1223,8 @@ The member Drive exposes its verbs as sessioned `drive_*` actions —
 `drive_folder_create`, `drive_rename`, `drive_move`, `drive_trash`,
 `drive_restore`, `drive_delete_forever`, `drive_list`, `drive_shares`,
 `drive_share_sync`, `drive_link_create`, `drive_link_revoke`, `drive_versions`,
-`drive_version_restore`, `drive_changes`, and the two upload actions below.
+`drive_version_restore`, `drive_version_delete`, `drive_changes`, and the two
+upload actions below.
 Uploads use a resumable protocol rather than a single multipart POST:
 
 - **`drive_upload_init`** opens an upload (or dedup-completes immediately when the
