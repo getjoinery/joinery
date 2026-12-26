@@ -25,6 +25,7 @@
  *
  * Run: php plugins/mailbox/tests/inbound_raw_storage_test.php  (schema synced).
  *
+ * @version 2.4 - the failed File write is forced in this process, never by closing the site's uploads folder
  * @version 2.3 - a cloud row is read from the file store and key it records (specs/storage_targets.md WP6)
  * @version 2.2 - the routing log's sender on a sealing mailbox is the bare address
  * @version 2.1 - one store: the mock is injected into the factory's single cache
@@ -64,7 +65,6 @@ class InboundRawStorageTest {
 	private function ok($c, $l) {
 		return check((bool)$c, $l);
 	}
-	private function skip($l) { return harness_skip($l); }
 
 	function run() {
 		section('Inbound raw-storage + lean-record ingest + accessor tests');
@@ -200,18 +200,13 @@ class InboundRawStorageTest {
 	}
 
 	private function testExtractionFailureFallsBackToRaw() {
-		// Force File::createFromBytes() to fail by making upload_dir unwritable, so
-		// ingest must fall back to raw storage (a stored raw + section-pointer manifest).
-		$upload_dir = Globalvars::get_instance()->get_setting('upload_dir');
-		if (!is_dir($upload_dir)) { $this->skip('extraction fallback (no upload_dir)'); return; }
-
-		@chmod($upload_dir, 0555);
-		$probe = $upload_dir . '/.probe_' . $this->suffix;
-		if (@file_put_contents($probe, 'x') !== false) {
-			@unlink($probe); @chmod($upload_dir, 0777);
-			$this->skip('extraction fallback (fs not enforcing read-only; likely root)');
-			return;
-		}
+		// Force File::createFromBytes() to fail, so ingest must fall back to raw storage
+		// (a stored raw + section-pointer manifest). For this process alone the uploads
+		// folder is a path below a plain file, where nobody can write, root included; the
+		// site's own folder is not touched.
+		$settings = harness_settings_snapshot();
+		$plain_file = tempnam(sys_get_temp_dir(), 'irs');
+		harness_set_setting_mem('upload_dir', $plain_file . '/uploads');
 
 		try {
 			// Bytes of its own: ones already stored are linked to, and nothing is written.
@@ -230,7 +225,8 @@ class InboundRawStorageTest {
 			$this->ok(count($manifest) === 1 && intval($manifest->get(0)->get('ima_fil_file_id')) === 0,
 				'fallback manifest is a section-pointer (no ima_fil_file_id)');
 		} finally {
-			@chmod($upload_dir, 0777);
+			harness_settings_restore($settings);
+			@unlink($plain_file);
 		}
 	}
 

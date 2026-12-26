@@ -4,7 +4,7 @@
 # tier: deploy
 # env: any
 # needs: [host-converger, root]
-# timeout: 180
+# timeout: 240
 #
 # The read-only tree from the outside (specs/read_only_tree.md).
 #
@@ -34,6 +34,22 @@ chk() {
 # Run one command as the web user. Everything this gate claims is a claim about
 # what the POOL can do, so it has to be asked as the pool.
 as_web() { setpriv --reuid=www-data --regid=www-data --clear-groups "$@" 2>/dev/null; }
+
+# GET a page of this site: prints its status code, and the page goes to the file
+# $2. What is asked is what the site answers, not whether it answers this second:
+# a publish can start the moment an upgrade ends, while a small server is still
+# bringing its web server back. So a request with no answer at all (000) is made
+# again, for a minute over the whole run; a site that stays down stays 000.
+SITE_UP_BY=60
+ask_site() {
+    local code
+    while :; do
+        code="$(curl -sk --max-time 10 -o "$2" -w '%{http_code}' "$1" 2>/dev/null)"
+        if [ "${code:-000}" != "000" ] || [ "$SECONDS" -ge "$SITE_UP_BY" ]; then break; fi
+        sleep 2
+    done
+    echo "${code:-000}"
+}
 
 if [ "$(id -u)" != "0" ]; then
     echo "  SKIP: this gate drops privileges to www-data and so must run as root"
@@ -129,14 +145,15 @@ elif [ -d "$SF" ]; then
         # https rather than http because every site we install redirects port
         # 80, and a 301 is not an answer either.
         url="https://$DOMAIN/static_files/$(basename "$probe")"
-        body="$(curl -sk --max-time 10 "$url" 2>/dev/null)"
-        code="$(curl -sk --max-time 10 -o /dev/null -w '%{http_code}' "$url" 2>/dev/null)"
+        page="$(mktemp)"
+        SITE_UP_BY=$((SECONDS + 60))
+        code="$(ask_site "$url" "$page")"
         chk "the probe reached the site (a connection, not 000)" \
             "$(test "$code" != "000" && echo reached || echo unreachable)" "reached"
         chk "a .php dropped into static_files is refused, not run" "$code" "403"
         chk "and none of it comes back" \
-            "$(echo "$body" | grep -c "EXECUTED-$$")" "0"
-        rm -f "$probe"
+            "$(grep -c "EXECUTED-$$" "$page")" "0"
+        rm -f "$probe" "$page"
 
         # AllowOverride None: a .htaccess here must change nothing at all. The
         # probe is a rewrite rule, a FileInfo directive: the old vhost's
@@ -147,8 +164,7 @@ elif [ -d "$SF" ]; then
         if [ ! -e "$ht" ]; then
             printf 'RewriteEngine On\nRewriteRule ^ - [R=418,L]\n' > "$ht"
             chown www-data:www-data "$ht" 2>/dev/null || true
-            code="$(curl -sk --max-time 10 -o /dev/null -w '%{http_code}' \
-                "https://$DOMAIN/static_files/" 2>/dev/null)"
+            code="$(ask_site "https://$DOMAIN/static_files/" /dev/null)"
             chk "a .htaccess written there changes nothing" \
                 "$(case "$code" in 000) echo unreachable;; 418) echo obeyed;; *) echo ignored;; esac)" "ignored"
             rm -f "$ht"

@@ -1,4 +1,8 @@
 #!/usr/bin/env bash
+#VERSION 2.29 - A bare-metal site's scheduled-task cron entry, log rotation file and mail-unlock service go with it,
+#               and the verdict names one that stays; its own test site gets all of it too, with a run of the
+#               plugins' host removers and root's records, and the machine's converger unit when it runs for it.
+#               A site of which only such files are left counts as here, so a removal run again finishes it
 #VERSION 2.28 - A site verified gone leaves no unfinished-install mark (install.sh's /etc/joinery/new-site/SITE): it
 #               tells the next --new-site-only install of the name that what it finds there may be removed
 #VERSION 2.27 - render_vhost.sh's records of the site's vhost (.SITE.conf.rendered, .SITE.conf.refused) go with
@@ -396,13 +400,80 @@ site_database_here() {
     [ "$(PGPASSWORD="$ADMIN_PW_FALLBACK" timeout 30 psql -w -U postgres -d postgres -AtXc "SELECT 1 FROM pg_database WHERE datname = '$SITE_NAME'" < /dev/null 2>/dev/null)" = "1" ]
 }
 
+# This site, and its own test site where it has one: what goes in this removal.
+SITES_GOING="$SITE_NAME"
+[ "$OWN_TEST_SITE" = true ] && SITES_GOING="$SITES_GOING ${SITE_NAME}_test"
+
+# What core's host installers wrote for a bare-metal site outside its tree
+# (site_housekeeping.sh, install_unseal_daemon.sh), one path a line, those that
+# are there. A site may be called 'agent' or 'unseal-shop', and
+# /etc/cron.d/joinery-agent is the agent's: a cron or rotation file is the
+# site's only when it names the site's own folder.
+site_host_files() {  # SITE
+    local site="$1" f
+    for f in "$FS/etc/cron.d/joinery-$site" "$FS/etc/logrotate.d/joinery-$site"; do
+        if grep -qsF "/var/www/html/$site/" "$f"; then echo "$f"; fi
+    done
+    if grep -qsF "/var/lib/joinery-unseal/$site/" "$FS/etc/cron.d/joinery-unseal-$site"; then
+        echo "$FS/etc/cron.d/joinery-unseal-$site"
+    fi
+    for f in "$FS/etc/systemd/system/joinery-unseal-$site.service" "$FS/etc/tmpfiles.d/joinery-unseal-$site.conf" \
+             "$FS/etc/joinery-unseal/$site" "$FS/var/lib/joinery-unseal/$site" \
+             "$FS/run/joinery-unseal/$site" "$FS/run/joinery-unseal/$site.hold" "$FS/var/log/joinery-unseal-$site.log"; do
+        if [ -e "$f" ]; then echo "$f"; fi
+    done
+    return 0
+}
+
+# Stops the site's mail-unlock service, then takes site_host_files away. A
+# service that does not stop keeps its files, so the verdict names them.
+remove_site_host_files() {  # SITE
+    local site="$1" f unit="joinery-unseal-$1.service" stays="" reload=""
+    if [ -f "$FS/etc/systemd/system/$unit" ]; then
+        if systemctl disable --now "$unit" > /dev/null 2>&1; then
+            reload=yes
+        else
+            stays=yes
+            echo "WARNING: $unit could not be stopped, so its files stay"
+        fi
+    elif [ -z "$FS" ] && [ -f "/var/lib/joinery-unseal/$site/launch" ]; then
+        # Its keepalive first, or it starts again; a site 'unseal-shop' has a file of that name too.
+        if grep -qsF "/var/lib/joinery-unseal/$site/" "/etc/cron.d/joinery-unseal-$site"; then
+            rm -f "/etc/cron.d/joinery-unseal-$site"
+        fi
+        bash "/var/lib/joinery-unseal/$site/launch" stop "$site" > /dev/null 2>&1 || true
+    fi
+    while IFS= read -r f; do
+        case "$f" in */joinery-unseal*) [ -z "$stays" ] || continue ;; esac
+        rm -rf "${f:?}" && echo "Removed: $f"
+    done < <(site_host_files "$site")
+    if [ -n "$reload" ]; then systemctl daemon-reload > /dev/null 2>&1 || true; fi
+}
+
+# What is left outside the trees that are gone, of a site and its own test site.
+# A tree that is still there keeps its files: asked to remove a 'foo' that was
+# never here, a live foo_test is no trace of it. As with the database below, a
+# container's name says nothing about this machine's own files.
+host_files_left_here() {
+    local going
+    [ "$HOST_PROXY" = false ] || return 1
+    for going in $SITES_GOING; do
+        if [ ! -d "$WEB_DIR/$going" ] && [ -n "$(site_host_files "$going")" ]; then return 0; fi
+    done
+    return 1
+}
+
 # Check for bare-metal installation: its tree, its vhost, or (a removal that
-# stopped part way) only its database, left on this machine's PostgreSQL.
+# stopped part way) only its database, left on this machine's PostgreSQL, or
+# only what was written for it outside its tree.
 if [ -d "$SITE_ROOT" ] || [ -f "$VIRTUALHOST_FILE" ] || [ -f "$LE_SSL_FILE" ]; then
     IS_BAREMETAL=true
 elif site_database_here; then
     IS_BAREMETAL=true
     echo "Only the database of '$SITE_NAME' is left on this machine (its tree and virtual host are gone): it goes, with its role."
+elif host_files_left_here; then
+    IS_BAREMETAL=true
+    echo "Only files outside the tree of '$SITE_NAME' are left on this machine (its tree, virtual host and database are gone): they go."
 fi
 
 # A bare-metal site's databases on this machine's PostgreSQL: its own, and the
@@ -420,7 +491,7 @@ config_value() {  # FILE NAME
 SITE_DATABASES=""
 DB_PASSWORD=""
 if [ "$IS_BAREMETAL" = true ] && [ "$HOST_PROXY" = false ]; then
-    for db_site in "$SITE_NAME" $( [ "$OWN_TEST_SITE" = true ] && echo "${SITE_NAME}_test" ); do
+    for db_site in $SITES_GOING; do
         db_config="$WEB_DIR/$db_site/config/Globalvars_site.php"
         SITE_DATABASES="$SITE_DATABASES $db_site"
         [ "$(config_value "$db_config" dbname_test)" = "test_${db_site}" ] && SITE_DATABASES="$SITE_DATABASES test_${db_site}"
@@ -434,12 +505,16 @@ if [ "$IS_BAREMETAL" = true ] && [ "$HOST_PROXY" = false ]; then
     DB_PASSWORD="$ADMIN_PW_FALLBACK"
 fi
 
-# The machine's host converger unit, when it runs for this site: its service
-# or cron line is install_host_converger.sh's '--when-changed SITE ROOT'.
+# The machine's host converger unit, when it runs for this site or its own test
+# site (whichever the runner was last run for): its service or cron line is install_host_converger.sh's '--when-changed SITE ROOT'.
 CONVERGER_UNITS=("$FS/etc/systemd/system/joinery-host-converger.service" "$FS/etc/systemd/system/joinery-host-converger.timer" "$FS/etc/systemd/system/joinery-host-converger.path")
 CONVERGER_CRON="$FS/etc/cron.d/joinery-host-converger"
 converger_names_site() {  # FILE
-    grep -qE -- " --when-changed ${SITE_NAME} /var/www/html/${SITE_NAME}( |\$)" "$1" 2>/dev/null
+    local going
+    for going in $SITES_GOING; do
+        if grep -qE -- " --when-changed ${going} /var/www/html/${going}( |\$)" "$1" 2>/dev/null; then return 0; fi
+    done
+    return 1
 }
 converger_runs_for_site() {
     converger_names_site "${CONVERGER_UNITS[0]}" || converger_names_site "$CONVERGER_CRON"
@@ -763,6 +838,13 @@ if [ "$IS_BAREMETAL" = true ]; then
         echo "WARNING: Failed to reload Apache, but continuing with cleanup"
     fi
 
+    # What runs for the site outside its tree stops before the tree goes: a
+    # scheduled task started every minute would run half a site, then fail for ever.
+    if [ "$HOST_PROXY" = false ]; then
+        echo "Removing the site's scheduled tasks, log rotation and mail-unlock service..."
+        for going in $SITES_GOING; do remove_site_host_files "$going"; done
+    fi
+
     # The plugins' machine state goes before the tree. Every plugin on disk
     # with a declared host_remover (plugin.json) is run as root by the host
     # runner's --remove-site mode, under the lock this removal holds on
@@ -772,8 +854,38 @@ if [ "$IS_BAREMETAL" = true ]; then
     # removal goes on; the mode's own refusal (exit 2) is named too. A re-run
     # after a removal that stopped part way has no config: the removers cannot
     # run, and nothing a remover could do is left, so that is said with no
-    # leftover. A container site's plugins install nothing on the host or
-    # converge from the host's own files, so the proxy case runs none.
+    # leftover. The site's own test site has a lock of its own, held for its
+    # run; one with no config never ran an installer. A container site's plugins
+    # install nothing on the host or converge from the host's own files, so the
+    # proxy case runs none.
+    run_plugin_removers() {  # SITE ROOT
+        local site="$1" root="$2" of="" log rc left_plugin named=""
+        [ "$site" = "$SITE_NAME" ] || of=" of its test site"
+        echo "Running the plugins' host removers${of}..."
+        log="$(mktemp)"
+        # Through tee, so the transcript shows each remover as it runs; the
+        # mode's exit is the pipeline's first. A password this script
+        # signed in with (a machine not switched over to peer yet) goes down
+        # as PGPASSWORD, so a remover does not have to find it again.
+        (
+            if [ "$site" != "$SITE_NAME" ] && ! hold_host_runner_lock "$site" "$root" "Its removers did not run."; then
+                echo "plugin removers: the host runner lock of $site could not be held - refused, nothing ran"
+                exit 2
+            fi
+            PGPASSWORD="${DB_PASSWORD:-$ADMIN_PW_FALLBACK}" bash "$PLUGIN_REMOVERS_TOOL" --remove-site "$site" "$root"
+        ) 2>&1 | tee "$log"
+        rc="${PIPESTATUS[0]}"
+        case "$rc" in
+            0) ;;
+            1) while read -r left_plugin; do
+                   named=yes
+                   PLUGIN_LEFTOVERS="${PLUGIN_LEFTOVERS}  - plugin ${left_plugin}${of} left machine state behind; see its lines above"$'\n'
+               done < <(sed -n 's/^plugin removers: \([a-z][a-z0-9_]*\): left something behind (.*/\1/p' "$log")
+               [ -n "$named" ] || PLUGIN_LEFTOVERS="${PLUGIN_LEFTOVERS}  - a plugin${of} left machine state behind; see the removers' lines above"$'\n' ;;
+            *) PLUGIN_LEFTOVERS="${PLUGIN_LEFTOVERS}  - the plugins' removers${of} did not run: $(grep '^plugin removers:' "$log" | tail -n 1 | sed 's/^plugin removers: //')"$'\n' ;;
+        esac
+        rm -f "$log"
+    }
     if [ "$HOST_PROXY" = false ]; then
         PLUGIN_REMOVERS_TOOL="$HERE/../install_tools/_plugin_installers_start.sh"
         if [ ! -f "$SITE_ROOT/config/Globalvars_site.php" ]; then
@@ -781,23 +893,10 @@ if [ "$IS_BAREMETAL" = true ]; then
         elif [ ! -f "$PLUGIN_REMOVERS_TOOL" ]; then
             echo "WARNING: $PLUGIN_REMOVERS_TOOL is not beside this script, so the plugins' machine state was not taken off."
         else
-            echo "Running the plugins' host removers..."
-            REMOVERS_LOG="$(mktemp)"
-            # Through tee, so the transcript shows each remover as it runs; the
-            # mode's exit is the pipeline's first. A password this script
-            # signed in with (a machine not switched over to peer yet) goes down
-            # as PGPASSWORD, so a remover does not have to find it again.
-            PGPASSWORD="${DB_PASSWORD:-$ADMIN_PW_FALLBACK}" bash "$PLUGIN_REMOVERS_TOOL" --remove-site "$SITE_NAME" "$SITE_ROOT" 2>&1 | tee "$REMOVERS_LOG"
-            REMOVERS_RC="${PIPESTATUS[0]}"
-            case "$REMOVERS_RC" in
-                0) ;;
-                1) while read -r left_plugin; do
-                       PLUGIN_LEFTOVERS="${PLUGIN_LEFTOVERS}  - plugin ${left_plugin} left machine state behind; see its lines above"$'\n'
-                   done < <(sed -n 's/^plugin removers: \([a-z][a-z0-9_]*\): left something behind (.*/\1/p' "$REMOVERS_LOG")
-                   [ -n "$PLUGIN_LEFTOVERS" ] || PLUGIN_LEFTOVERS="  - a plugin left machine state behind; see the removers' lines above"$'\n' ;;
-                *) PLUGIN_LEFTOVERS="${PLUGIN_LEFTOVERS}  - the plugins' removers did not run: $(grep '^plugin removers:' "$REMOVERS_LOG" | tail -n 1 | sed 's/^plugin removers: //')"$'\n' ;;
-            esac
-            rm -f "$REMOVERS_LOG"
+            run_plugin_removers "$SITE_NAME" "$SITE_ROOT"
+        fi
+        if [ "$OWN_TEST_SITE" = true ] && [ -f "$TEST_SITE_ROOT/config/Globalvars_site.php" ] && [ -f "$PLUGIN_REMOVERS_TOOL" ]; then
+            run_plugin_removers "${SITE_NAME}_test" "$TEST_SITE_ROOT"
         fi
     fi
 
@@ -809,7 +908,7 @@ if [ "$IS_BAREMETAL" = true ]; then
     # here, unsaid, instead of at the warning below.
     DATA_ROOT_TOOL="$(dirname "${BASH_SOURCE[0]}")/../install_tools/joinery_data_root.sh"
     if [ -f "$DATA_ROOT_TOOL" ]; then
-        for dr_site in "$SITE_NAME" $( [ "$OWN_TEST_SITE" = true ] && echo "${SITE_NAME}_test" ); do
+        for dr_site in $SITES_GOING; do
             JOINERY_HOST_ROOT="$FS" bash "$DATA_ROOT_TOOL" remove-site "$dr_site" \
                 || { echo "ERROR: ${dr_site}'s folders on the data root could not be taken away (above); nothing more was removed."; exit 1; }
         done
@@ -828,13 +927,15 @@ if [ "$IS_BAREMETAL" = true ]; then
     fi
     # Root's own records for the site (the request queue, transcripts, installer
     # records, the converge stamp): root's directory, beside no data of the site's.
-    if [ -d "$FS/var/lib/joinery/sites/${SITE_NAME:?}" ]; then
-        rm -rf "$FS/var/lib/joinery/sites/${SITE_NAME:?}"
-        echo "Removed: $FS/var/lib/joinery/sites/${SITE_NAME}"
-    fi
-    if [ -f "$FS/var/log/joinery/host_converger.${SITE_NAME:?}.log" ]; then
-        rm -f "$FS/var/log/joinery/host_converger.${SITE_NAME:?}.log"*
-    fi
+    for going in $SITES_GOING; do
+        if [ -d "$FS/var/lib/joinery/sites/${going:?}" ]; then
+            rm -rf "$FS/var/lib/joinery/sites/${going:?}"
+            echo "Removed: $FS/var/lib/joinery/sites/${going}"
+        fi
+        if [ -f "$FS/var/log/joinery/host_converger.${going:?}.log" ]; then
+            rm -f "$FS/var/log/joinery/host_converger.${going:?}.log"*
+        fi
+    done
 
     if [ "$OWN_TEST_SITE" = true ]; then
         if [ -d "$TEST_SITE_ROOT" ]; then
@@ -1038,6 +1139,15 @@ fi
 
 if [ "$IS_BAREMETAL" = true ] && [ "$HOST_PROXY" = false ] && converger_runs_for_site; then
     LEFTOVERS="${LEFTOVERS}  - The host converger still runs for ${SITE_NAME}"$'\n'
+fi
+
+# What runs for it outside its tree, and what rotates its logs.
+if [ "$IS_BAREMETAL" = true ] && [ "$HOST_PROXY" = false ]; then
+    for going in $SITES_GOING; do
+        while IFS= read -r left; do
+            [ -n "$left" ] && LEFTOVERS="${LEFTOVERS}  - Still on the machine: $left"$'\n'
+        done < <(site_host_files "$going")
+    done
 fi
 
 # A bare-metal site's databases, asked of PostgreSQL itself.

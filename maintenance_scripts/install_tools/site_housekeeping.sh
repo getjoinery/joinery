@@ -4,6 +4,7 @@
 # rotation, on bare metal its scheduled-task cron entry, and in a container
 # its signed release manifest.
 #
+# Version: 1.15 - A manifest pair that matches nothing is named once under any umask
 # Version: 1.14 - The kept release manifest's folder is root's own, made new where it was not (_kept_manifest.sh)
 # Version: 1.13 - The retired sandboxed-plugin runner's removal (1.12) is gone: every managed node is clean
 # Version: 1.11 - The converger's log block also names a site container's, in its state volume
@@ -515,7 +516,8 @@ else
             || { warn "could not put the release manifest back at ${SITE_ROOT}"; FAILED=1; }
     else
         warn "the code matches neither the release manifest at the site root nor the kept copy; the agent refuses scripts until the next upgrade"
-        mkdir -p "${HELD}" && printf '%s\n' "${PAIR_KEY}" > "${HELD}/unmatched"
+        # Root's alone whatever the umask: kept_manifest_own drops a folder others can write to, and this note with it.
+        ( umask 022; mkdir -p "${HELD}" && printf '%s\n' "${PAIR_KEY}" > "${HELD}/unmatched" )
     fi
 fi
 

@@ -995,8 +995,10 @@ sudo ./maintenance_scripts/sysadmin_tools/remove_account.sh mysite -y   # No pro
 | The proxy VirtualHost on the host, and its certificates | The converger's records of those VirtualHosts |
 | Build directory                               | PostgreSQL databases (the site's, its test site's, and the test suite's `test_<site>`) |
 |                                               | The host converger, when it runs for this site          |
+|                                               | Its scheduled-task cron entry, log rotation and mail-unlock service (its test site's too) |
+|                                               | What its plugins installed on the machine, by each plugin's host remover (its test site's too) |
 
-On bare metal the databases are dropped with the password in the site's own config, read before its folder goes, so the script never stops at a password prompt; open connections to them are ended first. The script holds the host converger's lock while it runs, so the converger cannot write anything of the site back. When the machine's host converger ran for this site, it goes too, and the machine's own converger (no site) is installed from the agent's support bundle when that is on the machine; otherwise the agent installs it once it starts with no site. The script ends by checking that everything is gone, PostgreSQL included, and prints `DECOMMISSION_VERIFIED` or names what is left.
+On bare metal root signs in to PostgreSQL by peer, so the script never stops at a password prompt; open connections to the databases are ended first. The script holds the host converger's lock while it runs, so the converger cannot write anything of the site back. When the machine's host converger ran for this site, it goes too, and the machine's own converger (no site) is installed from the agent's support bundle when that is on the machine; otherwise the agent installs it once it starts with no site. The script ends by checking that everything is gone, PostgreSQL included, and prints `DECOMMISSION_VERIFIED` or names what is left.
 
 The converger's records beside a VirtualHost (`.<site>.conf.rendered` and `.<site>.conf.refused`) go with it, for both kinds of site: a new site of the same name compared with another site's record reads as edited by hand and takes no template change.
 

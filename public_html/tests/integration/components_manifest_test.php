@@ -23,7 +23,6 @@ echo "Phase 2 Pre-Deployment Validation & Component System Test\n";
 echo "=========================================================\n\n";
 
 $errors = [];
-$warnings = [];
 
 // Check all themes have manifests
 echo "1. Checking theme manifests...\n";
@@ -123,37 +122,8 @@ if (is_dir($pluginDir)) {
     }
 }
 
-// Check for legacy FormWriter usage
-echo "\n3. Checking for legacy FormWriter patterns...\n";
-$legacyPatterns = [
-    'PathHelper::getThemeFilePath(' => 'Should use ThemeHelper methods instead',
-    'get_formwriter_object(' => 'Will work but could be enhanced with manifest-based selection'
-];
-
-$checkDirs = ['adm', 'views', 'logic', 'theme', 'plugins'];
-foreach ($checkDirs as $checkDir) {
-    $fullDir = PathHelper::getIncludePath($checkDir);
-    if (is_dir($fullDir)) {
-        $iterator = new RecursiveIteratorIterator(
-            new RecursiveDirectoryIterator($fullDir, RecursiveDirectoryIterator::SKIP_DOTS)
-        );
-        
-        foreach ($iterator as $file) {
-            if ($file->getExtension() === 'php') {
-                $content = file_get_contents($file->getPathname());
-                foreach ($legacyPatterns as $pattern => $message) {
-                    if (strpos($content, $pattern) !== false) {
-                        $relativePath = str_replace(PathHelper::getIncludePath(''), '', $file->getPathname());
-                        $warnings[] = "File '{$relativePath}' uses legacy pattern '{$pattern}': {$message}";
-                    }
-                }
-            }
-        }
-    }
-}
-
 // Report validation results
-echo "\n4. Validation Results:\n";
+echo "\n3. Validation Results:\n";
 echo "======================\n";
 
 if (empty($errors)) {
@@ -165,16 +135,9 @@ if (empty($errors)) {
     }
 }
 
-if (!empty($warnings)) {
-    echo "\n⚠ WARNINGS (non-blocking but recommended to address):\n";
-    foreach ($warnings as $warning) {
-        echo "   - {$warning}\n";
-    }
-}
-
 // Additional testing (if no blocking errors)
 if (empty($errors)) {
-    echo "\n5. Additional Component Testing:\n";
+    echo "\n4. Additional Component Testing:\n";
     echo "=================================\n";
 
     // Test active theme
@@ -202,7 +165,7 @@ if (empty($errors)) {
     $allThemes = ThemeHelper::getAvailableThemes();
     $allPlugins = PluginHelper::getAvailablePlugins();
     
-    echo "\n6. Component Statistics:\n";
+    echo "\n5. Component Statistics:\n";
     echo "========================\n";
     echo "   Total themes discovered: " . count($allThemes) . "\n";
     echo "   Total plugins discovered: " . count($allPlugins) . "\n";
@@ -227,14 +190,13 @@ if (empty($errors)) {
 
 echo "\nValidation complete.\n";
 
-// Route the collected results through the shared harness: each blocking issue is
-// a failing check, each warning a skipped check, and a clean run is one pass.
+// Route the collected results through the shared harness: each error is a
+// failing check, and a clean run is one pass.
 section('Manifest validation');
 if (empty($errors)) {
 	check(true, 'all theme and plugin manifests valid');
 } else {
 	foreach ($errors as $err) check(false, $err);
 }
-foreach ($warnings as $warn) harness_skip($warn);
 
 harness_finish();

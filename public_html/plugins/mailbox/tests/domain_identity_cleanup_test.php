@@ -19,7 +19,7 @@
  *
  * Run: php tests/run.php db --filter=domain_identity_cleanup
  *
- * @version 1.0
+ * @version 1.1 - the second row for a name is one set up again while the first is in the trash
  */
 
 require_once(__DIR__ . '/../../../tests/lib/harness.php');
@@ -55,23 +55,15 @@ section('An identity stays while another row still names its domain');
 $shared = 'dic-' . bin2hex(random_bytes(4)) . '.example';
 $first = dic_domain($shared);
 DirectSigningIdentity::ensureFor($shared);
-// A second row for the same name, soft-deleted: it can be undeleted, and the
-// identity must still be there when it is.
-$second = dic_domain($shared . '.tmp');
-$second->set('ied_domain', $shared);
-try {
-	$second->save();
-	$second->soft_delete();
-	$first->permanent_delete();
-	check(dic_identities($shared) === 1, 'a soft-deleted row for the same domain keeps its identity', (string)dic_identities($shared));
-	$second->permanent_delete();
-	check(dic_identities($shared) === 0, 'deleting that row too deletes it', (string)dic_identities($shared));
-} catch (Throwable $e) {
-	// The table may refuse two rows of one name; then the shared case cannot arise.
-	harness_skip('two rows for one domain name are refused here', get_class($e) . ': ' . $e->getMessage());
-	$first->permanent_delete();
-	check(dic_identities($shared) === 0, 'the domain\'s identity goes with it', (string)dic_identities($shared));
-}
+// In the trash, with the name set up again beside it: the row in the trash can
+// come back once the new one is gone, and the identity must still be there.
+$first->soft_delete();
+$second = dic_domain($shared);
+check(dic_identities($shared) === 1, 'the name set up again keeps the identity it had', (string)dic_identities($shared));
+$second->permanent_delete();
+check(dic_identities($shared) === 1, 'a domain in the trash keeps its identity', (string)dic_identities($shared));
+$first->permanent_delete();
+check(dic_identities($shared) === 0, 'deleting that row too deletes it', (string)dic_identities($shared));
 
 section('Another domain\'s identity is left alone');
 

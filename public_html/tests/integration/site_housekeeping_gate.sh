@@ -307,6 +307,8 @@ printf 'D\n' > "$S5/public_html/VERSION"; cp "$T/relA/RELEASE_MANIFEST"* "$S5/" 
 out="$(hk5)"; rc=$?
 chk "a pair the code matches neither of is named, and nothing is swapped in" "$rc:$(printf '%s' "$out" | grep -c 'matches neither'):$(cat "$S5/RELEASE_MANIFEST.sig"):$(cat "$H5/RELEASE_MANIFEST.sig")" "0:1:sig A:sig C"
 out="$(hk5)"; chk "and it is named once, not on every converge" "$(printf '%s' "$out" | grep -c 'matches neither')" "0"
+rm -f "${H5:?}/unmatched"; (umask 002; hk5) >/dev/null
+out="$(umask 002; hk5)"; chk "also where new files are group-writable (the umask of a cron job)" "$(printf '%s' "$out" | grep -c 'matches neither')" "0"
 echo "=== That kept copy's folder is root's own, and no link in it is followed ==="
 # "root" is whoever runs the gate: a folder others may write stands for the web user's.
 odd() { find "$H5" \( -not -type f -a -not -path "$H5" -o -perm /022 -o -not -uid "$(id -u)" \) | wc -l; }

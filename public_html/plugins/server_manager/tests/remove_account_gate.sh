@@ -123,6 +123,7 @@ cat > "$BIN/systemctl" <<STUB
 #!/bin/bash
 echo "systemctl \$*" >> "$D/log"
 [ "\$1" = "is-enabled" ] && { [ -f "$D/enabled" ]; exit \$?; }
+[ "\$1 \$2" = "disable --now" ] && [ -f "$D/stopfail" ] && exit 1
 exit 0
 STUB
 # Stub PostgreSQL: the databases in $D/databases. dropdb logs its arguments and
@@ -664,10 +665,10 @@ out="$(run_nodocker gee)"; rc=$?
 chk "Q4: with the config already gone the removers are not run, said, and the removal verifies" \
     "$(grep -c '^runner ' "$D/log")|$(echo "$out" | grep -c "^The plugins' host removers cannot run: .*/gee/config/Globalvars_site.php is gone (a removal that stopped part way), and nothing a remover could do is left.\$")|$(echo "$out" | grep -c '^DECOMMISSION_VERIFIED gee$')|$rc" "0|1|1|0"
 # A container site behind its proxy on the host runs no remover.
-reset
-container_site foo
-out="$(run foo)"; rc=$?
-chk "Q5: a container site's removal runs no remover" "$(grep -c '^runner ' "$D/log")|$(echo "$out" | grep -c '^DECOMMISSION_VERIFIED foo$')" "0|1"
+reset; podman_site foo
+out="$(prun / foo)"; rc=$?
+chk "Q5: a container site's removal takes its container and runs no remover" \
+    "$(grep -cxF foo "$D/containers")|$(grep -c '^runner ' "$D/log")|$(echo "$out" | grep -c '^DECOMMISSION_VERIFIED foo$')" "0|0|1"
 # The runner not beside the script: a warning, and the removal verifies.
 rm -f "$T/install_tools/_plugin_installers_start.sh"
 reset
@@ -676,8 +677,117 @@ printf 'gee\npostgres\n' > "$D/databases"
 out="$(run_nodocker gee)"; rc=$?
 chk "Q6: without the runner beside it the removal warns and verifies" "$(echo "$out" | grep -c 'is not beside this script, so the plugins. machine state was not taken off')|$(echo "$out" | grep -c '^DECOMMISSION_VERIFIED gee$')" "1|1"
 # Source order: the call sits after the lock is held and before the tree goes.
+line_of() { grep -n -- "$1" "$SCRIPT" | head -1 | cut -d: -f1; }
 chk "Q7: the removers run after the lock is held and before the website directories go" \
-    "$([ "$(grep -n 'hold_host_runner_lock "$SITE_NAME"' "$SCRIPT" | cut -d: -f1)" -lt "$(grep -n -- '--remove-site "$SITE_NAME" "$SITE_ROOT"' "$SCRIPT" | cut -d: -f1)" ] && [ "$(grep -n -- '--remove-site "$SITE_NAME" "$SITE_ROOT"' "$SCRIPT" | cut -d: -f1)" -lt "$(grep -n '^    echo "Removing website directories..."$' "$SCRIPT" | cut -d: -f1)" ] && echo yes)" "yes"
+    "$([ "$(line_of 'hold_host_runner_lock "$SITE_NAME"')" -lt "$(line_of '^            run_plugin_removers "$SITE_NAME" "$SITE_ROOT"')" ] && [ "$(line_of 'run_plugin_removers "${SITE_NAME}_test"')" -lt "$(line_of '^    echo "Removing website directories..."$')" ] && echo yes)" "yes"
+
+# --- R: what core's host installers wrote for a bare-metal site outside its
+# --- tree goes with it, and with its own test site: the scheduled-task cron
+# --- entry, the log rotation, the mail-unlock service, root's records.
+host_files() {  # SITE
+    mkdir -p "$T/fs/etc/cron.d" "$T/fs/etc/logrotate.d" "$T/fs/etc/tmpfiles.d" "$T/fs/etc/systemd/system" "$T/fs/etc/joinery-unseal/$1" \
+        "$T/fs/var/lib/joinery-unseal/$1" "$T/fs/run/joinery-unseal/$1" "$T/fs/var/lib/joinery/sites/$1" "$T/fs/var/log/joinery"
+    echo "* * * * * www-data php /var/www/html/$1/public_html/utils/process_scheduled_tasks.php" > "$T/fs/etc/cron.d/joinery-$1"
+    echo "/var/www/html/$1/logs/error.log {" > "$T/fs/etc/logrotate.d/joinery-$1"
+    echo "[Service]" > "$T/fs/etc/systemd/system/joinery-unseal-$1.service"
+    touch "$T/fs/etc/tmpfiles.d/joinery-unseal-$1.conf" "$T/fs/etc/joinery-unseal/$1/installed" "$T/fs/var/lib/joinery-unseal/$1/launch" \
+        "$T/fs/run/joinery-unseal/$1.hold" "$T/fs/var/log/joinery-unseal-$1.log" "$T/fs/var/log/joinery/host_converger.$1.log"
+}
+named_after() { find "$T/fs/etc" "$T/fs/var/lib" "$T/fs/var/log" "$T/fs/run" -mindepth 1 \( -name "joinery-$1" -o -name "joinery-unseal-$1.*" -o -name "$1" -o -name "$1.hold" -o -name "*.$1.log" \) 2>/dev/null | wc -l | tr -d ' '; }
+cat > "$T/install_tools/_plugin_installers_start.sh" <<STUB
+#!/bin/bash
+root="\$3"; lock="\$root/cache/host_installers.lock"; held=no
+if [ -f "\$lock" ]; then
+    exec 8< "\$lock"
+    if ! flock -n 8 2>/dev/null && [ /dev/fd/9 -ef "\$lock" ]; then held=yes; fi
+    exec 8<&-
+fi
+echo "runner \$2 lock-held=\$held tree=\$([ -d "\$root/public_html" ] && echo yes || echo no) cron=\$([ -e "$T/fs/etc/cron.d/joinery-\$2" ] && echo yes || echo no)" >> "$D/log"
+if [ "\$2" = kay_test ] && [ -f "$D/removers" ]; then cat "$D/removers"; exit 1; fi
+echo "plugin removers: every declared remover finished"; exit 0
+STUB
+reset
+for k in kay kay_test; do bare_site "$k"; host_files "$k"; done
+rm -f "$T/fs/etc/apache2/sites-available/kay_test.conf"   # the site's own test site, not another site
+host_files kayak
+printf 'kay\nkay_test\npostgres\n' > "$D/databases"
+chk "R: before, each has its files" "$(named_after kay)|$(named_after kay_test)|$(named_after kayak)" "11|11|11"
+out="$(run_nodocker kay)"; rc=$?
+chk "R: verifies" "$(echo "$out" | grep -c '^DECOMMISSION_VERIFIED kay$')|$rc" "1|0"
+chk "R: nothing of the site or its test site is left outside the tree; another site keeps all of its" \
+    "$(named_after kay)|$(named_after kay_test)|$(named_after kayak)" "0|0|11"
+chk "R: each mail-unlock service is stopped and disabled, no other's" \
+    "$(logged 'systemctl disable --now joinery-unseal-kay.service')|$(logged 'systemctl disable --now joinery-unseal-kay_test.service')|$(logged 'joinery-unseal-kayak')" "1|1|0"
+chk "R: the plugins' removers run for the site and for its test site, each under its own lock, before its tree goes and with its scheduled tasks stopped" \
+    "$(grep '^runner ' "$D/log" | tr '\n' '|')" "runner kay lock-held=yes tree=yes cron=no|runner kay_test lock-held=yes tree=yes cron=no|"
+reset
+for k in kay kay_test; do bare_site "$k"; done
+rm -f "$T/fs/etc/apache2/sites-available/kay_test.conf"
+printf 'plugin removers: mailbox: left something behind (exit 1)\n' > "$D/removers"
+printf 'kay\nkay_test\npostgres\n' > "$D/databases"
+out="$(run_nodocker kay)"; rc=$?
+chk "R2: what a plugin left of the test site is named as the test site's" \
+    "$(echo "$out" | grep -c '^  - plugin mailbox of its test site left machine state behind; see its lines above$')|$(echo "$out" | grep -c '^DECOMMISSION_FAILED_VERIFY kay$')|$rc" "1|1|1"
+# A site named as one of the platform's own cron entries is: joinery-agent is the agent's.
+reset
+bare_site agent
+mkdir -p "$T/fs/etc/cron.d"; echo "* * * * * root /usr/local/bin/joinery-agent keepalive" > "$T/fs/etc/cron.d/joinery-agent"
+printf 'agent\npostgres\n' > "$D/databases"
+out="$(run_nodocker agent)"; rc=$?
+chk "R3: a file of that name that is not the site's stays, and is no leftover" "$(there /etc/cron.d/joinery-agent)|$(echo "$out" | grep -c '^DECOMMISSION_VERIFIED agent$')|$rc" "yes|1|0"
+# A service that does not stop keeps its files, and the verdict names it.
+reset
+bare_site kay; host_files kay
+printf 'kay\npostgres\n' > "$D/databases"
+touch "$D/stopfail"
+out="$(run_nodocker kay)"; rc=$?
+chk "R4: a mail-unlock service that does not stop is named, and the rest goes" \
+    "$(echo "$out" | grep -c '^  - Still on the machine: .*/etc/systemd/system/joinery-unseal-kay.service$')|$(there /etc/cron.d/joinery-kay)|$(there /var/www/html/kay)|$(echo "$out" | grep -c '^DECOMMISSION_FAILED_VERIFY kay$')|$rc" "1|no|no|1|1"
+out="$(run_nodocker kay)"; rc=$?
+chk "R5: run again with nothing else left of the site, it still does not verify" \
+    "$(echo "$out" | grep -c "^Only files outside the tree of 'kay' are left")|$(echo "$out" | grep -c '^DECOMMISSION_FAILED_VERIFY kay$')|$(echo "$out" | grep -c 'REMOVE_ACCOUNT_NOTHING\|DECOMMISSION_VERIFIED')|$rc" "1|1|0|1"
+rm -f "$D/stopfail"
+out="$(run_nodocker kay)"; rc=$?
+chk "R5: and once the service stops, the rest goes and it verifies" "$(named_after kay)|$(echo "$out" | grep -c '^DECOMMISSION_VERIFIED kay$')|$rc" "0|1|0"
+out="$(run_nodocker kay)"; rc=$?
+chk "R5: after which nothing of it is found" "$(echo "$out" | grep -c '^REMOVE_ACCOUNT_NOTHING kay$')|$rc" "1|0"
+# A test site's files alone, its tree gone; and a live site named like one, with no vhost.
+reset
+host_files kay_test
+out="$(run_nodocker kay)"; rc=$?
+chk "R6: files left of its test site alone go" "$(named_after kay_test)|$(echo "$out" | grep -c '^DECOMMISSION_VERIFIED kay$')|$rc" "0|1|0"
+reset
+bare_site kay_test; host_files kay_test
+rm -f "$T/fs/etc/apache2/sites-available/kay_test.conf"
+out="$(run_nodocker kay)"; rc=$?
+chk "R6: removing a site that was never here leaves a live one named like its test site" \
+    "$(echo "$out" | grep -c '^REMOVE_ACCOUNT_NOTHING kay$')|$(there /var/www/html/kay_test/public_html)|$(named_after kay_test)|$rc" "1|yes|11|0"
+# A container site: files of an older site of its name on the machine do not make it a bare-metal one.
+reset; podman_site foo; host_files foo
+rm -rf "$T/fs/etc/apache2/sites-available/foo.conf" "$T/fs/var/www/html/foo"
+printf 'foo\npostgres\n' > "$D/databases"
+out="$(prun / foo)"; rc=$?
+chk "R7: a container site's removal takes its container, and no database or file of the machine's own" \
+    "$(grep -cxF foo "$D/containers")|$(logged '^dropdb')|$(grep -cxF foo "$D/databases")|$(named_after foo)|$(echo "$out" | grep -c '^Only files outside')|$rc" "0|0|1|11|0|0"
+# The site 'shop' and the site 'unseal-shop': /etc/cron.d/joinery-unseal-shop is either's.
+reset
+bare_site shop; host_files shop; bare_site unseal-shop; host_files unseal-shop
+printf 'shop\nunseal-shop\npostgres\n' > "$D/databases"
+out="$(run_nodocker shop)"; rc=$?
+chk "R8: the scheduled tasks of a site 'unseal-shop' stay when 'shop' goes" \
+    "$(grep -c 'html/unseal-shop/' "$T/fs/etc/cron.d/joinery-unseal-shop")|$(named_after unseal-shop)|$(echo "$out" | grep -c '^DECOMMISSION_VERIFIED shop$')|$rc" "1|11|1|0"
+echo "* * * * * root /var/lib/joinery-unseal/unseal-shop/launch keepalive unseal-shop" > "$T/fs/etc/cron.d/joinery-unseal-unseal-shop"
+out="$(run_nodocker unseal-shop)"; rc=$?
+chk "R8: and a mail-unlock keepalive goes with its own site" "$(there /etc/cron.d/joinery-unseal-unseal-shop)|$(there /etc/cron.d/joinery-unseal-shop)|$rc" "no|no|0"
+# The machine's converger was last run for the test site.
+reset
+for k in kay kay_test; do bare_site "$k"; done
+rm -f "$T/fs/etc/apache2/sites-available/kay_test.conf"
+converger_unit kay_test
+printf 'kay\nkay_test\npostgres\n' > "$D/databases"
+out="$(run_nodocker kay)"; rc=$?
+chk "R9: the machine's converger goes when it runs for the test site" \
+    "$(ls "$T/fs/etc/systemd/system" | grep -c joinery-host-converger)|$(echo "$out" | grep -c '^DECOMMISSION_VERIFIED kay$')|$rc" "0|1|0"
 
 rm -rf "${T:?}"
 
