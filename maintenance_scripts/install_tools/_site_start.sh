@@ -2,6 +2,12 @@
 #
 # _site_start.sh - a site container's start command (specs/site_container_engine.md D6).
 #
+# Version: 1.8 - before a line of the code volumes is read, the image's copy of the converger is asked whether root
+#                may run them (--check-tree). Where it may not, the start is this image's alone: no script of the
+#                site runs as root and nothing of its code is handed to root, and the site still serves.
+#                Root's command, run every minute, becomes the image's copy where an older release left its own;
+#                the logrotate file gets the site's name too, without which the converger's own log was never
+#                rotated in a container
 # Version: 1.7 - a step's own failure is a warning and never swallows an earlier one (each '|| true' had
 #                ended the && chain's failure too); a failed first setup marks config/site_init_failed and
 #                every later start refuses, before PostgreSQL is started, instead of starting with the site
@@ -57,6 +63,11 @@ set +H && \
     if [ -f "/var/www/html/${SITENAME}/config/site_init_failed" ]; then \
         echo "FATAL: ${SITENAME}'s first setup failed (config/site_init_failed); it does not start half set up. Run the install again with -y --wipe-data: nothing of this site is worth keeping."; exit 1; \
     fi && \
+    if CODE_SAYS="$(bash /usr/local/lib/joinery/_plugin_installers_start.sh --check-tree "${SITENAME}" "/var/www/html/${SITENAME}" 2>&1)"; then CODE_OK=yes; else CODE_OK=""; \
+        grep -qs -e "--check-tree)" /usr/local/sbin/joinery-host-converger || install -m 755 /usr/local/lib/joinery/_plugin_installers_start.sh /usr/local/sbin/joinery-host-converger; \
+        echo "WARNING: ${CODE_SAYS}"; \
+        echo "         ${SITENAME} starts with this image's own scripts; nothing of its code runs as root until a person has settled it (docs/deploy_and_upgrade.md, 'A site whose code the web server could write')"; \
+    fi && \
     PG_IMAGE_MAJOR="$(ls -1 /usr/lib/postgresql 2>/dev/null | sort -n | tail -1)" && \
     PG_DATA_MAJORS="$(for v in /var/lib/postgresql/*/main/PG_VERSION; do [ -f "$v" ] && tr -cd '0-9' < "$v" && echo; done | sort -n | tr '\n' ' ')" && \
     if [ -n "${PG_DATA_MAJORS// /}" ] && [[ " ${PG_DATA_MAJORS}" != *" ${PG_IMAGE_MAJOR} "* ]]; then \
@@ -74,7 +85,7 @@ set +H && \
         chown root:postgres /var/log/postgresql && chmod 1775 /var/log/postgresql && \
         find /var/log/postgresql -maxdepth 1 -type f -name '*.log' -exec chown postgres:adm {} +; \
     fi && \
-    (bash "/var/www/html/${SITENAME}/maintenance_scripts/sysadmin_tools/tune_postgres_memory.sh" --no-restart --container || true) && \
+    ([ -n "${CODE_OK}" ] && bash "/var/www/html/${SITENAME}/maintenance_scripts/sysadmin_tools/tune_postgres_memory.sh" --no-restart --container || true) && \
     install -d -o postgres -g postgres -m 2775 /var/run/postgresql && \
     PG_BIN="/usr/lib/postgresql/${PG_IMAGE_MAJOR}/bin" && PG_DATA="/var/lib/postgresql/${PG_IMAGE_MAJOR}/main" && \
     PG_ENV_FILE="/etc/postgresql/${PG_IMAGE_MAJOR}/main/environment" && \
@@ -91,7 +102,8 @@ set +H && \
             sleep 5; PG_WAITED=$((PG_WAITED + 5)); \
         done; }; } && \
     PG_ADMIN_HELPER="/var/www/html/${SITENAME}/maintenance_scripts/install_tools/_pg_admin.sh" && \
-    if [ -f "${PG_ADMIN_HELPER}" ]; then \
+    if [ -z "${CODE_OK}" ]; then :; \
+    elif [ -f "${PG_ADMIN_HELPER}" ]; then \
         . "${PG_ADMIN_HELPER}" && \
         { pg_peer_converge "" 1 || true; } && \
         if ! pg_admin_auth; then echo "FATAL: root cannot sign in to PostgreSQL as postgres"; exit 1; fi && \
@@ -100,7 +112,11 @@ set +H && \
         echo "The scripts volume predates _pg_admin.sh; root signs in through this image's own peer line"; \
         export PGPASSWORD="${POSTGRES_PASSWORD:-}"; \
     fi && \
-    if [ ! -f "/var/www/html/${SITENAME}/config/Globalvars_site.php" ]; then \
+    if [ -z "${CODE_OK}" ]; then \
+        if [ ! -f "/var/www/html/${SITENAME}/config/Globalvars_site.php" ]; then \
+            echo "FATAL: ${SITENAME} is not set up yet, and what would set it up is code root may not run (above)"; exit 1; \
+        fi; \
+    elif [ ! -f "/var/www/html/${SITENAME}/config/Globalvars_site.php" ]; then \
         (cd "/var/www/html/${SITENAME}/maintenance_scripts/install_tools" && \
         ./_site_init.sh "${SITENAME}" "" "${DOMAIN_NAME}" --docker-mode) || \
         { mkdir -p "/var/www/html/${SITENAME}/config" && : > "/var/www/html/${SITENAME}/config/site_init_failed"; \
@@ -112,6 +128,7 @@ set +H && \
     fi && \
     { rm -f /etc/joinery/first_boot_inputs 2>/dev/null || : > /etc/joinery/first_boot_inputs || \
         echo "WARNING: /etc/joinery/first_boot_inputs could not be removed or emptied"; } && \
+    if [ -n "${CODE_OK}" ]; then \
     chown -R root:root "/var/www/html/${SITENAME}/public_html" "/var/www/html/${SITENAME}/maintenance_scripts" && \
     ([ -d "/var/www/html/${SITENAME}/vendor" ] && chown -R root:root "/var/www/html/${SITENAME}/vendor" || true) && \
     chown root:root "/var/www/html/${SITENAME}" && chmod 755 "/var/www/html/${SITENAME}" && \
@@ -120,8 +137,8 @@ set +H && \
         chmod 640 "/var/www/html/${SITENAME}/config/Globalvars_site.php" || true) && \
     find "/var/www/html/${SITENAME}/public_html" "/var/www/html/${SITENAME}/maintenance_scripts" -type d -exec chmod 755 {} + && \
     find "/var/www/html/${SITENAME}/public_html" "/var/www/html/${SITENAME}/maintenance_scripts" -type f -name '*.sh' -exec chmod 755 {} + && \
-    find "/var/www/html/${SITENAME}/public_html" "/var/www/html/${SITENAME}/maintenance_scripts" -type f -not -name '*.sh' -exec chmod 644 {} + && \
-    { bash "/var/www/html/${SITENAME}/maintenance_scripts/install_tools/_install_declared_dependencies.sh" "/var/www/html/${SITENAME}/public_html" || \
+    find "/var/www/html/${SITENAME}/public_html" "/var/www/html/${SITENAME}/maintenance_scripts" -type f -not -name '*.sh' -exec chmod 644 {} +; fi && \
+    { [ -z "${CODE_OK}" ] || bash "/var/www/html/${SITENAME}/maintenance_scripts/install_tools/_install_declared_dependencies.sh" "/var/www/html/${SITENAME}/public_html" || \
         echo "WARNING: ${SITENAME}'s declared dependencies were not all installed"; } && \
     { mkdir -p "/var/www/html/${SITENAME}/cache/static_pages" && \
         chown -R www-data:www-data "/var/www/html/${SITENAME}/cache" || \
@@ -129,7 +146,7 @@ set +H && \
     { (cd "/var/www/html/${SITENAME}/public_html" && \
         runuser -u www-data -- env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin HOME=/var/www LANG=C.UTF-8 php "/var/www/html/${SITENAME}/public_html/utils/update_database.php" 2>/dev/null) || \
         echo "WARNING: update_database did not finish as www-data (exit $?); ${SITENAME} starts on its database as it is"; } && \
-    { bash "/var/www/html/${SITENAME}/maintenance_scripts/install_tools/_reconcile_upgradable_assets.sh" || \
+    { [ -z "${CODE_OK}" ] || bash "/var/www/html/${SITENAME}/maintenance_scripts/install_tools/_reconcile_upgradable_assets.sh" || \
         echo "WARNING: ${SITENAME}'s upgradable assets were not reconciled"; } && \
     echo "* * * * * www-data php /var/www/html/${SITENAME}/public_html/utils/process_scheduled_tasks.php >> /var/www/html/${SITENAME}/logs/cron_scheduled_tasks.log 2>&1" > "/etc/cron.d/joinery-${SITENAME}" && \
     chmod 644 "/etc/cron.d/joinery-${SITENAME}" && \
@@ -137,9 +154,10 @@ set +H && \
     echo "0 2 * * * root /usr/sbin/logrotate /etc/logrotate.d/joinery-${SITENAME} > /dev/null 2>&1" > /etc/cron.d/logrotate-joinery && \
     chmod 644 /etc/cron.d/logrotate-joinery && \
     echo "" >> /etc/cron.d/logrotate-joinery && \
-    sed "s|{{SITE_ROOT}}|/var/www/html/${SITENAME}|g" "/var/www/html/${SITENAME}/maintenance_scripts/install_tools/logrotate_joinery.conf" > "/etc/logrotate.d/joinery-${SITENAME}" && \
-    chmod 644 "/etc/logrotate.d/joinery-${SITENAME}" && \
+    if [ -n "${CODE_OK}" ]; then sed -e "s|{{SITE_ROOT}}|/var/www/html/${SITENAME}|g" -e "s|{{SITENAME}}|${SITENAME}|g" "/var/www/html/${SITENAME}/maintenance_scripts/install_tools/logrotate_joinery.conf" > "/etc/logrotate.d/joinery-${SITENAME}" && \
+    chmod 644 "/etc/logrotate.d/joinery-${SITENAME}"; fi && \
     if [ -e "/etc/joinery/sites/${SITENAME}/state" ]; then \
+        if [ -z "${CODE_OK}" ]; then echo "FATAL: ${SITENAME} is quiet, and what holds it quiet is code root may not run (above)"; exit 1; fi; \
         bash -c '. "$1" && site_state_init "$2" && site_state_assert "$(site_state_read)"' _ \
             "/var/www/html/${SITENAME}/maintenance_scripts/install_tools/_site_state.sh" "${SITENAME}" \
             || echo "${SITENAME} is quiet and a quiet measure did not hold; the converger asserts them again"; \
@@ -150,11 +168,13 @@ set +H && \
     service cron start && \
     FPM_SERVICE="$(basename "$(ls -1 /etc/init.d/php*-fpm 2>/dev/null | sort -V | tail -1)")" && \
     if [ -z "${FPM_SERVICE}" ] || [ "${FPM_SERVICE}" = "." ]; then echo "FATAL: no php-fpm init script under /etc/init.d"; exit 1; fi && \
-    (bash "/var/www/html/${SITENAME}/maintenance_scripts/sysadmin_tools/tune_php_fpm.sh" --no-restart --container || true) && \
+    ([ -n "${CODE_OK}" ] && bash "/var/www/html/${SITENAME}/maintenance_scripts/sysadmin_tools/tune_php_fpm.sh" --no-restart --container || true) && \
     service "${FPM_SERVICE}" start && \
-    { bash "/var/www/html/${SITENAME}/maintenance_scripts/install_tools/_plugin_installers_start.sh" "${SITENAME}" || \
-        echo "WARNING: a plugin installer did not finish in ${SITENAME}; the next start runs it again"; } && \
+    RUNNER="/var/www/html/${SITENAME}/maintenance_scripts/install_tools/_plugin_installers_start.sh" && \
     SUPERVISOR="/var/www/html/${SITENAME}/maintenance_scripts/install_tools/_site_supervisor.sh" && \
+    if [ -z "${CODE_OK}" ]; then RUNNER=/usr/local/lib/joinery/_plugin_installers_start.sh; SUPERVISOR=/usr/local/lib/joinery/_site_supervisor.sh; fi && \
+    { bash "${RUNNER}" "${SITENAME}" || \
+        echo "WARNING: a plugin installer did not finish in ${SITENAME}; the next start runs it again"; } && \
     if [ -f "${SUPERVISOR}" ]; then exec bash "${SUPERVISOR}" "${SITENAME}"; else exec apache2ctl -D FOREGROUND; fi
 # Reached only when a step of the chain above failed: a start that succeeds
 # replaces this shell (exec) and never gets here.

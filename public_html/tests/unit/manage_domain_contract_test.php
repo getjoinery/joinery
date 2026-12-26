@@ -71,6 +71,48 @@ check(strpos($md, 'remove-ssl)') === false, 'there is no remove-ssl: a certifica
 check(strpos($md, 'site_engine ps') !== false && strpos($md, 'site_engine port') !== false && strpos($md, 'site_engine exec') !== false,
 	'a container is asked through the site engine helper');
 
+section('What a rollback restores is kept where only root can write');
+
+// Apache reads the restored files as root, and the site's own backups/ is the web user's.
+$saved_in = harness_scratch_dir('manage_domain_sets');
+$part = function (string $from, string $to) use ($md) {
+	$at = strpos($md, $from);
+	$end = $at === false ? false : strpos($md, $to, $at);
+	return $end === false ? '' : substr($md, $at, $end - $at + strlen($to));
+};
+$create = $part("create_backup() {", "\n}\n");
+$pick = $part('    local base="$(saved_sets "$sitename")"', '    print_info "Restoring the configuration saved in ${latest}"');
+$where = $part('saved_sets() {', "}\n");
+check($create !== '' && $pick !== '' && $where !== '' && preg_match('#^ROOT_STATE="/var/lib/joinery/sites"$#m', $md) === 1, 'the sets are in root\'s own folder for the site');
+mkdir($saved_in . '/available', 0755, true);
+file_put_contents($saved_in . '/available/mdsite.conf', "ServerName old.example.org\n");
+$driver = "print_error() { echo \"error: \$*\"; }; print_info() { echo \"info: \$*\"; }\n"
+	. "install() { local a=(); while [ \$# -gt 0 ]; do case \"\$1\" in -o|-g) echo \"\$1 \$2\" >> " . escapeshellarg($saved_in . '/owners') . "; shift 2 ;; *) a+=(\"\$1\"); shift ;; esac; done; command install \"\${a[@]}\"; }\n"
+	. 'ROOT_STATE=' . escapeshellarg($saved_in . '/lib/sites') . '; ' . $where . 'AVAILABLE=' . escapeshellarg($saved_in . '/available') . "\n"
+	. $create . "pick() { local sitename=\"\$1\"\n" . $pick . "\n}\n";
+$bash = function (string $do) use ($driver, $saved_in) {
+	file_put_contents($saved_in . '/driver.sh', $driver . $do);
+	return trim((string)shell_exec('bash ' . escapeshellarg($saved_in . '/driver.sh') . ' 2>&1'));
+};
+check(strpos($bash('pick mdsite'), 'error: No saved configuration for mdsite') === 0, 'with nothing saved a rollback stops');
+$set = $bash('create_backup mdsite');
+check(strpos($set, $saved_in . '/lib/sites/mdsite/domain_sets/') === 0 && is_file($set . '/mdsite.conf')
+	&& (fileperms(dirname($set)) & 0777) === 0700 && (fileperms($set) & 0777) === 0700,
+	'a set or clear saves there, in folders only their owner can open', $set);
+check((fileperms(dirname($set, 2)) & 0777) === 0755, 'while the site\'s own folder stays one the web user can pass through: the sandbox\'s proof is read there');
+check(array_unique(file($saved_in . '/owners', FILE_IGNORE_NEW_LINES)) === array('-o root', '-g root'), 'who is root');
+check($bash('pick mdsite') === 'info: Restoring the configuration saved in ' . $set, 'and a rollback takes the newest one', $bash('pick mdsite'));
+check(substr_count($md, 'backups/domain') === 2 && strpos($pick, 'The website can write there, so they are not restored') !== false,
+	'a set an earlier version left in the site\'s backups/domain is named and never restored', (string)substr_count($md, 'backups/domain'));
+
+$named = $part('# The shape install.sh gives a site name.', "\nfi\n");
+$asked = array();
+foreach (array('mdsite', 'a', '', '../../etc', 'a/b', '..', 'Mdsite', '-x', str_repeat('a', 51)) as $name) {
+	$asked[] = trim((string)shell_exec('bash -c ' . escapeshellarg('print_error() { :; }; ' . $named . 'echo goes on') . ' x ' . escapeshellarg($name))) === 'goes on' ? 'yes' : 'no';
+}
+check($named !== '' && strpos($md, $named) < strpos($md, "        cmd_set \"\$@\"\n"), 'the name is looked at before any command runs');
+check(implode(' ', $asked) === 'yes yes yes no no no no no no', 'a name that is not a site\'s is refused before a path is made of it', implode(' ', $asked));
+
 section('One render, recorded, on every path that changes a domain');
 check(preg_match('/^vhost_install\(\) \{/m', $install) === 1, '_vhost_install.sh defines vhost_install');
 check(strpos($install, '. "${BASH_SOURCE[0]%/*}/_vhost_render.sh"') !== false, 'it renders with _vhost_render.sh, the converge\'s render');

@@ -36,6 +36,8 @@
  * write decides what root signs. A person's Withdraw is the one request read
  * from the database, and only a build the set offers can be withdrawn.
  *
+ * @version 1.25 - what is served counts towards what is signed next only when it is a set we issued, and whether to issue
+ *                again is read from root's record of what it issued
  * @version 1.24 - a soak starts when its set is sent, not when the run that built the fix began: the page said a fix
  *                had been on the test servers for the hours its build took, and a soak was called stuck that much early
  * @version 1.23 - a build the machine ends before it finishes (the kernel killing a build process for memory ends the
@@ -252,8 +254,10 @@ class PackageFixAuto {
 			$said[] = $cut_source . ': its last build was ended before it finished';
 		}
 		// What is served withdrawn stays withdrawn, whatever this record says.
-		$served = array_key_exists('served_channel', $opts) ? $opts['served_channel'] : PackageFixChannel::read(PackageFixChannel::dir($site));
-		foreach ((array)($served['withdrawn'] ?? array()) as $source => $versions) {
+		// Believed only when it is a set we issued: it is served from the web
+		// user's folder, and what is withdrawn here is signed.
+		$served_ours = array_key_exists('served_channel', $opts) ? $opts['served_channel'] : PackageFixChannel::served(PackageFixChannel::dir($site));
+		foreach ((array)($served_ours['withdrawn'] ?? array()) as $source => $versions) {
 			foreach ((array)$versions as $v) {
 				if (!in_array($v, (array)($state['withdrawn'][$source] ?? array()), true)) {
 					$state = self::withdraw($state, (string)$source, (string)$v, 'the served set withdraws it', $now);
@@ -490,9 +494,9 @@ class PackageFixAuto {
 		// the set every machine has, less what is withdrawn.
 		// The set every machine has: as recorded, else as served wide, else the
 		// tree's own: never an empty set because the record was lost (B24).
-		$served_wide = array_key_exists('served_wide', $opts) ? $opts['served_wide'] : PackageFixChannel::read(PackageFixChannel::wideDir($site));
 		if (!is_array($state['wide_lines'] ?? null)) {
-			$state['wide_lines'] = is_array($served_wide['lines'] ?? null) ? $served_wide['lines'] : $tree;
+			$wide_ours = array_key_exists('served_wide', $opts) ? $opts['served_wide'] : PackageFixChannel::served(PackageFixChannel::wideDir($site));
+			$state['wide_lines'] = is_array($wide_ours['lines'] ?? null) ? $wide_ours['lines'] : $tree;
 		}
 		$wide_lines = $state['wide_lines'];
 		// A machine installed from a newer release refuses a channel issued
@@ -509,7 +513,15 @@ class PackageFixAuto {
 		$renamed = function ($ch) use ($test_sites) {
 			return is_array($ch) && array_values((array)($ch['test_sites'] ?? array())) != $test_sites;
 		};
-		$stale = $older($served_wide) || $older($served) || $renamed($served_wide) || $renamed($served);
+		// From root's own record. What is served is the web user's to change: an
+		// old release written there would have a set issued on every run, each
+		// with an entry in the public log. It is asked only where the record
+		// does not say (one made before the record held it).
+		$last = isset($channel['release']) ? $channel
+			: (array_key_exists('served_channel', $opts) ? $opts['served_channel'] : PackageFixChannel::read(PackageFixChannel::dir($site)));
+		$last_wide = is_array($channel['last_wide'] ?? null) ? $channel['last_wide']
+			: (array_key_exists('served_wide', $opts) ? $opts['served_wide'] : PackageFixChannel::read(PackageFixChannel::wideDir($site)));
+		$stale = $older($last_wide) || $older($last) || $renamed($last_wide) || $renamed($last);
 		if (($state['wide_withdrawn'] ?? array()) != $state['withdrawn'] || $stale) {
 			$wide_set = PackageFixChannel::merge($wide_lines, array(), $state['withdrawn']);
 			$send($wide_set, true);

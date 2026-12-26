@@ -3,6 +3,9 @@
 # security_check.sh - which security fixes this machine is waiting for, looked
 # for every hour (specs/fleet_security_patching.md WP1, Q3).
 #
+# Version: 1.14 - the two units ask root's copy of the converger before each run whether root may run the tree
+#                 they point into (_tree_trust.sh, joinery_tree_condition): what is checked here is checked
+#                 as they are written, and the tree can change hands after
 # Version: 1.13 - the site's setting is read through _site_db.sh, as the site's own database user
 # Version: 1.12 - a package list that could not be fetched is a refresh that failed (APT::Update::Error-Mode=any:
 #                by itself apt-get update answers 0 and goes on with the lists it has), so a machine that
@@ -173,6 +176,14 @@ if [ "$CMD" = install ]; then
         owner_name="$(joinery_tree_owner_record "$(cd "${HERE}/../.." && pwd)" 2> /dev/null)" || owner_name=root
         want_owner="$(id -u "$owner_name" 2> /dev/null)" || { want_owner=0; owner_name=root; }
     fi
+    # What is checked below is checked as the timers are written. Each run of a
+    # site's tree asks again first, of root's copy of the converger.
+    CONDITION=""
+    if [ -f "${HERE}/../install_tools/_tree_trust.sh" ]; then
+        CONDITION="$(. "${HERE}/../install_tools/_tree_trust.sh"; joinery_tree_condition "$(cd "${HERE}/../.." && pwd)")"
+        [ -z "$CONDITION" ] || CONDITION="${CONDITION}
+"
+    fi
     refuse_tree() {
         if systemctl is-enabled --quiet joinery-security-check.timer 2> /dev/null; then
             systemctl disable --now joinery-security-check.timer > /dev/null 2>&1 && say "the timer is stopped until the tree is its owner's alone again"
@@ -216,7 +227,7 @@ Wants=network-online.target
 
 [Service]
 Type=oneshot
-ExecStart=/bin/bash ${HERE}/security_check.sh run
+${CONDITION}ExecStart=/bin/bash ${HERE}/security_check.sh run
 Nice=10
 IOSchedulingClass=best-effort
 IOSchedulingPriority=7
@@ -288,7 +299,7 @@ Wants=network-online.target
 
 [Service]
 Type=oneshot
-ExecStart=${PFA_PHP} ${PACKAGE_FIX_AUTO}
+${CONDITION}ExecStart=${PFA_PHP} ${PACKAGE_FIX_AUTO}
 CPUWeight=20
 IOSchedulingClass=best-effort
 IOSchedulingPriority=7

@@ -59,7 +59,7 @@ up() {  # $1: the file, or nothing
         {   printf 'ServerRoot "%s"\nServerName localhost\nPidFile %s/pid\nErrorLog %s/error.log\nMutex file:%s\n' "$T" "$T" "$T" "$T"
             printf '%sTypesConfig /etc/mime.types\nListen 127.0.0.1:%s\nListen 127.0.0.1:%s\n' "$MODS" "$P80" "$P443"
             for f in "$T/etc/apache2/apache2.conf" ${1:+"$1"} "$T/etc/apache2/sites-enabled/000-default.conf" "$T/etc/apache2/sites-enabled/st.conf"; do cat "$f"; done \
-                | sed -e "s|/var/www|$T/var/www|g" -e "s|/etc/letsencrypt|$T/le|g" -e "s|/etc/ssl/joinery|$T/ph|g" -e "s|\*:80>|*:$P80>|" -e "s|\*:443>|*:$P443>|"
+                | sed -e "s|/usr/bin/setpriv --reuid=www-data --regid=www-data --init-groups ||" -e "s|/var/www|$T/var/www|g" -e "s|/etc/letsencrypt|$T/le|g" -e "s|/etc/ssl/joinery|$T/ph|g" -e "s|\*:80>|*:$P80>|" -e "s|\*:443>|*:$P443>|"
         } > "$T/main.conf"
         /usr/sbin/apache2 -f "$T/main.conf" -k start 2> "$T/start.err" || continue
         for _ in $(seq 50); do [ -s "$T/pid" ] && curl -s -o /dev/null --max-time 2 "http://127.0.0.1:$P80/" && return 0; sleep 0.1; done

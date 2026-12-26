@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # migrate_site_to_code_volumes.sh — move a site's code onto named volumes.
 #
+# Version: 1.8 - the code on the new volumes is root's, as on every site; it was made the web user's
 # Version: 1.7 - a yes or no is asked with nothing piped into grep -q: under pipefail that now and then read as no
 # Version: 1.6 - the site's agent is held between two jobs before its container stops (site_agent_hold,
 #                _site_run_spec.sh), so no job it had just been handed is lost with it
@@ -342,12 +343,12 @@ if [ -n "${ROOT_FILES_TAR:-}" ] && [ -s "$ROOT_FILES_TAR" ]; then
     docker cp - "${SITE}:${SITE_ROOT}" < "$ROOT_FILES_TAR"
 fi
 
-# The image's start-up chown covers the trees it knows about, but the volume
-# directories themselves are created by Docker as root. Re-assert what the site
-# actually needs: Apache runs as www-data and cannot read a root-owned tree.
+# The code is root's, readable by the web server and writable by nobody else;
+# storage is data, and the web user's (fix_permissions.sh holds both from here).
 say "Re-asserting ownership"
-docker exec "$SITE" chown -R www-data:www-data \
-    "${SITE_ROOT}/public_html" "${SITE_ROOT}/vendor" "${SITE_ROOT}/maintenance_scripts" "${SITE_ROOT}/storage"
+docker exec "$SITE" chown -R root:root \
+    "${SITE_ROOT}/public_html" "${SITE_ROOT}/vendor" "${SITE_ROOT}/maintenance_scripts"
+docker exec "$SITE" chown -R www-data:www-data "${SITE_ROOT}/storage"
 docker exec "$SITE" find "${SITE_ROOT}/public_html" -type d -exec chmod 755 {} +
 docker exec "$SITE" find "${SITE_ROOT}/public_html" -type f -exec chmod 644 {} +
 docker exec "$SITE" bash -c "chmod +x ${SITE_ROOT}/maintenance_scripts/install_tools/*.sh" || true

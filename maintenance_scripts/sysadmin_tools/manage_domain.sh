@@ -1,5 +1,9 @@
 #!/usr/bin/env bash
 # manage_domain.sh - change the domain a Joinery site answers to, after the install
+# VERSION: 2.4 - a site in a container whose code root may not run (site_code_refusal) has none of it run; and
+#                what a set or clear replaces is kept in root's own folder for the site (saved_sets), and
+#                rollback restores from there alone: the site's backups/ belongs to the web user, whose files
+#                Apache would read. A name that is not a site's is refused before a path is made of it
 # VERSION: 2.3 - set and clear stop before changing anything when the site holds passkeys, which belong
 #                to the domain they were made on: they say who is affected (domain_bound_credentials.php)
 #                and go ahead only with --confirm; a rollback says the same and goes ahead
@@ -69,6 +73,12 @@ fi
 . "$TOOLS_DIR/_vhost_install.sh"
 
 AVAILABLE="/etc/apache2/sites-available"
+# The configurations a rollback can restore, one folder for each set or clear:
+# in root's own folder for the site, which remove_account.sh takes with it.
+# Never in one of the site's: a rollback puts these files where Apache reads
+# them as root.
+ROOT_STATE="/var/lib/joinery/sites"
+saved_sets() { echo "${ROOT_STATE}/$1/domain_sets"; }
 
 #==============================================================================
 # COLORS AND OUTPUT
@@ -173,8 +183,9 @@ retire_legacy_proxy() {
 # puts back exactly what was there.
 create_backup() {
     local sitename="$1"
-    local dir="/var/www/html/${sitename}/backups/domain/$(date -u +%Y%m%d_%H%M%S)"
-    mkdir -p "$dir"
+    local dir="$(saved_sets "$sitename")/$(date -u +%Y%m%d_%H%M%S)"
+    install -d -m 755 -o root -g root "${ROOT_STATE%/*}" "$ROOT_STATE" "${ROOT_STATE}/${sitename}"
+    install -d -m 700 -o root -g root "${dir%/*}" "$dir"
     local f
     for f in "${sitename}.conf" ".${sitename}.conf.rendered" "${sitename}-proxy.conf" "${sitename}-proxy-le-ssl.conf"; do
         [ -f "${AVAILABLE}/${f}" ] && cp -p "${AVAILABLE}/${f}" "${dir}/${f}"
@@ -254,7 +265,9 @@ settle_site_identity() {
     local sitename="$1" kind="$2" domain="$3"
     local script="/var/www/html/${sitename}/maintenance_scripts/sysadmin_tools/reconcile_site.sh"
     local out rc=0
-    if [ "$kind" = "container" ]; then
+    if [ "$kind" = "container" ] && out="$(site_code_refusal "$sitename")"; then
+        out="ERROR: ${out}"; rc=1
+    elif [ "$kind" = "container" ]; then
         out="$(site_engine exec "$sitename" bash "$script" "$sitename" --domain "$domain" --skip-web-config --skip-ssl 2>&1)" || rc=$?
     else
         out="$(bash "$script" "$sitename" --domain "$domain" --skip-web-config --skip-ssl 2>&1)" || rc=$?
@@ -297,7 +310,11 @@ check_domain_bound_credentials() {
             print_warning "This site's release cannot say what a domain change affects (no domain_bound_credentials.php); passkeys made on the old domain stop working after the move."
             return 0
         }
-        out="$(site_engine exec "$sitename" php "$script" 2>&1)" || rc=$?
+        if out="$(site_code_refusal "$sitename")"; then
+            out="ERROR: ${out}"; rc=1
+        else
+            out="$(site_engine exec "$sitename" php "$script" 2>&1)" || rc=$?
+        fi
     else
         if [ ! -f "$script" ]; then
             print_warning "This site's release cannot say what a domain change affects (no domain_bound_credentials.php); passkeys made on the old domain stop working after the move."
@@ -630,28 +647,15 @@ cmd_rollback() {
     # An undo is never stopped, but it moves passkeys made since as surely.
     check_domain_bound_credentials "$sitename" "$kind" false warn || true
 
-    local base="/var/www/html/${sitename}/backups/domain"
+    local base="$(saved_sets "$sitename")"
     local latest
     latest="$(ls -1d "$base"/*/ 2>/dev/null | grep -v '\.restored/$' | sort | tail -1 || true)"
     latest="${latest%/}"
     if [ -z "$latest" ]; then
-        # An earlier version kept loose copies (<site>.conf.<time>, and
-        # <site>-proxy.conf.<time> beside it); gather the newest into a set.
-        local stamp
-        stamp="$(ls -1 "$base"/"${sitename}".conf.* "$base"/"${sitename}"-proxy.conf.* 2>/dev/null \
-            | sed -n 's/.*\.conf\.\([0-9_]*\)$/\1/p' | sort | tail -1 || true)"
-        if [ -n "$stamp" ]; then
-            latest="${base}/${stamp}"
-            mkdir -p "$latest"
-            local f
-            for f in "${sitename}.conf" "${sitename}-proxy.conf"; do
-                [ -f "${base}/${f}.${stamp}" ] && mv "${base}/${f}.${stamp}" "${latest}/${f}"
-            done
-            [ -f "${latest}/${sitename}.conf" ] && touch "${latest}/.enabled"
-        fi
-    fi
-    if [ -z "$latest" ]; then
         print_error "No saved configuration for $sitename in $base"
+        if [ -d "/var/www/html/${sitename}/backups/domain" ]; then
+            print_error "/var/www/html/${sitename}/backups/domain holds sets an earlier version saved. The website can write there, so they are not restored: read one, and copy it back by hand if it is right."
+        fi
         exit 1
     fi
     print_info "Restoring the configuration saved in ${latest}"
@@ -745,6 +749,13 @@ fi
 # Parse command
 COMMAND="${1:-}"
 shift || true
+
+# The shape install.sh gives a site name. Paths are made of it below, so
+# anything else ('..', '/') is refused first; none at all gets the usage.
+if [ -n "${1:-}" ] && ! [[ "$1" =~ ^[a-z0-9][a-z0-9_-]{0,49}$ ]]; then
+    print_error "'$1' is not a site name (lowercase letters, digits, _ and -, at most 50)"
+    exit 3
+fi
 
 case "$COMMAND" in
     set)

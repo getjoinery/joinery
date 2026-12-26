@@ -769,7 +769,7 @@ chk "the mode sits before the lock block" "$( [ "$MODE_LINE" -lt "$LOCK_LINE" ] 
 for def in 'TREE_OWNER_TARGET="$(joinery_tree_owner_record' '^installer_is_trusted() {' '^plugin_package_verified() {' '^run_one_plugin_remover() {' '^caller_holds_runner_lock() {'; do
     chk "defined above it: ${def:0:40}" "$( [ "$(grep -n -- "$def" "$RUNNER" | head -1 | cut -d: -f1)" -lt "$MODE_LINE" ] && echo yes )" "yes"
 done
-for below in '^assert_tree_ownership$' 'bash "\${DATA_ROOT_TOOL}" tick || DATA_ROOT_RC' '^run_root_requests$' '^refresh_converger_entry$' '^    run_core_installer "\${ONLY_INSTALLER}"$'; do
+for below in 'bash "\${DATA_ROOT_TOOL}" tick || DATA_ROOT_RC' '^run_root_requests$' '^refresh_converger_entry$' '^    run_core_installer "\${ONLY_INSTALLER}"$'; do
     chk "below it, never reached: ${below:0:40}" "$( [ "$(grep -n -- "$below" "$RUNNER" | head -1 | cut -d: -f1)" -gt "$LOCK_LINE" ] && echo yes )" "yes"
 done
 chk "the lock is never tried on descriptor 9 itself" "$(grep -c '^[^#]*flock -n 9' "$RUNNER")" "0"

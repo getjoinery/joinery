@@ -553,10 +553,37 @@ if command -v fail2ban-client >/dev/null 2>&1 && [ -d /etc/fail2ban/filter.d ]; 
     chk "the configuration dumps (exit 0)" "$rc" "0"
     chk "the sshd jail is defined once with our policy" "$(echo "$dump" | grep -c "^\['set', 'sshd', 'maxretry', 3\]")" "1"
     chk "the apache jails are added on the file backend" "$(echo "$dump" | grep -cE "^\['add', 'apache-(auth|badbots|noscript|overflows)', 'auto'\]")" "4"
+    lines="$T/badbots.log"
+    {
+        printf '%s\n' '203.0.113.1 - - [25/Dec/2026:10:00:00 +0000] "GET /a HTTP/1.1" 200 12 34 "-" "EmailCollector"'
+        printf '%s\n' '203.0.113.2 - - [25/Dec/2026:10:00:00 +0000] "POST /a?q=\"x\" HTTP/2.0" 404 - "https://a.example/\\\\" "atSpider/1.0"'
+        printf '%s\n' '203.0.113.3 - - [25/Dec/2026:10:00:00 +0000] "GET /a HTTP/1.1" 200 12 "-" "Mozilla/5.0"'
+        printf '%s\n' '203.0.113.4 - - [25/Dec/2026:10:00:00 +0000] "GET /a HTTP/1.1" 200 12 "-" "x\" \"EmailCollector"'
+        printf '%s\n' 'torn: 203.0.113.5 - - [25/Dec/2026:10:00:00 +0000] "GET /a HTTP/1.1" 200 12 "-" "EmailCollector"'
+        printf '203.0.113.6 - - [25/Dec/2026:10:00:00 +0000] "GET /a HTTP/1.1" 200 12 "%s" "a"\n' "$(printf '\\"GET HTTP%.0s' {1..1600})"
+    } > "$lines"
+    took=$SECONDS
+    found="$(timeout 20 fail2ban-regex -c "$R7/etc/fail2ban" -o "<ip>" "$lines" apache-badbots 2>/dev/null)"
+    chk "the bad bot pattern names the bots and nobody else" "$(grep -oE '203\.0\.113\.[0-9]' <<< "$found" | sort -u | tr '\n' ' ')" "203.0.113.1 203.0.113.2 "
+    chk "and is through a 16 KB line made to hold it up at once" "$([ $((SECONDS - took)) -le 5 ] && echo yes)" "yes"
     chk "no configuration error" "$(echo "$dump" | grep -cE '^[0-9]{4}-[0-9]{2}-[0-9]{2} .* (ERROR|CRITICAL) ')" "0"
 else
     echo "== fail2ban-client not installed here: the parse check is skipped =="
 fi
+
+echo "== a site's log the running fail2ban does not read =="
+U="$T/unread"; mkdir -p "$U/bin" "$U/var/www/html/one/logs" "$U/var/www/html/two/logs"
+printf '#!/bin/sh\ncat "%s/$2" 2>/dev/null || exit 1\n' "$U" > "$U/bin/fail2ban-client"; chmod 755 "$U/bin/fail2ban-client"
+touch "$U/var/www/html/one/logs/access.log" "$U/var/www/html/one/logs/error.log"
+for j in badbots:access auth:error; do
+    printf 'Current monitored log file(s):\n|- /var/log/apache2/x.log\n`- %s/var/www/html/one/logs/%s.log\n' "$U" "${j#*:}" > "$U/apache-${j%:*}"
+done
+unread() { PATH="$U/bin:$PATH" FS_ROOT="$U" bash -c "$(sed -n '/^f2b_unread_log() {/,/^}/p' "$SCRIPT"); f2b_unread_log"; }
+chk "none, when it reads them all" "$(unread)" ""
+touch "$U/var/www/html/two/logs/proxy_error.log"
+chk "a site installed since is named" "$(unread)" "$U/var/www/html/two/logs/proxy_error.log"
+rm "$U/apache-auth" "$U/apache-badbots"
+chk "a jail that does not answer is not a reason to start it again" "$(unread)" ""
 
 echo "== --machine ROOT: the same work, from the agent's bundle =="
 BROOT="$T/bundle"

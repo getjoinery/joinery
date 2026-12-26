@@ -194,7 +194,9 @@
 	 * and group of that file's parent directory. Files it rewrote keep their
 	 * owner (a rewrite keeps the inode). No configuration: the parent already
 	 * says who owns the tree. config/ is left alone, because the one root-only
-	 * file in the tree lives there on purpose.
+	 * file in the tree lives there on purpose. So is every folder the web user
+	 * can change: this run writes there as the web user (WebFolder), and an
+	 * owner given by path there could land on whatever a link names.
 	 *
 	 * "Created by this run" is: owned by root, and newer than the run's start.
 	 * Parents are adopted before their children so a new directory's files
@@ -205,11 +207,13 @@
 			return 0;
 		}
 		$cmd = sprintf(
-			'find %s -xdev \( -type f -o -type d \) -user root -newermt %s -not -path %s -not -path %s 2>/dev/null',
+			'find %1$s -xdev -type d \( -user %5$s -o -perm -002 -o -group %5$s -perm -020 \) -prune'
+				. ' -o \( -type f -o -type d \) -user root -newermt %2$s -not -path %3$s -not -path %4$s -print 2>/dev/null',
 			escapeshellarg($site_root),
 			escapeshellarg('@' . (int)($started_at - 1)),
 			escapeshellarg($site_root . '/config'),
-			escapeshellarg($site_root . '/config/*')
+			escapeshellarg($site_root . '/config/*'),
+			escapeshellarg(DeploymentHelper::WEB_USER)
 		);
 		$paths = [];
 		exec($cmd, $paths);
@@ -849,10 +853,14 @@
 
 			publish_output("Generating install SQL file (version $version)...");
 
+			// Into the tree, where the release commit and a Docker build from
+			// disk take it: never into uploads/, which is the web user's.
+			$sql_source = $full_site_dir . '/maintenance_scripts/install_tools/joinery-install.sql.gz';
 			$create_sql_cmd = sprintf(
-				'php %s %s',
+				'php %s %s %s',
 				escapeshellarg($full_site_dir . '/public_html/utils/create_install_sql.php'),
-				escapeshellarg($version)
+				escapeshellarg($version),
+				escapeshellarg($sql_source)
 			);
 
 			$output = [];
@@ -864,15 +872,12 @@
 				exit(1);
 			}
 
-			// The generated file is in uploads with version number
-			$sql_source = $full_site_dir . '/uploads/joinery-install-' . $version . '.sql.gz';
-
 			if (!file_exists($sql_source)) {
 				publish_output("ERROR: Generated SQL file not found at $sql_source\n" . implode("\n", $output));
 				exit(1);
 			}
 
-			publish_output("Generated install SQL file version $version (compressed)");
+			publish_output("Generated install SQL file version $version (compressed) at $sql_source");
 		}
 
 		$file_output_folder = $full_site_dir.'/static_files';
@@ -904,16 +909,6 @@
 		}
 
 		publish_output("All required directories and files present");
-
-		// Also update the on-disk copy for Docker builds that copy directly from disk
-		if (!$republish) {
-			$ondisk_sql_path = $full_site_dir . '/maintenance_scripts/install_tools/joinery-install.sql.gz';
-			if (copy($sql_source, $ondisk_sql_path)) {
-				publish_output("Updated on-disk install SQL at $ondisk_sql_path");
-			} else {
-				publish_output("Warning: Could not update on-disk SQL at $ondisk_sql_path");
-			}
-		}
 
 		// =====================================================
 		// A release is a commit (specs/release_transparency.md D1, D-E)
@@ -1106,7 +1101,7 @@
 			}
 
 			// Copy install SQL file
-			if (file_exists($sql_source)) {
+			if ($sql_source !== null && file_exists($sql_source)) {
 				copy($sql_source, $core_temp_dir . '/maintenance_scripts/install_tools/joinery-install.sql.gz');
 			}
 
@@ -1213,16 +1208,13 @@
 		publish_output("\nCreating individual theme archives...");
 
 		$themes_dir = $file_output_folder . '/themes';
-		if (!is_dir($themes_dir)) {
-			mkdir($themes_dir, 0755, true);
-		}
 
 		// Wipe existing theme archives so static_files/themes/ mirrors current
 		// source after regeneration. Cleans up old versions, renamed themes,
 		// and themes removed from public_html/theme/.
 		$wiped = 0;
 		foreach (glob($themes_dir . '/*.tar.gz') ?: [] as $stale) {
-			if (@unlink($stale)) $wiped++;
+			if (WebFolder::remove($stale)) $wiped++;
 		}
 		if ($wiped > 0) {
 			publish_output("Wiped {$wiped} existing theme archive(s) before regeneration");
@@ -1310,13 +1302,10 @@
 		publish_output("\nCreating individual plugin archives...");
 
 		$plugins_dir = $file_output_folder . '/plugins';
-		if (!is_dir($plugins_dir)) {
-			mkdir($plugins_dir, 0755, true);
-		}
 
 		$wiped = 0;
 		foreach (glob($plugins_dir . '/*.tar.gz') ?: [] as $stale) {
-			if (@unlink($stale)) $wiped++;
+			if (WebFolder::remove($stale)) $wiped++;
 		}
 		if ($wiped > 0) {
 			publish_output("Wiped {$wiped} existing plugin archive(s) before regeneration");
@@ -1526,24 +1515,44 @@
 		// its live directory, which may hold files git ignores; they are not
 		// listed, so they do not ship. A node checks a fresh archive for any
 		// member on a path no manifest lists and refuses it (B6).
+		// Each is built in a folder of this run's own and then placed:
+		// static_files/ is the web user's, and root running tar there would
+		// write through a link left under the archive's name.
+		$archive_temp = sys_get_temp_dir() . '/joinery_archive_' . bin2hex(random_bytes(8));
+		if (!mkdir($archive_temp, 0700)) {
+			$archive_temp = null;
+		}
 		foreach ($pending_archives as $pending) {
+			$built = $archive_temp . '/' . basename($pending['archive']);
+			$size = 0;
 			$output = [];
 			$exit_code = 1;
 			$members = TreeManifestPublisher::archiveMembers($pending['base'], $pending['member'], $pending['root']);
-			$member_list = $members === null ? false : tempnam(sys_get_temp_dir(), 'joinery_members_');
+			$member_list = $members === null || $archive_temp === null ? false : tempnam($archive_temp, 'members_');
 			if ($member_list !== false && file_put_contents($member_list, implode("\0", $members) . "\0") !== false) {
-				exec(sprintf('tar -czf %s --null --no-recursion -C %s -T %s 2>&1', escapeshellarg($pending['archive']),
+				exec(sprintf('tar -czf %s --null --no-recursion -C %s -T %s 2>&1', escapeshellarg($built),
 					escapeshellarg($pending['base']), escapeshellarg($member_list)), $output, $exit_code);
 			} elseif ($members === null) {
 				$output[] = 'its manifest could not be read';
 			}
+			if ($exit_code === 0) {
+				try {
+					$size = (int)filesize($built);
+					WebFolder::place($built, $pending['archive']);
+				} catch (Exception $e) {
+					$exit_code = 1;
+					$output[] = $e->getMessage();
+				}
+			}
+			@unlink($built);
 			if ($member_list !== false) { @unlink($member_list); }
 			if ($pending['stage'] !== null) { exec('rm -rf ' . escapeshellarg($pending['stage'])); }
 
-			if ($exit_code !== 0 || !file_exists($pending['archive']) || filesize($pending['archive']) == 0) {
-				// A partial file must not sit in static_files under the current
+			if ($exit_code !== 0 || $size === 0) {
+				// Nothing partial may sit in static_files under the current
 				// version's name — a node would download it as genuine.
-				@unlink($pending['archive']);
+				WebFolder::remove($pending['archive']);
+				if ($archive_temp !== null) { @rmdir($archive_temp); }
 				publish_output("ERROR: Failed to create archive for {$pending['label']}: " . implode(' | ', array_slice($output, -3)));
 				if ($statement_bytes !== null) {
 					publish_output("{$logged['log_origin']} index {$logged['log_index']} holds a statement for {$version} that was never shipped; this line is its record.");
@@ -1555,9 +1564,9 @@
 				$upgrade->permanent_delete();
 				exit(1);
 			}
-			$size = filesize($pending['archive']);
 			publish_output('- ' . basename($pending['archive']) . ' (' . ($size >= 1048576 ? round($size / 1048576, 2) . ' MB' : round($size / 1024, 1) . ' KB') . ')');
 		}
+		@rmdir($archive_temp);
 		// Each plugin and theme was signed in the build directory; its live
 		// directory gets the same manifest, so this site's own agent verifies
 		// a plugin's files (its host installer among them) against what was

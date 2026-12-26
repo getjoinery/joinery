@@ -113,7 +113,7 @@ else
         lines="$( { [[ -r "${log}.1" && -n "$(find "${log}.1" -mmin -"$WINDOW_MINUTES" 2>/dev/null)" ]] && tail -n "$TAIL_LINES" "${log}.1"; \
             tail -n "$TAIL_LINES" "$log"; } 2>/dev/null | grep -F -f <(printf '%s\n' "$pat"))"
         # Fields split on the double quote: $1 holds the client, $2 the
-        # request line, $6 the user agent (joinery_timed).
+        # request line, $6 the user agent (default_virtualhost.conf's LogFormat).
         read -r visits writes < <(printf '%s\n' "$lines" | awk -F'"' -v bots="$BOTS" '
             NF >= 6 {
                 split($1, c, " ")

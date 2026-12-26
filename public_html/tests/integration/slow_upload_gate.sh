@@ -93,6 +93,7 @@ up() {  # $1: a file to include, or nothing
         P80=$((1024 + RANDOM % (lo - 1100))); P443=$((P80 + 1)); PST=$((P80 + 2)); PCH=$((P80 + 3))
         sed -e "s|{{DOMAIN_NAME}}|s.test|g" -e "s|{{SITE_NAME}}|st|g" -e "s|/var/www/html|$T/www|g" \
             -e "s|/etc/letsencrypt|$T/le|g" -e "s|/etc/ssl/joinery|$T/ph|g" \
+            -e "s|/usr/bin/setpriv --reuid=www-data --regid=www-data --init-groups ||" \
             -e "s|\*:80>|*:$P80>|" -e "s|\*:443>|*:$P443>|" "$TOOLS/default_virtualhost.conf" > "$T/site.conf"
         cat > "$T/main.conf" <<EOF
 ServerRoot "$T"

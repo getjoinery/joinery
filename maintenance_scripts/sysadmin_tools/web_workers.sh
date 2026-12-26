@@ -49,7 +49,7 @@
 #     in, found from the script's own place and never from an argument). The
 #     file holds every visitor's address and request, so what is read from a
 #     line is said exactly: its time stamp and the duration after the status
-#     and size (the vhost's joinery_timed format, microseconds). Nothing else
+#     and size (the vhost's LogFormat, microseconds). Nothing else
 #     of a line is kept, and only six values leave: total, untimed (lines
 #     with no duration), over_1s, over_10s, over_30s and capped. The three
 #     nest: a 40 second request counts in all three. A duration runs until

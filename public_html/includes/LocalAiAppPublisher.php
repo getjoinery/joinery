@@ -39,6 +39,7 @@
  *
  * publish() never throws; it reports a status and the caller decides.
  *
+ * @version 1.3 - writes in static_files/ as the web user, whose folder it is (WebFolder)
  * @version 1.2 - a pin's `from`: the publishing site fetches an installer it does not have
  * @version 1.1 - one pin file per platform (PIN_FILES); INSTALLER_PATTERN takes the Windows setup .exe
  * @version 1.0
@@ -160,23 +161,24 @@ class LocalAiAppPublisher {
 
 	/** Put $file into $dir by way of $fill(tmp path), in one rename, only when its hash is $sha. */
 	protected static function serve($dir, $file, $sha, callable $fill, $from, $pin_file = self::PIN_FILE) {
-		if (!is_dir($dir) && !@mkdir($dir, 0755, true)) {
-			throw new Exception('cannot create ' . $dir);
-		}
-		$tmp = $dir . '/.' . $file . '.new';
-		try {
-			$fill($tmp);
-			if (!self::fileHas($tmp, $sha)) {
-				throw new Exception($from . ' is not the installer ' . $pin_file . ' names (its SHA-256 differs)');
+		WebFolder::run($dir, function () use ($dir, $file, $sha, $fill, $from, $pin_file) {
+			if (!is_dir($dir) && !@mkdir($dir, 0755, true)) {
+				throw new Exception('cannot create ' . $dir);
 			}
-			if (!chmod($tmp, 0644) || !rename($tmp, $dir . '/' . $file)) {
-				throw new Exception('cannot serve ' . $file . ' from ' . $dir);
+			$tmp = $dir . '/.' . $file . '.new';
+			try {
+				$fill($tmp);
+				if (!self::fileHas($tmp, $sha)) {
+					throw new Exception($from . ' is not the installer ' . $pin_file . ' names (its SHA-256 differs)');
+				}
+				if (!chmod($tmp, 0644) || !rename($tmp, $dir . '/' . $file)) {
+					throw new Exception('cannot serve ' . $file . ' from ' . $dir);
+				}
+			} finally {
+				@unlink($tmp);
 			}
-		} finally {
-			@unlink($tmp);
-		}
-		file_put_contents($dir . '/' . $file . '.sha256', $sha . '  ' . $file . "\n");
-		@chmod($dir . '/' . $file . '.sha256', 0644);
+		});
+		WebFolder::put($dir . '/' . $file . '.sha256', $sha . '  ' . $file . "\n");
 	}
 
 	/** Download $url to $dest. The caller checks the bytes. */

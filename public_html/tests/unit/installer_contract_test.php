@@ -751,10 +751,10 @@ check(is_file($history_dir . '/default_virtualhost-2.05.conf'), 'vhost_history c
 // fail2ban's apache-badbots; the web tier's status pages answered over
 // loopback only and kept out of the route rewrite; 2.09 kept for adoption.
 $t210 = (string)file_get_contents($tools_dir . '/default_virtualhost.conf');
-check(strpos($t210, "\nLogFormat \"%a %l %u %t \\\"%r\\\" %>s %O %D \\\"%{Referer}i\\\" \\\"%{User-Agent}i\\\"\" joinery_timed\n") !== false,
-    'joinery_timed is combined with %D after the byte count: the user agent stays last');
-check(substr_count($t210, 'access.log joinery_timed') === 3 && strpos($t210, 'access.log combined') === false,
-    'every access log the template writes uses joinery_timed');
+check(strpos($t210, "\nLogFormat \"\\t%a %l %u %t \\\"%r\\\" %>s %O %D \\\"%{Referer}i\\\" \\\"%{User-Agent}i\\\"\" joinery_marked\n") !== false,
+    'joinery_marked is combined with %D after the byte count, behind the writer\'s tab: the user agent stays last');
+check(preg_match_all('#logs/access\.log" joinery_marked$#m', $t210) === 3 && strpos($t210, 'access.log combined') === false,
+    'every access log the template writes uses joinery_marked');
 check(preg_match_all('/<IfModule authz_host_module>\s*<Location \/fpm-status>\s*SetHandler "proxy:unix:\/run\/php\/joinery-fpm-status\.sock\|fcgi:\/\/joinery-fpm-status"\s*Require ip 127\.0\.0\.1 ::1\s*<\/Location>\s*<Location \/server-status>\s*Require ip 127\.0\.0\.1 ::1\s*<\/Location>\s*<\/IfModule>/', $t210) === 2,
     'both status pages on the main site\'s two hosts, loopback only, and only where that can be said');
 // Require local also lets in the server's own public address, where the site's
@@ -790,6 +790,7 @@ check(is_file($history_dir . '/default_virtualhost-2.12.conf'), 'vhost_history c
 check(is_file($history_dir . '/default_virtualhost-2.13.conf'), 'vhost_history carries 2.13');
 check(is_file($history_dir . '/default_virtualhost-2.14.conf'), 'vhost_history carries 2.14');
 check(is_file($history_dir . '/default_virtualhost-2.15.conf'), 'vhost_history carries 2.15');
+check(is_file($history_dir . '/default_virtualhost-2.16.conf'), 'vhost_history carries 2.16');
 $oe = (string)file_get_contents(PathHelper::getIncludePath('plugins/office_editor/provisioning/install_office_editor.sh'));
 check(strpos($oe, "ProxyPass http://127.0.0.1:9980/cool upgrade=websocket retry=0 disablereuse=On nocanon\n") !== false,
     'the office editor proxies /cool with nocanon');
@@ -837,7 +838,7 @@ if ($cool_rule !== '') {
     }
 }
 
-foreach (array('default_virtualhost.conf' => '2.16', 'default_proxy_vhost.conf' => '1.07') as $tpl => $ver) {
+foreach (array('default_virtualhost.conf' => '2.17', 'default_proxy_vhost.conf' => '1.07') as $tpl => $ver) {
     $t = (string)file_get_contents($tools_dir . '/' . $tpl);
     check(strpos($t, '#Version ' . $ver) === 0, "$tpl is $ver");
     preg_match_all('/<VirtualHost [^>]*:443>(.*?)<\/VirtualHost>/s', $t, $hosts);
@@ -2086,12 +2087,17 @@ check(strpos($runner_s10, 'refusing to run anything as root') !== false,
     'and runs nothing as root without it',
     'the check that says which installers may run is in that file');
 
-$assert_at  = strpos($runner_s10, 'assert_tree_ownership()');
 // The refusal (installer_is_trusted) is defined above the lock block, where
-// --remove-site can reach it, and reads TREE_OWNER, which bind_tree_owner sets:
-// in a full run right after the assertion, which may have just re-owned the
-// tree. The binding is what must follow the assertion and precede every run.
-$refuse_at  = strpos($runner_s10, "assert_tree_ownership\nbind_tree_owner\n");
+// --remove-site can reach it, and reads TREE_OWNER, which bind_tree_owner sets.
+// A tree the web user owns never gets that far: tree_refusal stops the run
+// before the first line that reads the tree.
+$assert_at  = strpos($runner_s10, "\nTREE_REFUSAL=\"\$(tree_refusal)\"\n");
+$source_at  = strpos($runner_s10, '. "${TOOLS_DIR}/_tree_trust.sh"');
+$refuse_at  = strpos($runner_s10, "\nbind_tree_owner\n");
+check($assert_at !== false && $assert_at < $source_at, 'whose the tree is, is settled before a line of it is read');
+check(preg_match('/chown(?! -h root:)/', preg_replace('/^\s*#.*$/m', '', substr($runner_s10, 0, (int)$source_at))) === 0
+    && strpos($runner_s10, 'assert_tree_ownership') === false,
+    'and no run gives the tree back to its owner: only a person does (--take-tree-back)');
 check(strpos($runner_s10, 'installer_is_trusted()') !== false
     && strpos($runner_s10, 'joinery_file_is_trusted "$1" "${TREE_OWNER}"') !== false,
     'the refusal reads the bound tree owner');
@@ -2102,16 +2108,15 @@ $core_at_s10 = strpos($runner_s10, 'for CORE_INSTALLER in ${INSTALLER_SET}; do')
 $only_at_s10 = strpos($runner_s10, 'if [[ -n "${ONLY_INSTALLER}" ]]; then');
 check($assert_at !== false && $refuse_at !== false && $core_at_s10 !== false && $only_at_s10 !== false
     && $assert_at < $refuse_at && $refuse_at < $core_at_s10 && $refuse_at < $only_at_s10,
-    'the runner asserts ownership, then binds the owner the refusal reads, then runs installers',
+    'the runner settles whose the tree is, then binds the owner the refusal reads, then runs installers',
     'running an installer before either check is running a script we cannot attribute');
 
 // The stamp check's own section, not the first WHEN_CHANGED test in the file
 // (the --only refusal at the top tests it too).
 $stamp_at = strpos($runner_s10, '# --- Converge only when something changed (--when-changed)');
 check($assert_at !== false && $stamp_at !== false && $assert_at < $stamp_at,
-    'the assertion runs before the converge-when-changed early exit',
-    'a container whose start command still chowns to www-data reports nothing changed, '
-        . 'so an assertion behind the stamp would never fire on the box that needs it');
+    'which is asked before the converge-when-changed early exit',
+    'a tree the web user took since the last converge reports nothing changed');
 
 check(strpos($trust_src, 'installer refused: ${path} owned by ${owner} mode ${mode}') !== false,
     'a refusal says which file, whose it is, and what mode it carries');
@@ -4431,7 +4436,9 @@ $stubs = array(
 	'dpkg'    => "[ \"\$1\" = -s ] && [ -e \"$b25_dir/installed/\$2\" ]",
 	'apt-get' => "case \"\$1\" in update) exit 0 ;; esac\np=\"\${@: -1}\"\n"
 		. "grep -qx \"\$p\" \"$b25_dir/available\" || exit 100\ntouch \"$b25_dir/installed/\$p\"\necho \"\$p\" >> \"$b25_dir/apt.log\"",
-	'php'     => "echo 'php8.3-apcu|php-apcu php8.3-curl|php-curl'",
+	// The site's code answers as the web user, never as the container's root.
+	'php'     => "[ \"\${AS:-root}\" = www-data ] && echo 'php8.3-apcu|php-apcu php8.3-curl|php-curl'",
+	'runuser' => '[ "$1" = -u ] && export AS="$2"; shift 3; exec "$@"',
 	'service' => "echo \"\$*\" >> \"$b25_dir/service.log\"",
 );
 foreach ($stubs as $name => $body) {
@@ -4844,10 +4851,10 @@ check(strpos($comp, '_test_test') === false && strpos($comp, 'ServerName test.te
 check(preg_match_all('/^\s*ServerName test\.example\.test$/m', $comp) === 2 && strpos($comp, 'ServerName www.test.example.test') !== false,
     'and keeps its own hosts: :80 and :443 for test.<domain>, and the www redirect');
 $removed = array_values(array_diff(preg_split('/\R/', $plain('site_test', 'test.example.test')), preg_split('/\R/', $comp)));
-check(count(preg_split('/\R/', $plain('site_test', 'test.example.test'))) - count(preg_split('/\R/', $comp)) === 25
+check(count(preg_split('/\R/', $plain('site_test', 'test.example.test'))) - count(preg_split('/\R/', $comp)) === 26
     && in_array('<Directory /var/www/html/site_test_test/public_html>', $removed, true)
     && in_array('        ServerName test.test.example.test', $removed, true),
-    'exactly the test-site <Directory> block and the test-site host are left out (25 lines)', implode(' | ', $removed));
+    'exactly the test-site <Directory> block and the test-site host are left out (26 lines)', implode(' | ', $removed));
 foreach (array('VirtualHost', 'Directory', 'IfFile') as $tag) {
     check(preg_match_all('/^\s*<' . $tag . '[\s>]/m', $comp) === preg_match_all('/^\s*<\/' . $tag . '>/m', $comp),
         "the companion render's <$tag> blocks are balanced");

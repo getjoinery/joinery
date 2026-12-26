@@ -6,6 +6,9 @@
 # environment and its signed release manifest
 # (specs/multi_tenant_host_hardening.md D9).
 #
+# Version: 1.12 - the image also carries _site_supervisor.sh and _plugin_installers_start.sh, which its start and
+#                 health check run as root in place of the code volume's; the declared packages are asked of
+#                 the site as the web user
 # Version: 1.11 - a busy site's job is named by its program alone; its arguments, which
 #                may name files and people, are never printed, so never reach the host's journal
 # Version: 1.10 - the site's agent is held between two jobs before its container stops: a job it had in hand, or
@@ -160,7 +163,7 @@ fi
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 TOOLS="$(cd "${HERE}/../install_tools" 2>/dev/null && pwd)" || refuse "there is no install_tools beside this script's tree"
-for f in install.sh _site_run_spec.sh _site_engine.sh Dockerfile.template _site_start.sh default_virtualhost.conf; do
+for f in install.sh _site_run_spec.sh _site_engine.sh Dockerfile.template _site_start.sh _site_supervisor.sh _plugin_installers_start.sh default_virtualhost.conf; do
     [ -f "${TOOLS}/${f}" ] || refuse "there is no ${f} in ${TOOLS}"
 done
 # install.sh, for its functions and BASE_IMAGE_VERSION: sourced, it returns
@@ -430,7 +433,7 @@ hold_self() {  # OUTCOME
     mkdir -p "$d" && chmod 755 "$d" \
         && { printf 'outcome=%s\n' "$1"; printf 'reason=%s\n' "$(printf '%s' "$REASON" | tr '\n\t' '  ' | tr -cd "A-Za-z0-9 ,.:;/()_'=+@-" | cut -c1-300)"
              printf 'at=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"; printf 'base=%s\n' "${NEW_BASE:0:12}"
-             printf 'start=%s\n' "$(sha256sum "${TOOLS}/_site_start.sh" 2>/dev/null | cut -d' ' -f1)"
+             printf 'start=%s\n' "$(site_start_hash "$TOOLS")"
              printf 'filter=%s\n' "$(run_spec_seccomp_hash 2>/dev/null)"; } > "${d}/.${SITE}.new" \
         && chmod 644 "${d}/.${SITE}.new" && mv -f "${d}/.${SITE}.new" "${d}/${SITE}"
 }
@@ -536,7 +539,7 @@ WORK="$(mktemp -d "${TROOT}/var/tmp/joinery-recreate-${SITE}.XXXXXX")" || refuse
 CTX="${WORK}/context"
 mkdir -p "${CTX}/${SITE}" "${CTX}/maintenance_scripts/install_tools"
 install -m 644 "${TOOLS}/Dockerfile.template" "${CTX}/Dockerfile" \
-    && install -m 644 "${TOOLS}/_site_start.sh" "${TOOLS}/default_virtualhost.conf" "${CTX}/maintenance_scripts/install_tools/" \
+    && install -m 644 "${TOOLS}/_site_start.sh" "${TOOLS}/_site_supervisor.sh" "${TOOLS}/_plugin_installers_start.sh" "${TOOLS}/default_virtualhost.conf" "${CTX}/maintenance_scripts/install_tools/" \
     || refuse "this tree's Dockerfile.template, start command or vhost template could not be copied"
 # from_container PATH DEST: one regular file out of the running site, never a
 # link, at most a megabyte. 1 when there is none such.
@@ -567,10 +570,11 @@ else
     say "WARNING: ${SITE} has no signed release manifest at its root; its start puts back the copy its config keeps"
 fi
 
-# The extension packages its code declares, from its own resolver inside it.
+# The extension packages its code declares, from its own resolver inside it,
+# which only reads: as the web user, since it is the site's code.
 DECLARED=""
 # A name may not end in -: apt reads "NAME-" as remove NAME.
-if DECL_OUT="$(in_site 60 exec "$SITE" php "${SR}/public_html/utils/list_dependencies.php" --apt 2> /dev/null | head -c 65536)"; then
+if DECL_OUT="$(in_site 60 exec -u www-data "$SITE" php "${SR}/public_html/utils/list_dependencies.php" --apt 2> /dev/null | head -c 65536)"; then
     n=0
     for spec in $DECL_OUT; do
         n=$((n + 1))

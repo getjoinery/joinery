@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 # install_office_editor.sh - host installer for the office_editor plugin.
+# Version: 0.2.3 - the errors of the site's own address for the editor are written by a process that is the web user,
+#                as the site vhost's are: Apache opened logs/error.log as root in the web user's folder
 # Version: 0.2.2 - a yes or no is asked with nothing piped into grep -q: under pipefail that now and then read as no
 # Version: 0.2.1 - the editor stopped at the end of a first install is not left marked failed
 # Version: 0.2.0 - no sudo rule. The site starts the editor by writing a file a path unit of root's watches
@@ -301,6 +303,18 @@ fi
 # ------------------------------------------------------------------ apache
 APACHE_CONF="/etc/apache2/conf-available/joinery-office-editor.conf"
 CANDIDATE="$(mktemp)"
+# The site's error log is written as the web user, by the site vhost's own
+# writer and in its format. Read from its template, since Apache reads this file
+# before the site's; without them these errors go to Apache's own log.
+VHOST_TEMPLATE="${SITE_ROOT}/maintenance_scripts/install_tools/default_virtualhost.conf"
+LOG_WRITER="$(grep -m1 '^Define JOINERY_SITE_LOG ' "${VHOST_TEMPLATE}" 2>/dev/null)" || LOG_WRITER=""
+LOG_FORMAT="$(grep -m1 -oE 'ErrorLogFormat ".*' "${VHOST_TEMPLATE}" 2>/dev/null)" || LOG_FORMAT=""
+EDITOR_LOG=""
+if [[ -n "${LOG_WRITER}" && -n "${LOG_FORMAT}" ]]; then
+    EDITOR_LOG="    ${LOG_FORMAT}
+    ErrorLog \"|\${JOINERY_SITE_LOG} ${SITE_ROOT}/logs/error.log\"
+"
+fi
 cat > "${CANDIDATE}" <<APACHE
 # Written by ${SCRIPT_DIR}/install_office_editor.sh - do not edit.
 #
@@ -357,13 +371,13 @@ cat > "${CANDIDATE}" <<APACHE
 # Paths outside /office_editor/wopi/ are refused here; the ones that pass reach
 # serve.php through the site's <Directory .../public_html> rewrite, which every
 # vhost template keeps at server level, outside its VirtualHosts.
+${LOG_WRITER}
 Listen 127.0.0.1:9981
 <VirtualHost 127.0.0.1:9981>
     ServerName office-editor-wopi.invalid
     DocumentRoot ${SITE_ROOT}/public_html
     SetEnv JOINERY_OFFICE_WOPI 1
-    ErrorLog ${SITE_ROOT}/logs/error.log
-    # The request line as sent: the site's rewrite hands the request on to
+${EDITOR_LOG}    # The request line as sent: the site's rewrite hands the request on to
     # serve.php internally, and this rule runs again for that, so it must not
     # read the rewritten path. A request for /serve.php itself is refused too.
     RewriteEngine On

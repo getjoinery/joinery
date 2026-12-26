@@ -66,7 +66,7 @@ $statement = function ($facts) {
 };
 $opts = array('keys' => $keys, 'log' => $statement, 'record' => function ($v, $bytes) use (&$recorded) { $recorded[] = $v; },
 	'save' => false, 'state' => array('serial' => 4), 'release' => '0.8.641', 'now' => strtotime('2026-11-22 12:00:00 UTC'),
-	'skip_line_check' => true, 'test_sites' => array());
+	'skip_line_check' => true, 'test_sites' => array(), 'keys_file' => $keys_file);
 $r = PackageFixChannel::issue($site, $tree, array(), false, $opts);
 check($r['status'] === 'issued' && $r['serial'] === 5, 'issued as the next serial', json_encode($r));
 check($recorded === array('0.8.641+fixes.5'), 'its statement is recorded in the ledger as the release plus the channel serial', json_encode($recorded));
@@ -117,6 +117,39 @@ check(!PackageFixChannel::verify($tampered, $keys_file)->signed(), 'an edited AC
 $other = sodium_crypto_sign_keypair();
 file_put_contents($scratch . '/other_keys', base64_encode(sodium_crypto_sign_publickey($other)) . "\n");
 check(!PackageFixChannel::verify($dir, $scratch . '/other_keys')->signed(), 'nor is one checked against keys that did not sign it');
+
+section('What the web user changed in the served set is not signed next');
+
+// static_files/ is the web user's: root believes what is served there only when it is a set we issued.
+$edited = $scratch . '/site_edited';
+mkdir($edited . '/static_files/fixes', 0755, true);
+PackageFixChannel::issue($edited, $tree, array(), true, $opts);
+$edited_dir = PackageFixChannel::dir($edited);
+check((PackageFixChannel::served($edited_dir, $keys_file)['serial'] ?? null) === 5, 'a set we issued is read as served');
+file_put_contents($edited_dir . '/WITHDRAWN', "openssl 3.5.5-1ubuntu3.7+joinery1\n");
+file_put_contents($edited_dir . '/CHANNEL', str_replace('serial=5', 'serial=900', (string)file_get_contents($edited_dir . '/CHANNEL')));
+check(PackageFixChannel::served($edited_dir, $keys_file) === null && (PackageFixChannel::read($edited_dir)['serial'] ?? null) === 900,
+	'an edited one is not ours, though it still reads');
+$r = PackageFixChannel::issue($edited, $tree, array(), true, array('state' => array('serial' => 5)) + $opts);
+$got = PackageFixChannel::read($edited_dir);
+check($r['serial'] === 6 && $got['withdrawn'] === array(), 'the next set takes neither its withdrawal nor its serial', json_encode($got));
+check(strpos($r['message'], 'before it was not a set this server issued') !== false, 'and the run says what it found there', $r['message']);
+$record = $r['state'];
+file_put_contents($edited_dir . '/WITHDRAWN', "openssl 3.5.5-1ubuntu3.7+joinery1\n");
+$r = PackageFixChannel::issue($edited, $tree, array(), true, array('state' => array()) + $opts);
+check($r['status'] === 'failed' && strpos($r['message'], 'is gone, so which builds were withdrawn is not known') !== false,
+	'with the record gone as well nothing is issued, and it says what to do', $r['message']);
+$r = PackageFixChannel::issue($edited, $tree, array(), true, array('state' => array('serial' => 5, 'withdrawn' => array('php8.5' => array('8.5.4-0ubuntu1.6+joinery2')))) + $opts);
+check((PackageFixChannel::read($edited_dir)['withdrawn']['php8.5'] ?? null) === array('8.5.4-0ubuntu1.6+joinery2') && $r['state']['withdrawn'] === array('php8.5' => array('8.5.4-0ubuntu1.6+joinery2')),
+	'a withdrawal in the record is carried though the served set lost it', $r['message']);
+check($record['last_wide'] === array('release' => $record['release'], 'test_sites' => array()), 'the record holds the last set every machine was sent', json_encode($record));
+$r = PackageFixChannel::issue($edited, $tree, array(), false, array('state' => array('last_wide' => array('release' => '0.8.1', 'test_sites' => array())) + $record) + $opts);
+check($r['status'] === 'issued' && $r['state']['last_wide']['release'] === '0.8.1', 'which a set for the test machines leaves as it was', $r['message']);
+$seen = array();
+$r = PackageFixChannel::issue($edited, $tree, array(), true, array('state' => array('serial' => 7),
+	'log' => function ($facts) use ($statement, $edited, &$seen) { $seen = glob($edited . '/static_files/fixes/{,.}*', GLOB_BRACE); return $statement($facts); }) + $opts);
+check($r['status'] === 'issued' && array_values(array_diff(array_map('basename', $seen), array('.', '..', 'channel', 'channel-wide'))) === array(),
+	'the set being signed is put together outside the served folder', json_encode($seen));
 
 section('A withdrawal is carried and read');
 

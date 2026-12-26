@@ -3,6 +3,10 @@
 # _plugin_installers_start.sh - run the platform's host installers: core's
 # first, then every active plugin's.
 #
+# Version: 2.82 - a site whose code the web user owns or can write to is no longer given back to its owner and
+#                 then run as root: nothing of it runs, before a line of it is read, until a person has taken it back
+#                 (--take-tree-back) and put the release's files in it. The folders above a site are held as root's.
+#                 --check-tree answers the question for whatever else runs a file of a tree as root
 # Version: 2.81 - a tick looks for a running upgrade in root's folder for the site as well as in uploads/
 # Version: 2.80 - a run that is over gives the runner lock up itself (runner_lock_release): a program an installer
 #                 left running held it for as long as it lived, and every later run waited out its ten minutes.
@@ -440,6 +444,8 @@ ONLY_PLUGIN=""
 EXPLICIT_ROOT=""
 MACHINE=0
 REMOVE_SITE=0
+TAKE_BACK=0
+CHECK_TREE=0
 POSITIONAL=()
 # As called, for a run that hands itself to a refreshed copy of this runner.
 CALLED_WITH=("$@")
@@ -451,6 +457,8 @@ for arg in "$@"; do
         --site-root=*)  EXPLICIT_ROOT="${arg#--site-root=}" ;;
         --machine)      MACHINE=1 ;;
         --remove-site)  REMOVE_SITE=1 ;;
+        --take-tree-back) TAKE_BACK=1 ;;
+        --check-tree)   CHECK_TREE=1 ;;
         *)              POSITIONAL+=("${arg}") ;;
     esac
 done
@@ -513,6 +521,27 @@ if [[ "${REMOVE_SITE}" == "1" ]]; then
     fi
 fi
 
+# --take-tree-back SITENAME: a person's step, never a program's (tree_refusal
+# below). A mode of its own; beside any other it is refused.
+if [[ "${TAKE_BACK}" == "1" ]]; then
+    if [[ "${MACHINE}" == "1" || "${WHEN_CHANGED}" == "1" || "${ONLY_GIVEN}" == "1" || "${ONLY_PLUGIN_GIVEN}" == "1" || "${REMOVE_SITE}" == "1" || -z "${1:-}" ]]; then
+        echo "host installers: --take-tree-back runs alone, on the site it is given - refused" >&2
+        exit 2
+    fi
+fi
+
+# --check-tree SITENAME [SITE_ROOT]: may root run this site's code? Exit 0 when
+# it may; 1 when not, with the reason. It changes nothing and takes no lock. The
+# question is asked of root's copy of this script by whatever else is about to
+# run a file of the tree as root: a container's start, the timers that point
+# into the tree (_tree_trust.sh, joinery_tree_condition), the agent, upgrade.php.
+if [[ "${CHECK_TREE}" == "1" ]]; then
+    if [[ "${TAKE_BACK}" == "1" || "${MACHINE}" == "1" || "${WHEN_CHANGED}" == "1" || "${ONLY_GIVEN}" == "1" || "${ONLY_PLUGIN_GIVEN}" == "1" || "${REMOVE_SITE}" == "1" || -z "${1:-}" ]]; then
+        echo "host installers: --check-tree runs alone, on the site it is given - refused" >&2
+        exit 2
+    fi
+fi
+
 # Where this file LIVES is the site it belongs to: it ships inside the tree, at
 # {site root}/maintenance_scripts/install_tools/. Deriving the root instead of
 # being told it is what lets the script run with no arguments at all - which is
@@ -570,6 +599,272 @@ SITENAME="$(basename "${SITE_ROOT}")"
 PUBLIC_HTML="${SITE_ROOT}/public_html"
 CONFIG_FILE="${SITE_ROOT}/config/Globalvars_site.php"
 
+# --- The converge record ------------------------------------------------------
+# Where root keeps what it writes for a site: the request queue and its
+# outcomes, the transcripts, the plugin installer records and logs, the
+# converge stamp, the record of the last run and the certificate summary.
+#
+# Root's own directory, /var/lib/joinery/sites/SITENAME, never the site's
+# cache/ or logs/. Those belong to the web user, and the owner of a directory
+# can rename any entry in it: a root-owned folder there could be moved aside
+# and a link put under its name, and root's next mkdir, chown or write would
+# follow the link (specs/shell_command_audit.md D1). Here every parent is
+# root's, so a name root uses is one only root can change. The web user needs
+# exactly one place to write, the queue itself: a root-owned directory that
+# holds nothing of root's (a request's outcomes live beside it, not in it), so
+# there is no entry there for the web user to rename aside. The pool reads
+# the rest through group www-data.
+#
+# A machine with no site keeps its stamp under /var/lib/joinery/host as before.
+# A fixture (a run that is not root, the tests) keeps everything under
+# ROOT/cache and ROOT/logs, where a scratch site can hold it. The PHP side
+# (includes/RootState.php) reads the same rule: the site directory when it
+# exists, the fixture layout otherwise.
+SITE_STATE_DIR=""
+if [[ "$(id -u)" == "0" && "${MACHINE}" == "0" ]]; then
+    SITE_STATE_DIR="/var/lib/joinery/sites/${SITENAME}"
+fi
+if [[ -n "${SITE_STATE_DIR}" ]]; then
+    STATE_DIR="${SITE_STATE_DIR}"
+    QUEUE_DIR="${SITE_STATE_DIR}/root_requests"
+    OUTCOME_DIR="${SITE_STATE_DIR}/root_request_outcomes"
+    REQUEST_LOG_DIR="${SITE_STATE_DIR}/root_request_logs"
+    PLUGIN_RECORD_DIR="${SITE_STATE_DIR}/plugin_installers"
+    PLUGIN_LOG_DIR="${SITE_STATE_DIR}/plugin_installer_logs"
+    CERT_SUMMARY_FILE="${SITE_STATE_DIR}/certificates.json"
+elif [[ "${MACHINE}" == "1" && "$(id -u)" == "0" ]]; then
+    STATE_DIR="/var/lib/joinery/host"
+    QUEUE_DIR=""; OUTCOME_DIR=""; REQUEST_LOG_DIR=""; PLUGIN_RECORD_DIR=""; PLUGIN_LOG_DIR=""; CERT_SUMMARY_FILE=""
+else
+    STATE_DIR="${SITE_ROOT}/cache"
+    QUEUE_DIR="${SITE_ROOT}/cache/root_requests"
+    OUTCOME_DIR="${SITE_ROOT}/cache/root_requests"
+    REQUEST_LOG_DIR="${SITE_ROOT}/logs/root_requests"
+    PLUGIN_RECORD_DIR="${SITE_ROOT}/cache/plugin_installers"
+    PLUGIN_LOG_DIR="${SITE_ROOT}/logs/plugin_installers"
+    CERT_SUMMARY_FILE="${SITE_ROOT}/cache/certificates.json"
+fi
+STAMP_FILE="${STATE_DIR}/host_converger.stamp"
+LAST_FILE="${STATE_DIR}/host_converger.last"
+PERMISSIONS_FAILED_FILE="${STATE_DIR}/permissions_failed"
+TREE_HOLD_FILE="${STATE_DIR}/tree_taken_back"
+
+# A site in a container is watched from its host through the cache volume
+# (sysadmin_tools/site_converger.sh reads host_converger.last there). Root
+# publishes a copy of a state file into the site's cache for that reader,
+# through a fresh file mktemp made (O_EXCL, a random name nothing can have
+# planted) and a rename over the name, which replaces a planted link rather
+# than following it. The temp file is made with noclobber, whose open is
+# O_CREAT|O_EXCL: a name already there, a link included, refuses the write,
+# so a watcher that sees the name appear cannot swap it under root (a mktemp
+# name was visible to inotify the instant it was made, and the write came
+# after). Its mode comes from the umask; nothing is chmod'd by path. Only in a
+# container; on a host the pool reads root's directory directly.
+publish_state_copy() {  # SRC NAME
+    [[ -n "${SITE_STATE_DIR}" && -f "$1" ]] || return 0
+    [[ -f /.dockerenv || -f /run/.containerenv ]] || return 0
+    local dir="${SITE_ROOT}/cache" tmp
+    [[ -d "${dir}" && ! -L "${dir}" ]] || return 0
+    tmp="${dir}/.${2}.${RANDOM}${RANDOM}.$$"
+    ( umask 022; set -C; cat "$1" > "${tmp}" ) 2>/dev/null || return 0
+    mv -f -T "${tmp}" "${dir}/${2}" 2>/dev/null || rm -f -- "${tmp}"
+}
+record_last() {
+    mkdir -p "${STATE_DIR}" 2>/dev/null || true
+    printf '%s %s\n' "$(date -u +%s)" "$1" > "${LAST_FILE}.tmp" 2>/dev/null && chmod 644 "${LAST_FILE}.tmp" 2>/dev/null && mv -f "${LAST_FILE}.tmp" "${LAST_FILE}" 2>/dev/null || true
+    publish_state_copy "${LAST_FILE}" host_converger.last
+}
+
+# While the tree cannot be held as its owner's (tree_refusal,
+# apply_tree_permissions), PERMISSIONS_FAILED_FILE holds when that began (unix
+# seconds): a quiet tick records no outcome of its own, so without it only the
+# log would know that the web user may be able to write the site's code. The
+# admin notice and the site's health check read it (HostConvergerNotice).
+permissions_failed() {
+    CONVERGE_OUTCOME="permissions-failed"
+    [[ -f "${PERMISSIONS_FAILED_FILE}" ]] && return 0
+    ( umask 022; date -u +%s > "${PERMISSIONS_FAILED_FILE}.tmp" ) 2>/dev/null \
+        && mv -f -T "${PERMISSIONS_FAILED_FILE}.tmp" "${PERMISSIONS_FAILED_FILE}" 2>/dev/null || true
+}
+
+# --- Whose the tree is, before a line of it is read ----------------------------
+# Everything below reads the tree or runs it, as root. A tree the web user owns,
+# or can write to, holds whatever the web user put in it, and nothing here can
+# say what that is. So this run, and every one after it, runs nothing of it and
+# says so. It is never given back to its owner by a run of this script: the next
+# line would then run it as root.
+#
+# Looked at: the site root and the folders above it, the config PHP includes,
+# and every entry of the code (0.05 s for 14,000). One folder of it is enough:
+# the permission sweep would make what the web user put there root's, and the
+# next run would run it. A group that may write is refused too, unless it is
+# root's or the owner's own.
+# This is written here, not in a file of the tree, so it holds whichever copy of
+# this script was started.
+#
+# The way back is a person's: --take-tree-back, from root's copy of this script,
+# gives the files back to root and leaves TREE_HOLD_FILE, under which still
+# nothing runs. The person puts the release's own files in place and removes
+# the hold (docs/deploy_and_upgrade.md, "A site whose code the web server could
+# write"). A machine's bundle is the agent's, unpacked as root.
+# (JOINERY_WEB_USER names a fixture's web user, when not root.)
+WEB_USER="www-data"
+[[ "$(id -u)" != "0" && -n "${JOINERY_WEB_USER:-}" ]] && WEB_USER="${JOINERY_WEB_USER}"
+# As numbers: find reads a name nobody has as an error, and would find nothing.
+WEB_UID="$(id -u "${WEB_USER}" 2>/dev/null)" || WEB_UID=33
+WEB_GID="$(id -g "${WEB_USER}" 2>/dev/null)" || WEB_GID=33
+
+# The folders the site's code is in.
+EXEC_ROOTS=()
+for _d in public_html maintenance_scripts vendor; do
+    [[ -d "${SITE_ROOT}/${_d}" ]] && EXEC_ROOTS+=("${SITE_ROOT}/${_d}")
+done
+
+# The folders above the site root, the outermost first, as the site is named
+# and as it is reached.
+folders_above() {
+    local d
+    for d in "${SITE_ROOT}" "$(realpath -- "${SITE_ROOT}")"; do
+        while [[ "${d}" == /*/* ]]; do
+            d="${d%/*}"
+            printf '%s\n' "${d}"
+        done
+    done | sort -u
+}
+
+# Whoever owns a folder above the site, or can write to it, can put another
+# folder in the site's place at any time. Those folders hold no code, so root
+# takes them back by itself, the outermost first: under a folder that is root's
+# already, no name can be swapped.
+hold_folders_above() {
+    [[ "$(id -u)" == "0" ]] || return 0
+    local d
+    local -a above=()
+    mapfile -t above < <(folders_above)
+    (( ${#above[@]} )) || return 0
+    while IFS= read -r d; do
+        chown -h root:root "${d}" && chmod go-w "${d}" \
+            && echo "permissions: ${d} was the web user's to change, and with it the site's whole folder; it is root's"
+    done < <(find -P "${above[@]}" -maxdepth 0 -type d \( -user "${WEB_UID}" -o -group "${WEB_GID}" -perm /020 -o -perm /002 ! -perm -1000 \) 2>/dev/null)
+}
+
+# The first entry find's tests pick, or nothing. A look that did not finish says
+# nothing about the tree, so it is made once more (a folder an upgrade is putting
+# in place is gone for a moment), and then it is an answer of its own.
+tree_look() {
+    local found why try
+    for try in 1 2; do
+        found="$(find "$@" -print -quit 2>/dev/null)" && { printf '%s' "${found}"; return 0; }
+        [[ -z "${found}" ]] || { printf '%s' "${found}"; return 0; }
+        [[ "${try}" == 2 ]] || sleep 1
+    done
+    why="$(find "$@" -print -quit 2>&1 >/dev/null | head -1 | tr -d '\000-\037' | cut -c1-200)"
+    printf '%s' "${why:-find did not finish}"
+    return 1
+}
+
+# Prints why nothing of the tree may run; nothing when it may.
+TREE_UNREAD="its code could not be looked at"
+tree_refusal() {
+    local -a look=() write=()
+    local d group found
+    [[ "${MACHINE}" == "0" && -d "${SITE_ROOT}" ]] || return 0
+    if [[ -e "${TREE_HOLD_FILE}" ]]; then
+        echo "its code was taken back from the web server's account, and ${TREE_HOLD_FILE} says nobody has put the release's own files in it yet"
+        return 0
+    fi
+    mapfile -t look < <(folders_above)
+    look+=("${SITE_ROOT}" "${EXEC_ROOTS[@]}")
+    for d in "${SITE_ROOT}/config" "${CONFIG_FILE}"; do
+        [[ -e "${d}" ]] && look+=("${d}")
+    done
+    group="$(id -gn "$(stat -L -c %U "${PUBLIC_HTML}" 2>/dev/null)" 2>/dev/null)" || group="root"
+    write=(-perm /002 ! -perm -1000 -o -perm /020 ! -group root ! -group "${group}")
+    found="$(tree_look -H "${look[@]}" -maxdepth 0 \( -user "${WEB_UID}" -o "${write[@]}" \))" \
+        || { echo "${TREE_UNREAD} (${found})"; return 0; }
+    [[ -n "${found}" || ${#EXEC_ROOTS[@]} == 0 ]] || found="$(tree_look -H "${EXEC_ROOTS[@]}" -mindepth 1 -ignore_readdir_race \
+        \( -user "${WEB_UID}" -o ! -type l \( "${write[@]}" \) \))" || { echo "${TREE_UNREAD} (${found})"; return 0; }
+    [[ -n "${found}" ]] || return 0
+    echo "the web server's account can change its code: ${found} is $(stat -L -c '%U:%G mode %a' "${found}" 2>/dev/null)"
+}
+
+# Give the site's code to root, for a person who then puts the release's files
+# in it. The hold is there before the first change, so no run finds a tree that
+# is root's and starts it. From the top down, each folder's owner and mode before
+# its contents are listed: under a folder that is root's nothing can be swapped
+# for a link. A link of the web user's is nothing a release ships and is removed.
+take_tree_back() {
+    local d left
+    if [[ "$(id -u)" != "0" ]]; then
+        echo "permissions: --take-tree-back changes who owns ${SITE_ROOT}: run it as root" >&2
+        return 2
+    fi
+    if [[ "$(realpath -- "${BASH_SOURCE[0]}")" == "$(realpath -- "${SITE_ROOT}")"/* ]]; then
+        echo "permissions: this copy of the script is one of the files in question - run root's own: sudo /usr/local/sbin/joinery-host-converger --take-tree-back ${SITENAME}" >&2
+        return 2
+    fi
+    if [[ ! -d "${PUBLIC_HTML}" ]]; then
+        echo "permissions: there is no site at ${SITE_ROOT}" >&2
+        return 2
+    fi
+    install -d -m 755 -o root -g root "${STATE_DIR}" && date -u +%s > "${TREE_HOLD_FILE}" || return 1
+    hold_folders_above
+    chown -h root:root "${SITE_ROOT}" && chmod 755 "${SITE_ROOT}" || return 1
+    find -P "${SITE_ROOT}" -mindepth 1 -maxdepth 1 -type f -exec chown -h root:root {} + -exec chmod 644 {} +
+    for d in "${EXEC_ROOTS[@]}"; do
+        [[ ! -L "${d}" ]] || continue
+        find -P "${d}" -type d -exec chown -h root:root {} \; -exec chmod 755 {} \;
+        find -P "${d}" -type l -user "${WEB_UID}" -printf 'permissions: removed the link %p, which was the web user'"'"'s\n' -delete
+        find -P "${d}" -type f -exec chown -h root:root {} + -exec chmod 644 {} +
+        find -P "${d}" -type f -name '*.sh' -exec chmod 755 {} +
+    done
+    d="${SITE_ROOT}/config"
+    if [[ -d "${d}" && ! -L "${d}" ]]; then
+        chown -h root:www-data "${d}" && chmod 750 "${d}"
+        find -P "${d}" -maxdepth 1 -type f -name '*.php' ! -name db_admin.php -exec chown -h root:www-data {} + -exec chmod 640 {} +
+    fi
+    left="$(find -P "${EXEC_ROOTS[@]}" \( -user "${WEB_UID}" -o ! -type l -perm /022 \) -print -quit 2>/dev/null)"
+    if [[ -n "${left}" ]]; then
+        echo "permissions: ${left} is still the web user's to change - nothing of ${SITENAME} runs as root until it is not" >&2
+        return 1
+    fi
+    echo "permissions: the code of ${SITENAME} is root's again, and still nothing of it runs as root: what is in it may be what the web user put there."
+    echo "permissions: put the release's own files in place (docs/deploy_and_upgrade.md, 'A site whose code the web server could write'), then remove ${TREE_HOLD_FILE}"
+}
+
+if [[ "${TAKE_BACK}" == "1" ]]; then
+    take_tree_back
+    exit $?
+fi
+if [[ "${CHECK_TREE}" == "1" ]]; then
+    TREE_REFUSAL="$(tree_refusal)"
+    [[ -n "${TREE_REFUSAL}" ]] || exit 0
+    echo "${SITENAME}: ${TREE_REFUSAL}"
+    exit 1
+fi
+hold_folders_above
+TREE_REFUSAL="$(tree_refusal)"
+if [[ -n "${TREE_REFUSAL}" ]]; then
+    # No stamp: the first run after a person has settled it converges in full.
+    rm -f -- "${STAMP_FILE}" 2>/dev/null
+    mkdir -p "${STATE_DIR}" 2>/dev/null || true
+    permissions_failed
+    record_last "${CONVERGE_OUTCOME}"
+    if [[ "${REMOVE_SITE}" == "1" ]]; then
+        echo "plugin removers: ${SITENAME}: ${TREE_REFUSAL} - refused, nothing ran" >&2
+        exit 2
+    fi
+    if [[ "${TREE_REFUSAL}" == "${TREE_UNREAD}"* ]]; then
+        echo "permissions: ${SITENAME}: ${TREE_REFUSAL}, so this run ran nothing of it as root; the next one looks again" >&2
+    else
+        echo "permissions: ${SITENAME}: ${TREE_REFUSAL}. Nothing of it runs as root, no installer and no request, until a person has settled it: docs/deploy_and_upgrade.md, 'A site whose code the web server could write' (sudo /usr/local/sbin/joinery-host-converger --take-tree-back ${SITENAME})" >&2
+    fi
+    # A caller that named one installer is told; a container's start and the
+    # timer go on, as with every other reason to run nothing.
+    [[ "${ONLY_GIVEN}" == "0" && "${ONLY_PLUGIN_GIVEN}" == "0" ]] || exit 1
+    exit 0
+fi
+
 # Where the installers and helpers live: the SITE's copy, not this script's
 # directory. The two are the same file when the runner is invoked out of the
 # tree, and are not when it is invoked from the root-owned copy the converger's
@@ -585,8 +880,8 @@ TOOLS_DIR="${SITE_ROOT}/maintenance_scripts/install_tools"
 
 # --- Who owns this tree ------------------------------------------------------
 # Written by fix_permissions.sh, which is told --dev or --production and so
-# knows the answer; never by anything on the web side. Read here before the
-# assertion, with no database and without including a line of the tree.
+# knows the answer; never by anything on the web side. Read here with no
+# database and without including a line of the tree.
 #
 # The reading itself, and the refusal below, live in _tree_trust.sh, because
 # install_host_converger.sh has to reach the identical answer when it decides
@@ -602,7 +897,6 @@ else
 fi
 
 TREE_OWNER_TARGET="$(joinery_tree_owner_record "${SITE_ROOT}")"
-TREE_OWNER_GROUP="$(id -gn "${TREE_OWNER_TARGET}" 2>/dev/null || echo "${TREE_OWNER_TARGET}")"
 
 # --- An installer this box did not author is not run -------------------------
 # Every script below is executed AS ROOT. The tree owner is whoever owns
@@ -616,9 +910,8 @@ TREE_OWNER_GROUP="$(id -gn "${TREE_OWNER_TARGET}" 2>/dev/null || echo "${TREE_OW
 # it. A box with no record keeps the old reading, so an installer still runs on
 # a site that has not been through the new fix_permissions.sh yet.
 #
-# Bound by bind_tree_owner: in a full run after the ownership assertion, which
-# may have just re-owned public_html; in --remove-site with no assertion, the
-# tree read as it stands.
+# Bound by bind_tree_owner, in a full run and in --remove-site. It is never the
+# web user's name: such a tree was refused above (tree_refusal).
 TREE_OWNER=""
 bind_tree_owner() {
     if [[ -f "${SITE_ROOT}/config/tree_owner" ]]; then
@@ -716,7 +1009,7 @@ plugin_package_verified() {
 # closed before any remover runs; nothing above stdio but 9 reaches a child.
 #
 # Nothing below the lock block is reached: no lock, no cron settle, no
-# ownership assertion, no data-root tick, no stamp, no records (the tree is
+# data-root tick, no stamp, no records (the tree is
 # about to go), no root requests, no packages, no core installers. The
 # definitions it needs sit above it.
 #
@@ -890,8 +1183,8 @@ fi
 # --only can land while the timer is mid-run, and an upgrade takes minutes.
 # Two ticks inside one upgrade meant the second declared the first's live
 # request abandoned while it was still running. Taken here, before the
-# ownership assertion, the entry-point refresh and the permissions sweep,
-# because those are the first things that change the host.
+# entry-point refresh and the permissions sweep, because those are the first
+# things that change the host.
 #
 # A run that finds the lock held WAITS for it, bounded. Ten minutes: a full
 # converge (the core installers, the PHP extensions, every plugin's installer,
@@ -909,8 +1202,7 @@ fi
 #
 # The lock file is root's, in a directory only root can create in, when this
 # is root: a lock the web user could take is a lock the web user could hold
-# forever, and the run it would block is the one that takes the tree back
-# from the web user. An unprivileged run - the gate, an operator without sudo
+# forever, and with it every permission and installer this run holds. An unprivileged run - the gate, an operator without sudo
 # - changes nothing and locks in the site's cache, so a fixture tree needs no
 # hook. Per site, by name, since installers converge one site.
 #
@@ -1076,55 +1368,6 @@ if [[ "${WHEN_CHANGED}" == "1" && "${MACHINE}" == "0" ]]; then
     done
 fi
 
-# --- The converge record ------------------------------------------------------
-# Where root keeps what it writes for a site: the request queue and its
-# outcomes, the transcripts, the plugin installer records and logs, the
-# converge stamp, the record of the last run and the certificate summary.
-#
-# Root's own directory, /var/lib/joinery/sites/SITENAME, never the site's
-# cache/ or logs/. Those belong to the web user, and the owner of a directory
-# can rename any entry in it: a root-owned folder there could be moved aside
-# and a link put under its name, and root's next mkdir, chown or write would
-# follow the link (specs/shell_command_audit.md D1). Here every parent is
-# root's, so a name root uses is one only root can change. The web user needs
-# exactly one place to write, the queue itself: a root-owned directory that
-# holds nothing of root's (a request's outcomes live beside it, not in it), so
-# there is no entry there for the web user to rename aside. The pool reads
-# the rest through group www-data.
-#
-# A machine with no site keeps its stamp under /var/lib/joinery/host as before.
-# A fixture (a run that is not root, the tests) keeps everything under
-# ROOT/cache and ROOT/logs, where a scratch site can hold it. The PHP side
-# (includes/RootState.php) reads the same rule: the site directory when it
-# exists, the fixture layout otherwise.
-SITE_STATE_DIR=""
-if [[ "$(id -u)" == "0" && "${MACHINE}" == "0" ]]; then
-    SITE_STATE_DIR="/var/lib/joinery/sites/${SITENAME}"
-fi
-if [[ -n "${SITE_STATE_DIR}" ]]; then
-    STATE_DIR="${SITE_STATE_DIR}"
-    QUEUE_DIR="${SITE_STATE_DIR}/root_requests"
-    OUTCOME_DIR="${SITE_STATE_DIR}/root_request_outcomes"
-    REQUEST_LOG_DIR="${SITE_STATE_DIR}/root_request_logs"
-    PLUGIN_RECORD_DIR="${SITE_STATE_DIR}/plugin_installers"
-    PLUGIN_LOG_DIR="${SITE_STATE_DIR}/plugin_installer_logs"
-    CERT_SUMMARY_FILE="${SITE_STATE_DIR}/certificates.json"
-elif [[ "${MACHINE}" == "1" && "$(id -u)" == "0" ]]; then
-    STATE_DIR="/var/lib/joinery/host"
-    QUEUE_DIR=""; OUTCOME_DIR=""; REQUEST_LOG_DIR=""; PLUGIN_RECORD_DIR=""; PLUGIN_LOG_DIR=""; CERT_SUMMARY_FILE=""
-else
-    STATE_DIR="${SITE_ROOT}/cache"
-    QUEUE_DIR="${SITE_ROOT}/cache/root_requests"
-    OUTCOME_DIR="${SITE_ROOT}/cache/root_requests"
-    REQUEST_LOG_DIR="${SITE_ROOT}/logs/root_requests"
-    PLUGIN_RECORD_DIR="${SITE_ROOT}/cache/plugin_installers"
-    PLUGIN_LOG_DIR="${SITE_ROOT}/logs/plugin_installers"
-    CERT_SUMMARY_FILE="${SITE_ROOT}/cache/certificates.json"
-fi
-STAMP_FILE="${STATE_DIR}/host_converger.stamp"
-LAST_FILE="${STATE_DIR}/host_converger.last"
-PERMISSIONS_FAILED_FILE="${STATE_DIR}/permissions_failed"
-
 # Make root's site directory, with its modes, and carry over what an earlier
 # release left under cache/ and logs/: a request still waiting moves into the
 # new queue (a regular file with a request id for a name, never a link), and
@@ -1189,26 +1432,6 @@ ensure_site_state_dir() {
 }
 ensure_site_state_dir || echo "host installers: could not make ${SITE_STATE_DIR}; root requests wait" >&2
 
-# A site in a container is watched from its host through the cache volume
-# (sysadmin_tools/site_converger.sh reads host_converger.last there). Root
-# publishes a copy of a state file into the site's cache for that reader,
-# through a fresh file mktemp made (O_EXCL, a random name nothing can have
-# planted) and a rename over the name, which replaces a planted link rather
-# than following it. The temp file is made with noclobber, whose open is
-# O_CREAT|O_EXCL: a name already there, a link included, refuses the write,
-# so a watcher that sees the name appear cannot swap it under root (a mktemp
-# name was visible to inotify the instant it was made, and the write came
-# after). Its mode comes from the umask; nothing is chmod'd by path. Only in a
-# container; on a host the pool reads root's directory directly.
-publish_state_copy() {  # SRC NAME
-    [[ -n "${SITE_STATE_DIR}" && -f "$1" ]] || return 0
-    [[ -f /.dockerenv || -f /run/.containerenv ]] || return 0
-    local dir="${SITE_ROOT}/cache" tmp
-    [[ -d "${dir}" && ! -L "${dir}" ]] || return 0
-    tmp="${dir}/.${2}.${RANDOM}${RANDOM}.$$"
-    ( umask 022; set -C; cat "$1" > "${tmp}" ) 2>/dev/null || return 0
-    mv -f -T "${tmp}" "${dir}/${2}" 2>/dev/null || rm -f -- "${tmp}"
-}
 CONVERGE_MAX_AGE=86400
 # The code check's own cadence (specs/multi_tenant_host_hardening.md D8, WP7). On
 # a host that refuses unsigned code, site housekeeping checks the whole tree
@@ -1500,12 +1723,6 @@ agent_running_hold() {
     fi
 }
 
-record_last() {
-    mkdir -p "${STATE_DIR}" 2>/dev/null || true
-    printf '%s %s\n' "$(date -u +%s)" "$1" > "${LAST_FILE}.tmp" 2>/dev/null && chmod 644 "${LAST_FILE}.tmp" 2>/dev/null && mv -f "${LAST_FILE}.tmp" "${LAST_FILE}" 2>/dev/null || true
-    publish_state_copy "${LAST_FILE}" host_converger.last
-}
-
 # --- A quiet site runs nothing (specs/site_copy.md WP5) -----------------------
 # While /etc/joinery/sites/<site>/state exists the site is a dormant copy or a
 # source frozen for a switch-over. This is the one place the runner reads it,
@@ -1566,75 +1783,6 @@ if [[ "${MACHINE}" == "0" && -f "${TOOLS_DIR}/_site_state.sh" ]]; then
     fi
 fi
 
-# --- The executable set belongs to root (specs/read_only_tree.md) ------------
-# This runs before the stamp check on purpose. A container started from an image
-# whose CMD still chowns the tree to www-data hands us a writable executable set
-# on every boot, and on such a box nothing about the release has "changed" — so
-# a run that consulted the stamp first would exit early and leave the tree open
-# until the image is rebuilt. One stat is what a correct tree costs.
-#
-# It is inline rather than a call to fix_permissions.sh because this is the step
-# that makes it safe to execute anything out of the tree, and fix_permissions.sh
-# is in the tree.
-EXEC_ROOTS=()
-for _d in public_html maintenance_scripts vendor; do
-    [[ -d "${SITE_ROOT}/${_d}" ]] && EXEC_ROOTS+=("${SITE_ROOT}/${_d}")
-done
-
-assert_tree_ownership() {
-    local ph_owner
-    # A bundle is root's by construction (the agent unpacked it); there is no
-    # web user to have taken it and no tree owner to give it back to.
-    [[ "${MACHINE}" == "0" ]] || return 0
-    ph_owner="$(stat -c '%U' "${PUBLIC_HTML}" 2>/dev/null || true)"
-    [[ "${ph_owner}" == "www-data" ]] || return 0
-
-    if [[ "$(id -u)" != "0" ]]; then
-        # Not root, so nothing is changed — but say exactly what would be, so a
-        # box in this state is legible from a log and a test can read the plan.
-        echo "ownership: ${PUBLIC_HTML} is owned by www-data; would chown ${TREE_OWNER_TARGET}:${TREE_OWNER_GROUP} 755/644 ${SITE_ROOT} ${EXEC_ROOTS[*]-} and root:www-data 0640 ${SITE_ROOT}/config/*.php (not root - nothing changed)"
-        return 0
-    fi
-
-    # The mode before the owner, as fix_permissions.sh does and for its
-    # reason: owner first, an entry is its new owner's at a mode the pool
-    # cannot read until the second walk reaches it.
-    chmod 755 "${SITE_ROOT}" 2>/dev/null || true
-    chown "${TREE_OWNER_TARGET}:${TREE_OWNER_GROUP}" "${SITE_ROOT}" 2>/dev/null || true
-    for _mf in RELEASE_MANIFEST RELEASE_MANIFEST.sig; do
-        if [[ -f "${SITE_ROOT}/${_mf}" ]]; then
-            chmod 644 "${SITE_ROOT}/${_mf}" 2>/dev/null || true
-            chown "${TREE_OWNER_TARGET}:${TREE_OWNER_GROUP}" "${SITE_ROOT}/${_mf}" 2>/dev/null || true
-        fi
-    done
-
-    if (( ${#EXEC_ROOTS[@]} )); then
-        local prune=( -not -path "*/.git" -not -path "*/.git/*" )
-        find "${EXEC_ROOTS[@]}" "${prune[@]}" -type d \
-             -not -perm 755 -exec chmod 755 {} + 2>/dev/null || true
-        find "${EXEC_ROOTS[@]}" "${prune[@]}" -type f -name '*.sh' \
-             -not -perm 755 -exec chmod 755 {} + 2>/dev/null || true
-        find "${EXEC_ROOTS[@]}" "${prune[@]}" -type f -not -name '*.sh' \
-             -not -perm 644 -exec chmod 644 {} + 2>/dev/null || true
-        find "${EXEC_ROOTS[@]}" "${prune[@]}" \( -type f -o -type d \) \
-             \( -not -user "${TREE_OWNER_TARGET}" -o -not -group "${TREE_OWNER_GROUP}" \) \
-             -exec chown "${TREE_OWNER_TARGET}:${TREE_OWNER_GROUP}" {} + 2>/dev/null || true
-    fi
-
-    if [[ -d "${SITE_ROOT}/config" ]]; then
-        # The recorded owner, not root: fix_permissions.sh gives this directory
-        # {tree owner}:www-data, and hardcoding root here would have the two
-        # taking it off each other on every tick of a developer box.
-        chmod 750 "${SITE_ROOT}/config" 2>/dev/null || true
-        chown "${TREE_OWNER_TARGET}:www-data" "${SITE_ROOT}/config" 2>/dev/null || true
-        find "${SITE_ROOT}/config" -maxdepth 1 -type f -name '*.php' \
-             -exec chmod 640 {} + -exec chown root:www-data {} + 2>/dev/null || true
-    fi
-
-    echo "ownership: the executable set was owned by www-data; re-owned to ${TREE_OWNER_TARGET}"
-}
-
-assert_tree_ownership
 bind_tree_owner
 
 # --- The data root (specs/one_data_root.md D3, D7) ---------------------------
@@ -2008,8 +2156,8 @@ fi
 # runner into that copy, and it has to be something that works from a copy that
 # is already stale - which rules out the installer, since the copy finds the
 # installer through the site and a copy that cannot do that cannot repair
-# itself. This is that something, and it runs after the ownership assertion, so
-# what it copies has already been established as the tree owner's.
+# itself. This is that something, and it is not reached with a tree the web user
+# could have written (tree_refusal).
 refresh_converger_entry() {
     # Overridable for a test only; the timer's unit names the real path and
     # nothing in the environment of a root timer sets this.
@@ -2050,23 +2198,12 @@ refresh_converger_entry() {
 # a minute of anything changing them. It costs a find over the tree, and it
 # corrects only what is already wrong.
 #
-# The mode is derived, not assumed. Reading it off public_html is safe by this
-# point because the ownership assertion above has already run: on a node that
-# means root, and --production; on a developer box it is the developer's
+# The mode is derived, not assumed. Reading it off public_html is safe here,
+# since a tree the web user owns never gets this far (tree_refusal): on a node
+# that means root, and --production; on a developer box it is the developer's
 # account, and --dev keeps it there. Guessing --production on a developer box
 # would hand the whole checkout to root, which is exactly what happened the
 # first time this was tried.
-#
-# While it cannot be done, PERMISSIONS_FAILED_FILE holds when that began (unix
-# seconds): a quiet tick records no outcome of its own, so without it only the
-# log would know that the web user may be able to write the site's code. The
-# admin notice and the site's health check read it (HostConvergerNotice).
-permissions_failed() {
-    CONVERGE_OUTCOME="permissions-failed"
-    [[ -f "${PERMISSIONS_FAILED_FILE}" ]] && return 0
-    ( umask 022; date -u +%s > "${PERMISSIONS_FAILED_FILE}.tmp" ) 2>/dev/null \
-        && mv -f -T "${PERMISSIONS_FAILED_FILE}.tmp" "${PERMISSIONS_FAILED_FILE}" 2>/dev/null || true
-}
 apply_tree_permissions() {
     [[ "${WHEN_CHANGED}" == "1" ]] || return 0
     [[ "${MACHINE}" == "0" ]] || return 0            # a bundle has no tree to permission
@@ -2133,8 +2270,7 @@ if [[ "${MACHINE}" == "0" ]]; then
     fi
 fi
 
-# Only here, below installer_is_trusted() and below TREE_OWNER (both defined
-# directly after the ownership assertion). Bash resolves a function at CALL
+# Only here, below installer_is_trusted() and below bind_tree_owner. Bash resolves a function at CALL
 # time, so calling this above the definition was `command not found` — rc 127,
 # which the guard read as "untrusted", and the copy never refreshed. A stale
 # copy then stayed stale for good.

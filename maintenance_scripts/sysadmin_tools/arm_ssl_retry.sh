@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 
 # arm_ssl_retry.sh - watch for the name to reach this box, then issue the certificate on its own
+# Version: 1.4.0 - the retry and joinery-https-check ask root's copy of the converger whether root may run the
+#                  site's code before they do
 # Version: 1.3.1 - a yes or no is asked with nothing piped into grep -q: under pipefail that now and then read as no
 # Version: 1.3.0 - Each tick writes /etc/joinery/ssl-retry/DOMAIN.status (world-readable: CHECKED, STATE, DETAIL),
 #                  which the site's /https-status page, the setup wizard and joinery-https-check read; a failed
@@ -192,6 +194,21 @@ have_real_cert() {
 
 have_real_cert && give_up "A CA-issued certificate is already in place for $DOMAIN."
 
+# What follows runs that tree as root. Where it is a site's, root's copy of the
+# converger is asked first whether root may run it.
+TREE="$(cd "$(dirname "$RUN_SSL")/../.." 2>/dev/null && pwd)"
+CONVERGER=/usr/local/sbin/joinery-host-converger
+if [ -f "$TREE/config/Globalvars_site.php" ]; then
+    if ! grep -qs -e "--check-tree)" "$CONVERGER"; then
+        echo "The host converger of $TREE is not in place yet — waiting."
+        exit 0
+    fi
+    if ! why="$(/bin/bash "$CONVERGER" --check-tree "$(basename "$TREE")" "$TREE" 2>&1)"; then
+        echo "$why — waiting."
+        exit 0
+    fi
+fi
+
 # The cheap check, before spending an attempt. Let's Encrypt counts failed
 # validations, not failed probes.
 #
@@ -263,6 +280,8 @@ if [ -z "$site" ]; then
 fi
 tool="/var/www/html/${site}/maintenance_scripts/sysadmin_tools/https_check.php"
 [ -f "$tool" ] || { echo "No site '${site}' with https_check.php here." >&2; exit 1; }
+grep -qs -e "--check-tree)" /usr/local/sbin/joinery-host-converger || { echo "The host converger is not in place yet: try again in a minute." >&2; exit 1; }
+/bin/bash /usr/local/sbin/joinery-host-converger --check-tree "$site" "/var/www/html/${site}" >&2 || exit 1
 exec php "$tool" "$site"
 CHECK_EOF
 chmod 755 /usr/local/sbin/joinery-https-check

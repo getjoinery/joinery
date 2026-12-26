@@ -46,6 +46,7 @@
  * the origin's, so it fetches each archive ACTIVE names from its upstream (the
  * upgrade_source setting), keeps it only when the hash is ACTIVE's, and serves
  * it from its own static_files/fixes/.
+ * @version 1.6 - writes in static_files/ as the web user, whose folder it is (WebFolder)
  * @version 1.5 - buildRecipe(): one recipe from a folder outside the tree (the automatic runner's,
  *                specs/package_fixes_automatic.md WP9) built with this tree's build scripts, the same cache
  *                and checks, and served from static_files/fixes/
@@ -376,23 +377,24 @@ class PackageFixPublisher {
 				}
 				$url = rtrim($upstream, '/') . '/' . self::STATIC_SUBDIR . '/' . rawurlencode($line['archive']);
 				$fetcher = $opts['fetcher'] ?? array(self::class, 'fetch');
-				if (!is_dir($static_dir) && !@mkdir($static_dir, 0755, true)) {
-					throw new Exception('cannot create ' . $static_dir);
-				}
-				$tmp = $static_dir . '/.' . $line['archive'] . '.fetch';
-				try {
-					call_user_func($fetcher, $url, $tmp);
-					if (!self::fileHas($tmp, $line['sha256'])) {
-						throw new Exception($url . ' is not the archive the received ' . self::STAMP_FILE . ' names (its SHA-256 differs)');
+				WebFolder::run($static_dir, function () use ($fetcher, $url, $static_dir, $line) {
+					if (!is_dir($static_dir) && !@mkdir($static_dir, 0755, true)) {
+						throw new Exception('cannot create ' . $static_dir);
 					}
-					if (!chmod($tmp, 0644) || !rename($tmp, $static_dir . '/' . $line['archive'])) {
-						throw new Exception('cannot serve ' . $line['archive'] . ' from ' . $static_dir);
+					$tmp = $static_dir . '/.' . $line['archive'] . '.fetch';
+					try {
+						call_user_func($fetcher, $url, $tmp);
+						if (!self::fileHas($tmp, $line['sha256'])) {
+							throw new Exception($url . ' is not the archive the received ' . self::STAMP_FILE . ' names (its SHA-256 differs)');
+						}
+						if (!chmod($tmp, 0644) || !rename($tmp, $static_dir . '/' . $line['archive'])) {
+							throw new Exception('cannot serve ' . $line['archive'] . ' from ' . $static_dir);
+						}
+					} finally {
+						@unlink($tmp);
 					}
-				} finally {
-					@unlink($tmp);
-				}
-				file_put_contents($static_dir . '/' . $line['archive'] . '.sha256', $line['sha256'] . '  ' . $line['archive'] . "\n");
-				@chmod($static_dir . '/' . $line['archive'] . '.sha256', 0644);
+				});
+				WebFolder::put($static_dir . '/' . $line['archive'] . '.sha256', $line['sha256'] . '  ' . $line['archive'] . "\n");
 				$fetched++;
 			}
 			$msg = 'Package fixes: ' . count($lines) . ' named by the received release, ' . $fetched . ' fetched and checked, all served';
@@ -560,17 +562,9 @@ class PackageFixPublisher {
 
 	/** Copy $from into $dir as $name, in one rename, with its .sha256 beside it. */
 	protected static function place($from, $dir, $name) {
-		if (!is_dir($dir) && !@mkdir($dir, 0755, true)) {
-			throw new Exception('cannot create ' . $dir);
-		}
-		$tmp = $dir . '/.' . $name . '.new';
-		if (!copy($from, $tmp) || !chmod($tmp, 0644) || !rename($tmp, $dir . '/' . $name)) {
-			@unlink($tmp);
-			throw new Exception('cannot publish ' . $name . ' to ' . $dir);
-		}
+		WebFolder::place($from, $dir . '/' . $name);
 		if (is_file($from . '.sha256')) {
-			copy($from . '.sha256', $dir . '/' . $name . '.sha256');
-			@chmod($dir . '/' . $name . '.sha256', 0644);
+			WebFolder::place($from . '.sha256', $dir . '/' . $name . '.sha256');
 		}
 	}
 }

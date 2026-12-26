@@ -4,6 +4,7 @@
 # way the install tools call it (specs/site_container_engine.md D7). Sourced,
 # not run.
 #
+# Version: 1.5 - site_code_refusal: whether root in a site's container may run the site's own code
 # Version: 1.4 - INVOCATION_ID is taken out of the environment when this is loaded. Podman reads it as
 #                "a systemd unit runs me" and keeps a container's monitor (conmon) in that unit, so the
 #                unit's end stopped every site container it had started or restarted: se1, 2026-10-17, a
@@ -115,4 +116,15 @@ site_engine_image() {  # REF
 site_engine_idblock_base() {  # N
     [[ "$1" =~ ^[0-9]+$ ]] && (( $1 < SITE_ENGINE_IDBLOCKS )) || { echo "site engine: id block '$1' is not 0 to $(( SITE_ENGINE_IDBLOCKS - 1 ))" >&2; return 1; }
     echo $(( SITE_ENGINE_IDBLOCK_FIRST + $1 * SITE_ENGINE_IDBLOCK_SIZE ))
+}
+
+# Why root inside SITE's container may not run the site's own code, exit 0; exit
+# 1 with nothing said when it may. Asked before a tool of this host starts one of
+# the site's scripts in there. The container's own converger answers
+# (_plugin_installers_start.sh --check-tree); one from before it could be asked
+# says nothing.
+site_code_refusal() {  # SITE
+    local said
+    said="$(site_engine exec "$1" sh -c 'c=/usr/local/sbin/joinery-host-converger; grep -qs -e "--check-tree)" "$c" || exit 0; exec bash "$c" --check-tree "$1" "/var/www/html/$1"' _ "$1" 2>&1)" && return 1
+    printf '%s\n' "${said:-${1} did not say whether root may run its code}"
 }

@@ -42,6 +42,7 @@
  *
  * publish() never throws; it reports a status and the caller decides.
  *
+ * @version 1.2 - writes in static_files/ as the web user, whose folder it is (WebFolder)
  * @version 1.1 - comments: what root does in the build root, and what the build's own account does
  * @version 1.0
  */
@@ -193,23 +194,24 @@ class SiteEnginePublisher {
 			}
 			$url = rtrim($upstream, '/') . '/' . self::STATIC_SUBDIR . '/' . rawurlencode($stamp['archive']);
 			$fetcher = $opts['fetcher'] ?? array(self::class, 'fetch');
-			if (!is_dir($static_dir) && !@mkdir($static_dir, 0755, true)) {
-				throw new Exception('cannot create ' . $static_dir);
-			}
-			$tmp = $static_dir . '/.' . $stamp['archive'] . '.fetch';
-			try {
-				call_user_func($fetcher, $url, $tmp);
-				if (!self::fileHas($tmp, $stamp['sha256'])) {
-					throw new Exception($url . ' is not the archive the received ' . self::STAMP_FILE . ' names (its SHA-256 differs)');
+			WebFolder::run($static_dir, function () use ($fetcher, $url, $static_dir, $stamp) {
+				if (!is_dir($static_dir) && !@mkdir($static_dir, 0755, true)) {
+					throw new Exception('cannot create ' . $static_dir);
 				}
-				if (!chmod($tmp, 0644) || !rename($tmp, $static_dir . '/' . $stamp['archive'])) {
-					throw new Exception('cannot serve ' . $stamp['archive'] . ' from ' . $static_dir);
+				$tmp = $static_dir . '/.' . $stamp['archive'] . '.fetch';
+				try {
+					call_user_func($fetcher, $url, $tmp);
+					if (!self::fileHas($tmp, $stamp['sha256'])) {
+						throw new Exception($url . ' is not the archive the received ' . self::STAMP_FILE . ' names (its SHA-256 differs)');
+					}
+					if (!chmod($tmp, 0644) || !rename($tmp, $static_dir . '/' . $stamp['archive'])) {
+						throw new Exception('cannot serve ' . $stamp['archive'] . ' from ' . $static_dir);
+					}
+				} finally {
+					@unlink($tmp);
 				}
-			} finally {
-				@unlink($tmp);
-			}
-			file_put_contents($static_dir . '/' . $stamp['archive'] . '.sha256', $stamp['sha256'] . '  ' . $stamp['archive'] . "\n");
-			@chmod($static_dir . '/' . $stamp['archive'] . '.sha256', 0644);
+			});
+			WebFolder::put($static_dir . '/' . $stamp['archive'] . '.sha256', $stamp['sha256'] . '  ' . $stamp['archive'] . "\n");
 			$msg = 'Site engine: ' . $stamp['archive'] . ' fetched from ' . $upstream . ', checked against the received ' . self::STAMP_FILE . ', served';
 			$say($msg);
 			return $result(self::STATUS_FETCHED, $msg, $stamp['archive'], $stamp['sha256']);
@@ -321,17 +323,9 @@ class SiteEnginePublisher {
 
 	/** Copy $from into $dir as $name, in one rename, with its .sha256 beside it. */
 	protected static function place($from, $dir, $name) {
-		if (!is_dir($dir) && !@mkdir($dir, 0755, true)) {
-			throw new Exception('cannot create ' . $dir);
-		}
-		$tmp = $dir . '/.' . $name . '.new';
-		if (!copy($from, $tmp) || !chmod($tmp, 0644) || !rename($tmp, $dir . '/' . $name)) {
-			@unlink($tmp);
-			throw new Exception('cannot publish ' . $name . ' to ' . $dir);
-		}
+		WebFolder::place($from, $dir . '/' . $name);
 		if (is_file($from . '.sha256')) {
-			copy($from . '.sha256', $dir . '/' . $name . '.sha256');
-			@chmod($dir . '/' . $name . '.sha256', 0644);
+			WebFolder::place($from . '.sha256', $dir . '/' . $name . '.sha256');
 		}
 	}
 }

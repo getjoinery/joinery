@@ -193,11 +193,13 @@ case "$1" in
       if [ "$2" = "-a" ] || [ "$(cat "$d/state")" = running ]; then basename "$d"; fi; done ;;
   info) case "$*" in *GraphRoot*) echo "$S" ;; *) echo 4 ;; esac ;;
   exec)
+    [ "$2" = -u ] && { as="$3"; shift 2; }
     case "$3" in
       pgrep) [ -f "$S/pgrep_rc" ] && exit "$(cat "$S/pgrep_rc")"
              if [ -f "$S/busy_left.$2" ]; then n="$(cat "$S/busy_left.$2")"; [ "$n" -gt 0 ] && { echo $((n - 1)) > "$S/busy_left.$2"; echo "9 php utils/process_scheduled_tasks.php"; exit 0; }; fi
              [ -f "$S/busy.$2" ] && { cat "$S/busy.$2"; exit 0; }; exit 1 ;;
-      php) cat "$S/declared" 2>/dev/null ;;
+      php) [ "${as:-root}" = www-data ] || { echo "the site's code, run as root" >&2; exit 1; }
+           cat "$S/declared" 2>/dev/null ;;
       bash) case "${6:-}" in
               joinery-agent-hold) [ -f "$S/agent_rc" ] && exit "$(cat "$S/agent_rc")"; touch "$S/agent_held.$2"
                   [ -f "$S/task_at_hold" ] && cp "$S/task_at_hold" "$S/busy.$2"
@@ -230,7 +232,7 @@ export PATH="$T/bin:$PATH"
 
 # --- the fixture: a base, and sites made from it ---------------------------------
 # Every fixture image was built with this tree's start command.
-START_NOW="$(sha256sum "$TOOLS/_site_start.sh" | cut -d' ' -f1)"
+START_NOW="$(cat "$TOOLS/_site_start.sh" "$TOOLS/_site_supervisor.sh" | sha256sum | cut -d' ' -f1)"
 img() {  # ID-NUMBER LABEL -> id
     local id; id="$(printf '%012x%052x' "$1" "$1")"; mkdir -p "$STUB/images/$id"; [ -n "$2" ] && echo "$2" > "$STUB/images/$id/label"; echo "$START_NOW" > "$STUB/images/$id/start"; echo "$id"
 }
@@ -346,7 +348,7 @@ chk "  and the file is gone after" "$(ls "$R/etc/joinery/sites/sa/" | grep -c '\
 chk "the site was marked as being replaced when it stopped, and the mark is gone after" "$(cat "$STUB/mark_at_stop")|$(ls "$R/etc/joinery/sites/sa/")" "marked|run_spec"
 chk "no lock descriptor reached the engine (a container monitor would hold it for good)" "$(cat "$STUB/fdleak" 2>/dev/null)" ""
 chk "the build context: this tree's Dockerfile, start command and vhost template, the site's manifest, and no code" \
-    "$(cat "$STUB/context_listing")" "./Dockerfile ./maintenance_scripts/install_tools/_site_start.sh ./maintenance_scripts/install_tools/default_virtualhost.conf ./sa/RELEASE_MANIFEST ./sa/RELEASE_MANIFEST.sig "
+    "$(cat "$STUB/context_listing")" "./Dockerfile ./maintenance_scripts/install_tools/_plugin_installers_start.sh ./maintenance_scripts/install_tools/_site_start.sh ./maintenance_scripts/install_tools/_site_supervisor.sh ./maintenance_scripts/install_tools/default_virtualhost.conf ./sa/RELEASE_MANIFEST ./sa/RELEASE_MANIFEST.sig "
 chk "  the start command is this tree's own, not the site's" "$(cmp -s "$TOOLS/_site_start.sh" "$STUB/context_start" && echo same)" "same"
 chk "the extension packages the site declared, as a build argument" "$(cat "$STUB/declared_arg")" "php8.5-apcu|php-apcu libjpeg-turbo-progs|libjpeg-turbo-progs"
 chk "seconds down recorded" "$(last | grep -cE '"down_seconds":[0-9]+\.[0-9]')" "1"
@@ -735,7 +737,7 @@ chk "a second install: current, nothing reloaded" "$(bash "$TR/maintenance_scrip
 printf 'checked_at=x\n' > "$R/var/lib/joinery/site-refresh/state"
 bash "$TR/maintenance_scripts/install_tools/site_refresh.sh" install > /dev/null 2>&1
 chk "a state from before the timer gains when it was installed" "$(grep -c '^installed_at=..*' "$R/var/lib/joinery/site-refresh/state")|$(grep -c '^checked_at=x' "$R/var/lib/joinery/site-refresh/state")" "1|1"
-for f in _host_files.sh _site_start.sh default_virtualhost.conf; do
+for f in _host_files.sh _site_start.sh _site_supervisor.sh _plugin_installers_start.sh default_virtualhost.conf; do
     chmod g+w "$TR/maintenance_scripts/install_tools/$f"
     chk "  $f writable by another account: refused" "$(bash "$TR/maintenance_scripts/install_tools/site_refresh.sh" install 2>&1 | grep -c "'s alone (owner")" "1"
     chmod g-w "$TR/maintenance_scripts/install_tools/$f"

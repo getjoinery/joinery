@@ -4,6 +4,9 @@
 # configured and RUNNING, and Apache logging the real client, so that a ban
 # lands on an attacker and never on a proxy.
 #
+# Version: 1.82 - the bad bot jail has a pattern of ours that reads a line in one pass (Ubuntu's took 40 s over
+#                 an 8 KB request made for it, and fail2ban banned nobody meanwhile), and fail2ban starts again
+#                 when a site has logs it does not read (one installed after it started)
 # Version: 1.81 - each section's time is taken from bash's own clock: a date and an awk for each of forty sections
 #               took more than half of a run that had nothing to do
 # Version: 1.80 - one process of PostgreSQL, Postfix, PHP or the agent ended for want of memory no longer stops the
@@ -1480,6 +1483,19 @@ else
     [[ -d "${F2B_DIR}" ]] && F2B_APPLICABLE=1
 fi
 
+# The first log of a site that the running fail2ban does not read, or nothing.
+f2b_unread_log() {
+    local jail kind log read
+    for jail in badbots:access auth:error; do
+        kind="${jail#*:}"
+        read="$(fail2ban-client get "apache-${jail%%:*}" logpath 2>/dev/null)" || continue
+        for log in "${FS_ROOT}"/var/www/html/*/logs/"${kind}.log" "${FS_ROOT}"/var/www/html/*/logs/"proxy_${kind}.log"; do
+            [[ -f "${log}" ]] || continue
+            grep -qF -- "- ${log} " <<< "${read//$'\n'/ } " || { echo "${log}"; return 0; }
+        done
+    done
+}
+
 if [[ "${F2B_APPLICABLE}" == 1 ]]; then
     mkdir -p "${F2B_DIR}/jail.d"
 
@@ -1546,6 +1562,22 @@ EOF
             F2B_CHANGED=1
             say "wrote ${F2B_DIR}/jail.d/joinery-apache.local"
         fi
+        # Ubuntu's own pattern for this jail has three .* over text the visitor
+        # writes, so its time grows with the cube of a line's length: 40 s for
+        # one 8 KB request, and fail2ban, one Python process, bans nobody on any
+        # jail meanwhile, SSH's included. This one reads each field once.
+        cat > "${CANDIDATE}" <<'EOF'
+# Written by host_housekeeping.sh (Joinery) on every run - edits here do not survive.
+# The bots are apache-badbots.conf's; the pattern reads a line in one pass,
+# where that file's takes minutes over a long line made for it.
+[Definition]
+failregex = ^<HOST> -[^"]*"(?:GET|POST|HEAD) [^"\\]*(?:\\.[^"\\]*)*" [-\d ]+ "[^"\\]*(?:\\.[^"\\]*)*" "(?:%(badbots)s|%(badbotscustom)s)"$
+EOF
+        mkdir -p "${F2B_DIR}/filter.d"
+        if install_file "${F2B_DIR}/filter.d/apache-badbots.local" "${CANDIDATE}"; then
+            F2B_CHANGED=1
+            say "wrote ${F2B_DIR}/filter.d/apache-badbots.local"
+        fi
     elif [[ -f "${F2B_DIR}/jail.d/joinery-apache.local" ]]; then
         rm -f "${F2B_DIR}/jail.d/joinery-apache.local"
         F2B_CHANGED=1
@@ -1600,7 +1632,14 @@ EOF
 
     if [[ "${RUN_SYSTEM}" == 1 ]]; then
         systemctl enable fail2ban >/dev/null 2>&1 || true
-        if [[ "${F2B_CHANGED}" == 1 ]] || ! systemctl is-active --quiet fail2ban; then
+        # A jail watches the files its paths named when fail2ban started. A site
+        # installed since has logs it does not read, until it starts again.
+        f2b_unread=""
+        if [[ "${F2B_CHANGED}" != 1 && -f "${F2B_DIR}/jail.d/joinery-apache.local" ]] && systemctl is-active --quiet fail2ban; then
+            f2b_unread="$(f2b_unread_log)"
+        fi
+        [[ -z "${f2b_unread}" ]] || say "fail2ban does not read ${f2b_unread} yet"
+        if [[ "${F2B_CHANGED}" == 1 || -n "${f2b_unread}" ]] || ! systemctl is-active --quiet fail2ban; then
             say "starting fail2ban"
             systemctl restart fail2ban >/dev/null 2>&1 || true
             sleep 2

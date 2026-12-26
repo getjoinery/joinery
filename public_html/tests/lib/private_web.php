@@ -170,6 +170,8 @@ function private_web_apache_conf($copy, $dir, $host, $http, $https, $mark) {
 	$site = file_get_contents($copy . '/maintenance_scripts/install_tools/default_virtualhost.conf');
 	$site = strtr($site, array('/var/www/html/{{SITE_NAME}}/' => $copy . '/', '/var/www/html/{{SITE_NAME}}_test/' => $dir . '/test_site/',
 		'{{DOMAIN_NAME}}' => $host, '{{SITE_NAME}}' => 'copy',
+		// The logs' writer becomes the web user, which only root can; here it stays who runs the test.
+		'/usr/bin/setpriv --reuid=www-data --regid=www-data --init-groups ' => '',
 		// Plain http is redirected where the site has a real certificate, as the site does it.
 		'/etc/ssl/joinery/' => $dir . '/tls/', '/etc/letsencrypt/live/' => $dir . (is_dir('/etc/letsencrypt/live/' . $host) ? '/tls/' : '/none/'), '*:80>' => "127.0.0.1:$http>", '*:443>' => "127.0.0.1:$https>"));
 	$mods = '';

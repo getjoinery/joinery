@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # _site_init.sh - Internal site initialization
+# VERSION: 3.38 - An install with no fix_permissions.sh beside it stops: what it did instead gave the web user the code
 # VERSION: 3.37 - the site's tables are read and written as the site's own database user (_site_db.sh)
 # VERSION: 3.36 - sets umask 022 first (see install.sh 3.74)
 #                 A password that could not be set is recorded in config/admin_password_not_set, which fails the
@@ -1299,13 +1300,10 @@ if [ -f "${SCRIPT_DIR}/fix_permissions.sh" ]; then
         "${SCRIPT_DIR}/fix_permissions.sh" "${SITENAME}_test" --production 2>/dev/null || true
     fi
 else
-    # Fallback: set permissions manually
-    chown -R www-data:www-data "$SITE_ROOT"
-    chmod -R 755 "$SITE_ROOT/public_html"
-    chmod -R 775 "$SITE_ROOT/uploads"
-    chmod -R 775 "$SITE_ROOT/storage"
-    chmod -R 775 "$SITE_ROOT/cache"
-    chmod -R 775 "$SITE_ROOT/logs"
+    # The one script that knows whose each folder is. A site without it would
+    # have no owner its web server cannot write as.
+    log_error "fix_permissions.sh is missing from ${SCRIPT_DIR}: this copy of the release is not whole. Unpack it again and run the install again."
+    exit 1
 fi
 
 # =============================================================================

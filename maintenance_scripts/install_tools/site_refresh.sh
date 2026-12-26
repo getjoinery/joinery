@@ -4,6 +4,8 @@
 # security fix for something in their image (specs/multi_tenant_host_hardening.md
 # D9, B7), on a site container engine host and on a Docker host alike.
 #
+# Version: 1.12 - the image also carries the supervisor and root's copy of the converger; the unit asks before
+#                 each run whether root may run the tree it points into
 # Version: 1.11 - a yes or no is asked with nothing piped into grep -q: under pipefail that now and then read as no
 # Version: 1.10 - a package list the check container could not fetch fails the check, naming it
 #                (APT::Update::Error-Mode=any: by itself apt-get update answers 0, and a base read
@@ -183,6 +185,13 @@ if [ "$CMD" = install ]; then
         owner_name="$(joinery_tree_owner_record "$tree" 2> /dev/null)" || owner_name=root
         want_owner="$(id -u "$owner_name" 2> /dev/null)" || { want_owner=0; owner_name=root; }
     fi
+    # Each run asks again first, where the tree is a site's.
+    CONDITION=""
+    if [ -f "${HERE}/_tree_trust.sh" ]; then
+        CONDITION="$(. "${HERE}/_tree_trust.sh"; joinery_tree_condition "$tree")"
+        [ -z "$CONDITION" ] || CONDITION="${CONDITION}
+"
+    fi
     # A tree that is not (any more) root's alone stops a timer already on:
     # housekeeping runs install every minute, so it comes back once it is.
     refuse_tree() {
@@ -196,7 +205,8 @@ if [ "$CMD" = install ]; then
     for p in "$tree" "$tree/maintenance_scripts" "$HERE" "${HERE}/../sysadmin_tools" \
              "${HERE}/site_refresh.sh" "${HERE}/install.sh" "${HERE}/_site_run_spec.sh" "${HERE}/_site_engine.sh" \
              "${HERE}/_host_files.sh" "${HERE}/Dockerfile.base" "${HERE}/Dockerfile.template" \
-             "${HERE}/_site_start.sh" "${HERE}/default_virtualhost.conf" "$RECREATE"; do
+             "${HERE}/_site_start.sh" "${HERE}/_site_supervisor.sh" "${HERE}/_plugin_installers_start.sh" \
+             "${HERE}/default_virtualhost.conf" "$RECREATE"; do
         [ -e "$p" ] || refuse_tree "${p} is missing; the timer was not installed"
         read -r owner mode < <(stat -L -c '%u %a' "$p")
         [ "$owner" = "$want_owner" ] && [ $(( 8#$mode & 8#022 )) -eq 0 ] \
@@ -211,7 +221,7 @@ Wants=network-online.target
 
 [Service]
 Type=oneshot
-ExecStart=/bin/bash ${HERE}/site_refresh.sh run
+${CONDITION}ExecStart=/bin/bash ${HERE}/site_refresh.sh run
 TimeoutStartSec=6h
 EOF
 )"
@@ -315,7 +325,7 @@ stopped_reason() {
 BASE_REF="joinery-base:${BASE_IMAGE_VERSION}"
 # The start command a replacement would build in (recreate_site.sh copies this
 # tree's); empty, and so no reason to replace, when it cannot be read.
-START_ID="$(site_start_hash "${HERE}/_site_start.sh")" || START_ID=""
+START_ID="$(site_start_hash "$HERE")" || START_ID=""
 ENGINE="$(site_engine_bin)" || die "this machine's container engine could not be named"
 command -v "$ENGINE" > /dev/null 2>&1 || die "${ENGINE} is not installed here"
 

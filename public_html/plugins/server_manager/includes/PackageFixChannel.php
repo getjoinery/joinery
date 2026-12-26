@@ -49,6 +49,9 @@
  * from its fix servers, checks it with utils/verify_package.php, and takes it
  * when it is signed and its serial is at least the last one it took.
  *
+ * @version 1.5 - a set is put together, signed and checked in a folder of root's own and served as the web user; what
+ *                is served now is believed only when it is one we issued (served()), since the web user can change it;
+ *                the record of what was issued carries the withdrawals and the last set for every machine
  * @version 1.4 - one version is never logged twice: a serial is written to the record file as spent before its
  *                statement is logged, and a serial whose version the ledger holds a statement for is passed over
  *                (an issue that stopped after logging left no serial behind; reviewer2 B6)
@@ -74,6 +77,8 @@ class PackageFixChannel {
 	const STATE_FILE = '/var/lib/joinery-package-fixes-build/channel-state.json';
 	/** The sites the publisher names to take a set while it is tested: root's to write, one host per line. */
 	const TEST_SITES_FILE = '/var/lib/joinery-package-fixes-build/test-sites';
+	/** The most one served file may hold, in bytes. */
+	const SERVED_MAX = 8388608;
 	const HOST_PATTERN = '/^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/';
 
 	/**
@@ -119,23 +124,53 @@ class PackageFixChannel {
 		return rtrim($full_site_dir, '/') . '/' . self::WIDE_DIR_REL;
 	}
 
-	/** Copy a served channel directory to $to, in one rename. */
-	private static function copyServed(string $from, string $to): void {
-		$stage = dirname($to) . '/.channel.' . getmypid() . '.copy';
-		self::removeDir($stage);
-		if (!mkdir($stage, 0755, true)) {
+	/**
+	 * A folder of this run's own, where a set is put together, signed and
+	 * checked. Never under static_files/, which is the web user's: a line
+	 * changed there before the signature would be signed.
+	 */
+	private static function stageDir(): string {
+		$stage = sys_get_temp_dir() . '/joinery_fix_channel_' . bin2hex(random_bytes(8));
+		if (!mkdir($stage, 0700)) {
 			throw new Exception('cannot create ' . $stage);
 		}
-		foreach (self::SERVED as $name) {
-			if (!copy($from . '/' . $name, $stage . '/' . $name) || !chmod($stage . '/' . $name, 0644)) {
-				self::removeDir($stage);
-				throw new Exception('cannot copy ' . $name . ' to ' . $to);
-			}
-		}
-		self::swapIn($stage, $to);
+		return $stage;
 	}
 
-	/** What this box last issued: serial, issued, wide, release, set (the set's hash). */
+	/**
+	 * The channel served in $dir as root may act on it: read whole into a
+	 * folder of this run's own, and returned only when it is one we issued.
+	 * What is served sits in the web user's folder, so read() of it is good
+	 * for a page, not for what is signed next. Null when there is none, or it
+	 * is not ours.
+	 */
+	public static function served(string $dir, ?string $keys_file = null, array $verify_opts = array()): ?array {
+		if (!is_file($dir . '/CHANNEL')) {
+			return null;
+		}
+		try {
+			$stage = self::stageDir();
+		} catch (Exception $e) {
+			return null;
+		}
+		try {
+			foreach (self::SERVED as $name) {
+				$body = WebFolder::read($dir . '/' . $name, self::SERVED_MAX);
+				if ($body === null || file_put_contents($stage . '/' . $name, $body) === false) {
+					return null;
+				}
+			}
+			return self::verify($stage, $keys_file, $verify_opts)->signed() ? self::read($stage) : null;
+		} finally {
+			self::removeDir($stage);
+		}
+	}
+
+	/**
+	 * What this box last issued: serial, issued, wide, release, set (the set's
+	 * hash), test_sites, withdrawn (source => versions), and last_wide (the
+	 * release and test_sites of the last set issued to every machine).
+	 */
 	public static function state(): array {
 		return self::readStateFile(self::STATE_FILE);
 	}
@@ -276,6 +311,7 @@ class PackageFixChannel {
 	 *                    'save' => false, 'state' => array, 'now' => int, 'release' => string
 	 *                    'logged' => callable($version): bool (whether the ledger holds that version),
 	 *                    'spend' => callable($serial) (told the serial as it is spent, when 'save' is false)
+	 *                    'keys_file', 'verify_opts' (what the served set is checked with)
 	 * @return array{status:string, message:string, serial:int}
 	 */
 	public static function issue(string $full_site_dir, array $lines, array $withdrawn, bool $wide, array $opts = array()): array {
@@ -284,18 +320,25 @@ class PackageFixChannel {
 		$dir = self::dir($full_site_dir);
 		// Above both the record and what is served: a lost or restored record
 		// never issues a serial machines already passed.
-		$served = is_dir($dir) ? self::read($dir) : null;
+		$served = self::served($dir, $opts['keys_file'] ?? null, $opts['verify_opts'] ?? array());
 		// And above every serial a statement was ever logged for ('spent', below).
 		$serial = max((int)($state['serial'] ?? 0), (int)($state['spent'] ?? 0), (int)($served['serial'] ?? 0)) + 1;
-		// A withdrawal once served stays withdrawn, whatever the caller holds.
-		foreach ((array)($served['withdrawn'] ?? array()) as $source => $versions) {
-			$withdrawn[$source] = array_values(array_unique(array_merge((array)($withdrawn[$source] ?? array()), (array)$versions)));
-			foreach ((array)$versions as $v) {
-				if (($lines[$source]['version'] ?? null) === $v) { unset($lines[$source]); }
+		$foreign = $served === null && file_exists($dir . '/CHANNEL');
+		// A withdrawal once issued stays withdrawn, whatever the caller holds.
+		foreach (array($state['withdrawn'] ?? array(), $served['withdrawn'] ?? array()) as $known) {
+			foreach ((array)$known as $source => $versions) {
+				$withdrawn[$source] = array_values(array_unique(array_merge((array)($withdrawn[$source] ?? array()), (array)$versions)));
+				foreach ((array)$versions as $v) {
+					if (($lines[$source]['version'] ?? null) === $v) { unset($lines[$source]); }
+				}
 			}
 		}
-		$stage = dirname($dir) . '/.channel.' . getmypid() . '.new';
+		$stage = '';
 		try {
+			if ($foreign && !isset($state['serial'])) {
+				throw new Exception('what is served in ' . $dir . ' is not a set this server issued, and this server\'s own record ('
+					. self::STATE_FILE . ') is gone, so which builds were withdrawn is not known. Put the record back, or remove ' . $dir . ' to start again');
+			}
 			$release = $opts['release'] ?? trim((string)@file_get_contents(rtrim($full_site_dir, '/') . '/public_html/VERSION'));
 			if (!preg_match('/^\d+\.\d+\.\d+$/', $release)) {
 				throw new Exception('this tree\'s VERSION does not name a release');
@@ -334,10 +377,7 @@ class PackageFixChannel {
 					}
 				}
 			}
-			self::removeDir($stage);
-			if (!mkdir($stage, 0755, true)) {
-				throw new Exception('cannot create ' . $stage);
-			}
+			$stage = self::stageDir();
 			$text = self::setText($lines, $withdrawn);
 			$files = array(
 				'ACTIVE'    => $text['ACTIVE'],
@@ -402,12 +442,14 @@ class PackageFixChannel {
 			if (PackageSignature::statementSubject($body) !== $subject) {
 				throw new Exception('the channel changed on disk while its statement was being logged');
 			}
-			self::swapIn($stage, $dir);
+			self::serve($stage, $dir);
 			if ($wide) {
-				self::copyServed($dir, self::wideDir($full_site_dir));
+				self::serve($stage, self::wideDir($full_site_dir));
 			}
+			self::removeDir($stage);
 			$state = array('serial' => $serial, 'spent' => $serial, 'issued' => $now, 'wide' => $wide, 'release' => $release,
-				'set' => self::setHash($lines, $withdrawn), 'version' => $version, 'test_sites' => $test_sites);
+				'set' => self::setHash($lines, $withdrawn), 'version' => $version, 'test_sites' => $test_sites, 'withdrawn' => $withdrawn,
+				'last_wide' => $wide ? array('release' => $release, 'test_sites' => $test_sites) : ($state['last_wide'] ?? null));
 			if (($opts['save'] ?? true) !== false) {
 				// The served CHANNEL is the floor the next serial starts from, so
 				// a record that fails to save never repeats a serial.
@@ -415,7 +457,8 @@ class PackageFixChannel {
 			}
 			return array('status' => 'issued', 'serial' => $serial, 'state' => $state,
 				'message' => 'Package fix channel: issued ' . $version . ($wide ? ' to every machine' : ' to the test machines first') . ', '
-					. count($lines) . ' fix(es), ' . array_sum(array_map('count', $withdrawn)) . ' withdrawn');
+					. count($lines) . ' fix(es), ' . array_sum(array_map('count', $withdrawn)) . ' withdrawn'
+					. ($foreign ? '. What was served in ' . $dir . ' before it was not a set this server issued' : ''));
 		} catch (\Throwable $e) {
 			self::removeDir($stage);
 			return array('status' => 'failed', 'serial' => (int)($state['serial'] ?? 0),
@@ -519,8 +562,8 @@ class PackageFixChannel {
 	/**
 	 * A site other sites upgrade from serves the channel its upstream issued,
 	 * once it is wide: fetched, checked as a machine checks it, its archives
-	 * fetched and checked by hash, then swapped in. Root (static_files is
-	 * root's), from the automatic runner. Never throws.
+	 * fetched and checked by hash, then swapped in. Root, from the automatic
+	 * runner. Never throws.
 	 *
 	 * A site its upstream names as a test site (CHANNEL's testsites) then
 	 * also serves upstream's set for the test machines, at channel/ only
@@ -553,7 +596,7 @@ class PackageFixChannel {
 	 */
 	private static function mirrorTested(string $full_site_dir, string $upstream, array $opts): ?array {
 		$dir = self::dir($full_site_dir);
-		$stage = dirname($dir) . '/.channel.' . getmypid() . '.tested';
+		$stage = '';
 		$fetcher = $opts['fetcher'] ?? array(self::class, 'fetchFile');
 		// A site that cannot tell its own name is named nowhere.
 		try {
@@ -565,15 +608,12 @@ class PackageFixChannel {
 			return null;
 		}
 		try {
-			$served = is_dir($dir) ? self::read($dir) : null;
+			$served = self::served($dir, $opts['keys_file'] ?? null, $opts['verify_opts'] ?? array());
 			$wanted = function (?array $ch) use ($self, $served) {
 				return $ch !== null && !$ch['wide'] && in_array($self, $ch['test_sites'], true)
 					&& ($served === null || $ch['serial'] > $served['serial']);
 			};
-			self::removeDir($stage);
-			if (!mkdir($stage, 0755, true)) {
-				throw new Exception('cannot create ' . $stage);
-			}
+			$stage = self::stageDir();
 			// CHANNEL alone first, unsigned: only whether the rest is worth
 			// fetching. A site that is not named asks for nothing more, and a
 			// CHANNEL that cannot be fetched (upstream swaps the folder in, so
@@ -610,7 +650,8 @@ class PackageFixChannel {
 			if (($archives['status'] ?? '') === PackageFixPublisher::STATUS_FAILED) {
 				throw new Exception($archives['message']);
 			}
-			self::swapIn($stage, $dir);
+			self::serve($stage, $dir);
+			self::removeDir($stage);
 			return array('status' => 'mirrored', 'message' => 'serial ' . $got['serial'] . ' (' . count($got['lines'])
 				. ' fix(es)) is being tested here: ' . $upstream . ' names this site, so it and the servers that fetch from it take it now');
 		} catch (\Throwable $e) {
@@ -622,13 +663,10 @@ class PackageFixChannel {
 	/** The last set upstream issued to every machine, served here at both paths. Never throws. */
 	private static function mirrorWide(string $full_site_dir, string $upstream, array $opts): array {
 		$dir = self::dir($full_site_dir);
-		$stage = dirname($dir) . '/.channel.' . getmypid() . '.fetch';
+		$stage = '';
 		$fetcher = $opts['fetcher'] ?? array(self::class, 'fetchFile');
 		try {
-			self::removeDir($stage);
-			if (!mkdir($stage, 0755, true)) {
-				throw new Exception('cannot create ' . $stage);
-			}
+			$stage = self::stageDir();
 			// The last set upstream issued to every machine (channel-wide/): a
 			// newer one for its test machines in channel/ never hides it.
 			foreach (self::SERVED as $name) {
@@ -642,19 +680,20 @@ class PackageFixChannel {
 			if ($got === null) {
 				throw new Exception($upstream . '\'s channel is signed but not whole');
 			}
-			$served = is_dir($dir) ? self::read($dir) : null;
+			$served = self::served($dir, $opts['keys_file'] ?? null, $opts['verify_opts'] ?? array());
 			if ($served !== null && $got['serial'] <= $served['serial']) {
 				// channel/ may hold a later set being tested here (mirrorTested());
 				// the set every machine has is still owed at channel-wide/.
 				$wide_dir = self::wideDir($full_site_dir);
-				$served_wide = is_dir($wide_dir) ? self::read($wide_dir) : null;
+				$served_wide = self::served($wide_dir, $opts['keys_file'] ?? null, $opts['verify_opts'] ?? array());
 				if ($got['wide'] && !$served['wide'] && ($served_wide === null || $got['serial'] > $served_wide['serial'])) {
 					$archives = PackageFixPublisher::serveReceived($stage, rtrim($full_site_dir, '/') . '/' . PackageFixPublisher::STATIC_SUBDIR,
 						null, array('upstream' => $upstream) + (isset($opts['fetcher']) ? array('fetcher' => $opts['fetcher']) : array()));
 					if (($archives['status'] ?? '') === PackageFixPublisher::STATUS_FAILED) {
 						throw new Exception($archives['message']);
 					}
-					self::swapIn($stage, $wide_dir);
+					self::serve($stage, $wide_dir);
+					self::removeDir($stage);
 					return array('status' => 'mirrored', 'message' => 'Package fix channel: serial ' . $got['serial']
 						. ' is what every machine has, served to the sites that mirror this one');
 				}
@@ -671,9 +710,10 @@ class PackageFixChannel {
 			if (($archives['status'] ?? '') === PackageFixPublisher::STATUS_FAILED) {
 				throw new Exception($archives['message']);
 			}
-			self::swapIn($stage, $dir);
+			self::serve($stage, $dir);
 			// Served at both paths, so a site mirroring this one reads it too.
-			self::copyServed($dir, self::wideDir($full_site_dir));
+			self::serve($stage, self::wideDir($full_site_dir));
+			self::removeDir($stage);
 			return array('status' => 'mirrored', 'message' => 'Package fix channel: now serving serial ' . $got['serial']
 				. ' (' . count($got['lines']) . ' fix(es))');
 		} catch (\Throwable $e) {
@@ -703,23 +743,48 @@ class PackageFixChannel {
 		chmod($dest, 0644);
 	}
 
-	/** Replace $dir with $stage in one rename; the old copy goes after. */
-	private static function swapIn(string $stage, string $dir): void {
-		$old = dirname($dir) . '/.channel.' . getmypid() . '.old';
-		self::removeDir($old);
-		if (is_dir($dir) && !rename($dir, $old)) {
-			throw new Exception('cannot move the served channel aside');
+	/**
+	 * Serve the set in $stage at $dir: copied beside it, then swapped in with
+	 * one rename; the old copy goes after. Written as the web user, whose
+	 * folder it is (WebFolder).
+	 */
+	private static function serve(string $stage, string $dir): void {
+		$files = array();
+		foreach (self::SERVED as $name) {
+			$files[$name] = @file_get_contents($stage . '/' . $name);
+			if ($files[$name] === false) {
+				throw new Exception('cannot read ' . $name . ' of the new channel');
+			}
 		}
-		if (!rename($stage, $dir)) {
-			if (is_dir($old)) { @rename($old, $dir); }
-			throw new Exception('cannot serve the new channel');
-		}
-		chmod($dir, 0755);
-		self::removeDir($old);
+		WebFolder::run(dirname($dir), function () use ($files, $dir) {
+			$new = dirname($dir) . '/.channel.' . getmypid() . '.new';
+			$old = dirname($dir) . '/.channel.' . getmypid() . '.old';
+			self::removeDir($new);
+			self::removeDir($old);
+			if (!mkdir($new, 0755, true) || !chmod($new, 0755)) {
+				throw new Exception('cannot create ' . $new);
+			}
+			foreach ($files as $name => $body) {
+				if (file_put_contents($new . '/' . $name, $body) !== strlen($body) || !chmod($new . '/' . $name, 0644)) {
+					self::removeDir($new);
+					throw new Exception('cannot write ' . $name . ' of the new channel');
+				}
+			}
+			if (is_dir($dir) && !rename($dir, $old)) {
+				self::removeDir($new);
+				throw new Exception('cannot move the served channel aside');
+			}
+			if (!rename($new, $dir)) {
+				if (is_dir($old)) { @rename($old, $dir); }
+				self::removeDir($new);
+				throw new Exception('cannot serve the new channel');
+			}
+			self::removeDir($old);
+		});
 	}
 
 	private static function removeDir(string $dir): void {
-		if (!is_dir($dir)) {
+		if ($dir === '' || is_link($dir) || !is_dir($dir)) {
 			return;
 		}
 		foreach (scandir($dir) ?: array() as $f) {

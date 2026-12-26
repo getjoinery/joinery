@@ -34,6 +34,9 @@
 	 * could have changed in between. The origin
 	 * (root_node) upgrades from nothing and aborts before any of this.
 	 *
+	 * @version 1.61 - run as root, it first asks root's copy of the host converger whether root may run this site's code
+	 *                 (--check-tree), before a file of the site is loaded: an upgrade ends by giving the whole tree to
+	 *                 root, vendor/ and kept forks included, which no release replaces
 	 * @version 1.60 - root's upgrade lock is in root's own folder, /var/lib/joinery/sites/SITE/upgrade.lock, with the mark
 	 *                 of a completed re-run beside it; a lock that cannot be opened is said apart from one that is held.
 	 *                 The kept release manifest is written by _kept_manifest.sh, into a folder root has just made
@@ -271,6 +274,28 @@
 	// calls is covered too.
 	if ($is_cli) {
 		ob_start('upgrade_plain_text');
+	}
+
+	// Why root may not run the code this file is part of, or null when it may.
+	// Null as well where this machine has no converger, or one from before it
+	// could be asked.
+	function upgrade_tree_refusal($site_root, $converger = '/usr/local/sbin/joinery-host-converger') {
+		if (!is_file($converger) || strpos((string)@file_get_contents($converger), '--check-tree)') === false) {
+			return null;
+		}
+		exec('/bin/bash ' . escapeshellarg($converger) . ' --check-tree ' . escapeshellarg(basename($site_root)) . ' '
+			. escapeshellarg($site_root) . ' 2>&1', $said, $exit);
+		return $exit === 0 ? null : (trim(implode(' ', $said)) ?: 'the host converger did not answer (exit ' . $exit . ')');
+	}
+
+	// Before the first file of the site is loaded: what follows runs all of it.
+	if ($is_cli && function_exists('posix_geteuid') && posix_geteuid() === 0) {
+		$refusal = upgrade_tree_refusal(dirname(__DIR__, 2));
+		if ($refusal !== null) {
+			echo 'Upgrade refused, nothing was changed: ' . htmlspecialchars($refusal)
+				. '. Root runs nothing of this site until a person has settled it (docs/deploy_and_upgrade.md, "A site whose code the web server could write").<br>';
+			exit(1);
+		}
 	}
 
 	require_once( __DIR__ . '/../includes/PathHelper.php');

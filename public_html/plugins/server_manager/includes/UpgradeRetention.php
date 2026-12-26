@@ -17,6 +17,7 @@
  * A management node also keeps the archive of each release it upgrades to
  * (keep_applied_stream), pruned by the same rules (prune_kept).
  *
+ * @version 1.5 - an archive is removed as the web user, whose folder it is in (WebFolder)
  * @version 1.4 - a node this management node no longer reaches does not hold a release as a rollback target
  * @version 1.3 - keep_applied_stream in place of keep_applied_archive: the archive arrives on an open stream, so the upgrade (root) hands it to a
  *                web-user run and never loads this class itself
@@ -188,7 +189,7 @@ class UpgradeRetention {
 				continue;
 			}
 			$bytes = $row['bytes'];
-			if (@unlink($row['path'])) {
+			if (WebFolder::remove($row['path'])) {
 				$report['removed'][] = $row['version'];
 				$report['bytes'] += $bytes;
 			} else {
@@ -294,7 +295,7 @@ class UpgradeRetention {
 			if (isset($newest[$version]) || isset($in_use[$version])) {
 				continue;
 			}
-			if (@unlink($path)) {
+			if (WebFolder::remove($path)) {
 				$report['removed'][] = $version;
 			} else {
 				$report['failed'][] = $version;

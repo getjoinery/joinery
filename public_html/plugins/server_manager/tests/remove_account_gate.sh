@@ -194,6 +194,7 @@ for s in getjoinery_developers getjoinery_orgs getjoinery_test; do container_sit
 echo "getjoinery_postgres_pg16" >> "$D/volumes"
 echo "joinery-getjoinery:pre-rebase-pg16" >> "$D/images"
 mkdir -p "$T/fs/root/rebase/getjoinery" "$T/fs/root/rebase/getjoinery_orgs"
+mkdir -p "$T/fs/var/lib/joinery/sites/getjoinery/domain_sets/20260101_000000" "$T/fs/var/lib/joinery/sites/getjoinery_orgs/domain_sets"
 touch "$T/fs/etc/joinery/sites/getjoinery/held" "$T/fs/etc/joinery/sites/getjoinery/suspended" "$T/fs/etc/joinery/sites/getjoinery/quiet" \
     "$T/fs/etc/joinery/sites/getjoinery/forward" "$T/fs/etc/joinery/sites/getjoinery/certificate-staged"
 # A certificate retry armed for its name, and one for a sibling's.
@@ -227,6 +228,8 @@ chk "A: getjoinery's vhost and its backup gone" "$(ls "$T/fs/etc/apache2/sites-a
 chk "A: the records of its vhost go, every sibling's stay" \
     "$(kept_records getjoinery):$(kept_records 'getjoinery_(developers|orgs|test)')" "0:6"
 chk "A: no database dropped on a Docker host" "$(logged '^dropdb')" "0"
+chk "A: root's own folder for it goes, with the vhosts kept for a rollback of its domain; a sibling's stays" \
+    "$(there /var/lib/joinery/sites/getjoinery)|$(there /var/lib/joinery/sites/getjoinery_orgs/domain_sets)" "no|yes"
 chk "A: rebase work dir gone" "$(there /root/rebase/getjoinery)" "no"
 chk "A: a sibling's rebase work dir kept" "$(there /root/rebase/getjoinery_orgs)" "yes"
 chk "A: held, quiet, forward, certificate-staged and suspended marks gone" "$(ls "$T/fs/etc/joinery/sites/getjoinery" | wc -l | tr -d ' ')" "0"

@@ -363,6 +363,12 @@ chk "a site name outside the pattern is refused" "$rc:$(printf '%s' "$out" | gre
 echo "=== Wiring ==="
 chk "it is a core installer the runner runs" "$(grep -c '^CORE_INSTALLERS=.*site_housekeeping.sh' "$RUNNER")" "1"
 chk "_site_init.sh delegates to it and writes neither file itself" "$(grep -c 'bash "${SCRIPT_DIR}/site_housekeeping.sh"' "$INIT")/$(grep -c 'logrotate_joinery.conf\|CRON_LINE=' "$INIT")" "1/0"
+START="$(dirname "$SCRIPT")/_site_start.sh"
+left=""
+for ph in $(grep -oE '\{\{[A-Z_]+\}\}' "$(dirname "$SCRIPT")/logrotate_joinery.conf" | sort -u); do
+    grep 'logrotate_joinery.conf' "$START" | grep -qF "s|$ph|" || left="$left $ph"
+done
+chk "a container's start fills in every placeholder of the logrotate file" "$left" ""
 
 echo
 echo "site_housekeeping gate: $passed passed, $failed failed"

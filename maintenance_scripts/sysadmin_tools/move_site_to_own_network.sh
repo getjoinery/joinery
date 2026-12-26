@@ -3,6 +3,7 @@
 # default network onto a network of their own, without stopping them
 # (specs/node_outbound_and_transfer.md WP2).
 #
+# Version: 1.3 - nothing of a site whose code root may not run is run inside it (site_code_refusal)
 # Version: 1.2 - On the site container engine (specs/site_container_engine.md WP3) there is nothing to
 #                move: every site there is born on a network of its own. It says so and stops.
 # Version: 1.1 - The host's outbound limits follow the moved sites (joinery-limits unit, WP3).
@@ -120,9 +121,11 @@ move_one() {
 # After the move: the container's own configuration follows its new network,
 # and the site answers on its port.
 settle() {  # HOUSEKEEPING_PATH
-    local hk="$1" port code
+    local hk="$1" port code why
     # Apache trusts the new gateway and PostgreSQL admits the host from it.
-    if ! docker exec "$SITE" bash "$hk" "$SITE" > /dev/null 2>&1; then
+    if why="$(site_code_refusal "$SITE")"; then
+        echo "move: ${SITE}: WARNING - its own configuration does not follow its new network yet: ${why}" >&2
+    elif ! docker exec "$SITE" bash "$hk" "$SITE" > /dev/null 2>&1; then
         echo "move: ${SITE}: WARNING - host_housekeeping.sh failed inside it; its next start runs it again. Run: docker exec ${SITE} bash ${hk} ${SITE}" >&2
     fi
     # Apache bound port 80 when the container had no IPv6, and a reload keeps

@@ -59,7 +59,12 @@ echo "\$*" >> "$T/calls"
     && { echo "AH00526: line 1: refused here"; exit 1; }
 [ "\$1" = -t ] && for _ in \$(seq 100); do [ -f "$T/hold" ] || break; /usr/bin/sleep 0.1; done
 poisoned() { [ -s "$T/poison" ] && cat "$E"/*.conf 2>/dev/null | grep -qf "$T/poison"; }
-[ "\$1" = graceful ] && { [ -f "$T/dies" ] || poisoned; } && kill "\$(cat "$T/apache2/apache2.pid")" 2>/dev/null
+if [ "\$1" = graceful ] && { [ -f "$T/dies" ] || poisoned; }; then
+    pid="\$(cat "$T/apache2/apache2.pid")"
+    kill "\$pid" 2>/dev/null
+    # A killed process is still there for a moment, longer on a busy machine.
+    for _ in \$(seq 500); do kill -0 "\$pid" 2>/dev/null || break; /usr/bin/sleep 0.01; done
+fi
 exit 0
 STUB
 cat > "$T/bin/systemctl" <<STUB

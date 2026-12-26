@@ -16,28 +16,27 @@
  * random \restrict token, and a fresh bcrypt salt on the seed admin row — are
  * each pinned by name below, so a regression says which one came back.
  *
- * Reads the database through pg_dump; writes only its own versioned output
- * under uploads/, which it removes. Run: php tests/core/install_sql_deterministic_test.php
+ * Reads the database through pg_dump; writes only its own output in a scratch
+ * folder. Run: php tests/core/install_sql_deterministic_test.php
  */
 
 require_once(__DIR__ . '/../lib/harness.php');
 harness_boot();
 
-$site_root = dirname(PathHelper::getRootDir());
 $script = PathHelper::getRootDir() . '/utils/create_install_sql.php';
 $version = '0.0.' . (900000 + (getmypid() % 90000));   // never a real release number
-$out = $site_root . '/uploads/joinery-install-' . $version . '.sql.gz';
+$out = harness_scratch_dir() . '/joinery-install.sql.gz';
 
-function isd_run($script, $version) {
+function isd_run($script, $version, $out) {
 	$lines = array();
 	$exit = 0;
-	exec('php ' . escapeshellarg($script) . ' ' . escapeshellarg($version) . ' 2>&1', $lines, $exit);
+	exec('php ' . escapeshellarg($script) . ' ' . escapeshellarg($version) . ' ' . escapeshellarg($out) . ' 2>&1', $lines, $exit);
 	return array('exit' => $exit, 'out' => implode("\n", $lines));
 }
 
 section('Two runs, one byte string');
 
-$first = isd_run($script, $version);
+$first = isd_run($script, $version, $out);
 check($first['exit'] === 0, 'first run exits 0', substr($first['out'], -400));
 check(is_file($out), 'first run wrote its output', $out);
 $a = is_file($out) ? file_get_contents($out) : '';
@@ -45,7 +44,7 @@ $a_sql = $a !== '' ? gzdecode($a) : '';
 
 sleep(2);   // a timestamp with second resolution would differ from here on
 
-$second = isd_run($script, $version);
+$second = isd_run($script, $version, $out);
 check($second['exit'] === 0, 'second run exits 0', substr($second['out'], -400));
 $b = is_file($out) ? file_get_contents($out) : '';
 $b_sql = $b !== '' ? gzdecode($b) : '';
@@ -67,5 +66,4 @@ check(preg_match("/VALUES \\(2, 'System', 'User', NULL, 'system',/", $a_sql) ===
 check(substr($a, 0, 2) === "\x1f\x8b" && ord($a[9]) !== 0 || substr($a, 4, 4) === "\0\0\0\0",
 	'gzip header carries no modification time (gzip -n)', 'mtime bytes: ' . bin2hex(substr($a, 4, 4)));
 
-@unlink($out);
 harness_finish();

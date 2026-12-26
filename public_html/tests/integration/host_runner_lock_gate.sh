@@ -79,15 +79,15 @@ SITENAME="$(basename "$T")"
 echo "== the runner parses and the lock sits above the first change to the host =="
 chk "runner parses" "$(bash -n "$RUNNER" && echo ok)" "ok"
 LOCK_AT="$(grep -n '^if ! flock -w "\${LOCK_WAIT_SECONDS}" 9; then' "$RUNNER" | head -1 | cut -d: -f1)"
-ASSERT_AT="$(grep -n '^assert_tree_ownership$' "$RUNNER" | cut -d: -f1)"
+REFUSE_AT="$(grep -n '^TREE_REFUSAL="$(tree_refusal)"$' "$RUNNER" | cut -d: -f1)"
+FIRST_READ_AT="$(grep -nE '^[^#]*(\. |bash )"\$\{TOOLS_DIR\}/' "$RUNNER" | head -1 | cut -d: -f1)"
 REFRESH_AT="$(grep -n '^refresh_converger_entry$' "$RUNNER" | cut -d: -f1)"
 PERMS_AT="$(grep -n '^apply_tree_permissions$' "$RUNNER" | cut -d: -f1)"
 ONLY_AT="$(grep -n '^if \[\[ -n "\${ONLY_INSTALLER}" \]\]; then' "$RUNNER" | cut -d: -f1)"
-chk "the lock is taken before the ownership assertion" "$( [ -n "$LOCK_AT" ] && [ "$LOCK_AT" -lt "$ASSERT_AT" ] && echo yes )" "yes"
-chk "before the entry-point refresh" "$( [ "$LOCK_AT" -lt "$REFRESH_AT" ] && echo yes )" "yes"
+chk "whose the tree is, is settled before a line of it is read" "$( [ -n "$REFUSE_AT" ] && [ -n "$FIRST_READ_AT" ] && [ "$REFUSE_AT" -lt "$FIRST_READ_AT" ] && echo yes )" "yes"
+chk "the lock is taken before the entry-point refresh" "$( [ -n "$LOCK_AT" ] && [ "$LOCK_AT" -lt "$REFRESH_AT" ] && echo yes )" "yes"
 chk "and before the permissions sweep" "$( [ "$LOCK_AT" -lt "$PERMS_AT" ] && echo yes )" "yes"
-chk "--only runs after the ownership assertion" "$( [ -n "$ONLY_AT" ] && [ "$ONLY_AT" -gt "$ASSERT_AT" ] && echo yes )" "yes"
-chk "and before the entry-point refresh, which it must not do" "$( [ "$ONLY_AT" -lt "$REFRESH_AT" ] && echo yes )" "yes"
+chk "--only runs before the entry-point refresh, which it must not do" "$( [ -n "$ONLY_AT" ] && [ "$ONLY_AT" -lt "$REFRESH_AT" ] && echo yes )" "yes"
 # One lock the runner holds: the queue's own is gone, descriptor 9 is already
 # held. The only other flocks are non-blocking probes on descriptor 8: of the
 # upgrade's lock, and in --remove-site of the caller's lock (held by an
@@ -112,7 +112,7 @@ chk "per site, by name" "$(grep -c '^    LOCK_FILE="\${LOCK_DIR}/host-installers
 chk "an unprivileged run locks in the site's cache" "$(grep -c '^    LOCK_FILE="\${SITE_ROOT}/cache/host_installers.lock"$' "$RUNNER")" "1"
 # The record is written in place: a temp-and-rename would leave the flock on
 # an inode nobody opens again.
-chk "the holder record is written in place, never renamed in" "$(sed -n '/^if ! flock -w/,/^# --- The converge record/p' "$RUNNER" | grep -c 'mv ')" "0"
+chk "the holder record is written in place, never renamed in" "$(sed -n '/^if ! flock -w/,/^# --- cron sees what this run wrote/p' "$RUNNER" | grep -c 'mv ')" "0"
 
 echo "== two runners started together: the second waits and runs after the first =="
 # The compiled wait, not the hook: this is what root does. The first holds the
@@ -378,7 +378,7 @@ chk "no bundle at the root: skips, exit 0" "$rc:$(printf '%s\n' "$out" | grep -c
 chk "the queue phase is skipped on a machine" "$(sed -n '/^run_root_requests() {/,/^}$/p' "$RUNNER" | grep -c '\[\[ "\${MACHINE}" == "0" \]\] || return 0')" "1"
 chk "and the certificate summary" "$(sed -n '/^write_certificate_summary() {/,/^}$/p' "$RUNNER" | grep -c '\[\[ "\${MACHINE}" == "0" \]\] || return 0')" "1"
 chk "and the permissions pass" "$(sed -n '/^apply_tree_permissions() {/,/^}$/p' "$RUNNER" | grep -c '\[\[ "\${MACHINE}" == "0" \]\] || return 0')" "1"
-chk "and the ownership assertion" "$(sed -n '/^assert_tree_ownership() {/,/^}$/p' "$RUNNER" | grep -c '\[\[ "\${MACHINE}" == "0" \]\] || return 0')" "1"
+chk "and the question whose the tree is" "$(sed -n '/^tree_refusal() {/,/^}$/p' "$RUNNER" | grep -c '\[\[ "\${MACHINE}" == "0" && -d "\${SITE_ROOT}" \]\] || return 0')" "1"
 chk "and the release key" "$(grep -B4 'host_files_write_release_verify_keys "\${SITE_ROOT}"' "$RUNNER" | grep -c 'if \[\[ "\${MACHINE}" == "0" \]\]; then')" "1"
 chk "a site run still finds a plugins directory before it does anything" "$(grep -c '^if \[\[ "\${MACHINE}" == "0" \]\] && \[\[ ! -d "\${PUBLIC_HTML}/plugins" \]\]; then$' "$RUNNER")" "1"
 

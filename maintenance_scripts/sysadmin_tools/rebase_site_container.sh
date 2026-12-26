@@ -2,6 +2,7 @@
 # rebase_site_container.sh — move a Docker site onto a newer base image whose
 # PostgreSQL is a newer major version, carrying its database across.
 #
+# Version: 1.25 - a rollback runs nothing of a site whose code root may not run (site_code_refusal)
 # Version: 1.24 - the database is put back by restore_database.sh, as any backup is: read whole first, loaded by a
 #                user with no other rights, never by postgres. prepare reads a trial dump the same way and
 #                refuses a database that holds more than tables and rows. The database is made here, with the
@@ -405,7 +406,7 @@ need() {  # install the first of the given packages when none is installed
     done
     echo "WARNING: could not install any of: $*"
 }
-for spec in $(php "/var/www/html/${site}/public_html/utils/list_dependencies.php" --apt 2>/dev/null); do
+for spec in $(runuser -u www-data -- php "/var/www/html/${site}/public_html/utils/list_dependencies.php" --apt 2>/dev/null); do
     need "${spec%%|*}" "${spec##*|}"
 done
 for p in "$@"; do need "$p"; done
@@ -415,6 +416,11 @@ fi
 true
 EOS
     sed 's/^/  /' "${WORK}/rollback_runtime.log"
+    local why
+    if why="$(site_code_refusal "$SITE")"; then
+        say "The core installers do not run: ${why}"
+        return 1
+    fi
     say "Running the core installers (the agent, the host converger, housekeeping)"
     site_engine exec "$SITE" bash "/var/www/html/${SITE}/maintenance_scripts/install_tools/_plugin_installers_start.sh" "$SITE" \
         > "${WORK}/rollback_installers.log" 2>&1 || true

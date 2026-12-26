@@ -318,10 +318,18 @@ EXPOSE 80 5432
 # (_site_supervisor.sh --check). The supervisor restarts one that dies within
 # about 15 seconds, so the check only fails for one that will not come back;
 # after three failures 30 seconds apart Docker marks the container unhealthy
-# and the host agent's container_health restarts it. A code volume older than
-# the supervisor has no check to run and counts as healthy.
+# and the host agent's container_health restarts it. It runs as root, so it is
+# the image's own copy of the script, not the code volume's.
+COPY maintenance_scripts/install_tools/_site_supervisor.sh /usr/local/lib/joinery/_site_supervisor.sh
 HEALTHCHECK --interval=30s --timeout=10s --start-period=60s --retries=3 \
-    CMD f="/var/www/html/${SITENAME}/maintenance_scripts/install_tools/_site_supervisor.sh"; [ ! -f "$f" ] || bash "$f" --check
+    CMD bash /usr/local/lib/joinery/_site_supervisor.sh --check
+
+# The image's own copy of the host converger, which the start command asks
+# whether root may run the code on the site's volumes. The command root uses is
+# another copy: the converger keeps that one at the site's release, which can be
+# older than this image and not know the question.
+COPY maintenance_scripts/install_tools/_plugin_installers_start.sh /usr/local/lib/joinery/_plugin_installers_start.sh
+RUN install -m 755 /usr/local/lib/joinery/_plugin_installers_start.sh /usr/local/sbin/joinery-host-converger
 
 # The start command (_site_start.sh, copied into the image, so it is the image's
 # own as the inline command was): exec form, which both engines run alike.

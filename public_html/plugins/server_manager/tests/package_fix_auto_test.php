@@ -336,6 +336,20 @@ $r = PackageFixAuto::run($opts(array('now' => $now, 'state' => array('wide_lines
 	'served_wide' => array('serial' => 3, 'release' => '0.8.645', 'wide' => true, 'lines' => array('openssl' => $ossl), 'withdrawn' => array()))));
 check(count($issued) >= 1 && $issued[0]['wide'] === true, 'the set every machine has is issued again for the new release', json_encode(array_column($issued, 'wide')));
 
+// The web user can write an old release into what is served: with root's record
+// saying the set is current, nothing is issued again.
+$sent = array(); $issued = array();
+$channel = array('set' => PackageFixChannel::setHash(array('openssl' => $ossl), array()), 'release' => '0.8.700', 'test_sites' => array(),
+	'last_wide' => array('release' => '0.8.700', 'test_sites' => array()));
+$written = array('serial' => 5, 'release' => '0.0.1', 'wide' => true, 'test_sites' => array('x.example.com'), 'lines' => array('openssl' => $ossl), 'withdrawn' => array());
+$again = array('now' => $now, 'state' => array('wide_lines' => array('openssl' => $ossl), 'wide_withdrawn' => array()),
+	'watch_state' => array(), 'tree_lines' => array('openssl' => $ossl), 'release' => '0.8.700', 'served_channel' => $written, 'served_wide' => $written);
+$r = PackageFixAuto::run($opts($again));
+check($issued === array(), 'an old release written into the served set has nothing issued again', $r['message']);
+$channel['last_wide']['release'] = '0.8.699';
+$r = PackageFixAuto::run($opts($again));
+check(count($issued) === 1 && $issued[0]['wide'] === true, 'one in root\'s record does', $r['message']);
+
 // B25: a run that stops before taking Withdraws leaves them for the next one.
 $r = PackageFixAuto::run($opts(array('now' => $now, 'state' => array(), 'tree_lines' => null, 'withdraw_requests' => array('php8.5' => 'x+joinery1'))));
 check($r['status'] === 'error' && strpos($r['message'], 'not whole') !== false, 'a tree whose ACTIVE is not whole stops the run before any Withdraw is taken, so none is cleared', $r['message']);

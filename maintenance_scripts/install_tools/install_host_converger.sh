@@ -172,7 +172,7 @@ fi
 # found no installers, and could not even reach the runner that would have
 # replaced it.
 #
-# The runner refreshes the copy too, after its ownership assertion. Both do,
+# The runner refreshes the copy too. Both do,
 # deliberately: this installer is the path that works when the copy is too old
 # to find anything, and the runner is the path that works when this installer
 # is not the thing being run.
@@ -187,9 +187,8 @@ if [[ -f "${TRUST_HELPER}" ]]; then
     # very boxes carrying the stale copy.
     if ! TREE_OWNER="$(joinery_tree_owner_record "${SITE_ROOT}")"; then
         TREE_OWNER="$(stat -c '%U' "${SITE_ROOT}/public_html" 2>/dev/null || echo root)"
-        # ...but never www-data. The runner reads public_html only AFTER its
-        # ownership assertion has taken the tree off the pool; this can be run
-        # on its own, and on a tree the pool still owns "whoever owns
+        # ...but never www-data. The runner stops before it reads a tree the
+        # web user owns; this can be run on its own, and there "whoever owns
         # public_html" is the attacker. Root then refuses, which is the answer.
         [[ -z "${TREE_OWNER}" || "${TREE_OWNER}" == "www-data" ]] && TREE_OWNER="root"
     fi

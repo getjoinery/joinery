@@ -1,6 +1,7 @@
 #!/bin/bash
 
 # Script to create Apache site configuration from template
+# Version: 2.4.1 - the test site's code folder is root's; it was made the web user's, with the code copied into it
 # Version: 2.4.0 - renders through _vhost_install.sh (the render a converge makes, recorded as the
 #                 site's last), so render_vhost.sh keeps converging the file afterwards instead of
 #                 reading it as an operator's edit; reloads instead of restarting (B7)
@@ -165,7 +166,6 @@ fi
 if [ ! -d "$TEST_SITE_DIR" ]; then
     echo "Creating test site directory: $TEST_SITE_DIR"
     mkdir -p "$TEST_SITE_DIR"
-    chown www-data:www-data "$TEST_SITE_DIR"
     # Copy main site files to test site if main site exists
     MAIN_SITE_DIR="/var/www/html/${SITE_NAME}/public_html"
     if [ -d "$MAIN_SITE_DIR" ]; then

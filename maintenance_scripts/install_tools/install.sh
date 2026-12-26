@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+#VERSION 3.83 - the line a failed DNS setup leaves in the site's error log is written as the web user, whose folder it is
+#               A site image's joinery.start covers its health check too (_site_supervisor.sh)
 #VERSION 3.82 - A release, theme or plugin fetched for a site is unpacked beside the tree and goes into it only
 #               once its signature holds (package_verified). A core that does not is left out, and the site is built
 #               from this installer's own copy; a theme or plugin that does not ends the install, before anything of
@@ -1901,8 +1903,10 @@ print_ssl_deferred_notice() {
         echo ""
         echo "Point $DOMAIN_NAME at this server where its DNS is actually managed."
         if [ -n "${SITENAME:-}" ] && [ -d "/var/www/html/$SITENAME/logs" ]; then
+            # As the web user, whose folder logs/ is.
             echo "[$(date -u '+%Y-%m-%d %H:%M:%S')] [INSTALL] DNS setup failed: ${dns_reason}" \
-                >> "/var/www/html/$SITENAME/logs/error.log" 2>/dev/null || true
+                | timeout 5 setpriv --reuid=www-data --regid=www-data --init-groups \
+                    sh -c 'cat >> "$1"' sh "/var/www/html/$SITENAME/logs/error.log" 2>/dev/null || true
         fi
     else
         echo -e "${YELLOW}No SSL certificate was issued — DNS did not point here during install.${NC}"
@@ -4152,12 +4156,13 @@ base_image_id() {
     printf '%s\n' "$id"
 }
 
-# site_start_hash FILE: the hash of a start command (_site_start.sh), which a
-# site image carries as joinery.start. Prints nothing when the file is not there.
+# site_start_hash FOLDER: the hash of the start command and the health check in
+# it (_site_start.sh, _site_supervisor.sh), which a site image carries as
+# joinery.start. Prints nothing when either is not there.
 site_start_hash() {
     local h
-    [ -s "$1" ] || return 1
-    h="$(sha256sum "$1" 2>/dev/null | cut -d' ' -f1)"
+    [ -s "$1/_site_start.sh" ] && [ -s "$1/_site_supervisor.sh" ] || return 1
+    h="$(cat "$1/_site_start.sh" "$1/_site_supervisor.sh" 2>/dev/null | sha256sum | cut -d' ' -f1)"
     [[ "$h" =~ ^[0-9a-f]{64}$ ]] || return 1
     printf '%s\n' "$h"
 }
@@ -4166,9 +4171,9 @@ site_start_hash() {
 # image from CONTEXT (its Dockerfile at the root), FROM this host's
 # joinery-base:${BASE_IMAGE_VERSION}, labelled with that base's id
 # (joinery.base_id): site_refresh.sh replaces a site whose image does not carry
-# the current base's. It carries as well the hash of the start command the
-# build copies in (joinery.start, site_start_hash): the image's command is the
-# copy, so a site keeps the start command it was built with, and
+# the current base's. It carries as well the hash of the start command and the
+# health check the build copies in (joinery.start, site_start_hash): the image
+# runs its copies, so a site keeps the ones it was built with, and
 # site_refresh.sh replaces one whose label is not this tree's. Quiet mode keeps
 # the build's own output back. The install's build and recreate_site.sh's are
 # this one call.
@@ -4176,8 +4181,8 @@ build_site_image() {
     local site="$1" domain="$2" context="$3" tag="$4" base_id start_id
     shift 4
     base_id="$(base_image_id)" || { print_error "There is no joinery-base:${BASE_IMAGE_VERSION} on this host to build ${site}'s image from"; return 1; }
-    start_id="$(site_start_hash "${context}/maintenance_scripts/install_tools/_site_start.sh")" \
-        || { print_error "${site}'s build context carries no start command (maintenance_scripts/install_tools/_site_start.sh)"; return 1; }
+    start_id="$(site_start_hash "${context}/maintenance_scripts/install_tools")" \
+        || { print_error "${site}'s build context carries no start command or no supervisor (maintenance_scripts/install_tools/_site_start.sh, _site_supervisor.sh)"; return 1; }
     local args=()
     mapfile -t args < <(site_engine_build_flags)
     args+=(--build-arg "BASE_IMAGE_VERSION=${BASE_IMAGE_VERSION}"

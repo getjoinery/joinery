@@ -54,6 +54,7 @@ up() {  # ports below the kernel's own range; another pick when one is taken
         P80=$((1024 + RANDOM % (lo - 1100))); P443=$((P80 + 1))
         sed -e "s|{{DOMAIN_NAME}}|s.test|g" -e "s|{{SITE_NAME}}|st|g" -e "s|/var/www/html|$T/www|g" \
             -e "s|/etc/letsencrypt|$T/le|g" -e "s|/etc/ssl/joinery|$T/ph|g" \
+            -e "s|/usr/bin/setpriv --reuid=www-data --regid=www-data --init-groups ||" \
             -e "s|\*:80>|*:$P80>|" -e "s|\*:443>|*:$P443>|" "$TPL" > "$T/site.conf"
         cat > "$T/main.conf" <<EOF
 ServerRoot "$T"

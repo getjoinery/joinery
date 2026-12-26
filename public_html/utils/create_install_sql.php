@@ -6,16 +6,17 @@
  * Called during publish_upgrade to ensure install SQL is always up-to-date.
  *
  * Usage:
- *   php utils/create_install_sql.php VERSION [--no-compress]
+ *   php utils/create_install_sql.php VERSION FILE [--no-compress]
  *
  * Arguments:
  *   VERSION        Required. Version number for the install SQL (e.g., 0.67)
- *   --no-compress  Optional. Skip gzip compression (creates .sql instead of .sql.gz)
+ *   FILE           Required. Where to write it, gzip-compressed. A publish names the tree's own
+ *                  maintenance_scripts/install_tools/joinery-install.sql.gz. Never a file in a
+ *                  folder the web user can change: a publish runs this as root.
+ *   --no-compress  Optional. Write plain SQL
  *
- * Output:
- *   /var/www/html/SITENAME/uploads/joinery-install-VERSION.sql.gz (default)
- *   /var/www/html/SITENAME/uploads/joinery-install-VERSION.sql (with --no-compress)
- *
+ * @version 1.12 - the output file is named by the caller; it is no longer left in uploads/. It is written beside
+ *                 that name and moved there whole: a run that stops part way leaves the last good file
  * @version 1.11 - folder deletes go through PathHelper::deleteTree(), which removes a link and never what it points to
  * @version 1.10 - fail() is declared never
  * @version 1.9 - email templates come from public_html/email_templates/ (step 8.9), not
@@ -59,6 +60,7 @@ set_time_limit(0);
 
 // Parse command-line arguments
 $version = null;
+$final_output_path = '';
 $compress = true;  // Default to compressed output
 
 // Process arguments (check if running from command line)
@@ -68,14 +70,16 @@ if (isset($argc) && isset($argv)) {
             $compress = false;
         } else if (!$version) {
             $version = trim($argv[$i]);
+        } else if ($final_output_path === '') {
+            $final_output_path = $argv[$i];
         }
     }
 }
 
-if (!$version) {
-    fail("ERROR: Version argument required\n" .
-        "Usage: php utils/create_install_sql.php VERSION [--no-compress]\n" .
-        "Example: php utils/create_install_sql.php 0.67\n");
+if (!$version || $final_output_path === '') {
+    fail("ERROR: A version and an output file are required\n" .
+        "Usage: php utils/create_install_sql.php VERSION FILE [--no-compress]\n" .
+        "Example: php utils/create_install_sql.php 0.67 /tmp/joinery-install.sql.gz\n");
 }
 
 // Validate version format (X.XX or X.XX.X)
@@ -138,34 +142,14 @@ try {
 }
 
 // ============================================================================
-// DETERMINE OUTPUT PATH AND CREATE DIRECTORIES
+// CHECK THE OUTPUT PATH
 // ============================================================================
 
-echo "[3/10] Setting up output directory...\n";
+echo "[3/10] Checking the output directory...\n";
 
-// Get site root directory
-$site_root = dirname(dirname(__DIR__));  // Go up from /public_html to site root
-$uploads_dir = $site_root . '/uploads';
-
-// Create uploads directory if it doesn't exist
-if (!is_dir($uploads_dir)) {
-    if (!mkdir($uploads_dir, 0755, true)) {
-        fail("ERROR: Could not create uploads directory at $uploads_dir\n");
-    }
+if (!is_writable(dirname($final_output_path))) {
+    fail("ERROR: Output directory is not there or not writable: " . dirname($final_output_path) . "\n");
 }
-
-// Verify directory is writable
-if (!is_writable($uploads_dir)) {
-    fail("ERROR: Uploads directory is not writable: $uploads_dir\n");
-}
-
-// Determine output filename based on compression flag
-if ($compress) {
-    $output_filename = "joinery-install-{$version}.sql.gz";
-} else {
-    $output_filename = "joinery-install-{$version}.sql";
-}
-$final_output_path = $uploads_dir . '/' . $output_filename;
 
 echo "   Output will be written to: $final_output_path\n";
 
@@ -943,6 +927,10 @@ if (preg_match('/integral\s*zen/i', file_get_contents($temp_output))) {
 // COMPRESS OUTPUT IF REQUESTED
 // ============================================================================
 
+// Written beside its place and moved there last, so the file there is always a
+// whole one: a publish that stops here leaves the one it found.
+$new_output = $final_output_path . '.new';
+
 if ($compress) {
     echo "[9/10] Compressing output file...\n";
 
@@ -951,24 +939,21 @@ if ($compress) {
     $gzip_cmd = sprintf(
         'gzip -n -c %s > %s',
         escapeshellarg($temp_output),
-        escapeshellarg($final_output_path)
+        escapeshellarg($new_output)
     );
 
     $exit_code = 0;
     exec($gzip_cmd, $output, $exit_code);
 
     if ($exit_code !== 0) {
+        @unlink($new_output);
         fail("ERROR: Failed to compress output file (exit code $exit_code)\n");
     }
 
-    $file_size = filesize($final_output_path);
-    echo "   Compressed to " . number_format($file_size) . " bytes\n";
-} else {
-    // Just copy the uncompressed file
-    if (!copy($temp_output, $final_output_path)) {
-        fail("ERROR: Failed to copy output file to final location\n");
-    }
-    $file_size = filesize($final_output_path);
+    echo "   Compressed to " . number_format(filesize($new_output)) . " bytes\n";
+} elseif (!copy($temp_output, $new_output)) {
+    @unlink($new_output);
+    fail("ERROR: Failed to copy output file to final location\n");
 }
 
 // ============================================================================
@@ -977,18 +962,18 @@ if ($compress) {
 
 echo "[10/10] Verifying output file...\n";
 
-if (!file_exists($final_output_path)) {
-    fail("ERROR: Output file was not created\n");
+$file_size = is_file($new_output) ? (int)filesize($new_output) : 0;
+if ($file_size === 0) {
+    @unlink($new_output);
+    fail("ERROR: Output file was not created, or is empty\n");
 }
 
-if ($file_size === 0) {
-    fail("ERROR: Output file is empty\n");
+if (!rename($new_output, $final_output_path)) {
+    @unlink($new_output);
+    fail("ERROR: Output file could not be put in place\n");
 }
 
 echo "   File created successfully (" . number_format($file_size) . " bytes)\n";
-
-// Note: No copy to maintenance scripts needed
-// publish_upgrade.php will pull directly from uploads directory
 
 // ============================================================================
 // REPORT SUCCESS

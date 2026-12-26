@@ -723,7 +723,9 @@ Activation also refuses when a package needs a PHP version or extension the site
   records `installer-refused`. These scripts run as root, so an installer the
   web user could edit would be a root shell for anyone who found one bug in the
   web stack. Ordinary permissions from `fix_permissions.sh` satisfy this; a
-  refusal means something re-owned part of the tree.
+  refusal means something re-owned part of the tree. Where the web server could
+  write the site's code itself, nothing runs at all until a person has looked
+  ([A site whose code the web server could write](deploy_and_upgrade.md#a-site-whose-code-the-web-server-could-write)).
 - **In a package Joinery built.** Ownership says root put the plugin there; the
   signature says we built it. Before running a plugin's installer the runner
   verifies the plugin directory against its signed `RELEASE_MANIFEST`

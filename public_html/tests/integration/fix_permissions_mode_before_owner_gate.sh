@@ -34,6 +34,12 @@ for script in $SCRIPTS; do
     # One line per offending block: "line N: chown ... then line M: chmod ...".
     offences=$(awk '
         /^[[:space:]]*#/ { next }
+        # The one place that must do it the other way round: it takes the code from
+        # the web user, who could set the mode back for as long as it owns the file.
+        # Nothing serves the site meanwhile.
+        /^take_tree_back\(\) \{/ { skip = 1 }
+        /^}/ { skip = 0 }
+        skip { next }
         /-exec chown / { if (!chown_at) chown_at = NR; if (index($0, "-exec chmod ") > index($0, "-exec chown ")) { printf "line %d: chown, then chmod in the same walk\n", NR; chown_at = 0 } }
         /-exec chmod / && !/-exec chown / { if (chown_at) { printf "line %d owner walk, then line %d mode walk\n", chown_at, NR; chown_at = 0 } }
         /^[[:space:]]*fi[[:space:]]*$/ { chown_at = 0 }

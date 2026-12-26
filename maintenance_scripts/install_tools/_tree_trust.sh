@@ -2,7 +2,7 @@
 #
 # _tree_trust.sh - who owns this tree, and is this file one root should run?
 #
-# Version: 1.0
+# Version: 1.1 - joinery_tree_condition: the line that has a root unit ask before it runs a tree
 #
 # Two questions, asked from two places, which is why they live in a file of
 # their own rather than inside either caller (specs/read_only_tree.md):
@@ -100,4 +100,15 @@ joinery_file_is_trusted() {
         return 1
     fi
     return 0
+}
+
+# The line a root unit whose program is in the tree at ROOT carries: root's copy
+# of the converger is asked first whether root may run that tree
+# (_plugin_installers_start.sh --check-tree), and the unit does nothing when it
+# may not, or when that copy is from before it could be asked. Nothing for a
+# tree that is no site (it has no config): a machine's bundle, which is root's.
+joinery_tree_condition() {  # ROOT
+    local c=/usr/local/sbin/joinery-host-converger
+    [[ -f "$1/config/Globalvars_site.php" ]] || return 0
+    printf "ExecCondition=/bin/sh -c 'grep -qs -e \"--check-tree)\" %s && exec /bin/bash %s --check-tree %s %s'\n" "$c" "$c" "$(basename "$1")" "$1"
 }

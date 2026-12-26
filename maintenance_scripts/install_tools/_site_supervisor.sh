@@ -2,6 +2,7 @@
 #
 # _site_supervisor.sh - keep a site container's four main processes running.
 #
+# Version: 1.3 - The site's error log is written as the web user, whose folder it is in
 # Version: 1.2 - At every start, setuid and setgid bits and file capabilities are removed from the
 #                container's own filesystem but for the programs the platform needs them on: the
 #                parser jail's launcher and Postfix's postdrop and postqueue
@@ -101,7 +102,11 @@ say() {
     echo "$line"
     local log="/var/www/html/${SITE}/logs/error.log"
     if [ -n "$SITE" ] && [ -z "$RUN_ROOT" ] && [ -d "/var/www/html/${SITE}/logs" ]; then
-        echo "$line" >> "$log"
+        # As the web user, whose folder logs/ is: opened as root, a link there
+        # under the log's name would lead root anywhere. Under a clock, since
+        # what is there may be a pipe nobody reads.
+        printf '%s\n' "$line" | timeout 5 setpriv --reuid=www-data --regid=www-data --init-groups \
+            sh -c 'cat >> "$1"' sh "$log" 2>/dev/null || true
     fi
 }
 

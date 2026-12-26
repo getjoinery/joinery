@@ -4,6 +4,8 @@
 # deployed release ships; on a machine with no site (--machine), the proxy
 # vhost of each of its container sites.
 #
+# Version: 1.15 - A vhost left alone because it was edited is told what it goes without: the log lines of
+#                default_virtualhost.conf 2.17
 # Version: 1.14 - The container sites' proxy vhosts are rendered on their host too, where a template
 #                change reached only sites installed after it. Each vhost is a run of its own that never
 #                touches Apache; the run that started them reloads it once, sees that it still runs, and
@@ -577,6 +579,9 @@ if ! vhost_is_render_plus_certbot "${STATE}" "${CONF}" "${DOMAIN}"; then
     chmod 644 "${CONF}.new" 2>/dev/null || true
     say "${CONF} has been edited since this script last wrote it; not overwriting." >&2
     say "  candidate: ${CONF}.new — merge your changes into it and copy it over." >&2
+    if grep -qE '^[[:space:]]*(ErrorLog|CustomLog)[[:space:]]+"?/var/www/html/' "${CONF}"; then
+        say "  until then root opens this site's logs in a folder the web user owns, and follows a link left there." >&2
+    fi
     exit 0
 fi
 

@@ -40,6 +40,7 @@
  * hash of the manifest body answers "has the content changed" directly, with
  * nothing to keep in step.
  *
+ * @version 1.55 - carries _site_supervisor.sh, which a site's image holds a copy of
  * @version 1.54 - carries _site_db.sh, which install_package_fixes.sh names
  * @version 1.53 - carries multi_tenant_host.sh, whose refresh host_housekeeping.sh runs on a multi-tenant host
  * @version 1.52 - carries render_vhost.sh and the proxy templates: a container host keeps its sites' proxy vhosts current
@@ -318,13 +319,15 @@ class SupportBundlePublisher {
 		// the timer host_housekeeping.sh installs on a container host, builds the
 		// base from install.sh and Dockerfile.base; recreate_site.sh, run by
 		// it and by the recreate_site word, builds a site's image from
-		// Dockerfile.template, the start command and the vhost template. Both
+		// Dockerfile.template, the start command, the supervisor, the converger's
+		// runner (listed with the host installers) and the vhost template. Both
 		// source install.sh and the run spec helper (listed here).
 		'maintenance_scripts/install_tools/site_refresh.sh',
 		'maintenance_scripts/sysadmin_tools/recreate_site.sh',
 		'maintenance_scripts/install_tools/Dockerfile.base',
 		'maintenance_scripts/install_tools/Dockerfile.template',
 		'maintenance_scripts/install_tools/_site_start.sh',
+		'maintenance_scripts/install_tools/_site_supervisor.sh',
 		'maintenance_scripts/install_tools/default_virtualhost.conf',
 		// site_quiet_host: the host's half of a site container's quiet state
 		// (specs/site_container_engine.md D9), run by the word of that name,
