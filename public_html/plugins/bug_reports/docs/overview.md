@@ -36,7 +36,9 @@ and counted in the same rate bucket, takes `reports`: a JSON list of up to 50
 or `closed` (ignored). A wrong token, an unknown id and a report with no token are left
 out of the answer alike, so it never says which ids exist. The sending site asks hourly
 and tells its member once it runs the fixed version
-([Error Handling](../../../docs/error_handling.md)).
+([Error Handling](../../../docs/error_handling.md)). Between a fix being finished and the
+release that carries it the answer is `fixed` with no `fixed_in`; the sending site asks
+again daily for seven days to hear the version.
 
 In order, `BugReportIntake::receive()`:
 

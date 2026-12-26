@@ -360,6 +360,83 @@ check($r['error'] !== null && strpos($r['error'], 'HTTP 404') !== false && (new 
 	'an upgrade source that does not answer the question changes nothing', (string)$r['error']);
 $client->status = 200;
 
+// A fix is finished before the release that carries it, so the first 'fixed'
+// names no version; the release writes it later. A site that stopped asking
+// at that first answer never heard the version, and its reporter was never
+// told (a person's report on 2026-12-26). So such a report is asked about
+// again: once a day, for a week from the first answer, and then left alone.
+$hour = 3600;
+$day = 86400;
+// Put report 4002 where it waits for a version: first heard and last asked
+// about so many seconds ago (null: that time is not known).
+$waits = function (?int $heard_ago, ?int $asked_ago) use ($older) {
+	$row = new ProblemReport($older->key, TRUE);
+	$row->set('prr_remote_state', ProblemReport::REMOTE_FIXED);
+	$row->set('prr_fixed_in', null);
+	$row->set('prr_fixed_heard_time', $heard_ago === null ? null : gmdate('Y-m-d H:i:s', time() - $heard_ago));
+	$row->set('prr_fixed_asked_time', $asked_ago === null ? null : gmdate('Y-m-d H:i:s', time() - $asked_ago));
+	$row->save();
+};
+// Run the hourly asking; whether it asked about report 4002.
+$asks = function () use ($status_calls) {
+	$before = count($status_calls());
+	ProblemReport::askStatus();
+	$calls = $status_calls();
+	if (count($calls) === $before) {
+		return false;
+	}
+	parse_str($calls[count($calls) - 1]['body'], $posted);
+	return in_array(4002, array_map('intval', array_column((array)json_decode((string)($posted['reports'] ?? ''), true), 'id')), true);
+};
+$no_version = '{"api_version":"1.0","data":{"reports":[{"id":4002,"state":"fixed","fixed_in":null}]}}';
+$client->body = $no_version;
+check($asks() === true, 'a report not yet answered about is asked about');
+$row = new ProblemReport($older->key, TRUE);
+check($row->get('prr_remote_state') === 'fixed' && $row->get('prr_fixed_in') === null && $row->remote_label() === 'Settled'
+	&& $row->get('prr_fixed_heard_time') !== null && $row->get('prr_fixed_asked_time') !== null,
+	'fixed with no version yet: kept, with when that was first heard and last asked',
+	json_encode(array($row->get('prr_remote_state'), $row->get('prr_fixed_in'), $row->get('prr_fixed_heard_time'), $row->get('prr_fixed_asked_time'))));
+check(ProblemReport::tellFixed() === 0, '  nobody is told of a fix with no version');
+check($asks() === false, '  it is not asked about again the same hour');
+$waits(2 * $day, 22 * $hour);
+check($asks() === false, '  nor 22 hours after the last time');
+$waits(2 * $day, 24 * $hour);
+check($asks() === true, '  a day after the last time it is asked about again');
+$row = new ProblemReport($older->key, TRUE);
+check(abs(strtotime((string)$row->get('prr_fixed_heard_time') . ' UTC') - (time() - 2 * $day)) < 120
+	&& abs(strtotime((string)$row->get('prr_fixed_asked_time') . ' UTC') - time()) < 120,
+	'  the week still runs from the first answer, and the last asking is now',
+	json_encode(array($row->get('prr_fixed_heard_time'), $row->get('prr_fixed_asked_time'))));
+$waits(6 * $day, 2 * $day);
+check($asks() === true, '  on the sixth day it is still asked about');
+$waits(8 * $day, 2 * $day);
+check($asks() === false, '  after a week it is not asked about again');
+$row = new ProblemReport($older->key, TRUE);
+check($row->get('prr_remote_state') === 'fixed' && $row->get('prr_fixed_in') === null && $row->remote_label() === 'Settled',
+	'  and it stays settled, with no version');
+$waits(null, null);
+check($asks() === true, 'one that stopped being asked about before the times were kept is asked about');
+check((new ProblemReport($older->key, TRUE))->get('prr_fixed_heard_time') !== null, '  and its week starts then');
+$waits($day, 25 * $hour);
+$client->body = '{"api_version":"1.0","data":{"reports":[{"id":4002,"state":"tracked","fixed_in":null}]}}';
+check($asks() === true, 'a waiting report can be taken up again');
+$row = new ProblemReport($older->key, TRUE);
+check($row->get('prr_remote_state') === 'tracked' && $row->get('prr_fixed_heard_time') === null && $row->get('prr_fixed_asked_time') === null,
+	'  and then waits for nothing: a later fix starts a week of its own',
+	json_encode(array($row->get('prr_remote_state'), $row->get('prr_fixed_heard_time'), $row->get('prr_fixed_asked_time'))));
+$client->body = $no_version;
+$asks();
+$waits($day, 25 * $hour);
+$client->body = '{"api_version":"1.0","data":{"reports":[{"id":4002,"state":"fixed","fixed_in":"0.0.1"}]}}';
+check($asks() === true, 'the release names the version a day later');
+$row = new ProblemReport($older->key, TRUE);
+check($row->get('prr_fixed_in') === '0.0.1' && $row->remote_label() === 'Fixed in 0.0.1'
+	&& $row->get('prr_fixed_heard_time') === null && $row->get('prr_fixed_asked_time') === null,
+	'  it is kept, and nothing more is waited for', json_encode(array($row->get('prr_fixed_in'), $row->get('prr_fixed_heard_time'))));
+check(ProblemReport::tellFixed() === 1, '  and the reporter is told');
+foreach (array_diff($notes_for($member->key), $notes) as $note_id) { harness_register_row('ntf_notifications', 'ntf_notification_id', $note_id); }
+check($asks() === false, '  and the report is not asked about again');
+
 // ------------------------------------------------------- automatic reports
 
 section('The same-fault key');

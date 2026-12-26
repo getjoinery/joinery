@@ -36,6 +36,9 @@
  *
  * See specs/implemented/bug_reports.md.
  *
+ * @version 1.8.0 - a report heard as fixed with no version is asked about once a day for a week more
+ *                  (prr_fixed_heard_time, prr_fixed_asked_time): the release names the version after the
+ *                  fix is finished, and a site that stopped asking never heard it, so its reporter was never told
  * @version 1.7.0 - a report goes to the support desk (support_url), or to the upgrade source when none is named
  * @version 1.6.0 - a report carries a one-time code the receiver asks this site about, so it knows the report came from here
  * @version 1.5.0 - the upgrade source's answer: prr_remote_token/state/fixed_in, askStatus(), tellFixed()
@@ -79,6 +82,14 @@ class ProblemReport extends SystemBase {
 	const STATUS_BATCHES = 10;
 	/** A report older than this is no longer asked about. */
 	const STATUS_ASK_DAYS = 365;
+	/**
+	 * A report heard as fixed with no version waits this many days for the
+	 * release to name one, asked about once a day; after that it stays as it
+	 * is and is not asked about again. The hours are under 24 so that an
+	 * hourly pass a moment early still asks on the day.
+	 */
+	const VERSION_WAIT_DAYS = 7;
+	const VERSION_ASK_HOURS = 23;
 
 	/** The signal that tells a member their report is fixed on this site. */
 	const SIGNAL_FIXED = 'problem_report.fixed';
@@ -150,6 +161,10 @@ class ProblemReport extends SystemBase {
 		'prr_remote_token'         => array('type' => 'varchar(64)', 'is_nullable' => true),
 		'prr_remote_state'         => array('type' => 'varchar(16)', 'is_nullable' => true),
 		'prr_fixed_in'             => array('type' => 'varchar(64)', 'is_nullable' => true),
+		// Fixed with no version yet: when that was first heard, and when it
+		// was last asked about. Both empty in every other state.
+		'prr_fixed_heard_time'     => array('type' => 'timestamp(6)', 'is_nullable' => true),
+		'prr_fixed_asked_time'     => array('type' => 'timestamp(6)', 'is_nullable' => true),
 		// The one-time code the last try carried, hashed, and when it was issued.
 		'prr_nonce_hash'           => array('type' => 'varchar(64)', 'is_nullable' => true, 'index' => true),
 		'prr_nonce_time'           => array('type' => 'timestamp(6)', 'is_nullable' => true),
@@ -678,6 +693,12 @@ class ProblemReport extends SystemBase {
 	 * sent there, that it gave a token for, that are not yet fixed or closed
 	 * and are under a year old. Each answer is kept on its row.
 	 *
+	 * A fix is finished before the release that carries it, so the first
+	 * 'fixed' usually names no version. Such a report is asked about again,
+	 * once a day for VERSION_WAIT_DAYS from that first answer; the reporter is
+	 * told only of a named version (tellFixed()). One that never gets a
+	 * version, settled by hand there, is then left as it is.
+	 *
 	 * @return array{asked: int, answered: int, error: ?string}
 	 */
 	public static function askStatus(): array {
@@ -726,6 +747,17 @@ class ProblemReport extends SystemBase {
 				$fixed_in = is_string($fixed_in) && preg_match('/^[0-9A-Za-z][0-9A-Za-z.+\-]{0,63}$/', $fixed_in) ? $fixed_in : null;
 				$rows[$id]->set('prr_remote_state', $state);
 				$rows[$id]->set('prr_fixed_in', $state === self::REMOTE_FIXED ? $fixed_in : null);
+				if ($state === self::REMOTE_FIXED && $fixed_in === null) {
+					// The week runs from the first such answer, never from the last.
+					$now = gmdate('Y-m-d H:i:s');
+					if ($rows[$id]->get('prr_fixed_heard_time') === null) {
+						$rows[$id]->set('prr_fixed_heard_time', $now);
+					}
+					$rows[$id]->set('prr_fixed_asked_time', $now);
+				} else {
+					$rows[$id]->set('prr_fixed_heard_time', null);
+					$rows[$id]->set('prr_fixed_asked_time', null);
+				}
 				$rows[$id]->save();
 				$out['answered']++;
 			}
@@ -887,9 +919,15 @@ class MultiProblemReport extends SystemMultiBase {
 		}
 		if (!empty($this->options['ask_due'])) {
 			// A person's report the current upgrade source holds and gave a token
-			// for, not yet fixed or closed there, and under a year old.
+			// for, not yet fixed or closed there, and under a year old. One fixed
+			// with no version is still waited on: for a week from when that was
+			// first heard, a day after it was last asked about (and at once when
+			// neither time is known, a report that stopped being asked about
+			// before the times were kept).
 			$filters['(prr_remote_token'] = SqlCondition::bind(
-				"IS NOT NULL AND prr_remote_report_id IS NOT NULL AND prr_status = 'sent' AND NOT prr_automatic AND (prr_remote_state IS NULL OR prr_remote_state NOT IN ('fixed', 'closed')) AND prr_destination = ? AND prr_create_time > ?)",
+				"IS NOT NULL AND prr_remote_report_id IS NOT NULL AND prr_status = 'sent' AND NOT prr_automatic AND (prr_remote_state IS NULL OR prr_remote_state NOT IN ('fixed', 'closed') OR (prr_remote_state = 'fixed' AND prr_fixed_in IS NULL AND (prr_fixed_heard_time IS NULL OR (prr_fixed_heard_time > ? AND (prr_fixed_asked_time IS NULL OR prr_fixed_asked_time <= ?))))) AND prr_destination = ? AND prr_create_time > ?)",
+				gmdate('Y-m-d H:i:s', time() - ProblemReport::VERSION_WAIT_DAYS * 86400),
+				gmdate('Y-m-d H:i:s', time() - ProblemReport::VERSION_ASK_HOURS * 3600),
 				ProblemReport::destinationHost(), gmdate('Y-m-d H:i:s', time() - ProblemReport::STATUS_ASK_DAYS * 86400));
 		}
 		if (isset($this->options['after_id'])) {

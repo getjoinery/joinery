@@ -226,6 +226,16 @@ or `closed`) and, when a release carried the fix, `prr_fixed_in`. System › Pro
 shows it as **Their answer**. An upgrade source that does not answer the question
 changes nothing.
 
+**Fixed, with no version yet.** A fix is finished before the release that carries it, so
+the first `fixed` usually names no version, and the release writes it afterwards. Such a
+report keeps being asked about: once a day (`VERSION_ASK_HOURS`), for seven days
+(`VERSION_WAIT_DAYS`) from the first `fixed` answer (`prr_fixed_heard_time`;
+`prr_fixed_asked_time` is the last asking). When the version arrives it is kept and the
+asking ends. A report that gets none in that time, one settled by hand at the receiving
+site, stays `fixed` with no version, reads **Settled**, and is not asked about again. Any
+other answer in between empties both times, so a report taken up again and fixed later
+starts seven days of its own.
+
 **Telling the member.** When a report is `fixed` in a named version and this site runs
 that version or a later one, its reporter gets one notification, "The problem you
 reported on DATE is fixed" (`ProblemReport::tellFixed()`, signal `problem_report.fixed`,
