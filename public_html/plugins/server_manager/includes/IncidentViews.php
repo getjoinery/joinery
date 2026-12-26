@@ -258,11 +258,15 @@ class IncidentViews {
 				case IncidentEvent::KIND_WORSENED:
 					$line = '<strong>Became critical.</strong>' . ($text !== '' ? ' ' . self::e($text) : '');
 					break;
+				case IncidentEvent::KIND_GREW:
+					$line = '<strong>Something new.</strong>' . ($text !== '' ? ' ' . self::e($text) : '');
+					break;
 				case IncidentEvent::KIND_TRIAGE:
 					$to = (string)($data['to'] ?? '');
 					// A triage with no person is the reconciler's: a fix whose proof
-					// never came, or a cleared incident nobody had settled.
-					if (!empty($data['unproven'])) {
+					// never came, an incident that gained something new after
+					// someone had settled it, or a cleared incident nobody had settled.
+					if (!empty($data['unproven']) || !empty($data['grew'])) {
 						$line = '<strong>Back to New.</strong>' . ($text !== '' ? ' ' . self::e($text) : '');
 						break;
 					}

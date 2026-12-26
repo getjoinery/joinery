@@ -4,7 +4,7 @@
  * (incident_triage.md, Data).
  *
  * An event records a change, never a tick: the incident opened, cleared or
- * reopened, or became critical (written by its source), a person changed its triage or wrote a
+ * reopened, became critical or gained a new part (written by its source), a person changed its triage or wrote a
  * note, or an analysis came back. An agent case's repeated failing ticks stay
  * folded on the incident (inc_note_count, inc_last_note), so a node failing
  * every ten minutes for a week adds nothing here.
@@ -12,6 +12,7 @@
  * WHO IS HOSTILE: a node, for the text of an event its case carried (a close
  * reason). Every value is stored as text and escaped where it is shown.
  *
+ * @version 1.2 - KIND_GREW: an open incident gained a part nobody had been told of
  * @version 1.1 - KIND_WORSENED: an open warning became critical
  * @version 1.0
  */
@@ -30,11 +31,12 @@ class IncidentEvent extends SystemBase {
 	const KIND_CLEARED  = 'cleared';
 	const KIND_REOPENED = 'reopened';
 	const KIND_WORSENED = 'worsened';
+	const KIND_GREW     = 'grew';
 	const KIND_TRIAGE   = 'triage';
 	const KIND_NOTE     = 'note';
 	const KIND_ANALYSIS = 'analysis';
 	const KINDS = array(self::KIND_OPENED, self::KIND_CLEARED, self::KIND_REOPENED,
-		self::KIND_WORSENED, self::KIND_TRIAGE, self::KIND_NOTE, self::KIND_ANALYSIS);
+		self::KIND_WORSENED, self::KIND_GREW, self::KIND_TRIAGE, self::KIND_NOTE, self::KIND_ANALYSIS);
 
 	public static $field_specifications = array(
 		'ine_incident_event_id'      => array('type'=>'int8', 'is_nullable'=>false, 'serial'=>true),

@@ -50,6 +50,7 @@
  *
  * Run: php plugins/server_manager/tests/incident_reconciler_test.php
  *
+ * @version 1.13 - a verdict's parts: a new one is told whatever was decided before (IncidentReconciler::grew)
  * @version 1.12 - its rows are named by harness_fixture_name(), so another run leaves them alone while this one lives; the
  *                naming check takes the helper as well as the prefix
  * @version 1.11 - an unasked goodbye is a warning on a server its owner added
@@ -563,6 +564,189 @@ check($c['opened'] === 1 && $c['reopened'] === 0 && count($e) === 2 && $e[1]->tr
 check(new IncidentSourceNeverDo() instanceof IncidentSourceEveryOccurrenceNew, 'The never-do list is such a source');
 ReconcilerTestEveryNew::$holds = false;
 $pass(array($every->name() => $every));
+
+// ---------------------------------------------------------------------------
+section('Something new in an open incident is told, whatever was decided about the old (fork_security_notice.md D9)');
+
+class ReconcilerTestParts implements IncidentSource {
+	/** @var array|null the parts the verdict carries; null leaves the key out */
+	public static $parts = array('a');
+	public static $gone = false;
+	public function name(): string { return 'plane:harness_parts'; }
+	public function evaluate(ManagedNode $node): ?array {
+		if (self::$gone) { return null; }
+		$v = array('title' => 'A harness condition of parts', 'severity' => 'warning', 'detail' => array('x' => 1));
+		if (self::$parts !== null) { $v['parts'] = self::$parts; }
+		return $v;
+	}
+	public function cleared_text(ManagedNode $node): string { return 'gone'; }
+}
+$parted = new ReconcilerTestParts();
+// One pass with these parts; the summaries of what the superadmins were told.
+$with = function (?array $parts) use ($pass, $parted, &$signals): array {
+	ReconcilerTestParts::$parts = $parts;
+	ReconcilerTestParts::$gone = false;
+	$signals = array();
+	$pass(array($parted->name() => $parted));
+	return array_map(function ($s) { return (string)$s[1]['summary']; }, $signals);
+};
+$gone = function () use ($pass, $parted, &$signals) {
+	ReconcilerTestParts::$gone = true;
+	$signals = array();
+	$pass(array($parted->name() => $parted));
+};
+$newest = function () use ($incidents): ?IncidentRecord {
+	$all = $incidents('plane:harness_parts');
+	return $all ? end($all) : null;
+};
+// Past the hour in which a cleared incident reopens: the next one is new.
+$age_out = function () use ($newest) {
+	$r = $newest();
+	$r->set('inc_closed_time', gmdate('Y-m-d H:i:s', time() - IncidentReconciler::REOPEN_WINDOW - 60));
+	$r->save();
+};
+$grew_uid = (int)make_user('rec5_' . bin2hex(random_bytes(3)), 10)->key;
+
+check(IncidentReconciler::verdict_parts(array('title' => 'x')) === null && IncidentReconciler::verdict_parts(array('parts' => 'a')) === null
+	&& IncidentReconciler::verdict_parts(array('parts' => array())) === array(), 'a verdict without parts carries none; an empty list is a list');
+check(IncidentReconciler::verdict_parts(array('parts' => array('a', ' a ', '', array('x'), 7, str_repeat('p', 300)))) === array('a', '7', str_repeat('p', 200)),
+	'names are text, none twice, each cut to 200 characters');
+$p200 = array();
+for ($i = 1; $i <= 200; $i++) { $p200[] = 'p' . $i; }
+$swapped = array_merge(array_slice($p200, 1), array('q'));
+list($after, $new) = IncidentReconciler::parts_after($p200, $swapped);
+check($new === array('q') && $after === $swapped, '200 held, one gone and one new: the new one is news, and every part the verdict names is kept');
+list($after2, $new2) = IncidentReconciler::parts_after($after, $swapped);
+check($new2 === array() && $after2 === $after, 'so the same verdict again is no news');
+list($after3, $new3) = IncidentReconciler::parts_after(array('a', 'b', 'c'), array('a'));
+check($new3 === array() && $after3 === array('a', 'b', 'c'), 'a part that went away stays held');
+
+$told = $with(array('a'));
+$p = $newest();
+if ($p === null) {
+	check(false, 'Setup: the parts incident opened');
+} else {
+	$pid = (int)$p->key;
+	check(count($told) === 1 && strpos($told[0], 'It started on ') === 0 && $p->parts() === array('a'), 'an incident opens holding the parts it was told with', json_encode($told));
+	check($with(array('a')) === array() && $kinds($pid) === array('opened'), 'the same parts again: nothing');
+
+	IncidentTriage::set($p, IncidentRecord::TRIAGE_IGNORED, $grew_uid);
+	$told = $with(array('a', 'b'));
+	$p = $newest();
+	$ev = IncidentEvent::for_incident($pid);
+	check(count($told) === 1 && strpos($told[0], 'Something new appeared on ') === 0 && strpos($told[0], ': b.') !== false,
+		'an ignored incident that gains a part tells the superadmins once, naming it', json_encode($told));
+	check($p->triage() === IncidentRecord::TRIAGE_NEW && $p->parts() === array('a', 'b') && array_slice($kinds($pid), -2) === array('grew', 'triage'),
+		'and it is New again, holding both', json_encode($kinds($pid)));
+	$lines = IncidentViews::timeline(array_slice($ev, -2));
+	check(strpos($lines, 'Something new.') !== false && strpos($lines, 'New: b.') !== false && strpos($lines, 'Back to New.') !== false
+		&& strpos($lines, 'Something new appeared.') !== false && strpos($lines, 'set it to') === false,
+		'its timeline says what is new and why it is back, in its own words', strip_tags($lines));
+	check($with(array('a', 'b')) === array(), 'the next pass: nothing more');
+
+	IncidentTriage::set($p, IncidentRecord::TRIAGE_SNOOZED, $grew_uid, 24);
+	$told = $with(array('a', 'b', 'c'));
+	$p = $newest();
+	check(count($told) === 1 && $p->triage() === IncidentRecord::TRIAGE_NEW && !$p->get('inc_snooze_until'), 'the same from Snoozed, and the snooze is over');
+	IncidentTriage::set($p, IncidentRecord::TRIAGE_RESOLVED, $grew_uid);
+	$told = $with(array('a', 'b', 'c', 'd'));
+	$p = $newest();
+	check(count($told) === 1 && $p->triage() === IncidentRecord::TRIAGE_NEW, 'and from Resolved');
+	$told = $with(array('a', 'b', 'c', 'd', 'e'));
+	$p = $newest();
+	check(count($told) === 1 && $p->triage() === IncidentRecord::TRIAGE_NEW, 'a New incident that gains a part stays New and is told');
+	check($with(array('a')) === array() && $with(array('a', 'b')) === array() && $newest()->parts() === array('a', 'b', 'c', 'd', 'e'),
+		'a part that leaves and comes back in the same incident is not news twice', json_encode($newest()->parts()));
+	$told = $with(array('a', str_repeat('L', 300)));
+	check(count($told) === 1 && in_array(str_repeat('L', 200), $newest()->parts(), true), 'a 300-character part is held cut');
+
+	// Followed on a card: the card hears, nobody else, and it stays Tracked.
+	Tracking::sources();
+	$grew_trk = 'rectest.t' . bin2hex(random_bytes(3));
+	$grew_notes = array();
+	Tracking::tracker($grew_trk, array(
+		'label'    => 'Follow it',
+		'start'    => function ($source, $ref) { return '/profile/x/track'; },
+		'describe' => function ($ref, $session) { return array('label' => 'Thing ' . $ref, 'url' => '/profile/x?c=' . $ref); },
+		'note'     => function ($ref, $text) use (&$grew_notes) { $grew_notes[] = $text; },
+	));
+	$grew_links_gone = function () {
+		foreach (new MultiTrackingLink(array('trl_source' => IncidentTracking::SOURCE)) as $link) {
+			if (strpos((string)$link->get('trl_tracker'), 'rectest.') === 0) {
+				$link->permanent_delete();
+			}
+		}
+	};
+	register_shutdown_function($grew_links_gone);
+	$p = $newest();
+	Tracking::link(IncidentTracking::SOURCE, (string)$pid, $grew_trk, '71', $grew_uid);
+	$grew_notes = array();
+	$told = $with(array('a', 'f'));
+	$p = $newest();
+	check($told === array() && count($grew_notes) === 1 && strpos($grew_notes[0], 'Something new appeared on ') === 0
+		&& $p->triage() === IncidentRecord::TRIAGE_TRACKED, 'one followed on a card: the card gets the note, it stays Tracked, nobody else is told',
+		json_encode(array($told, $grew_notes, $p->triage())));
+
+	// It comes back within the hour with a new part: told once, as coming back.
+	$gone();
+	$grew_notes = array();
+	$told = $with(array('a', 'g'));
+	$p = $newest();
+	check($told === array() && count($grew_notes) === 1 && strpos($grew_notes[0], 'It came back on ') === 0 && in_array('g', $p->parts(), true)
+		&& array_slice($kinds($pid), -2) === array('reopened', 'grew'), 'a followed incident that comes back with a new part: one note, not two', json_encode($grew_notes));
+	Tracking::unlink(IncidentTracking::SOURCE, (string)$pid);
+	$grew_links_gone();
+	$gone();
+	$told = $with(array('a', 'h'));
+	$p = $newest();
+	check(count($told) === 1 && strpos($told[0], 'It came back on ') === 0 && in_array('h', $p->parts(), true),
+		'one that comes back with a new part is told once, not twice', json_encode($told));
+	IncidentTriage::set($p, IncidentRecord::TRIAGE_IGNORED, $grew_uid);
+	$gone();
+	$told = $with(array('a', 'i'));
+	$p = $newest();
+	check(count($told) === 1 && strpos($told[0], 'Something new appeared on ') === 0 && $p->triage() === IncidentRecord::TRIAGE_NEW,
+		'an ignored one that comes back with a new part goes to New and is told once', json_encode($told));
+	IncidentTriage::set($p, IncidentRecord::TRIAGE_IGNORED, $grew_uid);
+	$gone();
+	check($with(array('a', 'i')) === array() && $newest()->triage() === IncidentRecord::TRIAGE_IGNORED, 'and one that comes back with nothing new stays ignored, as before');
+
+	// 200 parts, then one gone and one new, the same verdict on two passes.
+	$with($p200);
+	$first_pass = $with($swapped);
+	$second_pass = $with($swapped);
+	check(count($first_pass) === 1 && $second_pass === array() && count($newest()->parts()) === 200 && array_diff($swapped, $newest()->parts()) === array(),
+		'200 parts, one gone and one new: one notice, and none on the next pass', count($first_pass) . ', ' . count($second_pass));
+
+	// An incident from before parts were kept takes them without news.
+	$p = $newest();
+	$p->set('inc_parts', null);
+	$p->save();
+	check($with(array('x', 'y')) === array() && $newest()->parts() === array('x', 'y'), 'an incident that holds none takes a verdict\'s parts without news');
+
+	// One opened with nothing named tells the first names.
+	$gone();
+	$age_out();
+	$told = $with(array());
+	$q = $newest();
+	check(count($told) === 1 && (int)$q->key !== $pid && $q->parts() === array(), 'an incident opened with no part named holds an empty list, which is not none',
+		var_export($q->get('inc_parts'), true));
+	IncidentTriage::set($q, IncidentRecord::TRIAGE_IGNORED, $grew_uid);
+	$told = $with(array('n1'));
+	check(count($told) === 1 && $newest()->triage() === IncidentRecord::TRIAGE_NEW, 'so the first names after it are news');
+
+	// A source that gives no parts behaves as it always did.
+	$gone();
+	$age_out();
+	$with(null);
+	$n = $newest();
+	IncidentTriage::set($n, IncidentRecord::TRIAGE_IGNORED, $grew_uid);
+	check($n->parts() === null && $with(null) === array() && $newest()->triage() === IncidentRecord::TRIAGE_IGNORED && $kinds((int)$n->key) === array('opened', 'triage'),
+		'a source that gives no parts holds none and is refreshed as before', json_encode($kinds((int)$n->key)));
+	$gone();
+	$incidents('plane:harness_parts');
+}
+$signals = array();
 
 // ---------------------------------------------------------------------------
 section('A node whose alerts are off opens its incidents and tells nobody');

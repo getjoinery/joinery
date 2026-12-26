@@ -29,6 +29,7 @@
  * escaped again wherever it is shown. Nothing stored here is ever a shell
  * argument, a template, a link or a mail subject.
  *
+ * @version 1.5 - inc_parts and parts(): the parts of the condition people were told of, so a new one is told
  * @version 1.4 - tracked: a triage of its own, and its view, for an incident followed to done elsewhere (IncidentTracking)
  * @version 1.3 - Looking is gone (one person triages; it read the same as New); awaiting_proof(), and
  *                the waiting view beside resolved, so each incident is in exactly one view
@@ -48,7 +49,7 @@ class IncidentRecord extends SystemBase {
 	public static $access_class = 'config';
 	public static $pkey_column = 'inc_incident_record_id';
 
-	public static $json_vars = array('inc_body', 'inc_detail');
+	public static $json_vars = array('inc_body', 'inc_detail', 'inc_parts');
 
 	/** Whether the condition is still there. Set only by the source. */
 	const STATUS_OPEN   = 'open';
@@ -111,6 +112,11 @@ class IncidentRecord extends SystemBase {
 		'inc_snooze_until'   => array('type'=>'timestamp(6)'),
 		// What a plane source saw. An agent case keeps its body in inc_body.
 		'inc_detail'         => array('type'=>'jsonb'),
+		// The separate things the condition is made of that people were told
+		// of, newest first: a list of names, from a source whose verdict
+		// carries `parts` (IncidentReconciler::grew()). Null for an incident
+		// whose source gives none; an empty list for one opened with none named.
+		'inc_parts'          => array('type'=>'jsonb'),
 		'inc_first_seen_time' => array('type'=>'timestamp(6)'),
 		'inc_last_seen_time'  => array('type'=>'timestamp(6)'),
 		'inc_create_time'    => array('type'=>'timestamp(6)', 'default'=>'now()'),
@@ -124,6 +130,21 @@ class IncidentRecord extends SystemBase {
 		'inc_mgn_managed_node_id' => ['action' => 'permanent_delete'],
 		'inc_triage_usr_user_id' => ['action' => 'null', 'source_table' => 'usr_users'],
 	];
+
+	/**
+	 * The parts people were told of, newest first, or null when this incident
+	 * holds none: its source gives no parts, or it opened before parts were
+	 * kept. An empty list is not null: it opened with nothing named.
+	 *
+	 * @return string[]|null
+	 */
+	public function parts(): ?array {
+		$parts = $this->get('inc_parts');
+		if (is_string($parts)) {
+			$parts = json_decode($parts, true);
+		}
+		return is_array($parts) ? array_values(array_filter($parts, 'is_string')) : null;
+	}
 
 	/** The stored body as an array, or null. */
 	public function body(): ?array {

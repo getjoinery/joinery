@@ -58,6 +58,7 @@
  *
  * See docs/tracking.md.
  *
+ * @version 1.3.0 - core's own sources (CORE_SOURCES), read with the declared ones and first
  * @version 1.2.1 - same_site() asks SessionControl::is_local_path()
  * @version 1.2.0 - release_finished(): a release ships what the tracker holds finished
  * @version 1.1.0 - sources and trackers are declared classes (TrackingSource, TrackingTracker); no bootstrap is loaded
@@ -72,6 +73,13 @@ class Tracking {
 
 	/** The events a source hears. */
 	const EVENTS = array('linked', 'finished', 'reopened', 'released', 'dropped');
+
+	/**
+	 * Core's own sources: key => class. Read with the declared ones and
+	 * before them, so each holds its key over a plugin's; contracts.json
+	 * reserves the keys, so a plugin that declares one is refused.
+	 */
+	const CORE_SOURCES = array('core.fork_security' => 'ForkSecurityTrackingSource');
 
 	/** @var array<string, array> */
 	private static $sources = array();
@@ -153,8 +161,8 @@ class Tracking {
 	}
 
 	/**
-	 * Read the declared sources and trackers: each a class of an active
-	 * plugin, made with no arguments. Read once, and again when the set of
+	 * Read core's own sources, then the declared sources and trackers: each
+	 * a class of an active plugin, made with no arguments. Read once, and again when the set of
 	 * active plugins changed in this process. One whose key is registered in
 	 * code is left out; one whose key is not a key, differs from what the
 	 * object answers, or that throws as it is read is logged and left out
@@ -174,6 +182,21 @@ class Tracking {
 				unset(self::${$side}[$key]);
 			}
 			self::$declared[$side] = array();
+			foreach ($side === 'sources' ? self::CORE_SOURCES : array() as $key => $class) {
+				if (isset(self::$sources[$key])) {
+					continue;
+				}
+				try {
+					$object = new $class();
+					if (!self::is_key($key) || !($object instanceof TrackingSource) || $object->key() !== $key) {
+						throw new \RuntimeException('that is not a key, or not the key the class answers');
+					}
+					self::$sources[$key] = self::source_spec($object);
+					self::$declared['sources'][$key] = true;
+				} catch (\Throwable $e) {
+					error_log("[Tracking] core's source '{$key}' ({$class}): " . $e->getMessage() . '; left out.');
+				}
+			}
 			try {
 				$made_all = PluginContracts::instances($contract);
 			} catch (\Throwable $e) {

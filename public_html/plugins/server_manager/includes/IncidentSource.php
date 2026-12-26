@@ -11,6 +11,7 @@
  *
  * A class in includes/incident_sources/ that implements this is a source (IncidentSources).
  *
+ * @version 1.1 - a verdict may carry 'parts'
  * @version 1.0
  */
 interface IncidentSource {
@@ -23,6 +24,15 @@ interface IncidentSource {
 	 * otherwise ['title' => plain words, 'severity' => critical|warning,
 	 * 'detail' => label => scalar, shown as the incident's evidence]. Called
 	 * only for an operational node (no install state, not removed).
+	 *
+	 * A condition made of separate things (each fix a fork lacks) may also
+	 * answer 'parts' => a list of their names, each at most 200 characters,
+	 * at most 200 of them. The incident keeps the names people were told of,
+	 * and a name it does not hold is news whatever was decided about the
+	 * incident before: a timeline line, a note where it is followed,
+	 * otherwise the superadmins are told and an incident someone ignored,
+	 * snoozed or resolved goes back to new (IncidentReconciler::grew()). A
+	 * condition that is one thing leaves 'parts' out.
 	 */
 	public function evaluate(ManagedNode $node): ?array;
 

@@ -92,7 +92,7 @@ foreach (array('plane:site_down', 'plane:backup_failed', 'plane:backups_stopped'
 	'plane:release_log_entry', 'plane:release_log_tail_blind', 'plane:mail_gateway', 'plane:site_code_unverified',
 	'plane:cloud_account_key', 'plane:kernel_warning', 'plane:kernel_settings', 'plane:site_refresh',
 	'plane:security_fix_pending', 'plane:old_code_serving', 'plane:parser_jail', 'plane:docker_series', 'plane:copy_holds_updates',
-	'plane:recovery_key_changed') as $want) {
+	'plane:recovery_key_changed', 'plane:fork_security') as $want) {
 	check(in_array($want, $names, true), $want . ' is registered');
 }
 
@@ -1012,6 +1012,127 @@ check($held->evaluate($node) === null && strpos($held->cleared_text($node), 'no 
 $copy->set('scp_status', SiteCopy::STATUS_DISCARDED);
 $copy->save();
 check($held->evaluate($node) === null, 'Nor a discarded copy');
+
+// ---------------------------------------------------------------------------
+section('A local fork that lacks a security fix (fork_security_notice.md)');
+
+$fks = new IncidentSourceForkSecurity();
+$fix = function (string $version, string $line = 'A coupon could be used twice', string $since = '2026-12-27 09:00:04') {
+	return array('version' => $version, 'line' => $line, 'since' => $since);
+};
+$fork = function (string $name, array $fixes, int $more = 0, string $type = 'plugin') {
+	return array('type' => $type, 'name' => $name, 'version' => '1.4.1', 'fixes' => $fixes, 'more' => $more);
+};
+$says = function ($fork_security, bool $with_key = true) use ($set) {
+	$checks = array('checked' => '2026-12-27 10:00:07', 'checks' => array());
+	if ($with_key) { $checks['fork_security'] = $fork_security; }
+	$set(array('mgn_last_status_data' => array('plugin_checks' => $checks)));
+};
+$set(array('mgn_last_status_data' => array('php' => array())));
+check($fks->evaluate($node) === null && IncidentSourceForkSecurity::lacking_of(array('php' => array())) === null, 'no plugin_checks: the site did not say, nothing');
+$says(null, false);
+check($fks->evaluate($node) === null && $fks->cleared_text($node) === 'The site no longer says what its local forks lack.',
+	'plugin_checks without fork_security (an older Joinery): nothing, and a clear says the site no longer says');
+$says('none');
+check($fks->evaluate($node) === null && $fks->cleared_text($node) === 'The site no longer says what its local forks lack.', 'a section that is not one reads as not said');
+$says(array('lacking' => array(), 'more' => 0));
+check($fks->evaluate($node) === null && $fks->cleared_text($node) === 'The site reports no local fork in use that lacks a security fix.',
+	'an empty list: nothing, and a clear says the site reports none');
+
+$says(array('lacking' => array($fork('store', array($fix('1.4.2')))), 'more' => 0));
+$v = $fks->evaluate($node);
+check($v !== null && $v['title'] === 'A local fork lacks a security fix: store 1.4.2' && $v['severity'] === 'warning'
+	&& ($v['detail']['1. Plugin store'] ?? '') === 'copy at 1.4.1; lacks 1.4.2: A coupon could be used twice (since 2026-12-27)'
+	&& $v['parts'] === array('plugin/store/1.4.2'), 'one fix: its title, a warning, one numbered row and one part', json_encode($v));
+check(($v['detail']['Reported'] ?? '') === '2026-12-27 10:00:07 UTC' && strpos($v['detail']['Then'] ?? '', 'list it all the same if the copy does not need it') !== false
+	&& !isset($v['detail']['Upgrade source']) && !isset($v['detail']['Not named']) && !isset($v['detail']['Not readable']),
+	'with when it was reported and what ends it; no upgrade source row when the node said none');
+$own_url = (string)$node->get('mgn_site_url');
+$node->set('mgn_site_url', LibraryFunctions::get_absolute_url());
+check($node->is_self() && $fks->evaluate($node) === null, 'this management node\'s own node: nothing, whatever its record says');
+$node->set('mgn_site_url', $own_url);
+
+$says(array('lacking' => array($fork('store', array($fix('1.4.2'), $fix('1.4.5', 'A second hole'))), $fork('look', array($fix('2.0.1')), 0, 'theme')), 'more' => 0));
+$v = $fks->evaluate($node);
+check($v['title'] === '2 local forks lack 3 security fixes' && isset($v['detail']['2. Theme look'])
+	&& $v['parts'] === array('plugin/store/1.4.2', 'plugin/store/1.4.5', 'theme/look/2.0.1'), 'two forks: the counted title, a row each, a part a fix', json_encode($v));
+$says(array('lacking' => array(), 'more' => 3));
+$v = $fks->evaluate($node);
+check($v !== null && $v['title'] === "Local forks lack security fixes the site's report had no room to name" && $v['parts'] === array()
+	&& strpos($v['detail']['Not named'] ?? '', '3 more local forks') === 0, 'a report with no room to name any: its own title, no part', json_encode($v));
+
+$says(array('lacking' => array($fork('store', array(), 2)), 'more' => 0));
+$v = $fks->evaluate($node);
+check($v !== null && $v['title'] === "Local forks lack security fixes the site's report had no room to name" && $v['parts'] === array()
+	&& ($v['detail']['1. Plugin store'] ?? '') === 'copy at 1.4.1; lacks 2 more', 'a fork with a count and no fix named is still raised, with its row', json_encode($v));
+$says(array('lacking' => array($fork('store', array($fix('1.4.2'))), $fork('other', array(), 3)), 'more' => 0));
+$v = $fks->evaluate($node);
+check($v['title'] === 'A local fork lacks a security fix: store 1.4.2' && ($v['detail']['2. Plugin other'] ?? '') === 'copy at 1.4.1; lacks 3 more',
+	'and beside one that names a fix, the title counts what is named', json_encode($v));
+
+$name_128 = str_repeat('n', 128);
+$says(array('more' => 0, 'lacking' => array(
+	$fork('with/slash', array($fix('1.0.1'))), $fork($name_128 . 'n', array($fix('1.0.1'))), $fork('core', array($fix('1.0.1')), 0, 'core'),
+	$fork($name_128, array($fix('1.0.1'), $fix('1.0', 'two numbers'), $fix('1.0.2', str_repeat('z', 300)))))));
+$v = $fks->evaluate($node);
+$row = $v['detail']['1. Plugin ' . $name_128] ?? '';
+check(count($v['parts']) === 2 && strpos($row, '1.0.2: ' . str_repeat('z', 200) . ' (since') !== false && strpos($row, str_repeat('z', 201)) === false,
+	'a 128-character name is kept and a 300-character line is cut', json_encode(array_keys($v['detail'])));
+check(strpos($v['detail']['Not readable'] ?? '', '4 entries') === 0, 'a name with a slash, one of 129 characters, a type that is not one and a version of two numbers are counted as not readable',
+	(string)($v['detail']['Not readable'] ?? ''));
+$inc_probe = new IncidentRecord(NULL);
+$inc_probe->set('inc_source', 'plane:fork_security');
+$long_fixes = array();
+for ($i = 1; $i <= 5; $i++) { $long_fixes[] = $fix('1.0.' . $i, str_repeat('L', 200)); }
+$says(array('more' => 0, 'lacking' => array($fork('store', $long_fixes, 2))));
+$v = $fks->evaluate($node);
+$row = $v['detail']['1. Plugin store'] ?? '';
+check(mb_strlen($row) <= IncidentSourceForkSecurity::VALUE_MAX && substr($row, -10) === 'and 3 more' && substr_count($row, str_repeat('L', 200)) === 4
+	&& count($v['parts']) === 5, 'five long lines: whole fixes within the 1000 characters an evidence value may be, the rest counted, every fix still a part',
+	mb_strlen($row) . ': ' . substr($row, -30));
+$thirty = array();
+for ($i = 1; $i <= 30; $i++) { $thirty[] = $fork(sprintf('f%02d', $i), array($fix('1.0.1'))); }
+$says(array('more' => 0, 'lacking' => $thirty));
+$v = $fks->evaluate($node);
+check(count(preg_grep('/^\d+\. Plugin f/', array_keys($v['detail']))) === 20 && strpos($v['detail']['Not named'] ?? '', '10 more local forks') === 0,
+	'30 forks give 20 rows and count the rest', json_encode(array_keys($v['detail'])));
+
+// One pass: the incident opens holding its parts; a second fix is news to someone who ignored the first.
+$fk_signals = array();
+$fk_dispatch = IncidentReconciler::$dispatch;
+IncidentReconciler::$dispatch = function ($signal, $payload) use (&$fk_signals) { $fk_signals[] = (string)$payload['summary']; };
+$fk_pass = function () use ($fks, $node_id, &$fk_signals) {
+	$fk_signals = array();
+	return IncidentReconciler::run(array($fks->name() => $fks), array($node_id));
+};
+$fk_open = function () use ($node_id) {
+	$r = (new MultiIncidentRecord(array('node_id' => $node_id, 'source' => 'plane:fork_security'), array('inc_incident_record_id' => 'DESC')))->first();
+	if ($r !== null) { harness_register_row('inc_incident_records', 'inc_incident_record_id', $r->key); }
+	return $r;
+};
+$says(array('lacking' => array($fork('store', array($fix('1.4.2')))), 'more' => 0));
+$c = $fk_pass();
+$fk = $fk_open();
+check($c['opened'] === 1 && $fk !== null && $fk->parts() === array('plugin/store/1.4.2') && count($fk_signals) === 1, 'the incident opens, told once, holding its part', json_encode($c));
+if ($fk !== null) {
+	IncidentTriage::set($fk, IncidentRecord::TRIAGE_IGNORED, (int)make_user('fks_' . bin2hex(random_bytes(3)), 10)->key);
+	$says(array('lacking' => array($fork('store', array($fix('1.4.2'), $fix('1.4.5', 'A second hole')))), 'more' => 0));
+	$fk_pass();
+	$fk = $fk_open();
+	check($fk->triage() === IncidentRecord::TRIAGE_NEW && count($fk_signals) === 1 && strpos($fk_signals[0], 'plugin/store/1.4.5') !== false
+		&& $fk->parts() === array('plugin/store/1.4.2', 'plugin/store/1.4.5'), 'a second fix puts an ignored incident back to New and tells the superadmins', json_encode($fk_signals));
+	$says(null, false);
+	$c = $fk_pass();
+	$fk = $fk_open();
+	$cleared_words = '';
+	foreach (IncidentEvent::for_incident((int)$fk->key) as $e) {
+		if ((string)$e->get('ine_kind') === IncidentEvent::KIND_CLEARED) { $cleared_words = (string)$e->get('ine_text'); }
+	}
+	check($c['cleared'] === 1 && $cleared_words === 'The site no longer says what its local forks lack.',
+		'a site that stops saying clears it with words that do not say fixed', $cleared_words);
+}
+IncidentReconciler::$dispatch = $fk_dispatch;
+$set(array('mgn_last_status_data' => array('php' => array())));
 
 // ---------------------------------------------------------------------------
 section('One pass with every source');

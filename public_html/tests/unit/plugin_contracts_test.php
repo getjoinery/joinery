@@ -285,8 +285,12 @@ check((AdminMenuCounts::all()['harness-declared-test'] ?? null) === 4, 'a counte
 AdminMenuCounts::resetForTests();
 
 Tracking::resetForTests(true);
-check($sorted(array_keys(Tracking::sources())) === $active(array('bug_reports' => array('bug_reports.fault', 'bug_reports.report'),
+check($sorted(array_keys(array_diff_key(Tracking::sources(), Tracking::CORE_SOURCES))) === $active(array('bug_reports' => array('bug_reports.fault', 'bug_reports.report'),
 	'server_manager' => array('server_manager.incident'))), 'every declared tracking source is read', json_encode(Tracking::sources()));
+check(array_slice(array_keys(Tracking::sources()), 0, count(Tracking::CORE_SOURCES)) === array_keys(Tracking::CORE_SOURCES),
+	'core\'s own tracking sources are read before them', json_encode(array_keys(Tracking::sources())));
+check($sorted(PluginContracts::declarationOf('tracking_source')['reserved']) === $sorted(array_keys(Tracking::CORE_SOURCES)),
+	'contracts.json reserves exactly the keys core\'s sources hold', json_encode(PluginContracts::declarationOf('tracking_source')['reserved']));
 check(array_keys(Tracking::trackers()) === $active(array('boards' => array('boards.card'))), 'every declared tracker is read', json_encode(Tracking::trackers()));
 Tracking::resetForTests();
 check(Tracking::sources() === array() && Tracking::trackers() === array(), 'a test that resets Tracking sees only what it stands up');
@@ -760,11 +764,24 @@ require_once("$own/trk_a/includes/classes.php");
 require_once("$own/trk_b/includes/classes.php");
 PluginContracts::useForTest($own, array('trk_a', 'trk_b'));
 Tracking::resetForTests(true);
-check(Tracking::sources() === array('trk_b.thing' => 'B things'),
+check(array_diff_key(Tracking::sources(), Tracking::CORE_SOURCES) === array('trk_b.thing' => 'B things'),
 	'a tracking source that throws as it is read, or is declared under a key it does not answer, is left out alone', json_encode(Tracking::sources()));
 Tracking::source('trk_b.thing', array('label' => 'From code'));
 PluginContracts::forgetActiveSet();
-check(Tracking::sources() === array('trk_b.thing' => 'From code'), 'a key registered in code after the declared read stays code\'s when they are read again', json_encode(Tracking::sources()));
+check(array_diff_key(Tracking::sources(), Tracking::CORE_SOURCES) === array('trk_b.thing' => 'From code'), 'a key registered in code after the declared read stays code\'s when they are read again', json_encode(Tracking::sources()));
+// A plugin that declares a key core's own source holds: refused when it is
+// switched on, and one already on does not take the key.
+$core_key = array_keys(Tracking::CORE_SOURCES)[0];
+$put('trk_c', array('contracts' => array('tracking_source' => array(array('key' => $core_key, 'class' => "{$tag}TrkC")))),
+	"class {$tag}TrkC implements TrackingSource { public function key(): string { return '{$core_key}'; }"
+	. " public function label(): string { return 'A plugin took it'; } {$body} }\n");
+require_once("$own/trk_c/includes/classes.php");
+PluginContracts::useForTest($own, array('trk_b', 'trk_c'));
+$e = PluginContracts::errorsFor('trk_c');
+check(count($e) === 1 && strpos($e[0], "core already holds 'key' '{$core_key}'") !== false, 'a plugin that declares a key core\'s source holds is refused', json_encode($e));
+Tracking::resetForTests(true);
+check((Tracking::sources()[$core_key] ?? '') !== 'A plugin took it' && isset(Tracking::sources()[$core_key]),
+	'and one that is on all the same does not take the key', json_encode(Tracking::sources()));
 Tracking::resetForTests(true);
 
 $gate = 'public function label(): string { return \'x\'; } public function options(): array { return array(); }'

@@ -23,6 +23,7 @@
  * (tasks/PluginHealthReport.php) and its result recorded, so a management
  * node reads it with the rest of the node's status. See recordFleetReport().
  *
+ * @version 1.11 - the recorded report carries what the site's local forks lack (ForkSecurity)
  * @version 1.10 - a probe of an IPv6 address connects
  * @version 1.9 - provisioners are contracts.provisioner entries; errorsFor() checks each check at activation; one written wrong shows as a failed check
  * @version 1.8 - the fleet report carries core's Composer check (composerCheck: the composerAutoLoad setting
@@ -178,6 +179,9 @@ class PluginProvisioning {
      *  whole report rides every status report a management node receives. */
     const FLEET_REASON_MAX = 500;
     const FLEET_CHECKS_MAX = 50;
+    /** The most a recorded report may be, as JSON. The agent that carries it
+     *  drops a whole record above 64 KiB, checks and all. */
+    const FLEET_REPORT_BYTES_MAX = 61440;
 
     /**
      * Run every active plugin's provisioners declared `fleet_report`, live.
@@ -321,11 +325,38 @@ class PluginProvisioning {
      * reads the database and runs no PHP. Both read this one record, so the
      * two transports report the same answer.
      *
+     * The record also carries `fork_security`: which local forks in use lack
+     * a security fix their original has (ForkSecurity::section()). It is
+     * worked out here and not in runFleetReport(), because it builds on the
+     * section recorded last.
+     *
      * @return array the report recorded
      */
     public static function recordFleetReport() {
+        $previous = self::recordedFleetReport();
         $report = self::runFleetReport();
+        $report = self::withForkSecurity($report, ForkSecurity::for_report(
+            is_array($previous) && is_array($previous['fork_security'] ?? null) ? $previous['fork_security'] : null,
+            (string)$report['checked']));
         Setting::put(self::FLEET_REPORT_SETTING, json_encode($report));
+        return $report;
+    }
+
+    /**
+     * A report with its fork_security section. Null adds nothing: the site
+     * then does not say. The checks come first: a report that would pass
+     * FLEET_REPORT_BYTES_MAX with the section carries the section emptied,
+     * its `more` counting the forks it had, and every check as it was. Pure.
+     */
+    public static function withForkSecurity(array $report, ?array $section): array {
+        if ($section === null) {
+            return $report;
+        }
+        $report['fork_security'] = $section;
+        if (strlen((string)json_encode($report)) > self::FLEET_REPORT_BYTES_MAX) {
+            $report['fork_security'] = array('lacking' => array(), 'more' => min(ForkSecurity::MORE_MAX,
+                count((array)($section['lacking'] ?? array())) + (int)($section['more'] ?? 0)));
+        }
         return $report;
     }
 

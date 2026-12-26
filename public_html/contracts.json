@@ -376,6 +376,7 @@
         "summary": "has things that may need following to done",
         "status": "alpha",
         "unique": "key",
+        "reserved": ["core.fork_security"],
         "fields": {
             "key":   { "kind": "text",  "required": true },
             "class": { "kind": "class", "required": true, "implements": "TrackingSource" }

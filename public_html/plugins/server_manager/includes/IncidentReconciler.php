@@ -10,7 +10,8 @@
  *     that is an IncidentSourceEveryOccurrenceNew always opens a new one;
  *   - it holds and one is active: refresh its title, severity and detail when
  *     they changed, with no event and no notice, except that a warning which
- *     became critical tells the superadmins (worsened);
+ *     became critical tells the superadmins (worsened), and that a part of
+ *     the condition nobody had been told of is news (grew);
  *   - it is gone and one is active: clear it, with an event.
  * Then a cleared incident nobody had settled (new, or snoozed) is resolved,
  * saying it cleared before anyone looked: needs-you holds only what is still
@@ -49,6 +50,7 @@
  * whose alerts are off (ManagedNode::sends_alerts()) sends neither: its
  * incidents open and wait in the inbox.
  *
+ * @version 1.17 - a verdict's parts: a part nobody was told of is news whatever was decided before (grew())
  * @version 1.16 - an open warning that becomes critical tells the superadmins, once a day at most (worsened)
  * @version 1.15 - a disabled node is still asked about plane:agent_left_unasked while nobody has answered for its goodbye
  * @version 1.14 - a node whose agent moved away is asked only the sources that need no agent
@@ -90,6 +92,13 @@ class IncidentReconciler {
 
 	/** The timeline's words when an unproven fix goes back to new. */
 	const UNPROVEN_TEXT = 'Still happening 24 hours after it was resolved.';
+
+	/** The timeline's words when an incident someone had settled goes back to new because it gained a part. */
+	const GREW_TEXT = 'Something new appeared.';
+
+	/** The most parts an incident holds, and the longest a part's name may be. */
+	const PARTS_MAX = 200;
+	const PART_NAME_MAX = 200;
 
 	const SIGNAL_WARNING  = 'incident.opened';
 	const SIGNAL_CRITICAL = 'incident.opened_critical';
@@ -345,6 +354,10 @@ class IncidentReconciler {
 			} elseif ($was !== IncidentRecord::TRIAGE_IGNORED) {
 				self::notify($recent, $node, 'It came back on ' . self::node_label($node) . ' at ' . gmdate('H:i') . ' UTC.');
 			}
+			// A part it came back with that nobody was told of. All but an
+			// ignored one were just told it came back, so only the line is
+			// written; an ignored one is told as any that grows.
+			self::grew($recent, $verdict, $node, $was !== IncidentRecord::TRIAGE_IGNORED);
 			return 'reopened';
 		}
 
@@ -361,6 +374,10 @@ class IncidentReconciler {
 		$inc->set('inc_first_seen_time', $now);
 		$inc->set('inc_last_seen_time', $now);
 		self::apply_verdict($inc, $verdict);
+		// What it opens with is what its first notice tells: held, an empty
+		// list too, so the first part named later is news. Null for a source
+		// that gives no parts.
+		$inc->set('inc_parts', self::verdict_parts($verdict));
 		$inc->save();
 		IncidentEvent::record((int)$inc->key, IncidentEvent::KIND_OPENED, $now, null, '', array('severity' => (string)$inc->get('inc_severity')));
 		self::notify($inc, $node, 'It started on ' . self::node_label($node) . ' at ' . gmdate('H:i') . ' UTC.');
@@ -373,13 +390,121 @@ class IncidentReconciler {
 		$before = array((string)$inc->get('inc_title'), (string)$inc->get('inc_severity'), self::detail_json($inc->get('inc_detail')));
 		self::apply_verdict($inc, $verdict);
 		$after = array((string)$inc->get('inc_title'), (string)$inc->get('inc_severity'), self::detail_json($inc->get('inc_detail')));
-		if ($before === $after) {
+		$changed = $before !== $after;
+		if ($changed) {
+			$inc->save();
+			if (!$was_critical && $inc->is_critical()) {
+				self::worsened($inc, $node);
+			}
+		}
+		// Asked on every pass, whether or not the words changed.
+		return self::grew($inc, $verdict, $node) || $changed;
+	}
+
+	/**
+	 * The parts a verdict carries: names, each cut to PART_NAME_MAX, none
+	 * twice, at most PARTS_MAX. Null when the verdict carries none (a source
+	 * whose condition is one thing).
+	 *
+	 * @return string[]|null
+	 */
+	public static function verdict_parts(array $verdict): ?array {
+		if (!array_key_exists('parts', $verdict) || !is_array($verdict['parts'])) {
+			return null;
+		}
+		$out = array();
+		foreach ($verdict['parts'] as $part) {
+			$name = is_scalar($part) ? mb_substr(trim((string)$part), 0, self::PART_NAME_MAX) : '';
+			if ($name === '' || in_array($name, $out, true)) {
+				continue;
+			}
+			$out[] = $name;
+			if (count($out) >= self::PARTS_MAX) {
+				break;
+			}
+		}
+		return $out;
+	}
+
+	/**
+	 * What an incident holds after a verdict's parts, and which of them it
+	 * did not hold: [held after, new]. Held after is the verdict's own parts,
+	 * all of them, then what was held that the verdict no longer names, in
+	 * the order held, up to PARTS_MAX. A part the verdict still names is
+	 * never the one dropped for room, so it is never news a second time. Pure.
+	 *
+	 * @param string[] $held
+	 * @param string[] $now verdict_parts()'s answer
+	 * @return array{0: string[], 1: string[]}
+	 */
+	public static function parts_after(array $held, array $now): array {
+		return array(
+			array_slice(array_merge($now, array_values(array_diff($held, $now))), 0, self::PARTS_MAX),
+			array_values(array_diff($now, $held)),
+		);
+	}
+
+	/**
+	 * A verdict's parts against the ones this incident's people were told of
+	 * (fork_security_notice.md D9). One incident a node and source can stay
+	 * open for months, and what a person decided about it was decided about
+	 * the parts it had. A part it does not hold is news: a timeline line; a
+	 * note where the incident is followed; otherwise the superadmins are
+	 * told, and an incident someone had ignored, snoozed or resolved first
+	 * goes back to new.
+	 *
+	 * An incident that holds null (its source gave no parts when it opened)
+	 * takes the verdict's without news. One that holds a list, an empty one
+	 * too, compares. $told: the caller has just told about this change (an
+	 * incident that came back), so the line is written and nobody is told a
+	 * second time. True when what the incident holds changed.
+	 */
+	private static function grew(IncidentRecord $inc, array $verdict, ManagedNode $node, bool $told = false): bool {
+		$now = self::verdict_parts($verdict);
+		if ($now === null) {
 			return false;
 		}
-		$inc->save();
-		if (!$was_critical && $inc->is_critical()) {
-			self::worsened($inc, $node);
+		$held = $inc->parts();
+		if ($held === null) {
+			$inc->set('inc_parts', $now);
+			$inc->save();
+			return true;
 		}
+		list($after, $new) = self::parts_after($held, $now);
+		if ($after === $held) {
+			return false;
+		}
+		$inc->set('inc_parts', $after);
+		if ($new === array()) {
+			$inc->save();
+			return true;
+		}
+		$when = gmdate('Y-m-d H:i:s');
+		$names = implode(', ', array_slice($new, 0, 3)) . (count($new) > 3 ? ' and ' . (count($new) - 3) . ' more' : '');
+		IncidentEvent::record((int)$inc->key, IncidentEvent::KIND_GREW, $when, null, 'New: ' . $names . '.', array('parts' => array_slice($new, 0, 20)));
+		$summary = 'Something new appeared on ' . self::node_label($node) . ' at ' . gmdate('H:i') . ' UTC: ' . $names . '.';
+		if ($told) {
+			$inc->save();
+			return true;
+		}
+		if (Tracking::open_link_for(IncidentTracking::SOURCE, (string)(int)$inc->key) !== null) {
+			$inc->save();
+			Tracking::note(IncidentTracking::SOURCE, (string)(int)$inc->key, $summary);
+			return true;
+		}
+		$was = $inc->triage();
+		if (in_array($was, array(IncidentRecord::TRIAGE_IGNORED, IncidentRecord::TRIAGE_SNOOZED, IncidentRecord::TRIAGE_RESOLVED), true)) {
+			$inc->set('inc_triage', IncidentRecord::TRIAGE_NEW);
+			$inc->set('inc_triage_time', $when);
+			$inc->set('inc_triage_usr_user_id', null);
+			$inc->set('inc_snooze_until', null);
+			$inc->save();
+			IncidentEvent::record((int)$inc->key, IncidentEvent::KIND_TRIAGE, $when, null, self::GREW_TEXT,
+				array('from' => $was, 'to' => IncidentRecord::TRIAGE_NEW, 'grew' => true));
+		} else {
+			$inc->save();
+		}
+		self::notify($inc, $node, $summary);
 		return true;
 	}
 

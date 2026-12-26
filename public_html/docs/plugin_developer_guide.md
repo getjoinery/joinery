@@ -670,6 +670,15 @@ The key is the version that holds the fix, three numbers. The value is one line,
 
 A site with a local fork is told which fixes the fork lacks by comparing two lists: the entries its upgrade source lists for the package, and the entries in the fork's own manifest. A fix the source lists and the fork does not is shown on the fork's row. No version is compared with another, so the comparison holds however a component has been renumbered. A fork's owner who makes the same fix by hand adds the entry to the fork's manifest, and the line is gone.
 
+A fix that a fork in use lacks is told in two more places. In use means a plugin that is switched on, or a theme that is the active one, a system one or the look in use; the site serves nothing of the rest, whose row is where its lacking fixes are read.
+
+- **On the site.** The line at the top of every admin page says a local fork lacks a security fix, and Needs You lists one entry a fix, for whoever may open the Plugins page. It is core's own Needs You source, `core.fork_security` (see [Tracking](tracking.md)).
+- **On the site's management node.** An incident, `plane:fork_security`, names each fork and fix (see the Server Manager overview).
+
+The site works the answer out by itself once an hour (the **Plugin health report** task), so a site with a fork in use asks its upgrade source for the package list once a day with nobody opening a page. A fork whose answer is not known raises nothing; one whose fixes were already recorded keeps them, and the count of those the record did not name, while the answer is not known, so a source that cannot be reached takes no warning away.
+
+What ends it: make the fix in the copy and list its version under `security_fixes` in its manifest; if the copy does not need the fix, list its version all the same; or turn Updates from Joinery on to take the original again. The site's line goes at once, and the incident clears after the site's next hourly record and the management node's next status check.
+
 `ComponentBase::security_fixes_of()` reads the entries, dropping any that is not well formed; `security_fixes_missing()` compares two lists; `security_fixes_problems()` holds the rules. `tests/unit/manifest_security_fixes_test.php` reads every manifest against the last release (the newest commit that changed `VERSION`) and fails on an entry that is malformed, on a released entry that is gone or reworded, and on a new entry that names a released version or one above the manifest's own. It is the only thing that holds these rules: the publish checks no mark.
 
 #### Declaring Dependencies
@@ -2447,6 +2456,21 @@ A failed or refused plugin installer is named in the admin header notice and in 
 A provisioner declared `"fleet_report": true` also reaches the management node that manages this site. The core **Plugin health report** task runs every such check hourly (`PluginProvisioning::recordFleetReport()`) and records the results in the `plugin_fleet_report` setting: the time checked, and each check's plugin, key, label, state and reason (capped at 500 characters, at most 50 checks). The node's status carries that record as `plugin_checks` — the agent's `check_status` reads it from the database, and `GET /api/v1/management/stats` returns the same record — so both transports report one answer. On the management node, the node's Overview shows a **Plugin Checks** card, and any check whose state is not `verified` or `reachable` turns the node's health dot red.
 
 Declare it only on a check that is cheap enough to run hourly and whose failure means the site needs someone's attention; the reason is shown to the fleet operator as written.
+
+The same record carries a section beside `checks`, `fork_security`: which local forks in use lack a security fix (`ForkSecurity::section()`).
+
+```json
+"fork_security": {
+  "lacking": [
+    { "type": "plugin", "name": "store", "version": "1.4.1",
+      "fixes": [ { "version": "1.4.2", "line": "A coupon could be used twice", "since": "2026-12-27 09:00:04" } ],
+      "more": 0 }
+  ],
+  "more": 0
+}
+```
+
+An empty `lacking` says none; a record without the section says nothing, which a management node does not read as none. `since` is when the site first recorded the fix. The section names at most 20 forks and, for each, its 5 newest fixes by version, in at most 16 KiB; `more` counts what was left out at each level. The checks come first: if the record would pass 60 KiB with the section, the section is recorded empty with `more` counting its forks, because the agent carries no record above 64 KiB. Whoever reads a section reads it through `ForkSecurity::normalize()`, which holds every field to its shape and counts what does not fit.
 
 The report also carries one check of core's own, under the plugin name `core`: `outbound_mail` (`PluginProvisioning::outboundMailCheck()`). It passes when the mail service (`email_service`) or its fallback (`email_fallback_service`) is set and that provider's `validateConfiguration()` finds its settings complete: the sender uses the fallback when no service is set and tries it when the service fails, so either one working is mail leaving. A site that cannot send mail fails its node's health like a failing plugin check, since nothing it sends would leave it.
 
