@@ -9,7 +9,8 @@
 #   1. Fetches origin. Already at origin/main: done, silently.
 #   2. Waits, silently, while a publish is building (it reads this tree). Refuses, and says
 #      so, when the checkout has local edits or untracked files (someone edited the box), or
-#      when main is not a fast-forward of HEAD. What a publish that stopped part way left
+#      when main is not a fast-forward of HEAD, or when the site's database cannot be
+#      asked (then nobody knows whether a publish is building; the log says why). What a publish that stopped part way left
 #      (VERSION, the install SQL) is no edit: it is put back first, and said
 #      (ReleaseCommit::putBackLeftovers()).
 #   2a. Adds the pull's new tables and columns before the fast-forward, from a copy of the
@@ -49,6 +50,8 @@
 # Cron (the account that owns the checkout, no sudo needed), with SITE the site's folder:
 #   * * * * * SITE/maintenance_scripts/dev_tools/follow_main.sh >> SITE/logs/follow_main.log 2>&1
 #
+# @version 1.14 - nothing moves while the site's database cannot be asked, and the log says why: the script ended
+#               with only 'Broken pipe' for an account that could not read the site's config (a test server, 12-26)
 # @version 1.13 - puts back what a stopped publish left: 0.8.811's first publish failed with VERSION written
 #               (build, 12-26), and the box would have taken no commit after it, the fix included
 # @version 1.12 - new tables and columns are added before the fast-forward: an agent's check-in between it and
@@ -134,6 +137,25 @@ publish_building() {
     [ "${building:-0}" != "0" ] || pgrep -f 'publish_upgrade\.php' >/dev/null 2>&1
 }
 
+# Why the site's database cannot be asked, in words, and success; failure when it
+# answers. Unasked, nobody knows whether a publish is building, the scheduled
+# tasks cannot be held and update_database cannot run, so nothing moves.
+database_silent() {
+    [ -z "${FOLLOW_MAIN_REPO:-}" ] || return 1   # a scratch clone has no database
+    local config="$REPO/config/Globalvars_site.php" said
+    if [ ! -r "$config" ]; then
+        echo "$(id -un) cannot read $config, which names the site's database"
+        return 0
+    fi
+    said="$(site_db -Atqc 'SELECT 1' 2>&1)"
+    case $? in
+        0) return 1 ;;
+        3) echo "$config names no database and user to sign in as, or php or psql is missing"   # site_psql asked nothing
+           return 0 ;;
+    esac
+    echo "the site's database does not answer${said:+ ($(tail -1 <<<"$said" | cut -c1-200))}"
+}
+
 # The agent source, to its origin/main: fetch, refuse local edits or a
 # non-fast-forward, fast-forward. Its own subshell, so nothing it does can stop
 # the site's pull below.
@@ -145,6 +167,10 @@ follow_agent() {
         a_old="$(git rev-parse HEAD)"
         a_new="$(git rev-parse "origin/${BRANCH}")"
         [ "$a_old" = "$a_new" ] && exit 0
+        if why="$(database_silent)"; then
+            say "agent: NOT pulled $(git rev-parse --short "$a_new"): $why"
+            exit 1
+        fi
         if [ -n "$(git -c core.fileMode=false status --porcelain)" ]; then
             say "agent: NOT pulled $(git rev-parse --short "$a_new"): the checkout has local changes"
             exit 1
@@ -257,16 +283,20 @@ schema_owed() {
 hold_task_passes() {
     [ -z "${FOLLOW_MAIN_REPO:-}" ] || return 0   # a scratch clone holds nothing of this box's
     # No limit on a statement: the lock below waits on its own.
+    local line ask answer
     coproc TASK_HOLD { SITE_PSQL_SECONDS=0 site_db -Atq 2>/dev/null; }
-    printf '%s\n' "SELECT pg_advisory_lock_shared(hashtext('scheduled_tasks'), hashtext('test_hold'));" \
+    ask="${TASK_HOLD[1]:-}" answer="${TASK_HOLD[0]:-}"
+    # A psql that ended already closes the pipe, and writing into it would end this script.
+    trap '' PIPE
+    [ -n "$ask" ] && [ -n "$answer" ] && printf '%s\n' "SELECT pg_advisory_lock_shared(hashtext('scheduled_tasks'), hashtext('test_hold'));" \
         "SET lock_timeout = '90s';" \
         "SELECT pg_advisory_lock(hashtext('scheduled_tasks'), hashtext('pass'));" \
         "SELECT pg_advisory_unlock(hashtext('scheduled_tasks'), hashtext('pass'));" \
-        "SELECT 'held';" >&"${TASK_HOLD[1]}"
-    local line
-    while read -r -t 100 -u "${TASK_HOLD[0]}" line; do
+        "SELECT 'held';" 2>/dev/null >&"$ask"
+    trap - PIPE
+    while read -r -t 100 -u "$answer" line; do
         [ "$line" = "held" ] && return 0
-    done
+    done 2>/dev/null
     say "scheduled-task passes NOT held for this run"
     return 1
 }
@@ -312,6 +342,10 @@ if [ "$old" = "$new" ]; then
     # pull here would have made. It does not wait for a publish: update_database
     # moves no file a publish reads, and the site is already serving the new code.
     if schema_owed; then
+        if why="$(database_silent)"; then
+            say "update_database is owed and has not run: $why"
+            exit 1
+        fi
         say "the checkout is at $(git log -1 --format='%h %s') and update_database has not run for it"
         vendor=1
         if ! publish_building; then
@@ -333,6 +367,10 @@ if [ "$old" = "$new" ]; then
     exit 0
 fi
 
+if why="$(database_silent)"; then
+    say "NOT pulled $(git rev-parse --short "$new"): $why"
+    exit 1
+fi
 publish_building && exit 0   # a publish is reading this tree; the next minute tries again
 
 # Modes are the converger's (see 1.2), so only content and untracked files count.

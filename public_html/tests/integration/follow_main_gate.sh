@@ -15,7 +15,9 @@
 # libraries, and an update_database that failed runs again once they are in.
 # A checkout something else moved (a publish catching up) gets the update_database
 # its commits owe. What a pull declares is added to the database before it. A plugin main dropped leaves no folder of release files behind.
+# While the site's database cannot be asked nothing is pulled, and the log says why.
 #
+# @version 1.7 - nothing moves, and the log says why, while the site's database cannot be asked
 # @version 1.6 - a stopped publish's files are put back before the pull
 # @version 1.5 - new tables and columns are added from the new tree before the pull
 # @version 1.4 - a publish under way holds the pull through the stand-in; a process on the box named like one does not
@@ -253,6 +255,77 @@ chk "one holding anything else keeps that, named" "$(ls -A "$T/dev/public_html/p
 chk "the kept plugin is untouched" "$(ls "$T/dev/public_html/plugins/kept" | wc -l)" "4"
 out="$(run)"
 chk "and the next run says nothing" "${out:-quiet}" "quiet"
+
+echo "== A site whose database cannot be asked =="
+# The script as a site runs it, from its own tree and without FOLLOW_MAIN_REPO:
+# a clone holding the real script and the two files it asks the database with.
+mkdir -p "$T/work/maintenance_scripts/dev_tools" "$T/work/maintenance_scripts/install_tools"
+cp "$SCRIPT" "$T/work/maintenance_scripts/dev_tools/"
+cp "$SITE_ROOT/maintenance_scripts/install_tools/_site_db.sh" "$SITE_ROOT/maintenance_scripts/install_tools/_config_value.php" "$T/work/maintenance_scripts/install_tools/"
+printf '/config/\n' >> "$T/work/.gitignore"
+ahead site
+g clone -q "$T/origin.git" "$T/site"
+mkdir -p "$T/site/config" "$T/home2/.cache"
+g init -q -b main "$T/agent_work" && g -C "$T/agent_work" commit -q --allow-empty -m a1
+g clone -q --bare "$T/agent_work" "$T/agent.git" && g clone -q "$T/agent.git" "$T/agent_dev"
+g -C "$T/agent_work" commit -q --allow-empty -m a2 && g -C "$T/agent_work" push -q "$T/agent.git" main
+mkdir -p "$T/work/public_html/data" && echo "<?php // newer" > "$T/work/public_html/data/newer_class.php"   # what update_database applies
+ahead newer
+site_run() { HOME="$T/home2" PATH="${ANSWERS:+$T/dbbin:}$PATH" FOLLOW_MAIN_REPO='' FOLLOW_MAIN_AGENT_REPO="$T/agent_dev" FOLLOW_MAIN_COMPOSER="$T/bin/composer" \
+    FOLLOW_MAIN_UPDATE_DB="$T/bin/update_db" bash "$T/site/maintenance_scripts/dev_tools/follow_main.sh" 2>&1; }
+at() { echo "$(g -C "$T/site" log -1 --format=%s)/$(g -C "$T/agent_dev" log -1 --format=%s)"; }
+out="$(site_run)"
+chk "with no config it can read, neither the site nor the agent source moves" "$(at)" "site/a1"
+chk "and each says which file and which account" "$(grep -cE "follow_main: (agent: )?NOT pulled [0-9a-f]+: $(id -un) cannot read $T/site/config/Globalvars_site.php" <<<"$out")/$(wc -l <<<"$out")" "2/2"
+echo '<?php' > "$T/site/config/Globalvars_site.php"
+out="$(site_run)"
+chk "a config that names no database is said to be the reason" "$(at)/$(grep -cE "NOT pulled [0-9a-f]+: $T/site/config/Globalvars_site.php names no database and user" <<<"$out")/$(wc -l <<<"$out")" "site/a1/2/2"
+cat > "$T/site/config/Globalvars_site.php" <<'EOS'
+<?php
+$this->settings['dbname'] = 'follow_main_gate_none';
+$this->settings['dbusername'] = 'follow_main_gate_none';
+$this->settings['dbpassword'] = 'none';
+EOS
+before="$(calls update_db)"
+out="$(site_run)"
+chk "with a database that does not answer, nothing moves either" "$(at)" "site/a1"
+chk "and each says so" "$(grep -cE "follow_main: (agent: )?NOT pulled [0-9a-f]+: the site's database does not answer" <<<"$out")/$(wc -l <<<"$out")" "2/2"
+# A psql that answers, and a pgrep that sees no publish: this box may be running one.
+mkdir -p "$T/dbbin"
+cat > "$T/dbbin/psql" <<EOS
+#!/bin/bash
+case "\$*" in
+    *"SELECT 1"*) echo "WARNING:  said beside the answer" >&2; echo 1 ;;
+    *count*) cat "$T/publishes" ;;
+    *) while read -r l; do case "\$l" in *held*) echo held ;; esac; done ;;
+esac
+EOS
+printf '#!/bin/bash\nexit 1\n' > "$T/dbbin/pgrep"
+chmod 755 "$T/dbbin/psql" "$T/dbbin/pgrep"
+echo 1 > "$T/publishes"
+out="$(ANSWERS=1 site_run)"
+chk "a database that answers with a publish building holds both, silently" "$(at)/${out:-quiet}" "site/a1/quiet"
+echo 0 > "$T/publishes"
+out="$(ANSWERS=1 site_run)"
+chk "a database that answers and no publish: both move, and update_database runs once" "$(at)/$(($(calls update_db) - before))/$(grep -c 'NOT ' <<<"$out")" "newer/a2/1/0"
+out="$(ANSWERS=1 site_run)"
+chk "and the next run says nothing" "$(($(calls update_db) - before))/${out:-quiet}" "1/quiet"
+echo "<?php // newest" > "$T/work/public_html/data/newer_class.php"
+ahead newest
+before="$(calls update_db)"
+g -C "$T/site" pull -q origin main
+out="$(site_run)"
+chk "an update_database that is owed waits, saying why" "$(($(calls update_db) - before))/$(grep -c "follow_main: update_database is owed and has not run: the site's database does not answer" <<<"$out")/$(wc -l <<<"$out")" "0/1/1"
+
+echo "== A database that goes away while the task passes are being held =="
+sed -n '/^hold_task_passes()/,/^}/p' "$SCRIPT" > "$T/hold.sh"
+# The slow printf writes once the psql that ended at once is gone, which is what ended the script.
+for psql in 'return 3' 'sleep 0.6; return 3' 'read -r _; return 3'; do
+    out="$(timeout 20 bash -c "set -u; . '$T/hold.sh'; printf() { sleep 0.3; builtin printf \"\$@\"; }; say() { echo \"\$*\"; }; site_db() { $psql; }; hold_task_passes; echo \"on with \$?\"" 2>&1)"
+    chk "the run goes on and says they are not held ($psql)" "$(tr '\n' '/' <<<"$out")" "scheduled-task passes NOT held for this run/on with 1/"
+done
+out="$(timeout 20 bash -c "set -u; . '$T/hold.sh'; say() { echo \"\$*\"; }; site_db() { sed -un 's/.*held.*/held/p'; }; hold_task_passes; echo \"on with \$?\"" 2>&1)"
+chk "a database that answers holds them" "$out" "on with 0"
 
 echo
 echo "follow_main gate: $passed passed, $failed failed"
