@@ -7,9 +7,11 @@
 #
 # Each run:
 #   1. Fetches origin. Already at origin/main: done, silently.
-#   2. Refuses, and says so, when the checkout has local edits or untracked files
-#      (someone edited the box), when main is not a fast-forward of HEAD, or while a
-#      publish is building (it reads this tree).
+#   2. Waits, silently, while a publish is building (it reads this tree). Refuses, and says
+#      so, when the checkout has local edits or untracked files (someone edited the box), or
+#      when main is not a fast-forward of HEAD. What a publish that stopped part way left
+#      (VERSION, the install SQL) is no edit: it is put back first, and said
+#      (ReleaseCommit::putBackLeftovers()).
 #   2a. Adds the pull's new tables and columns before the fast-forward, from a copy of the
 #      new tree laid out in ~/.cache, the way a release's upgrade does
 #      (DeploymentHelper::schemaAhead()). The site answers requests throughout, and the new
@@ -47,6 +49,8 @@
 # Cron (the account that owns the checkout, no sudo needed), with SITE the site's folder:
 #   * * * * * SITE/maintenance_scripts/dev_tools/follow_main.sh >> SITE/logs/follow_main.log 2>&1
 #
+# @version 1.13 - puts back what a stopped publish left: 0.8.811's first publish failed with VERSION written
+#               (build, 12-26), and the box would have taken no commit after it, the fix included
 # @version 1.12 - new tables and columns are added before the fast-forward: an agent's check-in between it and
 #               update_database failed on a column not there yet (mgn_agent_left_unasked, build, 12-20)
 # @version 1.11 - the checkout is the one this script sits in and the database is named after it: the path
@@ -329,7 +333,14 @@ if [ "$old" = "$new" ]; then
     exit 0
 fi
 
+publish_building && exit 0   # a publish is reading this tree; the next minute tries again
+
 # Modes are the converger's (see 1.2), so only content and untracked files count.
+if [ -n "$(git -c core.fileMode=false status --porcelain)" ]; then
+    put_back="$(php -r 'require $argv[1]; $p = ReleaseCommit::putBackLeftovers($argv[2]); echo implode(", ", $p ?? array());' \
+        "$HERE/../../public_html/includes/PathHelper.php" "$REPO" 2>/dev/null)"
+    [ -z "$put_back" ] || say "put back what a publish that stopped part way left: $put_back"
+fi
 if [ -n "$(git -c core.fileMode=false status --porcelain)" ]; then
     say "NOT pulled $(git rev-parse --short "$new"): the checkout has local changes (the box is never edited; see git status)"
     exit 1
@@ -338,10 +349,6 @@ if ! git merge-base --is-ancestor "$old" "$new"; then
     say "NOT pulled $(git rev-parse --short "$new"): origin/${BRANCH} is not a fast-forward of $(git rev-parse --short "$old")"
     exit 1
 fi
-if publish_building; then
-    exit 0   # a publish is reading this tree; the next minute tries again
-fi
-
 hold_task_passes || true
 schema_ahead
 publish_building && exit 0   # one that began while the passes were held and the columns added

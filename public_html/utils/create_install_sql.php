@@ -6,15 +6,22 @@
  * Called during publish_upgrade to ensure install SQL is always up-to-date.
  *
  * Usage:
- *   php utils/create_install_sql.php VERSION FILE [--no-compress]
+ *   php utils/create_install_sql.php VERSION [FILE] [--no-compress]
  *
  * Arguments:
  *   VERSION        Required. Version number for the install SQL (e.g., 0.67)
- *   FILE           Required. Where to write it, gzip-compressed. A publish names the tree's own
+ *   FILE           Where to write it, gzip-compressed. A publish names the tree's own
  *                  maintenance_scripts/install_tools/joinery-install.sql.gz. Never a file in a
  *                  folder the web user can change: a publish runs this as root.
+ *                  Without it: uploads/joinery-install-VERSION.sql.gz of this site, written as the
+ *                  web user (WebFolder). The publisher of 0.8.810 and before calls it so and reads
+ *                  the file there, and that publisher runs this script: the agent runs the publisher
+ *                  the last release signed (joinery-agent primitives/signed_copy.go), so a publish
+ *                  has the last release's publisher and this tree's scripts.
  *   --no-compress  Optional. Write plain SQL
  *
+ * @version 1.13 - runs without FILE again: 0.8.810's publisher names none, and its publish of the next release
+ *                 stopped here (build, 2026-12-26)
  * @version 1.12 - the output file is named by the caller; it is no longer left in uploads/. It is written beside
  *                 that name and moved there whole: a run that stops part way leaves the last good file
  * @version 1.11 - folder deletes go through PathHelper::deleteTree(), which removes a link and never what it points to
@@ -76,9 +83,9 @@ if (isset($argc) && isset($argv)) {
     }
 }
 
-if (!$version || $final_output_path === '') {
-    fail("ERROR: A version and an output file are required\n" .
-        "Usage: php utils/create_install_sql.php VERSION FILE [--no-compress]\n" .
+if (!$version) {
+    fail("ERROR: A version is required\n" .
+        "Usage: php utils/create_install_sql.php VERSION [FILE] [--no-compress]\n" .
         "Example: php utils/create_install_sql.php 0.67 /tmp/joinery-install.sql.gz\n");
 }
 
@@ -147,11 +154,14 @@ try {
 
 echo "[3/10] Checking the output directory...\n";
 
-if (!is_writable(dirname($final_output_path))) {
+// With no FILE the output is made in the working directory and placed in uploads/ last.
+$uploads_file = $final_output_path !== '' ? null
+    : dirname(__DIR__, 2) . '/uploads/joinery-install-' . $version . '.sql' . ($compress ? '.gz' : '');
+if ($uploads_file === null && !is_writable(dirname($final_output_path))) {
     fail("ERROR: Output directory is not there or not writable: " . dirname($final_output_path) . "\n");
 }
 
-echo "   Output will be written to: $final_output_path\n";
+echo "   Output will be written to: " . ($uploads_file ?? $final_output_path) . "\n";
 
 // ============================================================================
 // CREATE TEMPORARY WORKING DIRECTORY
@@ -929,7 +939,7 @@ if (preg_match('/integral\s*zen/i', file_get_contents($temp_output))) {
 
 // Written beside its place and moved there last, so the file there is always a
 // whole one: a publish that stops here leaves the one it found.
-$new_output = $final_output_path . '.new';
+$new_output = ($uploads_file === null ? $final_output_path : $temp_dir . '/joinery-install.sql') . '.new';
 
 if ($compress) {
     echo "[9/10] Compressing output file...\n";
@@ -968,7 +978,14 @@ if ($file_size === 0) {
     fail("ERROR: Output file was not created, or is empty\n");
 }
 
-if (!rename($new_output, $final_output_path)) {
+if ($uploads_file !== null) {
+    try {
+        WebFolder::place($new_output, $uploads_file);
+    } catch (Exception $e) {
+        fail("ERROR: Output file could not be put in place: " . $e->getMessage() . "\n");
+    }
+    $final_output_path = $uploads_file;
+} elseif (!rename($new_output, $final_output_path)) {
     @unlink($new_output);
     fail("ERROR: Output file could not be put in place\n");
 }

@@ -16,8 +16,8 @@
  * random \restrict token, and a fresh bcrypt salt on the seed admin row — are
  * each pinned by name below, so a regression says which one came back.
  *
- * Reads the database through pg_dump; writes only its own output in a scratch
- * folder. Run: php tests/core/install_sql_deterministic_test.php
+ * Reads the database through pg_dump; writes only its own output, in a scratch
+ * folder and one file in uploads/ that it removes. Run: php tests/core/install_sql_deterministic_test.php
  */
 
 require_once(__DIR__ . '/../lib/harness.php');
@@ -27,10 +27,10 @@ $script = PathHelper::getRootDir() . '/utils/create_install_sql.php';
 $version = '0.0.' . (900000 + (getmypid() % 90000));   // never a real release number
 $out = harness_scratch_dir() . '/joinery-install.sql.gz';
 
-function isd_run($script, $version, $out) {
+function isd_run($script, $version, $out = null) {
 	$lines = array();
 	$exit = 0;
-	exec('php ' . escapeshellarg($script) . ' ' . escapeshellarg($version) . ' ' . escapeshellarg($out) . ' 2>&1', $lines, $exit);
+	exec('php ' . escapeshellarg($script) . ' ' . escapeshellarg($version) . ($out === null ? '' : ' ' . escapeshellarg($out)) . ' 2>&1', $lines, $exit);
 	return array('exit' => $exit, 'out' => implode("\n", $lines));
 }
 
@@ -52,6 +52,16 @@ $b_sql = $b !== '' ? gzdecode($b) : '';
 check($a !== '' && $a === $b, 'the compressed files are byte-identical',
 	'sha256 ' . substr(hash('sha256', $a), 0, 16) . ' vs ' . substr(hash('sha256', $b), 0, 16));
 check($a_sql !== '' && $a_sql === $b_sql, 'the SQL inside is byte-identical');
+
+// The agent runs the publisher the last release signed, against this tree's
+// scripts. 0.8.810's names no file and reads this one (build, 2026-12-26).
+section('Without a file: uploads/joinery-install-VERSION.sql.gz, where 0.8.810\'s publisher reads it');
+
+$in_uploads = dirname(PathHelper::getRootDir()) . '/uploads/joinery-install-' . $version . '.sql.gz';
+harness_defer(function () use ($in_uploads) { @unlink($in_uploads); });
+$third = isd_run($script, $version);
+check($third['exit'] === 0, 'it exits 0', substr($third['out'], -400));
+check(is_file($in_uploads) && file_get_contents($in_uploads) === $a, 'and the file there is the same bytes', $in_uploads);
 
 section('Each former source of difference, by name');
 

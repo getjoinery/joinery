@@ -597,6 +597,22 @@ check(!file_exists($repo . '/' . $fresh_bin), '  a file git never had, never sta
 check(rc_git($repo, array('diff', '--cached', '--name-only'))['out'] === array('public_html/includes/Mine.php'),
 	'  and what else was staged is untouched');
 
+// A publish that stopped part way put nothing back: follow_main.sh does, before
+// it pulls. Only when a publish's own files are all that is changed.
+file_put_contents($repo . '/public_html/VERSION', "0.8.474\n");
+file_put_contents($repo . '/' . $fresh_bin, "\x7fELF riscv\n");
+check(ReleaseCommit::putBackLeftovers($repo) === null
+	&& trim((string)file_get_contents($repo . '/public_html/VERSION')) === '0.8.474' && file_exists($repo . '/' . $fresh_bin),
+	'putBackLeftovers touches nothing while somebody\'s work is changed too');
+rc_git($repo, array('reset', '-q', '--', 'public_html/includes/Mine.php'));
+rc_git($repo, array('checkout', '-q', '--', 'public_html/includes/Mine.php'));
+$left = ReleaseCommit::putBackLeftovers($repo);
+sort($left);
+check($left === array($fresh_bin, 'public_html/VERSION') && ReleaseCommit::status($repo) === array('changed' => array(), 'untracked' => array()),
+	'  with only a stopped publish\'s files left it puts them back and names them', json_encode($left));
+check(ReleaseCommit::putBackLeftovers($repo) === array(), '  and a clean checkout has none');
+file_put_contents($repo . '/public_html/includes/Mine.php', "<?php // the owner's\n");
+
 // fastForward: refuses local changes, then catches up once they are gone.
 rc_git($repo, array('remote', 'set-url', 'origin', $bare));
 file_put_contents($other . '/later.txt', "another commit elsewhere\n");

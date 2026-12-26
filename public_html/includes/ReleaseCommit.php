@@ -61,6 +61,7 @@
  * and commits and pushes exactly those itself (commitRelease()), as
  * 'Release <version>', so one run goes from a committed tree to a release.
  *
+ * @version 1.20 - putBackLeftovers(): follow_main.sh puts back what a publish that stopped part way wrote
  * @version 1.19 - coreBlockers(): the core repository's half of ownerBlockers(), for a page, which cannot see the
  *                 agent source on a fenced machine
  * @version 1.18 - gitAnswer() keeps git's answer apart from what it said, and status(), knownFiles() and commitFiles()
@@ -986,6 +987,29 @@ class ReleaseCommit {
 			}
 		}
 		return array('exit' => 0, 'out' => array());
+	}
+
+	/**
+	 * Put back what a publish that stopped part way left changed (VERSION, the
+	 * install SQL, a raised plugin version), so the checkout can be pulled
+	 * again. Only when nothing else is changed: anything a publish does not
+	 * write is somebody's work, and then nothing is touched. For
+	 * follow_main.sh, while no publish is running.
+	 *
+	 * @return string[]|null the paths put back (none when nothing is changed), or null when the checkout was left as it is
+	 */
+	public static function putBackLeftovers($repo_root) {
+		$status = self::status($repo_root);
+		if ($status === null || self::statusUnreadable($repo_root) !== array()) {
+			return null;
+		}
+		$paths = array_merge($status['changed'], $status['untracked']);
+		foreach ($paths as $path) {
+			if (!self::publishWrite($repo_root, $path)) {
+				return null;
+			}
+		}
+		return self::restoreWrites($repo_root, $paths)['exit'] === 0 ? $paths : null;
 	}
 
 	/**

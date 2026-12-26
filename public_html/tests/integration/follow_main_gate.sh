@@ -6,16 +6,17 @@
 # env: any
 # needs: []
 # timeout: 60
-# covers: [maintenance_scripts/dev_tools/follow_main.sh]
+# covers: [maintenance_scripts/dev_tools/follow_main.sh, public_html/includes/ReleaseCommit.php]
 #
 # follow_main.sh (dev's every-minute pull of main) run against a scratch clone
 # through FOLLOW_MAIN_REPO: a file whose mode alone differs from git is the
 # host converger's doing and does not stop the pull; an edited file or an
-# untracked one does, and says so. A changed composer.lock installs its
+# untracked one does, and says so; the files a stopped publish left are put back. A changed composer.lock installs its
 # libraries, and an update_database that failed runs again once they are in.
 # A checkout something else moved (a publish catching up) gets the update_database
 # its commits owe. What a pull declares is added to the database before it. A plugin main dropped leaves no folder of release files behind.
 #
+# @version 1.6 - a stopped publish's files are put back before the pull
 # @version 1.5 - new tables and columns are added from the new tree before the pull
 # @version 1.4 - a publish under way holds the pull through the stand-in; a process on the box named like one does not
 # @version 1.3 - a dropped plugin's release files and empty folder are cleared; a kept one is untouched
@@ -111,6 +112,22 @@ chk "an untracked file stops the pull, saying so" "$(g -C "$T/dev" log -1 --form
 rm "$T/dev/stray.txt"
 out="$(run)"
 chk "with both gone it pulls" "$(g -C "$T/dev" log -1 --format=%s)" "three"
+
+echo "== What a publish that stopped part way left is put back, and the pull goes on =="
+mkdir -p "$T/work/public_html"; echo 0.8.1 > "$T/work/public_html/VERSION"
+ahead version1; run >/dev/null
+echo 0.8.2 > "$T/dev/public_html/VERSION"
+ahead version2
+touch "$T/publishing"
+out="$(run)"
+chk "a running publish keeps what it wrote, unsaid" "$(cat "$T/dev/public_html/VERSION")/${out:-quiet}" "0.8.2/quiet"
+rm -f "$T/publishing"
+echo 'echo edited' >> "$T/dev/maintenance_scripts/a.sh"
+out="$(run)"
+chk "beside somebody's edit nothing is put back, and nothing is pulled" "$(cat "$T/dev/public_html/VERSION")/$(g -C "$T/dev" log -1 --format=%s)/$(grep -c 'NOT pulled' <<<"$out")" "0.8.2/version1/1"
+g -C "$T/dev" checkout -q -- maintenance_scripts/a.sh
+out="$(run)"
+chk "with only the publish's own file changed it is put back, named, and main is pulled" "$(cat "$T/dev/public_html/VERSION")/$(g -C "$T/dev" log -1 --format=%s)/$(grep -c 'put back what a publish that stopped part way left: public_html/VERSION$' <<<"$out")" "0.8.1/version2/1"
 
 echo "== The agent source follows its own main =="
 g init -q -b main "$T/awork"
