@@ -493,6 +493,42 @@ rc_git($repo, array('push', '-q', 'origin', 'main'));
 $pushed = ReleaseCommit::onRemote($repo, ReleaseCommit::head($repo));
 check($pushed['on_remote'] === true, 'a pushed commit is on the remote', $pushed['reason']);
 check(($pushed['remote_head'] ?? null) === ReleaseCommit::head($repo), 'and the remote\'s head is named: this checkout is level with it');
+
+// follow_main.sh fetches in the same checkout every minute, and every fetch
+// rewrites .git/FETCH_HEAD, emptying it first. The last check of a publish
+// met that fetch, read an empty FETCH_HEAD and refused a release it had
+// already committed and pushed (0.8.815, 2026-12-26). So a publish's own
+// fetches neither read that file nor write it, move no ref another fetch
+// moves, and leave none of their own. What the other fetch left half
+// written is played by a file that names no commit.
+$fetch_head = $repo . '/.git/FETCH_HEAD';
+$half_written = "another fetch is writing this\n";
+// A tag on the remote: a fetch into a named ref would follow it here.
+rc_git($bare, array('tag', 'on-the-remote', 'main'));
+$tags = function () use ($repo) {
+	return implode(' ', rc_git($repo, array('tag', '-l'))['out']);
+};
+$tracking = function () use ($repo) {
+	return trim(rc_git($repo, array('rev-parse', '--verify', '--quiet', 'refs/remotes/origin/main'))['out'][0] ?? '');
+};
+$own_refs = function () use ($repo) {
+	return trim(implode("\n", rc_git($repo, array('for-each-ref', '--format=%(refname)', 'refs/joinery'))['out']));
+};
+file_put_contents($fetch_head, $half_written);
+$beside = ReleaseCommit::onRemote($repo, ReleaseCommit::head($repo));
+check($beside['on_remote'] === true && ($beside['remote_head'] ?? null) === ReleaseCommit::head($repo),
+	'the check holds while another fetch is rewriting FETCH_HEAD: it does not read that file', $beside['reason']);
+check(file_get_contents($fetch_head) === $half_written, '  and does not write it');
+check($own_refs() === '', '  and the ref it kept the fetched commit in is gone', $own_refs());
+check(trim(implode('', rc_git($bare, array('tag', '-l'))['out'])) === 'on-the-remote' && $tags() === '',
+	'  and it brought none of the remote\'s tags', $tags());
+// A commit made here and not pushed, with the remote's branch there to
+// compare it with (the unpushed one above was refused for want of a branch).
+rc_git($repo, array('commit', '-q', '--allow-empty', '-m', 'not pushed yet'));
+$ahead = ReleaseCommit::onRemote($repo, ReleaseCommit::head($repo));
+check($ahead['on_remote'] === false && strpos($ahead['reason'], 'push first') !== false,
+	'a commit ahead of the remote\'s branch is not on it, and is told to push', $ahead['reason']);
+rc_git($repo, array('push', '-q', 'origin', 'main'));
 // Another machine pushes a newer commit this checkout has not pulled yet
 // (dev follows main once a minute; 2026-11-29 a publish in that minute built
 // the older agent commit and refused it as stale).
@@ -504,7 +540,8 @@ $behind = ReleaseCommit::onRemote($repo, ReleaseCommit::head($repo));
 check($behind['on_remote'] === true && isset($behind['remote_head']) && $behind['remote_head'] !== ReleaseCommit::head($repo)
     && $behind['remote_head'] === ReleaseCommit::head($elsewhere),
     'a checkout behind its remote: its commit is public, and the newer remote head is named', $behind['reason']);
-rc_git($repo, array('merge', '-q', '--ff-only', 'FETCH_HEAD'));
+check(file_get_contents($fetch_head) === $half_written, '  still without touching FETCH_HEAD');
+rc_git($repo, array('merge', '-q', '--ff-only', (string)($behind['remote_head'] ?? '')));
 check(ReleaseCommit::head($repo) === ReleaseCommit::head($elsewhere), 'the throwaway checkout catches up for the sections below');
 
 // ---------------------------------------------------------------------------
@@ -564,8 +601,12 @@ $moved = ReleaseCommit::commitRelease($repo, array('public_html/VERSION'), 'Rele
 check(!$moved['ok'] && $moved['commit'] === null && strpos($moved['reason'], 'moved to') !== false,
 	'a remote that moved during the publish is refused, with nothing committed', $moved['reason']);
 check(ReleaseCommit::head($repo) === $before, '  the checkout is still on the commit it was built from');
-check(rc_git($repo, array('merge', '-q', '--ff-only', 'FETCH_HEAD'))['exit'] === 0,
+check(file_get_contents($fetch_head) === $half_written && $tracking() === $before && $own_refs() === '',
+	'  it read the remote without FETCH_HEAD, the remote-tracking branch or a ref left behind',
+	json_encode(array(file_get_contents($fetch_head), $tracking(), $before, $own_refs())));
+check(rc_git($repo, array('pull', '-q', '--ff-only', 'origin', 'main'))['exit'] === 0,
 	'  and still fast-forwards to the remote');
+file_put_contents($fetch_head, $half_written);
 
 // A push refused anyway (no remote to reach): the release commit is undone.
 rc_git($repo, array('remote', 'set-url', 'origin', $tmp . '/no-such-remote.git'));
@@ -626,9 +667,14 @@ rc_git($repo, array('clean', '-q', '-fd'));
 // A mode the host converger set is not a local change.
 chmod($repo . '/public_html/VERSION', 0755);
 check(ReleaseCommit::status($repo)['changed'] === array(), '  a file whose mode alone differs from git is not a change');
+file_put_contents($fetch_head, $half_written);
+$tracked = $tracking();
 $caught = ReleaseCommit::fastForward($repo);
 check($caught['ok'] && $caught['head'] === trim(rc_git($other, array('rev-parse', 'HEAD'))['out'][0] ?? ''),
 	'  and a checkout clean but for modes catches up to the remote', $caught['reason']);
+check(file_get_contents($fetch_head) === $half_written && $tracking() === $tracked && $tracked !== $caught['head'] && $own_refs() === '',
+	'  again without FETCH_HEAD, the remote-tracking branch or a ref left behind',
+	json_encode(array(file_get_contents($fetch_head), $tracking(), $tracked, $caught['head'], $own_refs())));
 
 // ---------------------------------------------------------------------------
 section('The Go toolchain pin');

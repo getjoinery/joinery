@@ -61,6 +61,10 @@
  * and commits and pushes exactly those itself (commitRelease()), as
  * 'Release <version>', so one run goes from a committed tree to a release.
  *
+ * @version 1.21 - onRemote(), commitRelease() and fastForward() fetch through fetchBranch(), which reads what it
+ *                 fetched from a ref of its own and writes neither FETCH_HEAD, the remote-tracking branch nor a tag:
+ *                 follow_main.sh's fetch of the same minute emptied FETCH_HEAD under a publish's last check,
+ *                 which refused a release already committed and pushed (0.8.815)
  * @version 1.20 - putBackLeftovers(): follow_main.sh puts back what a publish that stopped part way wrote
  * @version 1.19 - coreBlockers(): the core repository's half of ownerBlockers(), for a page, which cannot see the
  *                 agent source on a fenced machine
@@ -816,6 +820,43 @@ class ReleaseCommit {
 	}
 
 	/**
+	 * Fetch $branch from $source, a remote's name or a URL, and answer the
+	 * commit it is at there. $config is git configuration for that one call
+	 * ('-c', 'name=value', ...).
+	 *
+	 * The fetch shares nothing with any other fetch in the repository. What
+	 * it brought is kept in a ref of this process's own and read from there,
+	 * never from FETCH_HEAD: every fetch rewrites that one file, emptying it
+	 * first, and follow_main.sh fetches in the same checkout every minute. A
+	 * publish whose fetch met that one read an empty file, "Not a valid
+	 * object name FETCH_HEAD", and refused a release it had just committed
+	 * and pushed (0.8.815, 2026-12-26). The remote-tracking branch is not
+	 * moved either (--refmap=): two fetches that both move it can each fail
+	 * the other, and nothing a publish does reads it. No tag is brought
+	 * (--no-tags): a fetch into a named ref follows the remote's tags, and
+	 * those would be refs every other fetch shares.
+	 *
+	 * @return array{exit:int, out:string[], commit:?string} commit: null when
+	 *         the fetch failed or brought no commit
+	 */
+	private static function fetchBranch($repo_root, $source, $branch, array $config = array()) {
+		$ref = 'refs/joinery/fetched/' . getmypid();
+		$fetch = self::git($repo_root, array_merge($config, array('fetch', '--quiet', '--no-write-fetch-head', '--no-tags', '--refmap=',
+			$source, '+refs/heads/' . $branch . ':' . $ref)));
+		$commit = null;
+		if ($fetch['exit'] === 0) {
+			$read = self::git($repo_root, array('rev-parse', '--verify', '--quiet', $ref . '^{commit}'));
+			$named = trim($read['out'][0] ?? '');
+			if ($read['exit'] === 0 && preg_match('/^[0-9a-f]{40,64}$/', $named)) {
+				$commit = $named;
+			}
+		}
+		// The commit itself stays in the repository; only the name goes.
+		self::git($repo_root, array('update-ref', '-d', $ref));
+		return array('exit' => $fetch['exit'], 'out' => $fetch['out'], 'commit' => $commit);
+	}
+
+	/**
 	 * Whether $commit is on the public remote: an ancestor of the remote's
 	 * $branch after a credential-free fetch of its public URL. The fetch is
 	 * the one network call; a box that cannot reach the remote cannot prove
@@ -832,20 +873,17 @@ class ReleaseCommit {
 		if ($url === null) {
 			return array('on_remote' => false, 'reason' => "could not fetch: the repository has no {$remote} remote");
 		}
-		$fetch = self::git($repo_root, array('-c', 'credential.helper=', 'fetch', '--quiet', $url, $branch));
-		if ($fetch['exit'] !== 0) {
+		$fetch = self::fetchBranch($repo_root, $url, $branch, array('-c', 'credential.helper='));
+		if ($fetch['exit'] !== 0 || $fetch['commit'] === null) {
+			$said = trim(implode(' | ', array_slice($fetch['out'], -3)));
 			return array('on_remote' => false,
-				'reason' => "could not fetch {$branch} from {$url}: " . trim(implode(' | ', array_slice($fetch['out'], -3))));
+				'reason' => "could not fetch {$branch} from {$url}: " . ($said !== '' ? $said : 'the fetch brought no commit'));
 		}
-		$fetched = self::git($repo_root, array('rev-parse', 'FETCH_HEAD'));
-		$fetched = trim($fetched['out'][0] ?? '');
-		$anc = self::git($repo_root, array('merge-base', '--is-ancestor', $commit, 'FETCH_HEAD'));
+		$fetched = $fetch['commit'];
+		$anc = self::git($repo_root, array('merge-base', '--is-ancestor', $commit, $fetched));
 		if ($anc['exit'] === 0) {
-			$out = array('on_remote' => true, 'reason' => substr($commit, 0, 12) . " is on {$url} {$branch}");
-			if (preg_match('/^[0-9a-f]{40}$/', $fetched)) {
-				$out['remote_head'] = $fetched;
-			}
-			return $out;
+			return array('on_remote' => true, 'reason' => substr($commit, 0, 12) . " is on {$url} {$branch}",
+				'remote_head' => $fetched);
 		}
 		if ($anc['exit'] === 1) {
 			return array('on_remote' => false, 'reason' => substr($commit, 0, 12) . " is not on {$url} {$branch}; push first");
@@ -910,10 +948,9 @@ class ReleaseCommit {
 	 */
 	public static function commitRelease($repo_root, array $paths, $message, $remote = 'origin', $branch = 'main') {
 		$base = self::head($repo_root);
-		$fetch = self::git($repo_root, array('fetch', '--quiet', $remote, $branch));
+		$fetch = self::fetchBranch($repo_root, $remote, $branch);
 		if ($fetch['exit'] === 0) {
-			$remote_head = self::git($repo_root, array('rev-parse', 'FETCH_HEAD'));
-			$remote_head = trim($remote_head['out'][0] ?? '');
+			$remote_head = (string)$fetch['commit'];
 			if ($base !== null && $remote_head !== '' && $remote_head !== $base) {
 				return array('ok' => false, 'commit' => null, 'moved' => true, 'reason' => "{$remote} {$branch} moved to "
 					. substr($remote_head, 0, 12) . ' while this release was built from ' . substr($base, 0, 12)
@@ -1024,11 +1061,12 @@ class ReleaseCommit {
 		if ($status === null || $status['changed'] !== array() || $status['untracked'] !== array()) {
 			return array('ok' => false, 'reason' => 'the checkout has local changes', 'head' => self::head($repo_root));
 		}
-		$fetch = self::git($repo_root, array('fetch', '--quiet', $remote, $branch));
-		if ($fetch['exit'] !== 0) {
-			return array('ok' => false, 'reason' => 'could not fetch: ' . trim(implode(' | ', array_slice($fetch['out'], -2))), 'head' => self::head($repo_root));
+		$fetch = self::fetchBranch($repo_root, $remote, $branch);
+		if ($fetch['exit'] !== 0 || $fetch['commit'] === null) {
+			$said = trim(implode(' | ', array_slice($fetch['out'], -2)));
+			return array('ok' => false, 'reason' => 'could not fetch: ' . ($said !== '' ? $said : 'the fetch brought no commit'), 'head' => self::head($repo_root));
 		}
-		$merge = self::git($repo_root, array('merge', '--quiet', '--ff-only', 'FETCH_HEAD'));
+		$merge = self::git($repo_root, array('merge', '--quiet', '--ff-only', $fetch['commit']));
 		if ($merge['exit'] !== 0) {
 			return array('ok' => false, 'reason' => "{$remote} {$branch} is not a fast-forward of this checkout", 'head' => self::head($repo_root));
 		}
