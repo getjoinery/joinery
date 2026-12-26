@@ -461,6 +461,36 @@ check((new SyncDevice((int)$device->key, true))->get('sde_last_seen_time') !== n
 // cannot rewind what the owner sees.
 check((int)(new SyncDevice((int)$device->key, true))->get('sde_last_cursor') === $live_cursor,
 	'a backwards cursor does not rewind the recorded position');
+
+// The version the program says it runs is kept, so the site can tell which of
+// its computers still run a release older than a change it depends on. The
+// device checked in a moment ago and its cursor stands still: the version
+// alone has to be reason enough to write.
+check((new SyncDevice((int)$device->key, true))->get('sde_client_version') === null,
+	'a device that never named a version holds none');
+$_SERVER['HTTP_CLIENT_VERSION'] = '0.1.1';
+drive_changes_logic(array('cursor' => $live_cursor));
+$held_version = (new SyncDevice((int)$device->key, true))->get('sde_client_version');
+check($held_version === '0.1.1', 'a check-in records the client-version the device sends',
+	'got ' . var_export($held_version, true));
+$_SERVER['HTTP_CLIENT_VERSION'] = '0.1.2';
+drive_changes_logic(array('cursor' => $live_cursor));
+$held_version = (new SyncDevice((int)$device->key, true))->get('sde_client_version');
+check($held_version === '0.1.2', 'a program that updated itself says so within the hour',
+	'got ' . var_export($held_version, true));
+unset($_SERVER['HTTP_CLIENT_VERSION']);
+$dblink->prepare("UPDATE sde_sync_devices SET sde_last_seen_time = NULL WHERE sde_sync_device_id = ?")
+	->execute(array((int)$device->key));
+drive_changes_logic(array('cursor' => $live_cursor));
+$held = new SyncDevice((int)$device->key, true);
+check($held->get('sde_last_seen_time') !== null && $held->get('sde_client_version') === '0.1.2',
+	'a check-in that names no version keeps the one recorded',
+	'got ' . var_export($held->get('sde_client_version'), true));
+$_SERVER['HTTP_CLIENT_VERSION'] = "0.1.3\x00<b>";
+drive_changes_logic(array('cursor' => $live_cursor));
+check((new SyncDevice((int)$device->key, true))->get('sde_client_version') === '0.1.2',
+	'a header that is no version is not stored');
+unset($_SERVER['HTTP_CLIENT_VERSION']);
 $session->set_api_user($owner->key);
 
 $renamed = drive_device_rename_logic(array('device_id' => (int)$device->key, 'name' => 'Studio PC'));

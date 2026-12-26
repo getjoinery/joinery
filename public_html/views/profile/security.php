@@ -402,7 +402,13 @@ $pac_writer->end_form();
                                            aria-label="Device name">
                                     <button type="submit" class="btn btn-secondary">Rename</button>
                                 </form>
-                                <span class="jy-text-muted"><?php echo htmlspecialchars(SyncDevice::platform_label((string)$sync_device->get('sde_platform'))); ?></span>
+                                <span class="jy-text-muted"><?php
+                                    echo htmlspecialchars(SyncDevice::platform_label((string)$sync_device->get('sde_platform')));
+                                    $device_version = (string)$sync_device->get('sde_client_version');
+                                    if ($device_version !== '') {
+                                        echo ' &middot; version ' . htmlspecialchars($device_version);
+                                    }
+                                ?></span>
                             </td>
                             <td><?php echo htmlspecialchars(LibraryFunctions::convert_time($sync_device->get('sde_create_time'), 'UTC', $tz, 'M j, Y')); ?></td>
                             <td><?php echo $seen

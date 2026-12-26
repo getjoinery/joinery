@@ -1127,8 +1127,11 @@ actions answer whatever the setting, each for the caller's own devices.
 
 **Liveness comes for free.** When the caller of `drive_changes` maps to a
 `SyncDevice`, the handler stamps `sde_last_seen_time` (throttled to hourly, like
-`apk_last_used_time`) and `sde_last_cursor` from the request. There is no
-separate heartbeat call and therefore no client that can forget to send one, and
+`apk_last_used_time`) and `sde_last_cursor` from the request, and
+`sde_client_version` from its `client-version` header whenever that names
+another version than the row holds; a row with no version counts as older than
+any release. There is no separate heartbeat call and therefore no client that
+can forget to send one, and
 the security page can say "last synced 4 minutes ago" — which is what makes a
 stalled device visible instead of silent.
 

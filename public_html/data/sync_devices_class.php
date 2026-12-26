@@ -23,6 +23,7 @@ require_once(PathHelper::getIncludePath('includes/SystemBase.php'));
  * Soft delete means unlinked. Revoking a device also revokes its key — see
  * drive_device_revoke.
  *
+ * @version 1.2.1 - touch_seen() stores the client-version the device sends
  * @version 1.2.0 - phone platforms (ios, android); platform_label()
  * @version 1.1.0 - sde_vault_scopes: which vault secrets this device was handed
  * @version 1.0.0
@@ -107,45 +108,75 @@ class SyncDevice extends SystemBase {
 	}
 
 	/**
-	 * Record that this device checked in, and how far through the change feed it
-	 * has acknowledged.
+	 * Record that this device checked in, how far through the change feed it
+	 * has acknowledged, and which version of its program it runs.
 	 *
 	 * Throttled to once an hour like apk_last_used_time: a sync client polls
 	 * constantly, and "synced 4 minutes ago" does not need minute precision at
 	 * the cost of a write per poll. The cursor is written whenever it moves
 	 * forward, because that one is the number the user actually reads when they
-	 * are wondering why a device looks stuck.
+	 * are wondering why a device looks stuck. The version is written whenever
+	 * the request names another one than the row holds: a device that updated
+	 * itself says so on its next request, which is how the site tells which of
+	 * its computers still run a release older than a change it depends on.
 	 */
 	public function touch_seen($cursor = null) {
 		$now = gmdate('Y-m-d H:i:s');
 		$last = $this->get('sde_last_seen_time');
 		$stale = ($last === null || $last === '' || $last < gmdate('Y-m-d H:i:s', time() - 3600));
 		$cursor_moved = ($cursor !== null && (int)$cursor > (int)$this->get('sde_last_cursor'));
+		$version = self::request_client_version();
+		$version_changed = ($version !== null && $version !== (string)$this->get('sde_client_version'));
 
-		if (!$stale && !$cursor_moved) {
+		if (!$stale && !$cursor_moved && !$version_changed) {
 			return;
 		}
 		// Written straight through rather than via save(): this fires on a read
 		// action, and a check-in must never be able to fail the request it rode
-		// in on or rewrite any other field of the row.
+		// in on or rewrite any other field of the row. A request that names no
+		// version leaves the one the row holds.
 		$dblink = DbConnector::get_instance()->get_db_link();
 		try {
 			if ($cursor_moved) {
 				$q = $dblink->prepare(
-					"UPDATE sde_sync_devices SET sde_last_seen_time = ?, sde_last_cursor = ?
+					"UPDATE sde_sync_devices SET sde_last_seen_time = ?, sde_last_cursor = ?,
+					        sde_client_version = COALESCE(CAST(? AS varchar(32)), sde_client_version)
 					  WHERE sde_sync_device_id = ?");
 				// Observation: the device checked in, on whatever request it rode.
-				SystemBase::server_initiated_write(function () use ($q, $now, $cursor) { $q->execute(array($now, (int)$cursor, (int)$this->key)); });
+				SystemBase::server_initiated_write(function () use ($q, $now, $cursor, $version) { $q->execute(array($now, (int)$cursor, $version, (int)$this->key)); });
 				$this->set_as_stored('sde_last_cursor', (int)$cursor);
 			} else {
 				$q = $dblink->prepare(
-					"UPDATE sde_sync_devices SET sde_last_seen_time = ? WHERE sde_sync_device_id = ?");
-				SystemBase::server_initiated_write(function () use ($q, $now) { $q->execute(array($now, (int)$this->key)); });
+					"UPDATE sde_sync_devices SET sde_last_seen_time = ?,
+					        sde_client_version = COALESCE(CAST(? AS varchar(32)), sde_client_version)
+					  WHERE sde_sync_device_id = ?");
+				SystemBase::server_initiated_write(function () use ($q, $now, $version) { $q->execute(array($now, $version, (int)$this->key)); });
 			}
 			$this->set_as_stored('sde_last_seen_time', $now);
+			if ($version !== null) {
+				$this->set_as_stored('sde_client_version', $version);
+			}
 		} catch (Exception $e) {
 			error_log('SyncDevice::touch_seen failed for sde=' . $this->key . ': ' . $e->getMessage());
 		}
+	}
+
+	/**
+	 * The version the calling program says it is, from its client-version
+	 * header (the desktop sends its workspace version on every request), or
+	 * null when the request names none or names something no version looks
+	 * like: a header is the caller's to write, and only a version is stored.
+	 */
+	private static function request_client_version() {
+		$raw = $_SERVER['HTTP_CLIENT_VERSION'] ?? null;
+		if (!is_string($raw)) {
+			return null;
+		}
+		$raw = trim($raw);
+		if ($raw === '' || strlen($raw) > 32 || !preg_match('/^[0-9A-Za-z][0-9A-Za-z.+~-]*$/', $raw)) {
+			return null;
+		}
+		return $raw;
 	}
 
 	/**
