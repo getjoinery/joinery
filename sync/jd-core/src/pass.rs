@@ -1681,9 +1681,33 @@ pub fn run_pass(
                 env.store.put_entry(&claimant)?;
             }
         }
-        if !entry.remote_deleted && written_off.contains(&entry.id) {
-            declined!(traced_id);
+        // Bytes refused here (`download`) are not asked for again, and the copy
+        // on this disk may be the only good one: an edit of it goes up, on top
+        // of the version refused, which stays in the file's history. Only where
+        // the details open here, which says the key held is the file's.
+        //
+        // Nothing is agreed for it. The refused version is left out of this
+        // round's comparison (`brought`, below), and the record keeps its
+        // agreement: written into the record, an edit taken back
+        // before its upload landed left this computer on the old version for
+        // good. `upload` names the refused version as its base by the same mark.
+        let edit_over_a_refusal = !entry.remote_deleted && written_off.contains(&entry.id);
+        if edit_over_a_refusal {
+            let edited = matches!(
+                scan.change_for(entry.id),
+                Some(crate::scan::LocalChange::Edited { .. } | crate::scan::LocalChange::MovedAndEdited { .. })
+            );
+            if !(edited && entry.is_encrypted && entry.content_id.is_some()) {
+                declined!(traced_id);
+            }
         }
+        // The server's side of this round, for both places it is worked out: a
+        // refused version is no change to bring here.
+        let brought = |remote: Delta| match remote {
+            Delta::Edited { .. } if edit_over_a_refusal => Delta::None,
+            Delta::MovedAndEdited { to, .. } if edit_over_a_refusal => Delta::Moved { to },
+            other => other,
+        };
 
         // Something created here that the server has not named yet. There is no
         // remote side to compare against, so it stays a creation every pass
@@ -2288,7 +2312,7 @@ pub fn run_pass(
                 }
                 let mut agreed_there = entry.clone();
                 agreed_there.synced_placement = Some(entry.remote.clone());
-                let remote = remote_delta(&agreed_there, &observed_remote(&entry));
+                let remote = brought(remote_delta(&agreed_there, &observed_remote(&entry)));
                 let go = match (&local, &remote) {
                     (Delta::Moved { .. } | Delta::MovedAndEdited { .. } | Delta::Deleted, _) => true,
                     (Delta::None, Delta::Deleted) => true,
@@ -2321,7 +2345,7 @@ pub fn run_pass(
                 declined!(traced_id);
             }
         }
-        let remote = remote_delta(&entry, &observed_remote(&entry));
+        let remote = brought(remote_delta(&entry, &observed_remote(&entry)));
         if local.is_none() && remote.is_none() {
             declined!(traced_id);
         }
@@ -2644,6 +2668,25 @@ fn note_whether_refusals_are_reasoned(env: &ExecEnv, answer: &Value) -> Result<(
     Ok(())
 }
 
+/// The store's note that this server keeps a file's sealed details together
+/// with its content: a restored version brings its own, a new version is
+/// refused without them, and a rename names the ones it was sealed from. Only
+/// for such a server does this device seal the content's hash into them
+/// (`FileMetadata::sha`): on another, a version restored in the browser would
+/// be held to the hash of the one it replaced, and refused by every computer.
+pub(crate) const DETAILS_FOLLOW_CONTENT: &str = "details_follow_content";
+
+/// Keep the server's word for it. Never taken back: a server that stops saying
+/// so could otherwise switch the hash off.
+fn note_whether_details_follow(env: &ExecEnv, answer: &Value) -> Result<(), ExecError> {
+    if answer.get("details").and_then(Value::as_str) == Some("follow_content")
+        && env.store.get_meta(DETAILS_FOLLOW_CONTENT)?.is_none()
+    {
+        env.store.set_meta(DETAILS_FOLLOW_CONTENT, "1")?;
+    }
+    Ok(())
+}
+
 /// Read the change feed, or walk the whole index when the feed cannot be
 /// resumed.
 ///
@@ -2664,6 +2707,7 @@ fn poll_remote(env: &ExecEnv) -> Result<RemotePoll, ExecError> {
         json!({ "cursor": cursor, "limit": FEED_BATCH, "scope": "mine" }),
     )?;
     note_whether_refusals_are_reasoned(env, &feed)?;
+    note_whether_details_follow(env, &feed)?;
     let next = feed
         .get("next_cursor")
         .and_then(Value::as_i64)
@@ -2810,6 +2854,7 @@ pub fn walk_index(env: &ExecEnv) -> Result<Vec<(EntityId, RemoteState)>, ExecErr
             .api
             .action("drive_index", json!({ "after_id": token, "limit": 500, "scope": "mine" }))?;
         note_whether_refusals_are_reasoned(env, &page)?;
+        note_whether_details_follow(env, &page)?;
         for item in page
             .get("items")
             .and_then(Value::as_array)
@@ -3017,6 +3062,19 @@ pub(crate) fn absorb_remote(
                 }
             }
             env.store.put_entry(&entry)?;
+            // Bytes refused here (`download`) are over once the server holds
+            // other bytes or another key for the file, or details that name
+            // the bytes it holds. The notice goes with them: a version put
+            // back that this computer already has needs no download, so no
+            // operation would ever take it away. What comes down instead and
+            // is refused too says so itself.
+            if entry.is_encrypted
+                && env.store.has_unreadable(id)?
+                && (!env.store.written_off_now()?.contains(&id) || details_fit(env, &entry, state))
+            {
+                env.store.clear_unreadable(id)?;
+                env.store.dismiss_issues_about(id, "withdrawn")?;
+            }
         }
         None => {
             // Something on the server this device has never heard of. It gets an
@@ -3177,6 +3235,25 @@ pub(crate) fn open_metadata(env: &ExecEnv, entry: &mut Entry, state: &RemoteStat
     // before it describes other bytes.
     entry.remote_modified_time = meta.mtime;
     true
+}
+
+/// Whether the details in this answer were sealed with the content in it. Ones
+/// that carry no hash do not say so: older details handed back would otherwise
+/// lift a refusal of bytes they never named.
+fn details_fit(env: &ExecEnv, entry: &Entry, state: &RemoteState) -> bool {
+    let (Some(vault), Some(wrapped), Some(blob), Some(content)) = (
+        env.vault,
+        entry.wrapped_file_key.as_deref(),
+        state.encrypted_metadata.as_deref(),
+        state.content.as_ref(),
+    ) else {
+        return false;
+    };
+    vault
+        .open_file_key(wrapped)
+        .ok()
+        .and_then(|key| jd_crypto::drive::decrypt_metadata(blob, &key).ok())
+        .is_some_and(|meta| meta.sha.is_some_and(|sha| sha.eq_ignore_ascii_case(&content.sha256)))
 }
 
 /// The remote state as currently recorded for an entry.

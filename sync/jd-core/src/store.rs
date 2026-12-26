@@ -2029,15 +2029,24 @@ impl Store {
     /// now owes, as one step: a device killed between the two would come back
     /// with an agreement nothing is ever going to make true on the server, or
     /// with a move queued against an agreement that still names the old path.
-    pub fn agree_and_owe_move(&self, entry: &Entry, to: &Placement, key: &str) -> StoreResult<()> {
+    ///
+    /// The move's idempotency key is `base` with the record, the journal row
+    /// and the time: no other request is ever offered under it, whatever
+    /// `base` is. It never holds the name. The key is a header the server
+    /// reads, and a sealed file's name must not reach the server.
+    pub fn agree_and_owe_move(&self, entry: &Entry, to: &Placement, base: &str, now_ms: u64) -> StoreResult<()> {
         self.conn.execute("BEGIN IMMEDIATE", [])?;
         let result = (|| -> StoreResult<()> {
             self.put_entry(entry)?;
-            self.queue_op(
+            let op_id = self.queue_op(
                 "move_remote",
                 entry.id,
                 &serde_json::json!({ "parent": to.parent, "name": to.name }).to_string(),
-                key,
+                base,
+            )?;
+            self.conn.execute(
+                "UPDATE ops SET idempotency_key = ?2 WHERE op_id = ?1",
+                params![op_id, format!("{base}-owner-{}-{op_id}-{now_ms}", entry.id.server_id)],
             )?;
             Ok(())
         })();
@@ -2160,6 +2169,16 @@ impl Store {
             out.insert(row?);
         }
         Ok(out)
+    }
+
+    /// Whether anything was written off for this entity, as of now or before.
+    pub fn has_unreadable(&self, entity: EntityId) -> StoreResult<bool> {
+        let n: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM unreadable WHERE entity_type = ?1 AND server_id = ?2",
+            params![entity.entity_type.to_string(), entity.server_id],
+            |r| r.get(0),
+        )?;
+        Ok(n > 0)
     }
 
     /// Drop the note, for when the file is forgotten entirely.
@@ -2944,6 +2963,31 @@ mod tests {
         assert_eq!(s.cursor().unwrap(), 0);
         s.set_cursor(918).unwrap();
         assert_eq!(s.cursor().unwrap(), 918);
+    }
+
+    /// The key is a header the server reads, so the name a sealed file moved
+    /// to is not in it; and two follows are two requests, even one to a name
+    /// it stood under before, from a base that is the same words every time.
+    #[test]
+    fn a_move_owed_for_a_file_moved_aside_is_keyed_apart_and_without_its_name() {
+        let s = Store::open_in_memory().unwrap();
+        let mut e = entry(17, "secret plan 文件.txt");
+        e.is_encrypted = true;
+        let to = Placement { parent: Some(5), name: "secret plan 文件 (conflicted copy).txt".into() };
+        for _ in 0..2 {
+            s.agree_and_owe_move(&e, &to, "rescue", 1_000).unwrap();
+        }
+        let ops = s.queued_ops().unwrap();
+        assert_eq!(ops.len(), 2);
+        assert_ne!(ops[0].idempotency_key, ops[1].idempotency_key, "a second follow is a request of its own");
+        for op in &ops {
+            assert!(
+                op.idempotency_key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'),
+                "the key holds more than ids: {}",
+                op.idempotency_key
+            );
+            assert!(op.idempotency_key.starts_with("rescue-owner-17-"), "{}", op.idempotency_key);
+        }
     }
 
     #[test]

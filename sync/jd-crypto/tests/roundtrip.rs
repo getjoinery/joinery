@@ -4,6 +4,7 @@
 
 use jd_crypto::drive::{self, FileKey, FileMetadata, CHUNK_BYTES};
 use jd_crypto::vault;
+use sha2::{Digest, Sha256};
 
 fn patterned(len: usize, mul: usize, add: usize) -> Vec<u8> {
     (0..len).map(|i| ((i * mul + add) & 0xff) as u8).collect()
@@ -129,6 +130,30 @@ fn metadata_round_trips_with_mtime_and_tolerates_unknown_fields() {
     )
     .unwrap();
     assert_eq!(drive::decrypt_metadata(&future, &fk).unwrap().name, "x");
+}
+
+#[test]
+fn the_stored_hash_rides_in_the_details_and_a_rename_keeps_it() {
+    let fk = FileKey::generate();
+    let cid = drive::new_content_id();
+    let cipher = drive::encrypt_content(b"some content", &fk, &cid);
+    let sha: String = Sha256::digest(&cipher).iter().map(|b| format!("{b:02x}")).collect();
+    let mut meta = FileMetadata::new("a.txt", "text/plain", 12, &cid);
+    meta.sha = Some(sha.clone());
+    let blob = drive::encrypt_metadata(&meta, &fk).unwrap();
+    let mut opened = drive::decrypt_metadata(&blob, &fk).unwrap();
+    assert_eq!(opened.sha.as_deref(), Some(sha.as_str()), "sealed and read back");
+
+    // A rename reseals what it opened, the hash with it.
+    opened.name = "b.txt".into();
+    let renamed = drive::decrypt_metadata(&drive::encrypt_metadata(&opened, &fk).unwrap(), &fk).unwrap();
+    assert_eq!(renamed.sha.as_deref(), Some(sha.as_str()), "a rename keeps it");
+
+    // Details sealed before it carry none, and are read as they were; none is
+    // written for them either.
+    let older = FileMetadata::new("c.txt", "text/plain", 1, &cid);
+    assert!(drive::decrypt_metadata(&drive::encrypt_metadata(&older, &fk).unwrap(), &fk).unwrap().sha.is_none());
+    assert!(!serde_json::to_string(&older).unwrap().contains("sha"), "no field for a blob without one");
 }
 
 #[test]

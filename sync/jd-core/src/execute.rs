@@ -2248,19 +2248,13 @@ fn the_owner_follows_its_file(
         crate::pass::say_it_is_held(env, &owner)?;
         return Ok(());
     }
-    // Keyed on everything the request says. One op can make room more than
-    // once -- a download retried after its rename failed, with something new
-    // standing at the first aside name, or another owner's file in the way --
-    // and the server refuses for good a key offered again with a different
-    // body (`idempotency_key_reused`), leaving the entity busy with a move
-    // that never completes. The same follow repeated is the same request.
-    let owed_key = format!(
-        "{key}-owner-{}-{}-{}",
-        owner.id.server_id,
-        to.parent.map_or_else(|| "root".to_string(), |p| p.to_string()),
-        to.name
-    );
-    env.store.agree_and_owe_move(&owner, &to, &owed_key)?;
+    // A key of its own for each follow, made with its journal row. One op can
+    // make room more than once -- a download retried after its rename failed,
+    // with something new standing at the first aside name, or another owner's
+    // file in the way -- and the server refuses for good a key offered again
+    // with a different body (`idempotency_key_reused`), leaving the entity
+    // busy with a move that never completes.
+    env.store.agree_and_owe_move(&owner, &to, key, (env.now_ms)())?;
     Ok(())
 }
 
@@ -2667,6 +2661,61 @@ fn download(env: &ExecEnv, op: &Op) -> Result<OpOutcome, ExecError> {
             "this encrypted file's details have not been read yet".into(),
         ));
     }
+    // The details carry the hash of the container they were sealed with
+    // (`FileMetadata::sha`), which only a holder of the key can write. The
+    // checks after the transfer hold the bytes to the hash and size the server
+    // reports, and a server that reports other bytes with numbers to match
+    // passes them: a container cut after a whole chunk, emptied, or made of two
+    // versions' chunks decrypts. One whose details name other bytes is asked
+    // once more, and is then written off against this content and this key, as
+    // bytes that do not open are. Nothing of it is fetched, the copy on this
+    // computer stays, and the issue says why. Details without the hash are
+    // read as before.
+    //
+    // An answer without details that open is not one of those: the server
+    // leaves out what would convict it, and the record says this file has them
+    // (`content_id`). It is asked again, with the usual backoff.
+    let sealed = match file_key.as_ref().map(|key| sealed_sha(&item, key)) {
+        None => None,
+        Some(Some(sealed)) => sealed,
+        Some(None) => {
+            return Ok(OpOutcome::Retry(
+                "the server's answer for this encrypted file came without its details, so its bytes cannot be checked".into(),
+            ))
+        }
+    };
+    if let Some(sealed) = sealed {
+        if sealed != want_sha {
+            let Some(fresh) = stat(env, op.entity, true)? else {
+                // As `gone` above says it: the server looked and has no such file.
+                let mut entry = entry;
+                entry.remote_deleted = true;
+                env.store.put_entry(&entry)?;
+                return Ok(OpOutcome::Overtaken("the server no longer has it".into()));
+            };
+            let fresh_says = fresh.get("content_sha256").and_then(Value::as_str);
+            let fresh_sealed = file_key.as_ref().and_then(|key| sealed_sha(&fresh, key)).flatten();
+            if fresh_sealed.is_none() || fresh_sealed.as_deref() == fresh_says {
+                // A retry, not a decision to make again at once: a server that
+                // answers the two looks differently every time is then said.
+                return Ok(OpOutcome::Retry(
+                    "the server's two answers about this encrypted file do not agree, so its bytes cannot be checked yet".into(),
+                ));
+            }
+            env.store.mark_unreadable(
+                op.entity,
+                &ContentId { sha256: want_sha, size: want_size },
+                entry.wrapped_file_key.as_deref(),
+                (env.now_ms)() as i64,
+            )?;
+            return Ok(OpOutcome::Withdrawn(
+                "the server holds other bytes for this encrypted file than its details were sealed with, \
+                 so none of them were written to this computer and anything of it here stays as it was; \
+                 an edit made here goes up as its next version"
+                    .into(),
+            ));
+        }
+    }
 
     // Nothing at the folder's name: the user renamed or removed it since the
     // pass looked, and the spool will not make it again (`Vfs::spool`). The
@@ -2765,6 +2814,16 @@ fn download(env: &ExecEnv, op: &Op) -> Result<OpOutcome, ExecError> {
                     .and_then(Value::as_str)
                     .ok_or_else(|| ExecError::Contract("re-minted export has no link".into()))?
                     .to_string();
+            }
+            // A link the server handed out a moment ago, answering 404: the
+            // bytes are missing there, or its file store does not answer.
+            // `drive_stat` has just said the file is there, and a deletion
+            // reaches this computer by the change feed, so it is a fault to
+            // wait out, not a file gone. Read as overtaken it was asked for
+            // again at once on every pass, for ever, with nothing said (B661).
+            Err(ProtoError::Api { status: 404, message, .. }) => {
+                spool.discard();
+                return Ok(OpOutcome::Retry(format!("its link answered 404: {message}")));
             }
             Err(e) => {
                 // Whatever landed stays in the spool; the spool is discarded
@@ -3131,6 +3190,16 @@ fn content_time(item: &Value, file_key: Option<&jd_crypto::drive::FileKey>) -> O
     }
 }
 
+/// The container hash sealed into an encrypted file's details, from the same
+/// answer as the rest. The outer `None` is an answer whose details are missing
+/// or do not open, which says nothing of the bytes; the inner one is details
+/// that were sealed without a hash.
+fn sealed_sha(item: &Value, key: &jd_crypto::drive::FileKey) -> Option<Option<String>> {
+    let blob = item.get("encrypted_metadata").and_then(Value::as_str)?;
+    let meta = jd_crypto::drive::decrypt_metadata(blob, key).ok()?;
+    Some(meta.sha.map(|sha| sha.to_ascii_lowercase()))
+}
+
 fn upload(env: &ExecEnv, op: &Op, as_new: Option<Placement>) -> Result<OpOutcome, ExecError> {
     let Some(entry) = require_entry(env, op.entity)? else {
         return Ok(OpOutcome::Overtaken(
@@ -3165,8 +3234,16 @@ fn upload(env: &ExecEnv, op: &Op, as_new: Option<Placement>) -> Result<OpOutcome
     // conflicted copy. The one exception is a head this device sent itself, an
     // encrypted version whose answer was lost: that is this device's own
     // earlier save, so it becomes the agreement and this edit goes on top.
+    //
+    // And a head this device refused for good (`mark_unreadable`): nothing of
+    // it is on this disk and nothing of it is asked for again, so there are no
+    // two sides to keep here. The edit goes on top of it, and it stays in the
+    // file's history.
+    let written_off =
+        as_new.is_none() && entry.is_encrypted && env.store.written_off_now()?.contains(&entry.id);
     let entry = if as_new.is_none()
         && !op.entity.is_provisional()
+        && !written_off
         && crate::reconcile::server_moved_past_agreement(&entry)
     {
         let head = entry.remote_content.clone();
@@ -3530,8 +3607,12 @@ fn upload(env: &ExecEnv, op: &Op, as_new: Option<Placement>) -> Result<OpOutcome
         // What this version was based on: the head this device last agreed,
         // as the server named it (ciphertext, for an encrypted file). Without
         // it a version replaces whatever the head holds (B10).
+        // A version refused here for good is the head the edit goes on top of:
+        // it was never agreed, and nothing of it is on this disk.
         base_sha256: file_id.and_then(|_| {
-            if entry.is_encrypted {
+            if entry.is_encrypted && written_off {
+                entry.remote_content.as_ref()
+            } else if entry.is_encrypted {
                 entry.synced_remote_content.as_ref()
             } else {
                 entry.synced_content.as_ref()
@@ -4406,16 +4487,6 @@ fn encrypt_for_upload(
         }
     }
 
-    let mut meta = jd_crypto::drive::FileMetadata::new(
-        name,
-        crate::mime::for_name(name),
-        plain_size,
-        &content_id,
-    );
-    meta.mtime = mtime;
-    let metadata = jd_crypto::drive::encrypt_metadata(&meta, &file_key)
-        .map_err(|e| ExecError::Contract(format!("sealing file metadata: {e}")))?;
-
     let mut scratch = env.vfs.scratch()?;
     // From the upload's own handle, from its start: the file whose identity
     // was checked and whose plaintext was hashed.
@@ -4433,6 +4504,23 @@ fn encrypt_for_upload(
         std::io::copy(reader, &mut encryptor)?;
         hex(&encryptor.finish()?.hasher.finalize())
     };
+
+    // Sealed after the bytes, so they carry the hash of the container this
+    // device made (`FileMetadata::sha`): a reader holds what the server sends
+    // to it, and a server cannot write another.
+    let mut meta = jd_crypto::drive::FileMetadata::new(
+        name,
+        crate::mime::for_name(name),
+        plain_size,
+        &content_id,
+    );
+    meta.mtime = mtime;
+    // Only for a server that keeps the two together (`DETAILS_FOLLOW_CONTENT`).
+    if env.store.get_meta(crate::pass::DETAILS_FOLLOW_CONTENT)?.is_some() {
+        meta.sha = Some(cipher_sha256.clone());
+    }
+    let metadata = jd_crypto::drive::encrypt_metadata(&meta, &file_key)
+        .map_err(|e| ExecError::Contract(format!("sealing file metadata: {e}")))?;
 
     Ok(Ok(Packed {
         bytes: scratch.finish()?,
@@ -5707,9 +5795,13 @@ fn move_remote(
     // Only for a rename: a move alone sends no name, and resealing for it asked
     // the blob about a name the move does not change.
     //
-    // Where the op was decided against, it says so as a plaintext rename does,
-    // but of the blob: the server cannot read the name, so it is asked whether
-    // the blob it holds is the one this was sealed from.
+    // It says which blob it was sealed from, as a plaintext rename says where
+    // it was decided against: the server cannot read the name, so it is asked
+    // whether the blob it holds is that one. Said on every sealed rename, an
+    // owed move with no `from` too (a file set aside to make room): the blob
+    // also names the content's hash, and a rename that names no base would put
+    // back the details of content a new version has replaced, so the server
+    // refuses one.
     let sealed_name = entry.is_encrypted && op.entity.entity_type == EntityType::File;
     let sealed_body = if sealed_name && entry.remote.name != to.name {
         let params: Value = serde_json::from_str(&op.params).unwrap_or_else(|_| json!({}));
@@ -5735,7 +5827,7 @@ fn move_remote(
             "entity_id": op.entity.server_id,
             "encrypted_metadata": blob,
         });
-        if let (Some(base), true) = (base, at.borrow().is_some()) {
+        if let Some(base) = base {
             body["from_metadata_sha256"] = json!(base);
         }
         Some(body)

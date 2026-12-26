@@ -374,6 +374,27 @@ pub struct Credentials {
     pub secret_key: String,
 }
 
+/// An idempotency key as it goes on the wire.
+///
+/// A header value holds only printable ASCII, spaces and tabs, and the HTTP
+/// library refuses any other before the request leaves this computer. A key is
+/// made of ids and never holds a file's name, which the server must not read
+/// for a sealed file. A journal can still hold a move keyed on a name in
+/// another script, a request that could never be sent, tried again every 15
+/// minutes for as long as the client ran (soak run 6858). Such a key
+/// goes out as the hash of itself: the same key is the same hash on every
+/// retry, which is all the server asks of one (it keeps only a hash of it
+/// too). A key the library takes goes out as it is, so a retry of a request
+/// the server already holds is still recognized as that request.
+pub fn wire_key(key: &str) -> std::borrow::Cow<'_, str> {
+    if key.bytes().all(|b| matches!(b, b' ' | b'\t' | 0x21..=0x7E)) {
+        return std::borrow::Cow::Borrowed(key);
+    }
+    let digest = Sha256::digest(key.as_bytes());
+    let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+    std::borrow::Cow::Owned(format!("jd-sha256-{hex}"))
+}
+
 pub struct Client {
     base_url: String,
     /// Small API calls, over connections kept for the next call. ureq clears a
@@ -642,7 +663,7 @@ impl Client {
     pub fn action_idempotent(&self, name: &str, body: Value, key: &str) -> Result<Value> {
         Self::envelope(
             self.request("POST", &format!("action/{name}"), true)?
-                .set("Idempotency-Key", key)
+                .set("Idempotency-Key", &wire_key(key))
                 .send_json(body),
         )
     }
@@ -784,7 +805,7 @@ impl Client {
         let complete = Self::envelope(
             self.request("POST", "action/drive_upload_complete", true)?
                 .timeout(self.completion_limit)
-                .set("Idempotency-Key", &complete_key)
+                .set("Idempotency-Key", &wire_key(&complete_key))
                 .send_json(params.complete_body(&token)),
         )?;
         let file = complete

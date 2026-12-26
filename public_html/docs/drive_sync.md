@@ -905,7 +905,9 @@ only ever sees the **ciphertext** one. For an encrypted file the server holds a
 placeholder name (`enc-<content id>`), the hash and size of the ciphertext, and
 no modification time at all — a plaintext timestamp would tell it when somebody
 last worked on the file. The real name, mime, size and mtime live inside the
-encrypted metadata blob, under the file's own key.
+encrypted metadata blob, under the file's own key, and, on a server that
+keeps a file's metadata with its content, the hash of the ciphertext the blob
+was sealed with.
 
 **Downloading.** The file's key is unsealed from its grant, then the ciphertext
 is streamed through a decryptor into the spool. Every chunk is authenticated
@@ -915,6 +917,39 @@ transfer instead of reaching the disk. The transfer is still checked against the
 server's own size and hash, in the ciphertext domain, because that is the only
 thing the server ever measured. Nothing that failed to verify is committed;
 failures raise a `ciphertext` issue rather than retrying silently.
+
+Those numbers are the server's, and a server that holds other bytes and reports
+their size and hash passes them: the ciphertext counts no chunks and marks no
+end, so one cut after a whole chunk, emptied, or made of two versions' chunks
+still decrypts. The hash sealed in the metadata is the one only a holder of the
+key can write. A download whose metadata names other ciphertext than the server
+reports asks once more; two answers that do not agree are waited out on the
+usual backoff. When the second says what the first did, the download is written
+off against that content and that key: nothing of it is fetched, anything of
+the file on this computer stays as it was, and a `withdrawn` issue says why. A
+new version on the server, a new key, or metadata that names the content the
+server holds lifts it, and the issue goes with it, also where this computer
+already has that version and nothing comes down. An edit made
+here meanwhile goes up as the file's next version, on top of the one written
+off, which stays in its history. An answer whose metadata is missing or will
+not open says nothing of the bytes, so it is asked again on the usual backoff
+and said as `keeps_failing` once that reaches its cap.
+
+The hash is sealed only for a server that keeps a file's metadata with its
+content: a restored version brings back its own, a new version is refused
+without new metadata, and a rename names the blob it was sealed from. Such a
+server answers its feed and its index with `details: follow_content`, and the
+computer remembers it for good, since a server that stopped saying so could
+otherwise switch the check off for every file saved after. Elsewhere a version
+restored in the browser would be held to the hash of the one it replaced, and
+refused by every computer. Metadata sealed with no hash (by an older client,
+or before the server said so) says nothing of the bytes: the check is off for a
+file whose metadata carries none, and for one whose older metadata a server
+kept and hands out again.
+
+A file link that answers 404 is waited out: the server listed the file a moment
+before, and a deletion reaches the computer by the change feed. It is retried
+with the usual backoff and said as `keeps_failing` once that reaches its cap.
 
 **Uploading.** Encryption is a property of the **destination**, not of the file:
 the server decides an upload is encrypted by looking at the folder it lands in,
@@ -941,12 +976,16 @@ the extension, through the mappings browsers carry, or
 ciphertext and the browser shows a vault file by the type its metadata names: a
 photo saved into a vault on a computer shows in the browser as a photo, not as
 an unknown file. The date is the content's ([A file's date](#a-files-date)); a new version seals its
-own, and a rename seals the date it found.
+own, and a rename seals the date it found. The metadata is sealed after the
+ciphertext is made, so it can carry that ciphertext's hash; a rename keeps the
+hash it found.
 
 **Editing** an encrypted file uploads a new version under the *same* file key
 and content id, with no key payload at all. A fresh key would leave the new
 content readable only by the device that sent it, behind grants that every other
-device holds and that all wrap the old key. The server refuses one.
+device holds and that all wrap the old key. The server refuses one. The version
+carries new metadata: the old metadata names the old ciphertext's size and
+hash.
 
 **Change detection runs in two domains at once**, and this is the part that has
 no shortcut. Local edits are found by comparing the disk against the plaintext
@@ -1433,6 +1472,10 @@ pending so the newer content is still sent.
 sent.** This is what makes the worst network fault survivable: the request
 arrived, the server did the work, and the answer never came back. That is
 indistinguishable from "never arrived" and demands the opposite response.
+A key is made of ids, never of a file's name: it travels as a header the server
+reads, and a sealed file's name must not reach the server. A header holds only
+printable ASCII, so a key with anything else in it goes out as its SHA-256
+(`jd-sha256-...`), the same on every retry (`jd_proto::wire_key`).
 
 **Recovery on start** re-derives interrupted operations by re-checking both
 sides rather than blindly re-running them. An operation a pass

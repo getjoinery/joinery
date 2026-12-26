@@ -18014,6 +18014,7 @@ fn a_peers_sealed_rename(world: &World, peer: &jd_sim::engine::Device, from: &st
         "entity_type": "file",
         "entity_id": op.entity.server_id,
         "encrypted_metadata": params["sealed_name"],
+        "from_metadata_sha256": params["sealed_from"],
     })
 }
 
@@ -26583,6 +26584,7 @@ fn a_damaged_metadata_blob_does_not_hold_back_a_files_new_versions() {
             &serde_json::json!({
                 "entity_type": "file", "entity_id": file.id,
                 "encrypted_metadata": "this is not a metadata blob",
+                "from_metadata_sha256": jd_sim::sha256_hex(file.encrypted_metadata.as_deref().unwrap_or("").as_bytes()),
             }),
         )
         .expect("the damaged blob lands");

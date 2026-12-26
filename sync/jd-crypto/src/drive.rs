@@ -2,11 +2,15 @@
 //! content container, the encrypted metadata blob, the encrypted thumbnail,
 //! and file-key sealing to a vault public key (FileKeyGrants).
 //!
-//! Ciphertext container (self-delimiting; decryption needs no size metadata):
+//! Ciphertext container (self-delimiting):
 //!   repeated per plaintext chunk: uint32be(blockLen) || IV[12] || AES-GCM(ct+tag)
 //!   blockLen = 12 + ciphertextLen, AAD = utf8(contentId + ":" + index).
 //! The random per-file FK plus the per-chunk AAD mean a chunk can neither be
-//! reordered within a file nor transplanted into another.
+//! reordered within a file nor transplanted into another. Nothing in it counts
+//! the chunks or marks the last, so one cut after a whole chunk, emptied, or
+//! made of two versions' chunks still decrypts: a reader holds it to the stored
+//! size and hash of the same answer, and to the hash sealed into the file's
+//! metadata (`FileMetadata::sha`), which only a holder of the key can write.
 
 use std::io::{Read, Write};
 
@@ -65,8 +69,14 @@ fn chunk_aad(content_id: &str, index: u64) -> Vec<u8> {
 }
 
 /// The plaintext metadata record encrypted into the per-file metadata blob.
-/// `mtime` (ISO-8601 UTC) is the additive field this client writes — readers
+/// `mtime` (ISO-8601 UTC) is an additive field this client writes — readers
 /// are version-tolerant, so unknown fields on either side are ignored.
+///
+/// `sha` is the SHA-256 (lowercase hex) of the stored container these details
+/// were sealed with, written by whoever had the bytes. A server can change the
+/// bytes and the hash it reports for them; it cannot change this. A blob
+/// without one (written before it, or resealed by a client that drops it) is
+/// read as today.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct FileMetadata {
     pub v: u32,
@@ -79,6 +89,8 @@ pub struct FileMetadata {
     pub thumb: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mtime: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sha: Option<String>,
 }
 
 impl FileMetadata {
@@ -97,6 +109,7 @@ impl FileMetadata {
             chunk: CHUNK_BYTES as u32,
             thumb: false,
             mtime: None,
+            sha: None,
         }
     }
 }

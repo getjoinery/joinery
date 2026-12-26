@@ -343,6 +343,8 @@ pub struct MockServer {
     /// `base_metadata_sha256` are not read, and a new version replaces whatever
     /// the head holds. What a client meets on an older server (B10).
     ignores_upload_base: Arc<Mutex<bool>>,
+    /// See [`MockServer::details_as_before`].
+    details_as_before: Arc<Mutex<bool>>,
     /// See [`MockServer::ignores_scope`].
     ignores_scope: Arc<Mutex<bool>>,
     /// See [`MockServer::index_shows_nothing`].
@@ -632,6 +634,7 @@ impl MockServer {
             plain_refusals: Arc::new(Mutex::new(false)),
             ignores_unchanged_since: Arc::new(Mutex::new(false)),
             ignores_upload_base: Arc::new(Mutex::new(false)),
+            details_as_before: Arc::new(Mutex::new(false)),
             ignores_scope: Arc::new(Mutex::new(false)),
             index_shows_nothing: Arc::new(Mutex::new(false)),
         }
@@ -790,6 +793,17 @@ impl MockServer {
     /// [`MockServer::ignores_unchanged_since`].
     pub fn ignores_unchanged_since(&self, on: bool) {
         *self.ignores_unchanged_since.lock().unwrap() = on;
+    }
+
+    /// Answer as a server from before S101: it does not say that a file's
+    /// details follow its content (`details: follow_content` in the feed and the
+    /// index), so a computer seals no hash into them.
+    pub fn details_as_before(&self, on: bool) {
+        *self.details_as_before.lock().unwrap() = on;
+    }
+
+    fn details_word(&self) -> Value {
+        if *self.details_as_before.lock().unwrap() { Value::Null } else { json!("follow_content") }
     }
 
     /// Stop reading a new version's bases. See
@@ -974,6 +988,19 @@ impl MockServer {
     /// The bytes behind a content hash, for whatever wants to check them.
     pub fn blob(&self, sha256: &str) -> Option<Vec<u8>> {
         self.state.lock().unwrap().blobs.get(sha256).cloned()
+    }
+
+    /// Lose the bytes behind a content hash, as a bucket missing an object or
+    /// a file store that does not answer loses them: the file is still listed,
+    /// and its link answers 404. Handed back for `restore_blob`.
+    pub fn lose_blob(&self, sha256: &str) -> Option<Vec<u8>> {
+        self.state.lock().unwrap().blobs.remove(sha256)
+    }
+
+    /// Put back bytes `lose_blob` took.
+    pub fn restore_blob(&self, bytes: Vec<u8>) {
+        let sha = sha256_hex(&bytes);
+        self.state.lock().unwrap().blobs.insert(sha, bytes);
     }
 
     /// Spoil what the server is holding for a file, and have it declare the
@@ -1213,6 +1240,21 @@ impl MockServer {
         id
     }
 
+    /// Answer for this file with these details from now on (none: left out),
+    /// with nothing in the feed about it: a server leaving out what would
+    /// convict it.
+    pub fn answer_with_details(&self, file_id: i64, blob: Option<&str>) {
+        self.state.lock().unwrap().files.get_mut(&file_id).expect("no such file").encrypted_metadata = blob.map(str::to_owned);
+    }
+
+    /// Store these details for the file as another client left them, whatever
+    /// they say, with a rename in the feed.
+    pub fn put_details(&self, file_id: i64, blob: &str) {
+        let mut st = self.state.lock().unwrap();
+        st.files.get_mut(&file_id).expect("no such file").encrypted_metadata = Some(blob.to_string());
+        Self::record(&mut st, "file", file_id, "renamed");
+    }
+
     /// A new version of a plain file, as another device's upload would land
     /// it: the bytes, a `content` row, and the file's head moved to it. For a
     /// scenario that needs a peer's edit to reach the server at a moment no
@@ -1296,12 +1338,14 @@ impl MockServer {
         let file_key = jd_crypto::drive::FileKey::generate();
         let content_id = jd_crypto::drive::new_content_id();
         let ciphertext = jd_crypto::drive::encrypt_content(plaintext, &file_key, &content_id);
-        let meta = jd_crypto::drive::FileMetadata::new(
+        let mut meta = jd_crypto::drive::FileMetadata::new(
             name,
             "application/octet-stream",
             plaintext.len() as u64,
             &content_id,
         );
+        // As the browser seals it: with the hash of the container it made.
+        meta.sha = Some(sha256_hex(&ciphertext));
         let blob = jd_crypto::drive::encrypt_metadata(&meta, &file_key).expect("metadata seals");
         let grant = jd_crypto::drive::wrap_file_key_to(&file_key, vault_public_key_b64)
             .expect("a vault public key");
@@ -1634,7 +1678,15 @@ impl MockServer {
     /// replayed the first answer instead would let a client ship a key that
     /// outlives the request it names, and every scenario here would pass while
     /// real devices wedged.
+    ///
+    /// The key is a header: the platform reads it as sent, whatever the body
+    /// seals, and the HTTP library refuses one with another script in it. So a
+    /// key holds ids and words of the client's own, and never a file's name.
     pub fn action_idempotent(&self, name: &str, body: &Value, key: &str) -> ServerResult {
+        assert!(
+            key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'),
+            "the key of a {name} carries more than ids, a file's name perhaps: {key:?}"
+        );
         let prior = {
             let mut st = self.state.lock().unwrap();
             match st.idempotency.get(key) {
@@ -1705,7 +1757,7 @@ impl MockServer {
                 "reset": true,
                 "changes": [],
                 "next_cursor": st.next_change_id,
-                "refusals": "reasoned",
+                "refusals": "reasoned", "details": self.details_word(),
             }));
         }
 
@@ -1729,7 +1781,7 @@ impl MockServer {
             }));
             next = c.change_id;
         }
-        Ok(json!({ "ok": true, "changes": out, "next_cursor": next, "refusals": "reasoned" }))
+        Ok(json!({ "ok": true, "changes": out, "next_cursor": next, "refusals": "reasoned", "details": self.details_word() }))
     }
 
     fn drive_stat(&self, body: &Value) -> ServerResult {
@@ -1822,7 +1874,7 @@ impl MockServer {
         let limit = body.get("limit").and_then(Value::as_i64).unwrap_or(500) as usize;
         let (phase, after) = parse_index_token(&token);
         if *self.index_shows_nothing.lock().unwrap() {
-            return Ok(json!({ "ok": true, "scope": "mine", "items": [], "next_after_id": token, "done": true, "refusals": "reasoned" }));
+            return Ok(json!({ "ok": true, "scope": "mine", "items": [], "next_after_id": token, "done": true, "refusals": "reasoned", "details": self.details_word() }));
         }
 
         let mut st = self.state.lock().unwrap();
@@ -1891,7 +1943,7 @@ impl MockServer {
             "items": items,
             "next_after_id": last,
             "done": done,
-            "refusals": "reasoned",
+            "refusals": "reasoned", "details": self.details_word(),
         }))
     }
 
@@ -2036,7 +2088,15 @@ impl MockServer {
         // (`from_metadata_sha256`): one that is not the blob the new one was
         // sealed from was rewritten since, by a rename or a version. The blob
         // asked for already is no conflict.
-        if let Some(seen) = body.get("from_metadata_sha256").and_then(Value::as_str).filter(|h| !h.is_empty() && encrypted_file) {
+        // Asked always: without it the blob is written over whatever is there,
+        // and a rename sealed from details a version has since replaced would
+        // put that version's size and hash back over it. Refused as moved_since,
+        // which a client takes as deciding the rename again.
+        let from_metadata = body.get("from_metadata_sha256").and_then(Value::as_str).unwrap_or("");
+        if encrypted_file && from_metadata.is_empty() {
+            return Err(refused("moved_since", "That item has been renamed since."));
+        }
+        if let Some(seen) = Some(from_metadata).filter(|h| !h.is_empty() && encrypted_file) {
             let now = st.files.get(&id).and_then(|f| f.encrypted_metadata.clone()).unwrap_or_default();
             if sha256_hex(now.as_bytes()) != seen && now != enc_metadata {
                 return Err(refused("moved_since", "That item has been renamed since."));
@@ -2867,6 +2927,16 @@ impl MockServer {
                         "A new version of an encrypted file must reuse its existing file key; do not send a new wrapped key.",
                     ));
                 }
+                // Its details follow it: the ones it replaces carry the old
+                // content's size and hash, and kept over the new content they
+                // would refuse it for every reader.
+                if enc_metadata.as_deref().unwrap_or("").is_empty() {
+                    st.uploads.remove(&token);
+                    return Err(refused(
+                        "invalid_request",
+                        "A new version of an encrypted file must carry its details, sealed with the new content.",
+                    ));
+                }
             } else {
                 // Without metadata the file has no name, and without a key for
                 // the owner it is a file in their own vault they can never open.
@@ -3686,6 +3756,44 @@ mod tests {
         assert!(s
             .action("drive_upload_complete", &json!({ "upload_token": token }))
             .is_err());
+    }
+
+    /// As the platform (S101): an encrypted file's details are written only
+    /// against the ones they were sealed from, and follow its every version.
+    #[test]
+    fn an_encrypted_files_details_are_asked_after_and_follow_its_versions() {
+        let s = server();
+        let vault = s.seed_encrypted_folder(None, "Vault");
+        let id = s.seed_encrypted_file(Some(vault), "enc-abc", b"container");
+        s.state.lock().unwrap().files.get_mut(&id).unwrap().encrypted_metadata = Some("old-details".into());
+
+        // A rename that names no base is refused as one decided too early.
+        let err = s
+            .action("drive_rename", &json!({ "entity_type": "file", "entity_id": id, "encrypted_metadata": "new-details" }))
+            .unwrap_err();
+        assert_eq!(err.data["reason"].as_str(), Some("moved_since"), "{err:?}");
+        s.action(
+            "drive_rename",
+            &json!({ "entity_type": "file", "entity_id": id, "encrypted_metadata": "new-details",
+                     "from_metadata_sha256": sha256_hex(b"old-details") }),
+        )
+        .unwrap();
+
+        // A new version without details is refused, and leaves nothing.
+        let bytes = b"another container";
+        let init = s
+            .action(
+                "drive_upload_init",
+                &json!({ "name": "enc-abc", "size_bytes": bytes.len(), "sha256": sha256_hex(bytes), "file_id": id }),
+            )
+            .unwrap();
+        let token = init["upload_token"].as_str().unwrap().to_string();
+        s.upload_chunk(&token, 0, bytes).unwrap();
+        let err = s.action("drive_upload_complete", &json!({ "upload_token": token })).unwrap_err();
+        assert_eq!(err.data["reason"].as_str(), Some("invalid_request"), "{err:?}");
+        let st = s.state.lock().unwrap();
+        let f = st.files.get(&id).unwrap();
+        assert_eq!((f.sha256.as_str(), f.encrypted_metadata.as_deref()), (sha256_hex(b"container").as_str(), Some("new-details")));
     }
 
     /// As the platform (S80): reader keys come for a folder, never for a
