@@ -33,6 +33,7 @@
  * @version 1.0.5 - a computer's other models, each offered on this site only when ticked; Working for another site
  * @version 1.0.4 - table cells are text or Markup for the escaping row helper
  * @version 1.0.3 - a Windows PC beside a Mac: the requirements for both, the graphics card in its row
+ * @version 1.0.3 - a computer whose model cannot do everything says what
  * @version 1.0.2 - the download button (AiHostProfiles::downloadHtml)
  * @version 1.0.1 - a name typed before the confirmation step is kept (?name=)
  * @version 1.0.0
@@ -181,6 +182,7 @@ foreach ($hosts as $host) {
 	$row[] = Markup::join($state, Markup::of('<br>'));
 
 	$own = $host->ownModel();
+	$cannot = AiHostProfiles::cannot((string)$host->get('aih_profile'));
 	$extras = array_values(array_diff(array_column($host->models(), 'id'), array($own)));
 	if ($own === null) {
 		$row[] = Markup::of('<em class="text-muted">none yet</em>');
@@ -202,6 +204,9 @@ foreach ($hosts as $host) {
 		$fw->submitbutton('btn_offer', 'Save');
 		$fw->end_form();
 		$row[] = Markup::join(array($own, Markup::of(ob_get_clean())), Markup::of('<br>'));
+	}
+	if ($own !== null && $cannot !== null) {
+		$row[] = Markup::format('%s<br><small class="text-muted">Too small to %s.</small>', array_pop($row), $cannot);
 	}
 	$row[] = $age === null ? 'never' : $host->get_local('aih_last_poll_time', 'M j, Y g:i A');
 	$row[] = Markup::of(AdminPage::action_button('Remove', '/admin/joinery_ai/computers', array(

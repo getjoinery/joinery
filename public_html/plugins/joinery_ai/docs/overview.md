@@ -410,7 +410,7 @@ The jobs:
 
 - **`email_security_scan`** (`plugins/joinery_ai/pipeline_jobs/EmailSecurityScanJob.php`) — scores each inbound email on the bound mailboxes for phishing/scam danger, rendered via `EmailSecurityDigest::build()` (see `plugins/mailbox/docs/overview.md`) — never raw MIME, and no attachment digest: the scan judges envelope and body alone. The verdict is `score` (0-10), `verdict` (`safe` / `caution` / `dangerous`), `red_flags` (up to 12, each a checklist letter A-G plus a one-sentence finding), and `summary`; `validateVerdict()` rejects a verdict whose `verdict` disagrees with the score band (0-4 safe / 5-6 caution / 7-10 dangerous). `recordVerdict()` writes exactly three fields on the scanned message (`iem_ai_danger_score`, `iem_ai_scan`, `iem_ai_scan_time`).
 - **`email_triage`** (`plugins/joinery_ai/pipeline_jobs/EmailTriageJob.php`) — writes a one-line summary for each inbound email on the bound mailboxes, so the inbox can be scanned at a glance. Digest is `EmailSecurityDigest::build()` plus, when the message carries non-inline attachments, an appended `EmailAttachmentDigest::build()` section (metadata for every part; readable text for file-backed `text/plain` bodies and rendered `.ics` invites — see `plugins/mailbox/docs/overview.md`). The verdict is `summary` alone (one plain-language sentence, up to 280 characters). `recordVerdict()` writes `iem_ai_summary` and nothing else — where a message is filed (labels, filters) is the owner's decision, never the model's.
-- **`email_schedule`** (`plugins/joinery_ai/pipeline_jobs/EmailScheduleJob.php`) — reads each inbound email on the bound mailboxes for a real, dated event (meeting, deadline, reservation, …) and puts it on the recipe owner's own calendar. Same digest as `email_triage`; when the ATTACHMENTS section carries an ICS EVENT block, the prompt directs the model to take that invite's title/start/end/timezone verbatim as the authoritative statement of the event rather than deriving them from prose. The verdict is `event_found` (bool) plus, when true, `title`/`start_local`/`end_local`/`timezone`/`all_day` and the optional details `location`/`link`/`notes` (`docs/calendar.md` § Entry details); `validateVerdict()` requires a well-formed `title` and `start_local` when `event_found` is true and rejects an `end_local` that isn't after `start_local`. **The link gate:** `recordVerdict()` keeps `link` only when it is an http(s) URL *and* appears verbatim in the digest the model was shown (`EmailScheduleJob::admittedLink()` against `EmailPipelineJobBase::digestFor()`, rebuilt from the same message) — the reminder email renders the link as something the owner clicks, so a URL the model composed, or one an email smuggled past the digest, never reaches the calendar; the entry is still proposed without it. The ICS EVENT block carries `url:` and a capped `description:` so the verbatim rule covers all three details. `recordVerdict()` does **not** configure a write target — the calendar is always the recipe owner's own, fixed in code — and resolves a missing/invalid `timezone` to the owner's profile timezone before queueing a `create_calendar_entry` **proposal** for the owner through `ActionQueue::propose()` (see [Proposed actions](#proposed-actions) and [Calendar access](#calendar-access)): the entry exists only once the owner approves the card. `source_ref` = the message id, so a log-row reset and re-run replaces the pending proposal, and an approved re-run updates the same entry instead of duplicating it. An event that has already ended (`EmailScheduleJob::endsUtc()` — the stated end, or the end of the day for an all-day entry, in the event's zone) is never proposed, whatever the model concluded: the prompt asks for `event_found = false` on past events, and this is the check that does not depend on the model having read the date. A proposal expires when its event ends, so a card nobody answered in time cannot add a past entry when it is finally opened. `event_found = false` records nothing beyond the processing-log row.
+- **`email_schedule`** (`plugins/joinery_ai/pipeline_jobs/EmailScheduleJob.php`) — reads each inbound email on the bound mailboxes for a real, dated event (meeting, deadline, reservation, …) and puts it on the recipe owner's own calendar. Same digest as `email_triage`; when the ATTACHMENTS section carries an ICS EVENT block, the prompt directs the model to take that invite's title/start/end/timezone verbatim as the authoritative statement of the event rather than deriving them from prose. The verdict is `event_found` (bool) plus, when true, `title`/`start_local`/`end_local`/`timezone`/`all_day` and the optional details `location`/`link`/`notes` (`docs/calendar.md` § Entry details); `validateVerdict()` requires a well-formed `title` and `start_local` when `event_found` is true and rejects an `end_local` before `start_local`; one the same as `start_local` is no end stated, and the entry gets an hour. A date the email gives without a year is the first such date on or after the day it was sent. **The link gate:** `recordVerdict()` keeps `link` only when it is an http(s) URL *and* appears verbatim in the digest the model was shown (`EmailScheduleJob::admittedLink()` against `EmailPipelineJobBase::digestFor()`, rebuilt from the same message) — the reminder email renders the link as something the owner clicks, so a URL the model composed, or one an email smuggled past the digest, never reaches the calendar; the entry is still proposed without it. The ICS EVENT block carries `url:` and a capped `description:` so the verbatim rule covers all three details. `recordVerdict()` does **not** configure a write target — the calendar is always the recipe owner's own, fixed in code — and resolves a missing/invalid `timezone` to the owner's profile timezone before queueing a `create_calendar_entry` **proposal** for the owner through `ActionQueue::propose()` (see [Proposed actions](#proposed-actions) and [Calendar access](#calendar-access)): the entry exists only once the owner approves the card. `source_ref` = the message id, so a log-row reset and re-run replaces the pending proposal, and an approved re-run updates the same entry instead of duplicating it. An event that has already ended (`EmailScheduleJob::endsUtc()` — the stated end, or the end of the day for an all-day entry, in the event's zone) is never proposed, whatever the model concluded: the prompt asks for `event_found = false` on past events, and this is the check that does not depend on the model having read the date. A proposal expires when its event ends, so a card nobody answered in time cannot add a past entry when it is finally opened. `event_found = false` records nothing beyond the processing-log row.
 
 ### Recipes that run in the owner's unlock window
 
@@ -1084,9 +1084,19 @@ card has no room to spare. Every model on the computer gets the same window. A
 computer paired with several sites uses the settings of the one it was paired with
 first.
 
-A Mac, or any platform but Windows, takes the largest profile whose top-level
-`min_memory_gb` it meets. A Windows PC is matched on a profile's `windows` block
-instead, and a profile without one is never offered to a PC:
+The file lists the profiles smallest model first, and a computer takes the last
+one it meets:
+
+| Model | Mac (Apple silicon) | Windows PC (NVIDIA card) |
+|---|---|---|
+| Gemma 4 E2B | 8 GB | 4 GB card, 8 GB of main memory |
+| Qwen3.5 9B | 16 GB | 8 GB card, 16 GB of main memory |
+| Qwen4 35B | 32 GB | 6 GB card, 16 GB of main memory, 48 GB together |
+
+A Mac, or any platform but Windows, is matched on a profile's top-level
+`min_memory_gb`, and a profile without it is for PCs only (the 9B has a build for
+each). A Windows PC is matched on the `windows` block instead, and a profile
+without one is never offered to a PC:
 
 ```json
 "windows": {"min_total_gb": 48, "min_memory_gb": 16, "min_gpu_memory_gb": 6, "gpu": "nvidia"}
@@ -1096,13 +1106,22 @@ instead, and a profile without one is never offered to a PC:
 fits on the card and the rest in main memory, so what one lacks the other can
 make up), `min_memory_gb` the main memory Windows needs beside the model,
 `min_gpu_memory_gb` the card's own memory, and `gpu` the maker its name must
-contain. A PC with no graphics card is below every profile. These numbers are
-sensible defaults, each at least 75% likely to run, not measurements; the
+contain. The app reports the main memory installed, not the part Windows has left
+after built-in graphics take theirs. A PC with no graphics card is below every
+profile. These numbers are sensible defaults, each at least 75% likely to run, not measurements; the
 file's `_comment` says which setup was measured. A computer below every profile
 is shown as needing attention, and both its row and the poll's answer
 (`shortfall`) carry the sentence `AiHostProfiles::shortfall()` writes for what
-it lacks ("This PC needs 48 GB of graphics and main memory together (it has
-40)."), which the app shows. The first time a computer is ready, its model
+it lacks ("This PC needs an NVIDIA graphics card with 4 GB or more (its card has
+2 GB)."), which the app shows.
+
+A profile's `cannot` says in a few words what its model is not good enough for.
+Gemma E2B is graded `standard` (`ai_model_reference.json`), so it summarizes mail,
+finds calendar entries and answers chats, but the email security scan, which needs
+`capable`, is refused on it. The download pages say what a computer needs for that
+too (`AiHostProfiles::requirement()`; for a Mac never less than the installer's own
+`min_memory_gb` in `local_ai_app.json`), and the computer's row on Your Computers says
+"Too small to check mail for phishing." The first time a computer is ready, its model
 becomes `joinery_ai_default_model` when that names nothing the site can reach,
 unless another endpoint declares a model by that name.
 

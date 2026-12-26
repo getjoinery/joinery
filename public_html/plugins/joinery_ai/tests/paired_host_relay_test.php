@@ -135,12 +135,12 @@ check(($poll['ollama_env']['OLLAMA_CONTEXT_LENGTH'] ?? '') === '65536', 'and the
 AiEndpointRegistry::clearCache();
 check(AiEndpointRegistry::model($MODEL) === null, 'nothing is offered while it is getting ready');
 
-$small = $report; $small['memory_gb'] = 8;
+$small = $report; $small['memory_gb'] = 4;
 $r = api_request('POST', '/api/v1/action/joinery_ai/ai_host_poll', $H, array('report' => $small));
-check($r['status'] === 200 && array_key_exists('profile', $r['json']['data'] ?? array()) && $r['json']['data']['profile'] === null, 'an 8 GB Mac is handed no profile', substr($r['raw'], 0, 200));
+check($r['status'] === 200 && array_key_exists('profile', $r['json']['data'] ?? array()) && $r['json']['data']['profile'] === null, 'a 4 GB Mac is handed no profile', substr($r['raw'], 0, 200));
 check((string)(new AiHost($host_id, TRUE))->get('aih_state') === AiHost::STATE_PROBLEM, 'and is shown as needing attention');
-check(($r['json']['data']['shortfall'] ?? '') === 'This Mac needs 16 GB of memory or more (it has 8).'
-	&& (string)(new AiHost($host_id, TRUE))->get('aih_state_detail') === 'This Mac needs 16 GB of memory or more (it has 8).',
+check(($r['json']['data']['shortfall'] ?? '') === 'This Mac needs 8 GB of memory or more (it has 4).'
+	&& (string)(new AiHost($host_id, TRUE))->get('aih_state_detail') === 'This Mac needs 8 GB of memory or more (it has 4).',
 	'and told what it lacks, in the answer and on its row', json_encode($r['json']['data']['shortfall'] ?? null));
 
 $pc = $report; $pc['platform'] = 'windows'; $pc['chip'] = 'Intel i9-13900T'; $pc['memory_gb'] = 64; $pc['gpu'] = 'NVIDIA T1000 8GB'; $pc['gpu_memory_gb'] = 8;
@@ -151,9 +151,13 @@ check(($r['json']['data']['profile']['model'] ?? '') === 'qwen4-35b-a3b-ud-q3kxl
 	'a PC with an 8 GB NVIDIA card and 64 GB is handed the 35B, its card recorded', substr($r['raw'], 0, 200));
 $pc['memory_gb'] = 32;
 $r = api_request('POST', '/api/v1/action/joinery_ai/ai_host_poll', $H, array('report' => $pc));
+check(($r['json']['data']['profile']['model'] ?? '') === 'qwen3.5:9b-q4km' && ($r['json']['data']['shortfall'] ?? '') === '',
+	'one with 32 GB is handed the 9B', json_encode($r['json']['data']['profile']['key'] ?? null));
+$pc['gpu'] = 'NVIDIA T400'; $pc['gpu_memory_gb'] = 2;
+$r = api_request('POST', '/api/v1/action/joinery_ai/ai_host_poll', $H, array('report' => $pc));
 check(array_key_exists('profile', $r['json']['data'] ?? array()) && $r['json']['data']['profile'] === null
-	&& ($r['json']['data']['shortfall'] ?? '') === 'This PC needs 48 GB of graphics and main memory together (it has 40).',
-	'one with 32 GB is handed none and told why', json_encode($r['json']['data']['shortfall'] ?? null));
+	&& ($r['json']['data']['shortfall'] ?? '') === 'This PC needs an NVIDIA graphics card with 4 GB or more (its card has 2 GB).',
+	'one whose card is too small is handed none and told why', json_encode($r['json']['data']['shortfall'] ?? null));
 
 $ready = $report;
 $ready['state'] = 'ready';

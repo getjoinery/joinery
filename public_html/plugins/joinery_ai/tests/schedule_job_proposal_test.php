@@ -242,6 +242,26 @@ foreach ($pending as $r) {
 	ActionQueue::resolve((int)$r->key, $owner_uid, 'decline');
 }
 
+// A small model says "no end stated" by repeating the start.
+$no_end = $verdict;
+$no_end['timezone'] = 'UTC';
+$no_end['start_local'] = $no_end['end_local'] = gmdate('Y-m-d', time() + 86400) . ' 12:00:00';
+$told = '';
+try { $job->validateVerdict($no_end); } catch (InvalidArgumentException $e) { $told = $e->getMessage(); }
+$no_end_msg = $mk('Lunch at noon');
+$job->recordVerdict((string)$no_end_msg, $no_end, $recipe, 'test-model');
+$ends = null;
+foreach ($pending_for_recipe() as $r) {
+	$args = json_decode((string)$r->get('aqa_arguments'), true);
+	if (($args['source_ref'] ?? '') !== (string)$no_end_msg) continue;
+	$ends = $args['end_local'] ?? null;
+	ActionQueue::resolve((int)$r->key, $owner_uid, 'decline');
+}
+check($told === '' && $ends === substr($no_end['start_local'], 0, 10) . ' 13:00:00', 'an end the same as the start is no end stated: the event gets an hour', $told . ' ' . json_encode($ends));
+$told = '';
+try { $job->validateVerdict(array('end_local' => gmdate('Y-m-d', time() + 86400) . ' 11:00:00') + $no_end); } catch (InvalidArgumentException $e) { $told = $e->getMessage(); }
+check($told === 'end_local must be after start_local.', 'an end before the start is still refused', $told);
+
 check(EmailScheduleJob::endsUtc('2030-03-01 00:00:00', null, 'America/New_York', true) === '2030-03-02 05:00:00',
 	'an all-day entry ends when its day does, in its own zone');
 check(EmailScheduleJob::endsUtc('2030-03-01 15:00:00', '2030-03-01 16:00:00', 'Europe/London', false) === '2030-03-01 16:00:00',

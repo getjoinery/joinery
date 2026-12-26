@@ -1,5 +1,5 @@
 {
-    "_comment": "Which model a paired computer (Joinery Local AI) runs, by its memory. Read by the computer through joinery_ai/ai_host_poll, so a change here reaches every paired computer with a publish and no app release. A profile lists only what was measured on such a machine; a larger machine takes the largest profile it fits until a bigger model is measured on one. A Hugging Face model is pinned by revision and each file's SHA-256 (the digest Ollama stores the file under), so a changed file is refused. A profile is offered to a Windows PC only when it has a windows block: min_total_gb is the graphics card's memory and main memory together (what one lacks the other can make up, since Ollama keeps what fits on the card and the rest in main memory), min_memory_gb the main memory Windows and the model's remainder need, min_gpu_memory_gb the card's own memory, and gpu the card's maker as its name shows it. The windows numbers are sensible defaults, each at least 75% likely to run, not measurements: the one setup measured is an NVIDIA T1000 (8 GB) with 64 GB of main memory, at about 30 seconds an email (2026-12-05). Every other platform uses the top-level min_memory_gb. A file with skip_if_gpu_memory_gb_at_most is left out on a computer whose graphics card has that much memory or less: the image-reading part, which on an 8 GB card takes room the model needs (T1000 test 2026-12-05: 7.9 of 8 GB used with it). An entry under optional is a model the app offers to install beside the computer's own one, when the computer meets its min_memory_gb (or windows block) and has the disk: label and about are shown to the person, a file with role draft is the small helper model that speeds it up, and thinking always says it cannot be told not to think. ollama_env at the top goes to every paired computer; one inside a profile is laid over it for a Mac that takes the profile, and never for a Windows PC, where a larger window takes room on the graphics card that the model needs. See specs/joinery_ai_mac_host_installer.md.",
+    "_comment": "Which model a paired computer (Joinery Local AI) runs, by its memory. Read by the computer through joinery_ai/ai_host_poll, so a change here reaches every paired computer with a publish and no app release. The profiles stand smallest model first, and a computer takes the last one it meets. One with a windows block and no min_memory_gb is for PCs only: a Mac runs another build of the same model. A Hugging Face model is pinned by revision and each file's SHA-256 (the digest Ollama stores the file under), so a changed file is refused. A profile is offered to a Windows PC only when it has a windows block: min_total_gb is the graphics card's memory and main memory together (what one lacks the other can make up, since Ollama keeps what fits on the card and the rest in main memory), min_memory_gb the main memory Windows and the model's remainder need, min_gpu_memory_gb the card's own memory, and gpu the card's maker as its name shows it. The windows numbers are sensible defaults, each at least 75% likely to run, not measurements: the one setup measured is an NVIDIA T1000 (8 GB) with 64 GB of main memory running the 35B, at about 30 seconds an email (2026-12-05). A profile's cannot says in a few words what its model is not good enough for; the pages that offer the app and list the computers show it. Every other platform uses the top-level min_memory_gb. A file with skip_if_gpu_memory_gb_at_most is left out on a computer whose graphics card has that much memory or less: the image-reading part, which on an 8 GB card takes room the model needs (T1000 test 2026-12-05: 7.9 of 8 GB used with it). An entry under optional is a model the app offers to install beside the computer's own one, when the computer meets its min_memory_gb (or windows block) and has the disk: label and about are shown to the person, a file with role draft is the small helper model that speeds it up, and thinking always says it cannot be told not to think. ollama_env at the top goes to every paired computer; one inside a profile is laid over it for a Mac that takes the profile, and never for a Windows PC, where a larger window takes room on the graphics card that the model needs. See specs/joinery_ai_mac_host_installer.md.",
     "ollama_env": {
         "OLLAMA_CONTEXT_LENGTH": "24576",
         "OLLAMA_KV_CACHE_TYPE": "q8_0",
@@ -9,6 +9,35 @@
         "OLLAMA_NO_CLOUD": "true"
     },
     "profiles": [
+        {
+            "key": "gemma4-e2b",
+            "min_memory_gb": 8,
+            "windows": {"min_total_gb": 12, "min_memory_gb": 8, "min_gpu_memory_gb": 4, "gpu": "nvidia"},
+            "cannot": "check mail for phishing",
+            "model": "gemma4:e2b-it-qat",
+            "source": {"kind": "ollama", "tag": "gemma4:e2b-it-qat"},
+            "download_bytes": 4336000000,
+            "evidence": "2026-12-26 on an M1 Max with the 24,576-token window (ai_model_reference.json gemma4*e2b*): 1.8 GiB of graphics memory, 0.9 GiB more for its picture part, and a 2.1 GiB word table in main memory; 63 tokens a second. No 8 GB Mac and no PC was measured."
+        },
+        {
+            "key": "qwen35-9b-pc",
+            "windows": {"min_total_gb": 24, "min_memory_gb": 16, "min_gpu_memory_gb": 8, "gpu": "nvidia"},
+            "model": "qwen3.5:9b-q4km",
+            "source": {
+                "kind": "huggingface",
+                "repo": "unsloth/Qwen3.5-9B-GGUF",
+                "revision": "3885219b6810b007914f3a7950a8d1b469d598a5",
+                "files": [
+                    {"path": "Qwen3.5-9B-Q4_K_M.gguf", "size": 5680522464, "sha256": "03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8"},
+                    {"path": "mmproj-F16.gguf", "size": 918166080, "sha256": "f70dc3509053962b0d0d3ee8a7eacebf5d60aa560cad78254ae8698516ae029f", "skip_if_gpu_memory_gb_at_most": 8}
+                ],
+                "renderer": "qwen3.5",
+                "parser": "qwen3.5",
+                "parameters": {"temperature": 1, "top_k": 20, "top_p": 0.95, "presence_penalty": 1.5}
+            },
+            "download_bytes": 6598688544,
+            "evidence": "2026-12-26, this file without its picture part (as on an 8 GB card) on an M1 Max: 5.5 GiB of graphics memory with the 24,576-token window, so it fits an 8 GB card and not quite a 6 GB one; email_security_corpus 24 msgs 10/12 phish and 1/12 good mail at score >=7, in line with the Mac build; 22/22 mail summaries usable. No NVIDIA card was measured with it."
+        },
         {
             "key": "qwen35-9b",
             "min_memory_gb": 16,

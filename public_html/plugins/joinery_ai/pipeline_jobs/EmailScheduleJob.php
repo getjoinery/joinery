@@ -25,6 +25,7 @@ require_once(PathHelper::getIncludePath('data/users_class.php'));
  * panel contract all live in EmailPipelineJobBase, shared with the other two
  * email jobs.
  *
+ * @version 1.9 - a date without a year is the next one; an end the same as the start is no end stated
  * @version 1.8 - a time zone by an old name is taken, not swapped for the owner's
  * @version 1.7
  * @changelog 1.7 - location, link, notes in the verdict; the link must be
@@ -124,7 +125,9 @@ class EmailScheduleJob extends EmailPipelineJobBase {
             if (!preg_match('/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/', (string)$end_local)) {
                 throw new InvalidArgumentException('end_local must be in Y-m-d H:i:s format.');
             }
-            if ((string)$end_local <= $start_local) {
+            // The same moment as the start is a model's way to say no end is
+            // stated; recordVerdict() reads it so.
+            if ((string)$end_local < $start_local) {
                 throw new InvalidArgumentException('end_local must be after start_local.');
             }
         }
@@ -155,6 +158,7 @@ class EmailScheduleJob extends EmailPipelineJobBase {
         $all_day = !empty($verdict['all_day']);
         $start_local = (string)($verdict['start_local'] ?? '');
         $end_local = $verdict['end_local'] ?? null;
+        if ($end_local === $start_local) $end_local = null;
         if (($end_local === null || $end_local === '') && !$all_day) {
             $end_local = LibraryFunctions::time_shift($start_local, '1 hour', 'Y-m-d H:i:s');
         }
@@ -218,13 +222,17 @@ reservation, or ticketed event.
 
 event_found is true ONLY for a concrete, dated commitment stated by the
 email. Vague suggestions (let's meet sometime soon), past events,
-recurring marketing (our weekly sale), and generic date mentions are
-false. When in doubt, answer false — a missed suggestion costs nothing;
-a junk calendar entry costs attention.
+marketing (our weekly sale, an offer that ends Sunday), a parcel's
+delivery date, and generic date mentions are false. When in doubt,
+answer false — a missed suggestion costs nothing; a junk calendar entry
+costs attention.
 
 When true: title is a short plain-language name for the event from the
 recipient's point of view. start_local and end_local are the event's own
 wall-clock times exactly as the email states them, format Y-m-d H:i:s.
+A date the email gives without a year is the first such date on or after
+the day the email was sent, so a January date in a December email is next
+year's. Give end_local only when the email states an end.
 Give timezone only when the email states or clearly implies one (a city,
 an office, an explicit zone); otherwise omit it. A date with no time
 (an invoice due date, a submission deadline) is all_day true with

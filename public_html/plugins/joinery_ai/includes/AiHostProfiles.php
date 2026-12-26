@@ -4,14 +4,16 @@
  * runs for its memory (and, on a Windows PC, its graphics card), and the
  * Ollama settings every paired computer uses.
  *
- * A computer takes the largest profile it meets; one below every profile gets
- * none and is told what it lacks (shortfall()). A Mac, or any platform but
- * Windows, is matched on min_memory_gb; a Windows PC on the profile's
- * `windows` block, and a profile without one is never offered to a PC.
+ * The file lists the profiles smallest model first and a computer takes the last
+ * one it meets; one below every profile gets none and is told what it lacks
+ * (shortfall()). A Mac, or any platform but Windows, is matched on
+ * min_memory_gb, and a profile without it is for PCs only; a Windows PC on the
+ * profile's `windows` block, and a profile without one is never offered to a PC.
  *
  * The Joinery Local AI app has the same rules and a copy of the file, for a
  * computer no site gives a profile (sync/jla/src/profiles.rs): change both.
  *
+ * @version 1.7.0 - the file's order ranks the profiles; cannot() and what a larger computer adds in requirement()
  * @version 1.6.0 - requirement() is one sentence per platform, said once under its download button
  * @version 1.5.1 - the app downloads its model without being paired
  * @version 1.5.0 - downloadHtml() shows each installer's SHA-256 and how to compare it
@@ -43,11 +45,19 @@ class AiHostProfiles {
 		return self::$data;
 	}
 
-	/** Every profile, smallest first. */
+	/** Every profile, smallest model first, as the file lists them. */
 	public static function all(): array {
-		$profiles = array_values(array_filter((array)(self::data()['profiles'] ?? array()), 'is_array'));
-		usort($profiles, function ($a, $b) { return (int)($a['min_memory_gb'] ?? 0) <=> (int)($b['min_memory_gb'] ?? 0); });
-		return $profiles;
+		return array_values(array_filter((array)(self::data()['profiles'] ?? array()), 'is_array'));
+	}
+
+	/** What the model of a profile is not good enough for ("check mail for phishing"), or null. */
+	public static function cannot(string $key): ?string {
+		foreach (self::all() as $p) {
+			if ($key !== '' && ($p['key'] ?? null) === $key) {
+				return trim((string)($p['cannot'] ?? '')) ?: null;
+			}
+		}
+		return null;
 	}
 
 	/**
@@ -108,20 +118,32 @@ class AiHostProfiles {
 			}
 			return 'This PC needs ' . implode(', and ', self::windowsLacks($w, $memory_gb, $gpu_memory_gb, $gpu)) . '.';
 		}
-		$all = self::all();
-		if (!$all) {
+		$least = self::smallestMemory();
+		if ($least === null) {
 			return 'This site offers no model for a computer of its own yet.';
 		}
 		return (strtolower($platform) === 'macos' ? 'This Mac' : 'This computer') . ' needs '
-			. (int)($all[0]['min_memory_gb'] ?? 0) . ' GB of memory or more (it has ' . $memory_gb . ').';
+			. $least . ' GB of memory or more (it has ' . $memory_gb . ').';
 	}
 
-	/** The smallest profile's windows block, or null when no profile has one. */
-	public static function smallestWindows(): ?array {
+	/** The memory in GB the smallest profile asks of a Mac, or null when none runs there. */
+	private static function smallestMemory(bool $whole = false): ?int {
+		$sizes = array();
+		foreach (self::all() as $p) {
+			if (isset($p['min_memory_gb']) && !($whole && !empty($p['cannot']))) $sizes[] = (int)$p['min_memory_gb'];
+		}
+		return $sizes ? min($sizes) : null;
+	}
+
+	/**
+	 * The smallest profile's windows block, or null when no profile has one.
+	 * $whole passes over a profile whose model cannot do everything.
+	 */
+	public static function smallestWindows(bool $whole = false): ?array {
 		$best = null;
 		foreach (self::all() as $p) {
 			$w = $p['windows'] ?? null;
-			if (is_array($w) && ($best === null || (int)($w['min_total_gb'] ?? 0) < (int)($best['min_total_gb'] ?? 0))) {
+			if (is_array($w) && !($whole && !empty($p['cannot'])) && ($best === null || (int)($w['min_total_gb'] ?? 0) < (int)($best['min_total_gb'] ?? 0))) {
 				$best = $w;
 			}
 		}
@@ -161,22 +183,32 @@ class AiHostProfiles {
 	}
 
 	/**
-	 * What a computer needs for the smallest profile on $platform, as one
-	 * sentence, or null when none runs there. A PC whose main memory alone is
-	 * the total always has enough; one with 32 GB needs the rest on its card.
+	 * What a computer needs for the smallest profile on $platform, and, when
+	 * that one's model cannot do everything, what the smallest that can needs.
+	 * Null when none runs there. A Mac is never told less than the installer
+	 * offered here takes.
 	 */
 	public static function requirement(string $platform): ?string {
-		if (self::isWindows($platform)) {
-			$w = self::smallestWindows();
-			if ($w === null) return null;
-			$total = (int)($w['min_total_gb'] ?? 0);
-			$card = (int)($w['min_gpu_memory_gb'] ?? 0);
-			$ram = max($total, (int)($w['min_memory_gb'] ?? 0));
-			return 'Requires an NVIDIA graphics card with at least ' . $card . ' GB of VRAM, and ' . $ram . ' GB of system RAM'
-				. ($ram > 32 && $total - 32 >= $card ? ' (32 GB is enough with a ' . ($total - 32) . ' GB card)' : '') . '.';
+		$cannot = '';
+		foreach (self::all() as $p) {
+			if (!empty($p['cannot']) && isset($p[self::isWindows($platform) ? 'windows' : 'min_memory_gb'])) $cannot = (string)$p['cannot'];
 		}
-		$all = self::all();
-		return $all ? 'Requires Apple silicon and at least ' . (int)($all[0]['min_memory_gb'] ?? 0) . ' GB of memory.' : null;
+		if (self::isWindows($platform)) {
+			$least = self::smallestWindows();
+			if ($least === null) return null;
+			// Main memory that meets the block with the smallest card it takes.
+			$ram = function (array $w) { return max((int)($w['min_memory_gb'] ?? 0), (int)($w['min_total_gb'] ?? 0) - (int)($w['min_gpu_memory_gb'] ?? 0)); };
+			$whole = $cannot !== '' ? self::smallestWindows(true) : null;
+			return 'Requires an NVIDIA graphics card with at least ' . (int)($least['min_gpu_memory_gb'] ?? 0) . ' GB of VRAM, and ' . $ram($least) . ' GB of system RAM.'
+				. ($whole !== null ? ' To ' . $cannot . ' it needs ' . (int)($whole['min_gpu_memory_gb'] ?? 0) . ' GB of VRAM and ' . $ram($whole) . ' GB of RAM.' : '');
+		}
+		$least = self::smallestMemory();
+		if ($least === null) return null;
+		// The installer refuses a Mac below its own minimum, which can be higher.
+		$least = max($least, self::installers()['macos']['min_memory_gb'] ?? 0);
+		$whole = $cannot !== '' ? self::smallestMemory(true) : null;
+		return 'Requires Apple silicon and at least ' . $least . ' GB of memory.'
+			. ($whole !== null && $whole > $least ? ' To ' . $cannot . ' it needs ' . $whole . ' GB.' : '');
 	}
 
 	/**
@@ -209,7 +241,7 @@ class AiHostProfiles {
 	 * A platform whose pin file is absent or not whole is left out. The files
 	 * are served through /utils/local_ai_app.
 	 *
-	 * @return array<string, array{version:string, file:string, size:int, sha256:string, signed:bool}>
+	 * @return array<string, array{version:string, file:string, size:int, sha256:string, signed:bool, min_memory_gb:int}>
 	 */
 	public static function installers(): array {
 		$out = array();
@@ -221,7 +253,7 @@ class AiHostProfiles {
 				continue;
 			}
 			$out[$platform] = array('version' => (string)($v['version'] ?? ''), 'file' => (string)$v['file'], 'size' => (int)$v['size'],
-				'sha256' => (string)$v['sha256'], 'signed' => !empty($v['signed']));
+				'sha256' => (string)$v['sha256'], 'signed' => !empty($v['signed']), 'min_memory_gb' => (int)($v['min_memory_gb'] ?? 0));
 		}
 		return $out;
 	}

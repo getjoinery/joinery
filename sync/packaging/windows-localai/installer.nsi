@@ -11,7 +11,7 @@
 ; Uninstalling stops the app (Ollama ends with it: it runs in the app's job
 ; object), leaves every site it is paired with (`--unpair`, which also
 ; deletes the credential from Credential Manager), and deletes the program, every entry,
-; and %LOCALAPPDATA%\Joinery Local AI: Ollama and the model, about 32 GB. The
+; and %LOCALAPPDATA%\Joinery Local AI: Ollama and the model, up to 32 GB. The
 ; one thing outside the user's own is the firewall rule the app makes when other
 ; computers are let in (sync/jla/src/others.rs): removing it asks for an
 ; administrator, and a silent uninstall that is not one leaves it.

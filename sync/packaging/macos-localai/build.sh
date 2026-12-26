@@ -44,7 +44,7 @@ APP_NAME="Joinery Local AI"
 BUNDLE_ID="com.getjoinery.localai"
 MIN_MACOS="13.0"
 # The smallest memory a profile takes (plugins/joinery_ai/ai_host_profiles.json).
-MIN_MEMORY_GB=16
+MIN_MEMORY_GB=8
 TARGET=aarch64-apple-darwin
 
 OLLAMA_VERSION="0.40.21"

@@ -133,6 +133,16 @@
             "evidence": "2023 code completion models built on Llama 2: not chat or tool models."
         },
         {
+            "match": "gemma4*e2b*",
+            "tier": "standard",
+            "basis": "measured",
+            "evidence": "2026-12-26 gemma4:e2b-it-qat (Q4_0) on an M1 Max, Ollama 0.40.21, thinking off. Good enough: 22/22 mail summaries usable, the calendar job right on 57/63 tries over 21 emails (its misses are mostly shop offers proposed as events), 34/45 everyday jobs against 40/45 for the 9B. Not good enough for capable: email_security_corpus 41 msgs 15/21 phish and 5/20 good mail at score >=7. Weak with tools: finds a member 3/3, creates an event 1/3, works out last week's dates 0/3. 5 s an email.",
+            "defaults": {
+                "temperature": 1.0,
+                "top_p": 0.95
+            }
+        },
+        {
             "match": "qwen3.5:9b*",
             "tier": "capable",
             "basis": "measured",

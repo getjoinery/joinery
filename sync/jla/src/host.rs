@@ -272,7 +272,7 @@ mod win {
     use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
     use windows_sys::Win32::System::Power::{GetSystemPowerStatus, SetThreadExecutionState, ES_CONTINUOUS, ES_SYSTEM_REQUIRED, SYSTEM_POWER_STATUS};
     use windows_sys::Win32::System::Registry::{RegGetValueW, HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ};
-    use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+    use windows_sys::Win32::System::SystemInformation::{GetPhysicallyInstalledSystemMemory, GlobalMemoryStatusEx, MEMORYSTATUSEX};
 
     fn wide(s: &str) -> Vec<u16> {
         s.encode_utf16().chain(std::iter::once(0)).collect()
@@ -297,7 +297,15 @@ mod win {
         (!s.is_empty()).then_some(s)
     }
 
+    /// The memory installed, as the PC was sold. What Windows has to give is
+    /// less where built-in graphics keep some for themselves (a 16 GB laptop
+    /// can show 14), so that is asked only when the firmware does not say.
     pub fn memory_bytes() -> Option<u64> {
+        let mut kb: u64 = 0;
+        // SAFETY: one out value, written before the call returns.
+        if unsafe { GetPhysicallyInstalledSystemMemory(&mut kb) } != 0 && kb > 0 {
+            return Some(kb * 1024);
+        }
         // SAFETY: plain data; dwLength set as the call requires.
         let mut m: MEMORYSTATUSEX = unsafe { std::mem::zeroed() };
         m.dwLength = std::mem::size_of::<MEMORYSTATUSEX>() as u32;

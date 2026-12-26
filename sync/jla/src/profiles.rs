@@ -3,9 +3,10 @@
 //!
 //! The list is the sites' own: `ai_host_profiles.json` here is a copy of
 //! `public_html/plugins/joinery_ai/ai_host_profiles.json`, and a test says when
-//! the two differ. The rules are those of `AiHostProfiles.php` beside it: a
-//! computer takes the largest profile it meets, a Mac by its memory, a Windows
-//! PC by the profile's `windows` block. Change both together.
+//! the two differ. The rules are those of `AiHostProfiles.php` beside it: the
+//! list stands smallest model first and a computer takes the last profile it
+//! meets, a Mac by its memory, a Windows PC by the profile's `windows` block.
+//! Change both together.
 
 use serde_json::{Map, Value};
 
@@ -42,8 +43,7 @@ fn entries(list: &Value, name: &str) -> Vec<Value> {
 }
 
 fn pick_from(list: &Value, computer: &Computer) -> Result<(Value, Value), String> {
-    let mut all = entries(list, "profiles");
-    all.sort_by_key(|p| gb(p, "min_memory_gb"));
+    let all = entries(list, "profiles");
     match all.iter().rfind(|p| computer.meets(p)) {
         Some(p) => Ok((p.clone(), computer.env(list, p))),
         None => Err(computer.shortfall(&all)),
@@ -84,9 +84,9 @@ impl Computer {
                 None => "No model runs on a Windows PC yet.".into(),
             };
         }
-        let Some(smallest) = all.first() else { return "There is no model for this computer yet.".into() };
+        let Some(least) = all.iter().filter_map(|p| p["min_memory_gb"].as_u64()).min() else { return "There is no model for this computer yet.".into() };
         let this = if self.platform == "macos" { "This Mac" } else { "This computer" };
-        format!("{this} needs {} GB of memory or more (it has {}).", gb(smallest, "min_memory_gb"), self.memory_gb)
+        format!("{this} needs {least} GB of memory or more (it has {}).", self.memory_gb)
     }
 
     /// What a PC lacks for one `windows` block, a phrase each. A card that is
@@ -147,11 +147,13 @@ mod tests {
 
     #[test]
     fn a_mac_takes_the_largest_model_its_memory_allows() {
+        assert_eq!(model(&mac(8)), "gemma4:e2b-it-qat");
+        assert_eq!(model(&mac(12)), "gemma4:e2b-it-qat");
         assert_eq!(model(&mac(16)), "qwen3.5:9b-nvfp4");
         assert_eq!(model(&mac(24)), "qwen3.5:9b-nvfp4");
         assert_eq!(model(&mac(32)), "qwen4-35b-a3b-ud-q3kxl");
         assert_eq!(model(&mac(512)), "qwen4-35b-a3b-ud-q3kxl");
-        assert_eq!(pick(&mac(8)).unwrap_err(), "This Mac needs 16 GB of memory or more (it has 8).");
+        assert_eq!(pick(&mac(4)).unwrap_err(), "This Mac needs 8 GB of memory or more (it has 4).");
         assert_eq!(optional(&mac(16)).len(), 0);
         assert_eq!(optional(&mac(32))[0]["model"], "muse-glimmer-1.5-30b");
     }
@@ -162,18 +164,25 @@ mod tests {
         for (memory, card) in [(48, 6), (64, 8), (32, 16), (16, 32)] {
             assert_eq!(model(&pc(memory, nvidia(card))), "qwen4-35b-a3b-ud-q3kxl", "{memory} and {card}");
         }
+        for (memory, card) in [(16, 8), (32, 8), (16, 24), (32, 12)] {
+            assert_eq!(model(&pc(memory, nvidia(card))), "qwen3.5:9b-q4km", "{memory} and {card}");
+        }
+        for (memory, card) in [(8, 4), (16, 6), (32, 6), (64, 4), (8, 32)] {
+            assert_eq!(model(&pc(memory, nvidia(card))), "gemma4:e2b-it-qat", "{memory} and {card}");
+        }
         for (c, said) in [
-            (pc(32, nvidia(8)), "This PC needs 48 GB of graphics and main memory together (it has 40)."),
-            (pc(8, nvidia(32)), "This PC needs 16 GB of main memory or more (it has 8), and 48 GB of graphics and main memory together (it has 40)."),
-            (pc(64, nvidia(4)), "This PC needs an NVIDIA graphics card with 6 GB or more (its card has 4 GB)."),
-            (pc(64, None), "This PC needs an NVIDIA graphics card with 6 GB or more."),
-            (pc(64, Some((16, "AMD Radeon RX 7800"))), "This PC needs an NVIDIA graphics card with 6 GB or more."),
+            (pc(4, nvidia(4)), "This PC needs 8 GB of main memory or more (it has 4), and 12 GB of graphics and main memory together (it has 8)."),
+            (pc(64, nvidia(2)), "This PC needs an NVIDIA graphics card with 4 GB or more (its card has 2 GB)."),
+            (pc(64, None), "This PC needs an NVIDIA graphics card with 4 GB or more."),
+            (pc(64, Some((16, "AMD Radeon RX 7800"))), "This PC needs an NVIDIA graphics card with 4 GB or more."),
         ] {
             assert_eq!(pick(&c).unwrap_err(), said);
         }
         assert!(optional(&pc(64, nvidia(8))).is_empty(), "Muse was not measured on a PC");
         let macs_only = json!({"profiles": [{"key": "k", "min_memory_gb": 16, "model": "m"}]});
         assert_eq!(pick_from(&macs_only, &pc(128, nvidia(24))).unwrap_err(), "No model runs on a Windows PC yet.");
+        let pcs_only = json!({"profiles": [{"key": "k", "model": "m", "windows": {"min_total_gb": 1, "min_memory_gb": 1, "min_gpu_memory_gb": 1, "gpu": "nvidia"}}]});
+        assert_eq!(pick_from(&pcs_only, &mac(512)).unwrap_err(), "There is no model for this computer yet.");
     }
 
     #[test]
@@ -181,6 +190,7 @@ mod tests {
         let window = |c: &Computer| pick(c).unwrap().1["OLLAMA_CONTEXT_LENGTH"].clone();
         assert_eq!(window(&mac(32)), "65536");
         assert_eq!(window(&mac(16)), "24576");
+        assert_eq!(window(&mac(8)), "24576");
         assert_eq!(window(&pc(64, Some((8, "NVIDIA T1000 8GB")))), "24576");
         assert_eq!(pick(&mac(32)).unwrap().1["OLLAMA_NO_CLOUD"], "true");
     }

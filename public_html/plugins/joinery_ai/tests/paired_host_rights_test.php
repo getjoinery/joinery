@@ -44,6 +44,7 @@ $host->set('aih_usr_user_id', (int)$boss->key);
 $host->set('aih_state', AiHost::STATE_READY);
 $host->set('aih_last_poll_time', gmdate('Y-m-d H:i:s'));
 $host->set('aih_own_model', 'rights-own');
+$host->set('aih_profile', 'gemma4-e2b');
 $host->set('aih_models', array(array('id' => 'rights-own'), array('id' => 'extra-model')));
 $host->save();
 harness_register_model('AiHost', (int)$host->key);
@@ -87,6 +88,10 @@ check($seen[8]['status'] === 200 && strpos($seen[8]['body'], 'computers?add"') !
 	&& strpos($seen[8]['body'], 'are changed by level 10') !== false, 'a level 8 opens it, may add a computer that uses AI, and is told who adds one that runs it', (string)$seen[8]['status']);
 check($seen[10]['status'] === 200 && strpos($seen[10]['body'], 'computers?code"') !== false && strpos($seen[10]['body'], 'id="aihPairBox"') !== false
 	&& strpos($seen[10]['body'], 'are changed by level 10') === false, 'a level 10 may add either');
+foreach ($seen as $level => $page) {
+	check(substr_count($page['body'], 'Too small to check mail for phishing.') >= 1 && strpos($page['body'], 'rights-own') !== false,
+		"level $level: the row of a computer with the smallest model names it and says what it is too small for");
+}
 
 section('A name another endpoint declares');
 $declared = 'accounts/fireworks/models/gpt-oss-120b';

@@ -14,7 +14,10 @@
  *    a size and a 64-hex SHA-256 (the digest Ollama stores it under)
  *  - a file left out on small graphics cards names the card size as whole GB
  *  - an Ollama source names a tag that is the profile's model
- *  - a Mac takes the largest profile it meets; one below every profile gets none
+ *  - the file ranks the profiles, smallest model first, for Macs and for PCs
+ *  - a Mac takes the last profile it meets; one below every profile gets none
+ *  - a profile for PCs only is never a Mac's
+ *  - a profile whose model cannot do everything says what, and so do the pages
  *  - a Windows PC is matched on the windows block (card and main memory); one
  *    below it gets none and the sentence saying what it lacks
  *  - every Ollama setting is an OLLAMA_ name, and Ollama's cloud is off
@@ -35,7 +38,8 @@ foreach (array_merge(AiHostProfiles::all(), $optional) as $p) {
 	$k = (string)($p['key'] ?? '');
 	if ($k === '' || isset($keys[$k])) $bad[] = "profile key '$k' missing or repeated";
 	$keys[$k] = true;
-	if ((int)($p['min_memory_gb'] ?? 0) <= 0) $bad[] = "$k: no min_memory_gb";
+	if (array_key_exists('min_memory_gb', $p) ? (!is_int($p['min_memory_gb']) || $p['min_memory_gb'] <= 0) : !isset($p['windows'])) $bad[] = "$k: no min_memory_gb, and no windows block";
+	if (array_key_exists('cannot', $p) && (trim((string)$p['cannot']) === '' || preg_match('/[.]$|^[A-Z]/', (string)$p['cannot']))) $bad[] = "$k: cannot is not a few words that follow 'to'";
 	if (trim((string)($p['model'] ?? '')) === '') $bad[] = "$k: no model";
 	if ((int)($p['download_bytes'] ?? 0) <= 0) $bad[] = "$k: no download_bytes";
 	$src = $p['source'] ?? array();
@@ -71,7 +75,11 @@ if (is_file($apps_copy)) {
 }
 
 $all = AiHostProfiles::all();
-$min = (int)($all[0]['min_memory_gb'] ?? 0);
+$ranked = function (array $sizes) { $s = array_values($sizes); $sorted = $s; sort($sorted); return count($s) > 1 && $s === $sorted && count(array_unique($s)) === count($s); };
+$mac_sizes = array_column($all, 'min_memory_gb');
+$pc_sizes = array_column(array_column($all, 'windows'), 'min_total_gb');
+check($ranked($mac_sizes) && $ranked($pc_sizes), 'each profile asks more than the one before it, of a Mac and of a PC', json_encode(array($mac_sizes, $pc_sizes)));
+$min = (int)min($mac_sizes);
 check($min > 0 && AiHostProfiles::forComputer('macos', $min - 1, null, null) === null, 'a Mac below every profile gets none');
 check(AiHostProfiles::shortfall('macos', $min - 1, null, null) === "This Mac needs $min GB of memory or more (it has " . ($min - 1) . ').',
 	'and is told what it lacks', (string)AiHostProfiles::shortfall('macos', $min - 1, null, null));
@@ -79,6 +87,8 @@ $top = end($all);
 check(AiHostProfiles::forComputer('macos', 512, null, null)['key'] === $top['key'], 'a large Mac takes the largest profile');
 check(AiHostProfiles::forComputer('macos', 32, null, null)['model'] === 'qwen4-35b-a3b-ud-q3kxl' && AiHostProfiles::forComputer('macos', 16, null, null)['model'] === 'qwen3.5:9b-nvfp4',
 	'32 GB takes the 35B, 16 GB the 9B');
+check(AiHostProfiles::forComputer('macos', 8, null, null)['model'] === 'gemma4:e2b-it-qat' && AiHostProfiles::forComputer('macos', 12, null, null)['model'] === 'gemma4:e2b-it-qat',
+	'8 GB takes Gemma E2B');
 check(AiHostProfiles::forComputer('macos', 32, 4, 'NVIDIA x')['model'] === 'qwen4-35b-a3b-ud-q3kxl' && AiHostProfiles::forComputer('', 16, null, null)['model'] === 'qwen3.5:9b-nvfp4'
 	&& AiHostProfiles::shortfall('macos', 32, null, null) === null,
 	'a Mac (or a computer that names no platform) is matched on memory alone, a card or none');
@@ -108,9 +118,11 @@ $q35 = null;
 foreach (AiHostProfiles::all() as $p) if ($p['model'] === 'qwen4-35b-a3b-ud-q3kxl') $q35 = $p;
 check(($q35['windows'] ?? null) === array('min_total_gb' => 48, 'min_memory_gb' => 16, 'min_gpu_memory_gb' => 6, 'gpu' => 'nvidia'),
 	'the 35B asks a PC for 48 GB together, 16 GB of main memory and an NVIDIA card with 6 GB', json_encode($q35['windows'] ?? null));
-$q9 = null;
-foreach (AiHostProfiles::all() as $p) if ($p['model'] === 'qwen3.5:9b-nvfp4') $q9 = $p;
-check($q9 !== null && !isset($q9['windows']), 'the 9B is not offered to a PC');
+$by = array_column(AiHostProfiles::all(), null, 'key');
+check(isset($by['qwen35-9b']) && !isset($by['qwen35-9b']['windows']) && ($by['qwen35-9b-pc']['windows'] ?? null) === array('min_total_gb' => 24, 'min_memory_gb' => 16, 'min_gpu_memory_gb' => 8, 'gpu' => 'nvidia')
+	&& !isset($by['qwen35-9b-pc']['min_memory_gb']), 'the 9B has a build for Macs and one for PCs, which asks for an NVIDIA card with 8 GB and 16 GB of main memory');
+check(($by['gemma4-e2b']['windows'] ?? null) === array('min_total_gb' => 12, 'min_memory_gb' => 8, 'min_gpu_memory_gb' => 4, 'gpu' => 'nvidia'),
+	'Gemma E2B asks a PC for an NVIDIA card with 4 GB and 8 GB of main memory', json_encode($by['gemma4-e2b']['windows'] ?? null));
 check(strpos((string)$raw['_comment'], 'windows') !== false && strpos((string)$raw['_comment'], 'T1000') !== false
 	&& strpos((string)$raw['_comment'], 'not measurements') !== false, 'the file says the windows numbers are defaults and what was measured');
 
@@ -123,13 +135,19 @@ foreach (array(array(6, 48), array(8, 64), array(16, 32), array(32, 16)) as list
 	check(($p['model'] ?? '') === 'qwen4-35b-a3b-ud-q3kxl' && AiHostProfiles::shortfall('windows', $mem, $gpu_gb, $card) === null,
 		"a {$gpu_gb} GB card with {$mem} GB takes the 35B", json_encode($p['key'] ?? null));
 }
+foreach (array('qwen3.5:9b-q4km' => array(array(8, 16), array(8, 32), array(24, 16), array(12, 32)),
+	'gemma4:e2b-it-qat' => array(array(4, 8), array(6, 16), array(6, 32), array(4, 64), array(32, 8))) as $model => $pcs) {
+	foreach ($pcs as list($gpu_gb, $mem)) {
+		$p = AiHostProfiles::forComputer('windows', $mem, $gpu_gb, $card);
+		check(($p['model'] ?? '') === $model, "a {$gpu_gb} GB card with {$mem} GB takes $model", json_encode($p['key'] ?? null));
+	}
+}
 $cases = array(
-	array('8 GB card, 32 GB',  32, 8,    $card,               'This PC needs 48 GB of graphics and main memory together (it has 40).'),
-	array('32 GB card, 8 GB',  8,  32,   $card,               'This PC needs 16 GB of main memory or more (it has 8), and 48 GB of graphics and main memory together (it has 40).'),
-	array('a 4 GB card',       64, 4,    'NVIDIA T400 4GB',   'This PC needs an NVIDIA graphics card with 6 GB or more (its card has 4 GB).'),
-	array('no card',           64, null, null,                'This PC needs an NVIDIA graphics card with 6 GB or more.'),
-	array('a card of another maker', 64, 16, 'AMD Radeon RX 7800', 'This PC needs an NVIDIA graphics card with 6 GB or more.'),
-	array('no card, 32 GB',    32, null, null,                'This PC needs an NVIDIA graphics card with 6 GB or more, and 48 GB of graphics and main memory together (it has 32).'),
+	array('4 GB card, 4 GB',   4,  4,    $card,               'This PC needs 8 GB of main memory or more (it has 4), and 12 GB of graphics and main memory together (it has 8).'),
+	array('a 2 GB card',       64, 2,    'NVIDIA T400',       'This PC needs an NVIDIA graphics card with 4 GB or more (its card has 2 GB).'),
+	array('no card',           64, null, null,                'This PC needs an NVIDIA graphics card with 4 GB or more.'),
+	array('a card of another maker', 64, 16, 'AMD Radeon RX 7800', 'This PC needs an NVIDIA graphics card with 4 GB or more.'),
+	array('no card, 8 GB',     8,  null, null,                'This PC needs an NVIDIA graphics card with 4 GB or more, and 12 GB of graphics and main memory together (it has 8).'),
 );
 foreach ($cases as list($label, $mem, $gpu_gb, $gpu, $want)) {
 	$said = AiHostProfiles::shortfall('windows', $mem, $gpu_gb, $gpu);
@@ -143,13 +161,28 @@ AiHostProfiles::setDataForTests(array('profiles' => array(array('key' => 'mac-on
 check(AiHostProfiles::forComputer('windows', 128, 24, $card) === null
 	&& AiHostProfiles::shortfall('windows', 128, 24, $card) === 'No model this site offers runs on a Windows PC yet.',
 	'a profile without a windows block is never offered to a PC');
+check(AiHostProfiles::requirement('windows') === null && AiHostProfiles::requirement('macos') === 'Requires Apple silicon and at least 16 GB of memory.',
+	'a model that can do everything adds no second sentence', (string)AiHostProfiles::requirement('macos'));
+AiHostProfiles::setDataForTests(array('profiles' => array(array('key' => 'pc-only', 'model' => 'm', 'windows' => array('min_total_gb' => 12, 'min_memory_gb' => 8, 'min_gpu_memory_gb' => 4, 'gpu' => 'nvidia')))));
+check(AiHostProfiles::forComputer('macos', 512, null, null) === null && AiHostProfiles::requirement('macos') === null
+	&& AiHostProfiles::shortfall('macos', 512, null, null) === 'This site offers no model for a computer of its own yet.', 'nor one without min_memory_gb to a Mac');
 AiHostProfiles::setDataForTests(null);
 
-check(AiHostProfiles::requirement('windows') === 'Requires an NVIDIA graphics card with at least 6 GB of VRAM, and 48 GB of system RAM (32 GB is enough with a 16 GB card).'
-	&& AiHostProfiles::requirement('macos') === 'Requires Apple silicon and at least 16 GB of memory.', 'the requirement lines read from the profiles',
+$takes = (int)(AiHostProfiles::installers()['macos']['min_memory_gb'] ?? 0);
+$mac_line = $takes >= 16 ? 'Requires Apple silicon and at least ' . $takes . ' GB of memory.' : 'Requires Apple silicon and at least 8 GB of memory. To check mail for phishing it needs 16 GB.';
+check($takes > 0, 'the Mac installer says the least memory it takes');
+check(AiHostProfiles::requirement('windows') === 'Requires an NVIDIA graphics card with at least 4 GB of VRAM, and 8 GB of system RAM. To check mail for phishing it needs 8 GB of VRAM and 16 GB of RAM.'
+	&& AiHostProfiles::requirement('macos') === $mac_line, 'the requirement lines read from the profiles, a Mac\'s never below what the installer takes',
 	AiHostProfiles::requirement('windows') . ' ' . AiHostProfiles::requirement('macos'));
-check(AiHostProfiles::forComputer('windows', 48, 6, $card) !== null && AiHostProfiles::forComputer('windows', 32, 16, $card) !== null
-	&& AiHostProfiles::forComputer('windows', 16, 8, $card) === null, 'and a PC that has what the line asks gets a model');
+check(AiHostProfiles::forComputer('windows', 8, 4, $card)['key'] === 'gemma4-e2b' && AiHostProfiles::forComputer('windows', 16, 8, $card)['key'] === 'qwen35-9b-pc',
+	'and a PC that has what each sentence asks gets that model');
+$graded = array();
+foreach (AiHostProfiles::all() as $p) {
+	$capable = AiModelRequirement::tierRank(AiEndpointRegistry::referenceEntryFor((string)$p['model'])['tier'] ?? '') >= AiModelRequirement::tierRank(AiModelRequirement::TIER_CAPABLE);
+	if ($capable === (AiHostProfiles::cannot((string)$p['key']) !== null)) $graded[] = $p['key'];
+}
+check(!$graded && AiHostProfiles::cannot('') === null && AiHostProfiles::cannot('gone') === null,
+	'a profile says its model cannot check for phishing exactly when the grade keeps that job from it', implode(', ', $graded));
 
 // ---------------------------------------------------------------------------
 section('Models offered beside a computer\'s own');
@@ -200,6 +233,7 @@ $window = array('OLLAMA_CONTEXT_LENGTH' => '65536');
 check($envFor('macos', 32) === array_merge($env, $window), 'a 32 GB Mac gets the 65,536-token window, and every other setting as it is', json_encode($envFor('macos', 32)));
 check($envFor('macos', 128) === array_merge($env, $window), 'and so does a larger Mac');
 check($env['OLLAMA_CONTEXT_LENGTH'] === '24576' && $envFor('macos', 16) === $env, 'a 16 GB Mac keeps the smaller window', json_encode($envFor('macos', 16)));
+check($envFor('macos', 8) === $env, 'and so does an 8 GB one', json_encode($envFor('macos', 8)));
 $pc = array('windows', 64, 8, 'NVIDIA T1000');
 check((AiHostProfiles::forComputer(...$pc)['ollama_env'] ?? array()) === $window && $envFor(...$pc) === $env,
 	'a Windows PC keeps it too, though its profile has a larger one for a Mac', json_encode($envFor(...$pc)));
