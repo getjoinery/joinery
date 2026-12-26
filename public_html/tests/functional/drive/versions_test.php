@@ -860,6 +860,9 @@ if (!function_exists('proc_open')) {
 	$waiting = 0;
 	for ($t = 0; $t < 100 && $waiting < 2; $t++) {
 		usleep(100000);
+		// Read inside the transaction holding the blob, pg_stat_activity stays as
+		// it was at the first read: a worker that connected later is never seen.
+		$dblink->query('SELECT pg_stat_clear_snapshot()');
 		$waiting = (int)$dblink->query("SELECT COUNT(DISTINCT pid) FROM pg_locks l JOIN pg_stat_activity a USING (pid)
 			WHERE NOT l.granted AND a.datname = current_database() AND a.query LIKE 'UPDATE fbb_file_blobs%'")->fetchColumn();
 	}
