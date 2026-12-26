@@ -127,11 +127,12 @@ echo "systemctl \$*" >> "$D/log"
 exit 0
 STUB
 # Stub PostgreSQL: the databases in $D/databases. dropdb logs its arguments and
-# the password it was handed, and fails when $D/dropfail exists; psql lists the
-# databases, or fails as an unreachable server does when $D/pgdown exists.
+# the password it was handed, and fails when $D/dropfail or $D/pgdown exists; psql lists the
+# databases, warns first when $D/pgwarn exists, or fails as an unreachable server does when $D/pgdown exists.
 cat > "$BIN/dropdb" <<STUB
 #!/bin/bash
 echo "dropdb \$* pw=\${PGPASSWORD:-}" >> "$D/log"
+[ -f "$D/pgdown" ] && { echo 'dropdb: error: connection to server on socket failed: fe_sendauth: no password supplied' >&2; exit 1; }
 [ -f "$D/dropfail" ] && { echo 'dropdb: error: database removal failed: ERROR:  permission denied' >&2; exit 1; }
 db="\${@: -1}"
 grep -vxF "\$db" "$D/databases" > "$D/databases.new"; mv "$D/databases.new" "$D/databases"
@@ -139,6 +140,7 @@ STUB
 cat > "$BIN/psql" <<STUB
 #!/bin/bash
 echo "psql pw=\${PGPASSWORD:-}" >> "$D/log"
+[ -f "$D/pgwarn" ] && echo 'WARNING:  database "postgres" has a collation version mismatch' >&2
 [ -f "$D/pgdown" ] && { echo 'psql: error: connection to server on socket failed: fe_sendauth: no password supplied' >&2; exit 2; }
 # "Is there a database of this name?" (site_database_here) answers 1 or nothing.
 case "\$*" in
@@ -745,12 +747,39 @@ chk "R4: a mail-unlock service that does not stop is named, and the rest goes" \
     "$(echo "$out" | grep -c '^  - Still on the machine: .*/etc/systemd/system/joinery-unseal-kay.service$')|$(there /etc/cron.d/joinery-kay)|$(there /var/www/html/kay)|$(echo "$out" | grep -c '^DECOMMISSION_FAILED_VERIFY kay$')|$rc" "1|no|no|1|1"
 out="$(run_nodocker kay)"; rc=$?
 chk "R5: run again with nothing else left of the site, it still does not verify" \
-    "$(echo "$out" | grep -c "^Only files outside the tree of 'kay' are left")|$(echo "$out" | grep -c '^DECOMMISSION_FAILED_VERIFY kay$')|$(echo "$out" | grep -c 'REMOVE_ACCOUNT_NOTHING\|DECOMMISSION_VERIFIED')|$rc" "1|1|0|1"
+    "$(echo "$out" | grep -c "^Only files outside the tree of 'kay' were found")|$(echo "$out" | grep -c '^DECOMMISSION_FAILED_VERIFY kay$')|$(echo "$out" | grep -c 'REMOVE_ACCOUNT_NOTHING\|DECOMMISSION_VERIFIED')|$rc" "1|1|0|1"
 rm -f "$D/stopfail"
 out="$(run_nodocker kay)"; rc=$?
 chk "R5: and once the service stops, the rest goes and it verifies" "$(named_after kay)|$(echo "$out" | grep -c '^DECOMMISSION_VERIFIED kay$')|$rc" "0|1|0"
 out="$(run_nodocker kay)"; rc=$?
 chk "R5: after which nothing of it is found" "$(echo "$out" | grep -c '^REMOVE_ACCOUNT_NOTHING kay$')|$rc" "1|0"
+# Nothing is left but, perhaps, the database: PostgreSQL does not answer.
+reset
+printf 'kay\npostgres\n' > "$D/databases"; touch "$D/pgdown"; mkdir -p "$T/fs/etc/postgresql/18/main"
+mkdir -p "$T/fs/etc/joinery/new-site"; touch "$T/fs/etc/joinery/new-site/kay"
+out="$(run_nodocker kay)"; rc=$?
+chk "R10: PostgreSQL does not answer: not verified, saying so with its words, and nothing removed" \
+    "$(echo "$out" | grep -c 'its database may still be on this machine')|$(echo "$out" | grep -c 'fe_sendauth: no password supplied')|$(echo "$out" | grep -c '^DECOMMISSION_FAILED_VERIFY kay$')|$(echo "$out" | grep -c 'REMOVE_ACCOUNT_NOTHING\|DECOMMISSION_VERIFIED')|$(there /etc/joinery/new-site/kay)|$rc" "1|1|1|0|yes|1"
+rm -f "$T/fs/etc/joinery/new-site/kay"; host_files kay
+out="$(run_nodocker kay)"; rc=$?
+chk "R10: the same with files of it left: they go, and it still does not verify" \
+    "$(named_after kay)|$(echo "$out" | grep -c '^DECOMMISSION_FAILED_VERIFY kay$')|$(grep -cxF kay "$D/databases")|$rc" "0|1|1|1"
+rm -f "$D/pgdown"
+out="$(run_nodocker kay)"; rc=$?
+chk "R10: and once it answers, the database goes and it verifies" "$(grep -cxF kay "$D/databases")|$(echo "$out" | grep -c '^DECOMMISSION_VERIFIED kay$')|$rc" "0|1|0"
+reset
+printf 'kay\npostgres\n' > "$D/databases"; touch "$D/pgwarn" "$D/pgdown"; mkdir -p "$T/fs/etc/postgresql/18/main"
+out="$(run_nodocker kay)"; rc=$?
+chk "R10: a server that warns and then fails: the failure is what is said" \
+    "$(echo "$out" | grep -c '^  psql: error: .*fe_sendauth')|$(echo "$out" | grep -c 'collation')|$rc" "1|0|1"
+rm -f "$D/pgdown"
+out="$(run_nodocker kay)"; rc=$?
+chk "R10: a server that warns and answers: the database is found, goes, and it verifies" \
+    "$(grep -cxF kay "$D/databases")|$(echo "$out" | grep -c '^Removed database: kay$')|$(echo "$out" | grep -c '^DECOMMISSION_VERIFIED kay$')|$rc" "0|1|1|0"
+reset
+touch "$D/pgdown"
+out="$(run_nodocker kay)"; rc=$?
+chk "R10: a machine with the psql client and no PostgreSQL server still verifies" "$(echo "$out" | grep -c '^DECOMMISSION_VERIFIED kay$')|$rc" "1|0"
 # A test site's files alone, its tree gone; and a live site named like one, with no vhost.
 reset
 host_files kay_test

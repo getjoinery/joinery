@@ -2878,6 +2878,7 @@ $pg_known = array(
     'maintenance_scripts/install_tools/_site_run_spec.sh' => 'reads', 'maintenance_scripts/install_tools/_site_start.sh' => 'reads',
     'maintenance_scripts/install_tools/_site_supervisor.sh' => 'reads', 'maintenance_scripts/sysadmin_tools/host_report.sh' => 'reads',
     'maintenance_scripts/sysadmin_tools/quiet_check.sh' => 'reads', 'maintenance_scripts/sysadmin_tools/rebase_site_container.sh' => 'reads',
+    'maintenance_scripts/sysadmin_tools/remove_account.sh' => 'reads',
     'maintenance_scripts/sysadmin_tools/tune_php_fpm.sh' => 'reads', 'public_html/plugins/mailbox/provisioning/install_email.sh' => 'reads',
 );
 $pg_site_root = dirname(dirname($tools_dir)); $pg_new = array();

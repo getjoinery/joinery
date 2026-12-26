@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+#VERSION 2.30 - PostgreSQL that does not answer is no longer read as a site with no database: with nothing else left of
+#               the site, a run on a machine that has a PostgreSQL server says it could not ask, removes nothing
+#               and does not verify
 #VERSION 2.29 - A bare-metal site's scheduled-task cron entry, log rotation file and mail-unlock service go with it,
 #               and the verdict names one that stays; its own test site gets all of it too, with a run of the
 #               plugins' host removers and root's records, and the machine's converger unit when it runs for it.
@@ -392,12 +395,24 @@ if [ -z "$FS" ] && [ -f "$PG_ADMIN_HELPER" ] && command -v psql >/dev/null 2>&1;
     . "$PG_ADMIN_HELPER"
     pg_admin_auth >/dev/null 2>&1 && ADMIN_PW_FALLBACK="${PGPASSWORD:-}"
 fi
-# A database named after the site on this machine's PostgreSQL, asked with that pair.
+# A database named after the site on this machine's PostgreSQL, asked with that
+# pair. When PostgreSQL gives no answer, DATABASE_UNASKED holds its words, on a
+# machine that has a PostgreSQL server: a container host may have the client alone.
+DATABASE_UNASKED=""
 site_database_here() {
+    local answer
     [ "$IS_DOCKER" = false ] || return 1
     command -v psql >/dev/null 2>&1 || return 1
     [[ "$SITE_NAME" =~ ^[a-z0-9][a-z0-9_-]*$ ]] || return 1
-    [ "$(PGPASSWORD="$ADMIN_PW_FALLBACK" timeout 30 psql -w -U postgres -d postgres -AtXc "SELECT 1 FROM pg_database WHERE datname = '$SITE_NAME'" < /dev/null 2>/dev/null)" = "1" ]
+    if ! answer="$(PGPASSWORD="$ADMIN_PW_FALLBACK" timeout 30 psql -w -U postgres -d postgres -AtXc "SELECT 1 FROM pg_database WHERE datname = '$SITE_NAME'" < /dev/null 2>&1)"; then
+        if compgen -G "$FS/etc/postgresql/*/main" > /dev/null; then
+            DATABASE_UNASKED="$(printf '%s\n' "$answer" | grep -E '^(psql:|ERROR|FATAL)' | tail -n 1)"
+            [ -n "$DATABASE_UNASKED" ] || DATABASE_UNASKED="$(printf '%s\n' "${answer:-psql gave no answer within 30 seconds}" | sed -n 1p)"
+        fi
+        return 1
+    fi
+    # By line: a server may warn and answer (a collation version mismatch after a system upgrade).
+    printf '%s\n' "$answer" | grep -qx 1
 }
 
 # This site, and its own test site where it has one: what goes in this removal.
@@ -473,7 +488,7 @@ elif site_database_here; then
     echo "Only the database of '$SITE_NAME' is left on this machine (its tree and virtual host are gone): it goes, with its role."
 elif host_files_left_here; then
     IS_BAREMETAL=true
-    echo "Only files outside the tree of '$SITE_NAME' are left on this machine (its tree, virtual host and database are gone): they go."
+    echo "Only files outside the tree of '$SITE_NAME' were found on this machine (its tree and virtual host are gone): they go."
 fi
 
 # A bare-metal site's databases on this machine's PostgreSQL: its own, and the
@@ -611,6 +626,14 @@ for vh in $SITE_VHOSTS; do
 done
 SERVED_NAMES=$(printf '%s\n%s\n' "$SERVED_NAMES" "$CERT_NAMES" | grep -E '^[a-z0-9][a-z0-9.-]{0,252}$' | sort -u)
 
+if [ "$IS_DOCKER" = false ] && [ "$IS_BAREMETAL" = false ] && [ -n "$DATABASE_UNASKED" ]; then
+    echo "ERROR: nothing of '$SITE_NAME' was found here, but PostgreSQL did not answer, so its database may still be on this machine:"
+    echo "  $DATABASE_UNASKED"
+    echo "Nothing was removed. Start PostgreSQL and run this again; or, if this machine no longer has a PostgreSQL"
+    echo "server and only its settings folder stayed, remove /etc/postgresql and run this again."
+    echo "DECOMMISSION_FAILED_VERIFY $SITE_NAME"
+    exit 1
+fi
 if [ "$IS_DOCKER" = false ] && [ "$IS_BAREMETAL" = false ]; then
     # Nothing to remove. This is idempotent success, not an error: a decommission
     # job re-run (or a teardown that already happened) must not fail here. The
