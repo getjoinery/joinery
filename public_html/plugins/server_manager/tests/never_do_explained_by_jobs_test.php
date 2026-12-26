@@ -16,6 +16,7 @@
  *
  * Rows go to the test database and are deleted.
  *
+ * @version 1.2 - an agent that built itself explains its node's changes
  * @version 1.1 - its rows are named by harness_fixture_name(), so another run leaves them alone while this one lives
  * @version 1.0
  */
@@ -76,6 +77,14 @@ $job($site, 'apply_update', 300);
 check(NeverDoCheck::explained_by_jobs((int)$host->key, $now), 'a site upgrade on the host explains the host\'s changes');
 check(NeverDoCheck::explained_by_jobs((int)$site->key, $now), 'and the site\'s own');
 check(!NeverDoCheck::explained_by_jobs((int)$other->key, $now), 'but not an unrelated node\'s');
+
+section('This site\'s agent building itself');
+
+// build_own_agent replaces the agent's binary and writes its notes beside it:
+// what the next report finds new on that machine.
+$builder = $node('builder');
+$job($builder, 'build_own_agent', 60);
+check(NeverDoCheck::explained_by_jobs((int)$builder->key, $now), 'an agent update explains the changes on its node');
 
 section('A job on an unrelated node');
 

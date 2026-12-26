@@ -281,6 +281,88 @@ check(file_get_contents($dist_c . '/manifest.json') === $before_c,
 	'failed rebuild leaves the previous agent_dist in place');
 check(!is_dir($dist_c . '.staging'), 'failed rebuild cleans up its staging directory');
 
+// -- an agent version this machine's own agent rolled back --------------------
+// The box that writes new releases has its agent build itself ahead of a
+// publish. A version that then did not keep running there is named in the
+// file the agent's watchdog writes beside its binary, and no publish ships it:
+// asked before "is it already bundled", because the publish that bundled it
+// may have run inside its three minutes.
+$installed = $tmp_root . '/installed/joinery-agent';
+mkdir(dirname($installed), 0777, true);
+AgentDistPublisher::$agent_binary = $installed;
+$rolled_back = $installed . AgentDistPublisher::ROLLED_BACK_SUFFIX;
+$rolled_back_builds = $installed . AgentDistPublisher::ROLLED_BACK_BUILDS_SUFFIX;
+check(AgentDistPublisher::rolledBackHere() === array(), 'no file beside the agent: no version was rolled back here');
+foreach (array("2.0.0\n" => array('2.0.0'), '  1.156.11 ' => array('1.156.11'), '' => array(), "not a version\n" => array(), "1.2\n" => array(),
+		str_repeat('9', 80) . ".0.0\n" => array()) as $content => $want) {
+	file_put_contents($rolled_back, $content);
+	check(AgentDistPublisher::rolledBackHere() === $want,
+		'the file names ' . ($want ? $want[0] : 'nothing a version') . ': ' . json_encode(substr((string)$content, 0, 20)));
+}
+// The second file holds every build that failed here, a version line and a
+// hash line for each. The first names the newest only: where the release's
+// build of the version running fails after this machine's own build of a
+// newer one, the newer one is named in the second alone.
+$sum_a = str_repeat('a', 64);
+$sum_b = str_repeat('b', 64);
+file_put_contents($rolled_back, "1.9.0\n");
+file_put_contents($rolled_back_builds, "1.9.0\n{$sum_a}\n2.0.0\n{$sum_b}\n");
+check(AgentDistPublisher::rolledBackHere() === array('1.9.0', '2.0.0'),
+	'every build that failed here is read, the newest failure first', json_encode(AgentDistPublisher::rolledBackHere()));
+file_put_contents($rolled_back_builds, "2.0.0\n{$sum_b}\nnot a version\n{$sum_a}\n2.0.0\n{$sum_a}\n");
+check(AgentDistPublisher::rolledBackHere() === array('1.9.0', '2.0.0'),
+	'a line that is not a version is passed over, and a version is named once');
+harness_set_setting_mem('server_manager_agent_source_path', $same_src);
+$res = AgentDistPublisher::publish($site_b, null);
+check($res['status'] === AgentDistPublisher::STATUS_FAILED && strpos((string)$res['message'], 'v2.0.0') !== false
+	&& strpos((string)$res['message'], 'did not keep running on this machine') !== false
+	&& file_get_contents($dist_b . '/manifest.json') === $stamped_b,
+	'a version that failed here before the newest failure is still refused', (string)$res['message']);
+unlink($rolled_back_builds);
+
+// Already bundled, and rolled back here: refused, where it was skipped above.
+file_put_contents($rolled_back, "2.0.0\n");
+harness_set_setting_mem('server_manager_agent_source_path', $same_src);
+$res = AgentDistPublisher::publish($site_b, null);
+check($res['status'] === AgentDistPublisher::STATUS_FAILED && strpos((string)$res['message'], 'did not keep running on this machine') !== false
+	&& strpos((string)$res['message'], 'v2.0.0') !== false && strpos((string)$res['message'], 'higher version') !== false
+	&& file_get_contents($dist_b . '/manifest.json') === $stamped_b,
+	'a version the bundle already holds is refused once this machine rolled it back, the bundle untouched', (string)$res['message']);
+// Owed a rebuild, and rolled back here: refused for that, before any compiler runs.
+file_put_contents($rolled_back, "9.9.9\n");
+harness_set_setting_mem('server_manager_agent_source_path', $bad_src);
+$res = AgentDistPublisher::publish($site_c, null);
+check($res['status'] === AgentDistPublisher::STATUS_FAILED && strpos((string)$res['message'], 'did not keep running on this machine') !== false
+	&& file_get_contents($dist_c . '/manifest.json') === $before_c && !is_dir($dist_c . '.staging'),
+	'a version owed a rebuild is refused the same way, before it is compiled', (string)$res['message']);
+// A rollback of another version holds nothing back.
+harness_set_setting_mem('server_manager_agent_source_path', $same_src);
+$res = AgentDistPublisher::publish($site_b, null);
+check($res['status'] === AgentDistPublisher::STATUS_SKIPPED, 'a rollback of another version does not hold this one', (string)$res['message']);
+unlink($rolled_back);
+AgentDistPublisher::$agent_binary = null;
+
+// The file is the one the agent writes, beside the binary the installer puts down.
+$installer = (string)file_get_contents(dirname(__DIR__, 4) . '/maintenance_scripts/install_tools/install_agent.sh');
+check(preg_match('/^BINARY_PATH="([^"]+)"$/m', $installer, $bp) === 1 && $bp[1] === AgentDistPublisher::AGENT_BINARY,
+	'AGENT_BINARY is where install_agent.sh installs the agent', $bp[1] ?? 'no BINARY_PATH');
+if (!is_file($real_src . '/update.go')) {
+	harness_skip('the agent\'s own name for the file', 'no agent source on this box');
+} else {
+	$updater = (string)file_get_contents($real_src . '/update.go');
+	check(preg_match('/func \(u \*Updater\) rejectedPath\(\) string\s*\{\s*return u\.installPath \+ "([^"]+)"\s*\}/', $updater, $rp) === 1
+		&& $rp[1] === AgentDistPublisher::ROLLED_BACK_SUFFIX,
+		'ROLLED_BACK_SUFFIX is the agent\'s own rejectedPath()', $rp[1] ?? 'not found');
+	check(strpos($updater, 'os.WriteFile(u.rejectedPath(), []byte(u.running+"\n"), 0644)') !== false,
+		'and the agent writes it as the version alone, readable by everyone');
+	check(preg_match('/func \(u \*Updater\) rejectedBuildPath\(\) string\s*\{\s*return u\.installPath \+ "([^"]+)"\s*\}/', $updater, $rb) === 1
+		&& $rb[1] === AgentDistPublisher::ROLLED_BACK_BUILDS_SUFFIX,
+		'ROLLED_BACK_BUILDS_SUFFIX is the agent\'s own rejectedBuildPath()', $rb[1] ?? 'not found');
+	check(strpos($updater, 'b.WriteString(r.version + "\n" + r.sum + "\n")') !== false
+		&& strpos($updater, 'return os.WriteFile(path, []byte(b.String()), 0644)') !== false,
+		'and the agent writes it as a version line then a hash line for each build, readable by everyone');
+}
+
 // -- a version that is not X.Y.Z ----------------------------------------------
 // Nodes compare agent versions as three numbers and the management node refuses
 // a claim naming any other shape, so the publish refuses before it builds.

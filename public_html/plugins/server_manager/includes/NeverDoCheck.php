@@ -40,6 +40,7 @@
  * is one string. Those kinds are read as they always were (the alarm), so they
  * alarm no more than before; everything else goes on the review list.
  *
+ * @version 1.6 - build_own_agent joins the job types that explain a change
  * @version 1.5 - disable_root_login is no longer a word (specs/remove_emergency_root_access.md)
  * @version 1.4 - update_database joins the job types that explain a change
  * @version 1.3 - install_node leaves the job types that explain a change: no such job runs any more
@@ -108,7 +109,7 @@ class NeverDoCheck {
 		'provision_certificate', 'remove_site_certificate', 'site_certificate_stage',
 		'outbound_limits', 'site_limits', 'hold_container', 'restart_container', 'restart_unit',
 		'reset_failed_unit', 'restart_agent', 'reboot_machine', 'trust_forwarder', 'hosted_mail_settings',
-		'managed_domain_prepare', 'suspended_page', 'publish_upgrade',
+		'managed_domain_prepare', 'suspended_page', 'publish_upgrade', 'build_own_agent',
 		'restore_project', 'restore_chain', 'restore_database', 'restore_objects',
 	);
 

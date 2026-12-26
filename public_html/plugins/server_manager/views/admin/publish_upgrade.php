@@ -16,6 +16,8 @@
  * There is no plane-local queue and no other transport — the signing key is
  * root-only, and the root agent is its one reader.
  *
+ * @version 1.35 - Update agent: on the site that writes new release numbers, a button that has this site's own agent
+ *                  build itself from the agent's source and restart into it, with no release
  * @version 1.34 - a site upgraded by its management node offers the rollout with no publish too: with its release
  *                already published there was no way to take up a halted rollout again
  * @version 1.33 - the version fields are not put back by the browser on a reload: a reloaded page offered the
@@ -209,6 +211,25 @@ if ($_POST && ($_POST['action'] ?? '') === 'stop_rollout') {
 		$flash('Rollout stopped. An apply already running on a node finishes; nothing further is queued.', false);
 	}
 	header('Location: /admin/server_manager/publish_upgrade');
+	exit;
+}
+
+// ── Update agent: this site's own agent builds itself, with no release ──
+if ($_POST && ($_POST['action'] ?? '') === 'update_agent') {
+	if (!SmAdminCsrf::valid()) { header('Location: /admin/server_manager/publish_upgrade'); exit; }
+	try {
+		$self = ManagedNode::self_node();
+		if (!$self) {
+			throw new Exception(publish_self_pairing_advice());
+		}
+		$job = ApplyAndPublish::queueAgentUpdate($self, $session->get_user_id());
+	} catch (Exception $e) {
+		$session->save_message(new DisplayMessage($e->getMessage(), 'Cannot update the agent', $page_regex,
+			DisplayMessage::MESSAGE_ERROR, DisplayMessage::MESSAGE_DISPLAY_IN_PAGE));
+		header('Location: /admin/server_manager/publish_upgrade');
+		exit;
+	}
+	header('Location: /admin/server_manager/job_detail?job_id=' . $job->key);
 	exit;
 }
 
@@ -776,6 +797,20 @@ if ($published !== null && !$running && $deploy_plan['nodes']) {
 		['class' => 'btn btn-outline-primary', 'formnovalidate' => true]);
 }
 $formwriter->end_form();
+}
+// The agent is the only way in to a box that takes no SSH, so it has a road of
+// its own: built from its source and restarted into, with no release. A
+// publish does this first by itself. The page cannot read the agent's source
+// (a home folder the web server is fenced from), so the job says what it found.
+if ($self_node && JobCommandBuilder::can_build_own_agent($self_node)) {
+	echo '<hr><form method="post" class="svm-inline-form">' . SmAdminCsrf::field()
+		. '<input type="hidden" name="action" value="update_agent">'
+		. '<button type="button" class="btn btn-sm btn-outline-secondary" data-jy-confirm="'
+		. htmlspecialchars('Build this site\'s agent from the agent source as last pushed, and restart into it? No release is made.', ENT_QUOTES)
+		. '" data-jy-submit="">Update agent</button></form>'
+		. ' <small class="text-muted">Builds this site\'s agent (' . htmlspecialchars((string)$self_node->get('mgn_agent_version') ?: 'version not reported')
+		. ' now) from the agent source as last pushed, and restarts into it. No release is made. Publish does this first by itself; '
+		. 'use it when a publish cannot run until the agent is newer.</small>';
 }
 $page->end_box();
 

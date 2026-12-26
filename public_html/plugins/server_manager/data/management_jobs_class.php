@@ -2,6 +2,9 @@
 /**
  * ManagementJob - A queued, running, or completed server management operation.
  *
+ * @version 1.54 - build_own_agent has a claim budget above its fifteen minutes; rerun() makes a publish, and
+ *                 the agent's own build, through ApplyAndPublish like a first press: one at a time, the agent
+ *                 first (a re-run of a publish used to be queued beside one already under way)
  * @version 1.53 - an idle claim fails only a hand-out older than IDLE_CLAIM_GRACE_SECONDS
  * @version 1.52 - update_database has a claim budget above its half-hour timeout
  * @version 1.51 - rerun() refuses a word asked at most once in a while (site_validations) inside that while
@@ -278,6 +281,11 @@ class ManagementJob extends SystemBase {
 		// the signed manifests. Failing one mid-run would free the node for a second
 		// publish of the same number over the first.
 		'publish_upgrade'       => 1500,
+		// 15m + slack. This site's agent compiling itself: seconds from a warm
+		// cache, the compiler and every module fetched first from a cold one.
+		// Failing it mid-run would hand the publish queued behind it to an
+		// agent that is about to be replaced.
+		'build_own_agent'       => 1200,
 		// 4h + slack: one copy of a host's data onto its data root
 		// (one_data_root WP4). The move itself runs in a unit of its own and a
 		// second one is refused while it does, but an early failure would still end
@@ -604,6 +612,28 @@ class ManagementJob extends SystemBase {
 		}
 
 		if ($this->isPrimitiveJob()) {
+			// A publish, and the agent's own build ahead of one, are made one
+			// at a time and in their order by ApplyAndPublish. A re-run is a
+			// press of the same button: it goes through the same door, so it
+			// is refused beside a publish under way and has the agent build
+			// itself first where a first press does.
+			if ($job_type === 'publish_upgrade' || $job_type === 'build_own_agent') {
+				$node = new ManagedNode($node_id, TRUE);
+				try {
+					if ($job_type === 'build_own_agent') {
+						return ApplyAndPublish::queueAgentUpdate($node, $created_by);
+					}
+					// The agent job the original followed is not this one's.
+					$record = is_array($parameters) ? $parameters : [];
+					unset($record['after_agent_update']);
+					return ApplyAndPublish::createPublishJob($node,
+						['primitive' => $commands['primitive'], 'params' => $commands['params'] ?? []], $record ?: null, $created_by);
+				} catch (ManagementJobException $e) {
+					throw $e;
+				} catch (Exception $e) {
+					throw new ManagementJobException($e->getMessage());
+				}
+			}
 			return self::createPrimitiveJob($node_id, $job_type, $commands['primitive'],
 				$commands['params'] ?? [], $created_by, $parameters ?: null);
 		}

@@ -13,6 +13,7 @@
  * A page asks refuse_post() before its handlers run. An action not named for
  * its page needs 10, so a new one is refused until it is placed.
  *
+ * @version 1.36 - update_agent, the Upgrades page's button that has the site's own agent build itself, is 8 as Publish is
  * @version 1.35 - deleting a host's record (host_add) is level 10, as removing a node
  * @version 1.34 - php_sandbox, the switch for a machine's PHP fence, is gone
  * @version 1.33 - agent_left_accept clears a security incident (10)
@@ -108,7 +109,8 @@ final class SmActionLevels {
 		// The publish page's own form; node detail's publish_upgrade above is the node's job.
 		'publish_upgrade' => array(
 			'publish_upgrade' => 8, 'toggle_keep' => 8, 'delete_upgrade' => 10, 'prune_archives' => 10,
-			'stop_rollout' => 8,
+			// Has this site's agent build itself: what a publish already does, without the release.
+			'stop_rollout' => 8, 'update_agent' => 8,
 		),
 		'incident' => array('triage' => 8, 'analyze' => 8, 'note' => 8, 'unlink' => 8),
 		'incidents' => array('triage' => 8),

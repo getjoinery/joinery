@@ -5,6 +5,7 @@
  * Called when a job transitions to 'completed'. Extracts meaningful data
  * from raw command output and updates related records.
  *
+ * @version 1.217 - build_own_agent is listed: its answer is the job's own output and status
  * @version 1.216 - an arrival count from a site that names no rule for unmatched mail reads without a warning
  * @version 1.215 - a result that could not be stored says so on its job's page (NOT_RECORDED), until a later look stores it
  * @version 1.214 - a status keeps since when a site's recovery key and root's record of it have disagreed; a record
@@ -8899,6 +8900,16 @@ HTML;
 	private static function process_restart_agent($job) {
 		// Deliberately empty: see the docblock. The backstop in process() records
 		// the terminal status, which is the entire fact this job produces.
+	}
+
+	/**
+	 * build_own_agent: intentionally thin, as restart_agent is and for its
+	 * reason. What the agent built and installed is the job's own output, read
+	 * by a person on the job's page; the version it then runs arrives with its
+	 * next poll, like any agent's.
+	 */
+	private static function process_build_own_agent($job) {
+		// Deliberately empty: see the docblock.
 	}
 
 	/**

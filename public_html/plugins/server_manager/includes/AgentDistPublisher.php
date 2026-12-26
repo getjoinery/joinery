@@ -26,6 +26,9 @@
  * happen, which publish_upgrade.php treats as a reason to refuse the release
  * rather than ship a bundle it already knows is stale.
  *
+ * @version 2.17 - publish() refuses an agent version this machine's own agent rolled back (rolledBackHere(),
+ *                 which reads every build that failed here), also when the bundle already holds it: a publish
+ *                 does not ship to every machine an agent that did not keep running on the one that built it
  * @version 2.16 - uncommittedAdvice() reads the core repository alone: a fenced machine's pages see no home folder,
  *                 where the agent source is, and were told there was nothing to publish
  * @version 2.15 - a root publish compiles as the repository's owner: the build is GoBinaryPublisher::goBuild()
@@ -115,6 +118,27 @@ class AgentDistPublisher {
 	/** The only shape an agent version takes: three numbers. */
 	const VERSION_PATTERN = '/^[0-9]+\.[0-9]+\.[0-9]+$/';
 
+	/** Where the agent is installed on a machine: install_agent.sh's BINARY_PATH. */
+	const AGENT_BINARY = '/usr/local/bin/joinery-agent';
+
+	/**
+	 * What the agent's watchdog writes beside its binary when a new version
+	 * did not keep running and the old one was put back: the version, alone
+	 * (the agent's Updater.rejectedPath()).
+	 */
+	const ROLLED_BACK_SUFFIX = '.rejected';
+
+	/**
+	 * Beside it, every build that did not keep running here and is not older
+	 * than the agent running: for each a version line, then a line with the
+	 * binary's sha256, the newest first (the agent's
+	 * Updater.rejectedBuildPath()).
+	 */
+	const ROLLED_BACK_BUILDS_SUFFIX = '.rejected.build';
+
+	/** A test's stand-in for AGENT_BINARY. */
+	public static $agent_binary = null;
+
 	/**
 	 * Bundle (or carry forward) the agent artifact. Never throws — a broken
 	 * agent build must not abort a platform publish; problems are reported
@@ -179,6 +203,18 @@ class AgentDistPublisher {
 				// Nodes and the management node compare agent versions as
 				// X.Y.Z, and a claim naming any other shape is refused.
 				$msg = "Agent artifact: version '{$agent_version}' in {$src}/main.go is not X.Y.Z (three numbers); set it to X.Y.Z and publish again";
+				$say($msg);
+				return $result(self::STATUS_FAILED, $msg, $agent_version, $bundled_version);
+			}
+
+			// Asked before whether the bundle already holds this version. On
+			// the box that writes new releases the agent builds itself ahead of
+			// a publish (ApplyAndPublish::createPublishJob()), so that publish
+			// may have bundled a version which then died inside its three
+			// minutes; the next one would find it "already bundled" and ship it.
+			if (in_array($agent_version, self::rolledBackHere(), true)) {
+				$msg = "Agent artifact: agent v{$agent_version} did not keep running on this machine for three minutes and was "
+					. 'rolled back here, so it is not shipped to any other. Fix it, give it a higher version in main.go, and publish again';
 				$say($msg);
 				return $result(self::STATUS_FAILED, $msg, $agent_version, $bundled_version);
 			}
@@ -520,6 +556,42 @@ class AgentDistPublisher {
 				. 'add its public half there (one base64 line, any name .pub) and commit it, so the key a node trusts is the key the repository shows');
 		}
 		return $lists;
+	}
+
+	/**
+	 * The agent versions this machine's own agent rolled back, because a new
+	 * binary of each did not keep running here. The agent's watchdog writes
+	 * them beside the installed binary, readable by everyone, and removes
+	 * each once the agent running is newer. Both files are read: the first
+	 * names the newest failure only, and where the release's build of the
+	 * version running fails after this machine's own build of a newer one,
+	 * the newest is no longer the version the source holds. A power cut
+	 * during the three-minute trial ends the same way as a crash, which is
+	 * why the refusal says "did not keep running" and not "failed to start".
+	 *
+	 * @return string[]
+	 */
+	public static function rolledBackHere(): array {
+		$beside = static::$agent_binary ?? self::AGENT_BINARY;
+		$named = array();
+		$raw = @file_get_contents($beside . self::ROLLED_BACK_SUFFIX, false, null, 0, 64);
+		if (is_string($raw)) {
+			$named[] = trim($raw);
+		}
+		$raw = @file_get_contents($beside . self::ROLLED_BACK_BUILDS_SUFFIX, false, null, 0, 4096);
+		if (is_string($raw)) {
+			$lines = explode("\n", trim($raw));
+			for ($i = 0; $i < count($lines); $i += 2) {
+				$named[] = trim($lines[$i]);
+			}
+		}
+		$versions = array();
+		foreach ($named as $version) {
+			if (preg_match(self::VERSION_PATTERN, $version) && !in_array($version, $versions, true)) {
+				$versions[] = $version;
+			}
+		}
+		return $versions;
 	}
 
 	/** Parse the agent's own version out of main.go. */

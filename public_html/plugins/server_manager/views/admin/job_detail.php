@@ -6,6 +6,7 @@
  *
  * Shows job output with live polling for running jobs.
  *
+ * @version 1.77 - a publish queued behind the agent's own build says which job it follows and how that ended
  * @version 1.76 - what a change to a site's limits, and a container stopped or started, left in force; a restart that cut
  *                 a job of the site's agent off says so
  * @version 1.75 - Security updates: a refresh that missed some package lists says a newer update may be missing
@@ -211,6 +212,9 @@ if ($job->get('mjb_job_type') === 'publish_upgrade') {
 // starts the publish; this page only says where it stands.
 $then_publish = ApplyAndPublish::followUp($job);
 
+// A publish queued behind the site's own agent build (ApplyAndPublish::createPublishJob()).
+$agent_ahead = ApplyAndPublish::agentUpdateAhead($job);
+
 // Load node name
 $node_name = 'Local';
 $node_id = $job->get('mjb_mgn_managed_node_id');
@@ -343,6 +347,26 @@ $status_class = match($job->get('mjb_status')) {
 					or later and succeeds, that version is published with these notes<?php echo !empty($then_publish['deploy_all']) ? (is_array($then_publish['deploy_stages'] ?? null) ? ' and rolled out to the nodes chosen' : ' and rolled out to the managed nodes') : ''; ?>.
 				<?php endif; ?>
 				<br><small><?php echo nl2br(htmlspecialchars((string)($then_publish['release_notes'] ?? ''))); ?></small>
+			</div>
+		<?php endif; ?>
+
+		<?php if ($agent_ahead !== null): ?>
+			<?php
+			$aa_link = '<a href="/admin/server_manager/job_detail?job_id=' . (int)$agent_ahead['job_id'] . '">job #' . (int)$agent_ahead['job_id'] . '</a>';
+			$aa_waits = !in_array($agent_ahead['status'], ApplyAndPublish::FINISHED, true);
+			?>
+			<div class="jy-callout <?php echo $agent_ahead['status'] === 'failed' ? 'jy-callout-warning' : 'jy-callout-info'; ?> mt-2">
+				<strong>Agent first:</strong>
+				<?php if ($aa_waits && $job->get('mjb_status') === 'pending'): ?>
+					this publish waits for the agent update, <?php echo $aa_link; ?>, and runs under the agent that leaves running.
+					<span hidden data-jy-reload-after="15"></span>
+				<?php elseif ($agent_ahead['status'] === 'completed'): ?>
+					the agent update ahead of this publish, <?php echo $aa_link; ?>, completed. Its page says whether a newer agent went in.
+				<?php elseif ($aa_waits): ?>
+					the agent update queued ahead of this publish is <?php echo $aa_link; ?>.
+				<?php else: ?>
+					the agent update ahead of this publish, <?php echo $aa_link; ?>, <?php echo htmlspecialchars($agent_ahead['status']); ?>; its page says why. The publish does not depend on it.
+				<?php endif; ?>
 			</div>
 		<?php endif; ?>
 

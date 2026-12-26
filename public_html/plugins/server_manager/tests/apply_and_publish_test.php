@@ -17,6 +17,10 @@
  * scheduled task's scan (advanceAll) never picks them up while the test
  * drives advance() directly.
  *
+ * @version 1.7 - the site that writes new release numbers has its agent build itself first: the agent job is made
+ *                ahead of the publish, once; a site that republishes, and an agent without the word, get the
+ *                publish alone; the Update agent button's own job; a re-run of either goes through the same door;
+ *                the agent job's claim budget is above the agent's timeout
  * @version 1.6 - the release it makes is rolled back: another suite read it as the newest one
  * @version 1.5 - its rows are named by harness_fixture_name(), so another run leaves them alone while this one lives
  * @version 1.4 - the node is this management node itself: another node is refused (a management node upgrades
@@ -155,6 +159,207 @@ $after->set('mjb_status', 'cancelled');
 $after->save();
 
 check(ApplyAndPublish::followUp($publish) === null, 'a publish job is followed by nothing');
+
+// ---------------------------------------------------------------------------
+section('The site that writes new release numbers has its agent build itself first');
+
+// With no budget of its own the job gets the general one, which is the
+// agent's fifteen minutes to the second: a build that took them all would be
+// failed as lost while its result was on the way, and the publish queued
+// behind it would go to an agent that is about to be replaced.
+check(ManagementJob::PRIMITIVE_CLAIM_BUDGETS['build_own_agent'] > 15 * 60,
+	'the agent job\'s claim budget is above the agent\'s fifteen-minute timeout');
+
+// The publish command is built while this site still republishes (a site that
+// writes its own releases is first asked to have its work committed); what is
+// under test is which jobs createPublishJob() then makes.
+$built_publish = JobCommandBuilder::build_publish_upgrade($node, $again_params);
+$own_address = (string)Globalvars::get_instance()->get_setting('webDir');
+$writes_new = function ($yes) use ($own_address) {
+	harness_set_setting_mem('root_node', $yes ? $own_address : 'harness-origin.invalid');
+};
+$offers = function ($yes) use ($node) {
+	$node->set('mgn_agent_primitives', 'apply_update,publish_upgrade,check_status' . ($yes ? ',build_own_agent' : ''));
+	$node->save();
+};
+$jobs_of = function ($type) use ($node) {
+	$ids = array();
+	foreach (new MultiManagementJob(array('node_id' => (int)$node->key, 'job_type' => $type)) as $j) { $ids[] = (int)$j->key; }
+	sort($ids);
+	return $ids;
+};
+$refusal = function (callable $fn) {
+	try { $fn(); } catch (Exception $e) { return $e->getMessage(); }
+	return '';
+};
+$publish_now = function () use ($node, $built_publish, $again_params) {
+	$job = ApplyAndPublish::createPublishJob($node, $built_publish, $again_params, null);
+	harness_register_row('mjb_management_jobs', 'mjb_management_job_id', $job->key);
+	return $job;
+};
+$end = function ($job, $status = 'cancelled') {
+	$job->set('mjb_status', $status);
+	$job->save();
+};
+$publishes_before = count($jobs_of('publish_upgrade'));
+
+// A site that passes on the release it received takes its agent from that
+// release, whatever its agent could do.
+$writes_new(false);
+$offers(true);
+check(!DeploymentHelper::mayMintReleaseVersion() && !JobCommandBuilder::can_build_own_agent($node),
+	'a site that republishes is not offered the agent build, though its agent has the word');
+check(strpos($refusal(function () use ($node) { JobCommandBuilder::build_build_own_agent($node); }), 'passes on the release it received') !== false
+	&& strpos($refusal(function () use ($node) { ApplyAndPublish::queueAgentUpdate($node, null); }), 'passes on the release it received') !== false,
+	'and the builder and the button refuse it there, saying why');
+$p_received = $publish_now();
+check($jobs_of('build_own_agent') === array() && !isset(StagedRolloutRunner::job_params($p_received)['after_agent_update'])
+	&& ApplyAndPublish::agentUpdateAhead($p_received) === null,
+	'its publish is the publish job alone');
+$end($p_received);
+
+// The site that writes new numbers, with an agent from before the word.
+$writes_new(true);
+$offers(false);
+check(DeploymentHelper::mayMintReleaseVersion(), 'the fixture now stands as the site that writes new release numbers');
+check(!JobCommandBuilder::can_build_own_agent($node)
+	&& strpos($refusal(function () use ($node) { JobCommandBuilder::build_build_own_agent($node); }), 'cannot build itself yet') !== false,
+	'an agent that does not report the word is not asked for it');
+$p_old_agent = $publish_now();
+check($jobs_of('build_own_agent') === array() && ApplyAndPublish::agentUpdateAhead($p_old_agent) === null,
+	'and its publish is the publish job alone');
+$end($p_old_agent);
+
+// The same site once its agent has the word: the agent job first.
+$offers(true);
+check(JobCommandBuilder::can_build_own_agent($node)
+	&& JobCommandBuilder::build_build_own_agent($node) === array('primitive' => 'build_own_agent', 'params' => array()),
+	'with the word, the agent build is a name and nothing else');
+$p_first = $publish_now();
+$agent_ids = $jobs_of('build_own_agent');
+foreach ($agent_ids as $id) { harness_register_row('mjb_management_jobs', 'mjb_management_job_id', $id); }
+$agent_job = $agent_ids ? new ManagementJob($agent_ids[0], TRUE) : null;
+$agent_cmd = $agent_job ? json_decode((string)$agent_job->get('mjb_commands'), true) : array();
+check(count($agent_ids) === 1 && $agent_ids[0] < (int)$p_first->key && $agent_job->get('mjb_status') === 'pending'
+	&& ($agent_cmd['primitive'] ?? '') === 'build_own_agent' && empty($agent_cmd['params']),
+	'a publish makes the agent job ahead of itself: a node\'s jobs are handed out oldest first', json_encode(array($agent_ids, (int)$p_first->key, $agent_cmd)));
+check((int)(StagedRolloutRunner::job_params($p_first)['after_agent_update'] ?? 0) === ($agent_ids[0] ?? -1)
+	&& ApplyAndPublish::agentUpdateAhead($p_first) === array('job_id' => $agent_ids[0] ?? -1, 'status' => 'pending')
+	&& ($agent_job === null || ApplyAndPublish::agentUpdateAhead($agent_job) === null),
+	'the publish job names the agent job it follows, and where that stands');
+$sent = json_decode((string)$p_first->get('mjb_commands'), true);
+check(!isset($sent['params']['after_agent_update']) && ($sent['primitive'] ?? '') === 'publish_upgrade',
+	'which is the plane\'s own note: the node is not sent it', json_encode($sent['params'] ?? null));
+
+// Pressed twice: neither job is made a second time.
+$said = $refusal(function () use ($publish_now) { $publish_now(); });
+check(strpos($said, 'already under way (job #' . (int)$p_first->key . ')') !== false
+	&& $jobs_of('build_own_agent') === $agent_ids && count($jobs_of('publish_upgrade')) === $publishes_before + 3,
+	'a second press of Publish makes neither job', $said);
+$said = $refusal(function () use ($node) {
+	$j = ApplyAndPublish::queueAgentUpdate($node, null);
+	harness_register_row('mjb_management_jobs', 'mjb_management_job_id', $j->key);
+});
+check(strpos($said, 'agent update is already under way (job #' . ($agent_ids[0] ?? -1) . ')') !== false && $jobs_of('build_own_agent') === $agent_ids,
+	'and Update agent is refused while one is queued, naming it', $said);
+
+// A publish made while an agent job is still waiting follows that one.
+$end($p_first);
+$p_follows = $publish_now();
+check($jobs_of('build_own_agent') === $agent_ids
+	&& (int)(StagedRolloutRunner::job_params($p_follows)['after_agent_update'] ?? 0) === ($agent_ids[0] ?? -1),
+	'a publish made while an agent job waits follows that job and makes no second one');
+$end($p_follows);
+
+// The agent job over, however it ended: the next publish makes its own, and
+// the button works by itself.
+if ($agent_job) { $end($agent_job, 'failed'); }
+check((ApplyAndPublish::agentUpdateAhead($p_follows)['status'] ?? '') === 'failed', 'the publish job\'s note follows the agent job to its end');
+$button = ApplyAndPublish::queueAgentUpdate($node, null);
+harness_register_row('mjb_management_jobs', 'mjb_management_job_id', $button->key);
+check($button->get('mjb_job_type') === 'build_own_agent' && count($jobs_of('build_own_agent')) === 2
+	&& count($jobs_of('publish_upgrade')) === $publishes_before + 4,
+	'Update agent makes the agent job alone: no publish, no release');
+$end($button, 'completed');
+$p_next = $publish_now();
+$now_ids = $jobs_of('build_own_agent');
+foreach ($now_ids as $id) { harness_register_row('mjb_management_jobs', 'mjb_management_job_id', $id); }
+check(count($now_ids) === 3 && (int)(StagedRolloutRunner::job_params($p_next)['after_agent_update'] ?? 0) === end($now_ids)
+	&& end($now_ids) < (int)$p_next->key,
+	'once the earlier agent jobs are over, the next publish makes its own ahead of itself', json_encode($now_ids));
+$end($p_next);
+$end(new ManagementJob(end($now_ids), TRUE));
+
+// Re-run, on a job's page, is a press of the same button, through the same door.
+$rerun = $p_next->rerun(null);
+harness_register_row('mjb_management_jobs', 'mjb_management_job_id', $rerun->key);
+$rerun_agents = $jobs_of('build_own_agent');
+foreach ($rerun_agents as $id) { harness_register_row('mjb_management_jobs', 'mjb_management_job_id', $id); }
+check(count($rerun_agents) === 4 && end($rerun_agents) !== end($now_ids) && end($rerun_agents) < (int)$rerun->key
+	&& (int)(StagedRolloutRunner::job_params($rerun)['after_agent_update'] ?? 0) === end($rerun_agents),
+	'a re-run of a publish has the agent build itself first, and follows that job, not the one the original followed',
+	json_encode(array($rerun_agents, StagedRolloutRunner::job_params($rerun))));
+check(json_decode((string)$rerun->get('mjb_commands'), true)['params'] == json_decode((string)$p_next->get('mjb_commands'), true)['params']
+	&& $rerun->get('mjb_job_type') === 'publish_upgrade' && $rerun->get('mjb_status') === 'pending',
+	'and sends the node what the original sent');
+$said = '';
+try {
+	$twice = $p_next->rerun(null);
+	harness_register_row('mjb_management_jobs', 'mjb_management_job_id', $twice->key);
+} catch (ManagementJobException $e) {
+	$said = $e->getMessage();
+}
+check(strpos($said, 'already under way (job #' . (int)$rerun->key . ')') !== false && $jobs_of('build_own_agent') === $rerun_agents,
+	'a re-run beside a publish under way is refused in the words the job page shows, and makes neither job', $said);
+$agent_now = new ManagementJob(end($rerun_agents), TRUE);
+$said = '';
+try {
+	$twice = $agent_now->rerun(null);
+	harness_register_row('mjb_management_jobs', 'mjb_management_job_id', $twice->key);
+} catch (ManagementJobException $e) {
+	$said = $e->getMessage();
+}
+check(strpos($said, 'agent update is already under way (job #' . (int)$agent_now->key . ')') !== false && $jobs_of('build_own_agent') === $rerun_agents,
+	'a re-run of the agent job is refused while one is queued', $said);
+// The publish under way is asked about before the agent job is made: with the
+// earlier agent job over, a press beside that publish still makes neither.
+$end($agent_now, 'completed');
+$said = $refusal(function () use ($publish_now) { $publish_now(); });
+check(strpos($said, 'already under way (job #' . (int)$rerun->key . ')') !== false && $jobs_of('build_own_agent') === $rerun_agents,
+	'a press beside a publish under way makes no agent job, though the agent job before it is over', $said);
+$end($rerun);
+$agent_again = $agent_now->rerun(null);
+harness_register_row('mjb_management_jobs', 'mjb_management_job_id', $agent_again->key);
+check($agent_again->get('mjb_job_type') === 'build_own_agent' && count($jobs_of('build_own_agent')) === 5,
+	'and makes one once that is over');
+$end($agent_again);
+// Where the site passes on the release it received, a re-run is the publish alone.
+$writes_new(false);
+$rr = $rerun->rerun(null);
+harness_register_row('mjb_management_jobs', 'mjb_management_job_id', $rr->key);
+check(!isset(StagedRolloutRunner::job_params($rr)['after_agent_update']) && count($jobs_of('build_own_agent')) === 5,
+	'on a site that republishes, a re-run of a publish that once followed an agent job is the publish alone',
+	json_encode(StagedRolloutRunner::job_params($rr)));
+$end($rr);
+$said = '';
+try { $agent_now->rerun(null); } catch (ManagementJobException $e) { $said = $e->getMessage(); }
+check(strpos($said, 'passes on the release it received') !== false && count($jobs_of('build_own_agent')) === 5,
+	'and a re-run of an agent job is refused there', $said);
+$writes_new(true);
+
+// Another node takes its agent from the releases it receives.
+$other_agent = new ManagedNode(NULL);
+$other_agent->set('mgn_slug', 'harnessaap-other');
+$other_agent->set('mgn_site_url', 'https://harness-other.invalid');
+$other_agent->set('mgn_agent_public_key', base64_encode(random_bytes(32)));
+$other_agent->set('mgn_agent_version', AgentVocabulary::FLOOR);
+$other_agent->set('mgn_agent_primitives', 'apply_update,publish_upgrade,check_status,build_own_agent');
+check(!JobCommandBuilder::can_build_own_agent($other_agent)
+	&& strpos($refusal(function () use ($other_agent) { JobCommandBuilder::build_build_own_agent($other_agent); }), 'takes its agent from the releases it receives') !== false,
+	'another node is never asked to build its own agent');
+
+$writes_new(false);
+$offers(false);
 
 // ---------------------------------------------------------------------------
 section('A bad apply is not published, and says why');

@@ -153,6 +153,15 @@
             "where": "test server wp7-proof-5ad2ee (Linode 109093176), site wp7proof5ad2ee installed at 0.8.529, agent built for the run from b513695b3250",
             "what": "job 179252: answered with file, lines_returned, modified_time, present, previous, size_bytes, text, truncated, unparsed_lines, the access log of the site upgraded to 0.8.530 (agent_live_proofs_site_live)",
             "date": "2026-10-24"
+        },
+        {
+            "word": "build_own_agent",
+            "agent_version": "1.156.11",
+            "script": "",
+            "script_sha256": "",
+            "where": "test server s8pub (Linode 114893442, 1 GB), set up as a publishing server for the run: its own signing key, its own origin repositories, the site paired with itself; jobs of its own management node",
+            "what": "job 5 on agent 1.156.11: source level, ended 'already v1.156.11'. Jobs 6, 7, 11, 16, 33, 42 and 48 on builds of the same source numbered 1.156.12 to 1.156.19 for the run (48 from the Update agent button in a browser): main cloned and compiled as the checkout's account (audit log: the agent started git, go and rm as that account, none as root), installed, restarted by systemd, confirmed after three minutes; the own build was byte for byte the release's (publish jobs 8, 34 and 51, each queued behind its agent job by one press of Publish). Job 19: a build that stopped at 90 seconds was rolled back, and jobs 22 and 31 refused its version, as did the publishes behind them. Jobs 36 to 40: a source folder of the web user or of root, and a tree_owner naming another account, each refused. Job 42 then release 0.8.824 with one release key more: other bytes, installed in place of the own build and confirmed",
+            "date": "2026-12-26"
         }
     ]
 }

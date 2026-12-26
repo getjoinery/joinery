@@ -262,6 +262,8 @@ check(in_array('run_plugin_installers', JobResultProcessor::processable_types(),
 	'run_plugin_installers has a handler, so the dashboard sweep reconciles it');
 check(in_array('restart_agent', JobResultProcessor::processable_types(), true),
 	'restart_agent is listed deliberately rather than missing by omission');
+check(in_array('build_own_agent', JobResultProcessor::processable_types(), true),
+	'build_own_agent is listed too: a type with no handler has its finished jobs looked at again on every dashboard view');
 
 /** A stand-in job: enough surface for the handler, none of the database. */
 class NsfFakeJob {

@@ -8,6 +8,8 @@
  * the two bootstrap jobs, which the plane runs itself before the machine has an
  * agent to dispatch to.
  *
+ * @version 1.214 - build_build_own_agent(): the site that writes new release numbers has its own agent build
+ *                  itself from the agent's source and restart into it, with no release
  * @version 1.213 - a node's API key goes to an https address only (api_creds_problem)
  * @version 1.212 - FORWARD_REACH_MIN_VERSION: the first release a copy can be issued its certificate through
  * @version 1.211 - Why? and Clear for the platform's own timed services (security check, package fix builds, site
@@ -5097,6 +5099,53 @@ class JobCommandBuilder {
 	public static function can_publish_release($node): bool {
 		return self::has_primitive($node, 'publish_upgrade') && $node->is_management_node()
 			&& (!$node->is_self() || SmPublishing::enabled());
+	}
+
+	/**
+	 * Have this site's own agent build itself from the agent's source and
+	 * restart into it (the agent's build_own_agent). No release is made.
+	 *
+	 * The agent is the only way to reach a publishing box, and a new agent
+	 * otherwise arrives there only as a side effect of a publish that got far
+	 * enough. This is the road a fix in the agent takes when a publish is what
+	 * is broken, and a publish queues it ahead of itself
+	 * (ApplyAndPublish::createPublishJob()), so it runs under the newest agent.
+	 *
+	 * Only for the site that writes new release numbers. Every agent has the
+	 * word compiled in and SmPublishing::enabled() is also true on a site
+	 * that passes on the release it received, so neither is the test: a site
+	 * that republishes takes its agent from the release, like any node.
+	 */
+	public static function build_build_own_agent($node) {
+		if (!$node->is_self()) {
+			throw new Exception("Node '{$node->get('mgn_slug')}' takes its agent from the releases it receives. "
+				. 'Only the site that publishes new releases builds its own agent, from its own Upgrades page.');
+		}
+		if (!DeploymentHelper::mayMintReleaseVersion()) {
+			throw new Exception('This site passes on the release it received and takes its agent from that release. '
+				. 'Only the site that writes new release numbers builds its own agent.');
+		}
+		if (!self::has_primitive($node, 'build_own_agent')) {
+			throw new Exception("This site's agent cannot build itself yet. "
+				. AgentVocabulary::needs_newer_agent_text($node, ['build_own_agent']));
+		}
+		return self::build_build_own_agent_primitive($node);
+	}
+
+	/**
+	 * Primitive path: a NAME and nothing else. Where the source is, which
+	 * branch, which compiler and which keys go into the binary are all the
+	 * agent's to read on its own machine, so this plane cannot name another
+	 * source or another key. The agent posts the job's result before it
+	 * restarts, as restart_agent does.
+	 */
+	public static function build_build_own_agent_primitive($node) {
+		return ['primitive' => 'build_own_agent', 'params' => []];
+	}
+
+	/** Whether the Update agent button, and the agent job ahead of a publish, are offered for a node. */
+	public static function can_build_own_agent($node): bool {
+		return $node->is_self() && DeploymentHelper::mayMintReleaseVersion() && self::has_primitive($node, 'build_own_agent');
 	}
 
 	/**

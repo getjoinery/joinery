@@ -19,6 +19,9 @@
  * publish job, or 'refused' with the reason. The AdvanceStagedRollouts task
  * advances it every run.
  *
+ * @version 1.7 - createPublishJob(): on the site that writes new release numbers the agent builds itself first, as a
+ *                job queued ahead of the publish, so the publish runs under the newest agent; queueAgentUpdate() is
+ *                that job by itself, the Upgrades page's Update agent button
  * @version 1.6 - the rollout that follows a publish is carried as its stages ('first' or 'all'), not a yes or no
  * @version 1.5 - request() refuses release notes too long for the publish before the apply is queued
  * @version 1.4 - this management node's own release only: request() refuses another node before the apply is
@@ -78,21 +81,83 @@ class ApplyAndPublish {
 	 * there: a second press of Publish would only fail on the number the first
 	 * one takes. The check and the create share one lock, so two requests a
 	 * second apart cannot both pass. Every publish job is created here.
+	 *
+	 * On the site that writes new release numbers the agent builds itself
+	 * first (JobCommandBuilder::build_build_own_agent()): that job is made
+	 * ahead of the publish, after the check, so a second press makes neither.
+	 * A node's jobs are handed out oldest first and one at a time, so the
+	 * publish is claimed by the agent the first job left running: the newest,
+	 * with whatever fix it carries for a publish. The publish does not wait on
+	 * how that job ended. A source that does not compile is refused by the
+	 * publisher's own agent step for the same reason, and an agent that did
+	 * not keep running is refused there too (AgentDistPublisher::publish()).
+	 * A site that republishes what it received gets the publish job alone.
 	 */
 	public static function createPublishJob(ManagedNode $node, array $built, ?array $params, $uid): ManagementJob {
 		$db = DbConnector::get_instance()->get_db_link();
 		$db->query('SELECT pg_advisory_lock(' . self::PUBLISH_LOCK_KEY . ')');
 		try {
-			$jobs = new MultiManagementJob(array('node_id' => (int)$node->key, 'job_type' => 'publish_upgrade'));
-			foreach ($jobs as $running) {
-				if (in_array((string)$running->get('mjb_status'), self::FINISHED, true)) { continue; }
+			if (($running = self::unfinished($node, 'publish_upgrade')) !== null) {
 				throw new Exception('A publish is already under way (job #' . (int)$running->key . '). '
 					. 'Its page says when it is done; publish again after that if you need another release.');
+			}
+			if (JobCommandBuilder::can_build_own_agent($node)) {
+				// One already queued or running is the one this publish follows.
+				$agent = self::unfinished($node, 'build_own_agent')
+					?? ManagementJob::createFromBuild($node->key, 'build_own_agent', JobCommandBuilder::build_build_own_agent($node), null, $uid);
+				$params = (array)$params;
+				$params['after_agent_update'] = (int)$agent->key;
 			}
 			return ManagementJob::createFromBuild($node->key, 'publish_upgrade', $built, $params, $uid);
 		} finally {
 			$db->query('SELECT pg_advisory_unlock(' . self::PUBLISH_LOCK_KEY . ')');
 		}
+	}
+
+	/**
+	 * Have $node's own agent build itself from the agent's source and restart
+	 * into it, with no release: the Upgrades page's Update agent button. The
+	 * builder refuses every site but the one that writes new release numbers.
+	 * One at a time, under the publish's lock: a second press is told about
+	 * the first.
+	 */
+	public static function queueAgentUpdate(ManagedNode $node, $uid): ManagementJob {
+		$built = JobCommandBuilder::build_build_own_agent($node);
+		$db = DbConnector::get_instance()->get_db_link();
+		$db->query('SELECT pg_advisory_lock(' . self::PUBLISH_LOCK_KEY . ')');
+		try {
+			if (($running = self::unfinished($node, 'build_own_agent')) !== null) {
+				throw new Exception('An agent update is already under way (job #' . (int)$running->key . '). '
+					. 'Its page says what it did.');
+			}
+			return ManagementJob::createFromBuild($node->key, 'build_own_agent', $built, null, $uid);
+		} finally {
+			$db->query('SELECT pg_advisory_unlock(' . self::PUBLISH_LOCK_KEY . ')');
+		}
+	}
+
+	/** $node's job of $type that is queued or running, or null. */
+	private static function unfinished(ManagedNode $node, string $type): ?ManagementJob {
+		foreach (new MultiManagementJob(array('node_id' => (int)$node->key, 'job_type' => $type)) as $job) {
+			if (!in_array((string)$job->get('mjb_status'), self::FINISHED, true)) {
+				return $job;
+			}
+		}
+		return null;
+	}
+
+	/**
+	 * The agent update a publish job was queued behind, with where it stands:
+	 * ['job_id' => int, 'status' => string], or null when it has none. Only
+	 * createPublishJob() writes the note, so only a publish job carries one.
+	 */
+	public static function agentUpdateAhead($job): ?array {
+		$id = (int)(StagedRolloutRunner::job_params($job)['after_agent_update'] ?? 0);
+		if ($id <= 0) {
+			return null;
+		}
+		$ahead = (new MultiManagementJob(array('mjb_management_job_id' => $id)))->first();
+		return $ahead ? array('job_id' => $id, 'status' => (string)$ahead->get('mjb_status')) : null;
 	}
 
 	/**
