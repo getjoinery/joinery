@@ -5,6 +5,8 @@
  * Provides validation, rollback, and theme/plugin preservation functionality
  * used by both web-based (upgrade.php) and command-line (build_dev_from_source.sh) deployment systems.
  *
+ * @version 1.31 - republishes(): a site other sites upgrade from whose publish passes on the release it received
+ *                 (specs/republish_checks_packages_first.md D1)
  * @version 1.30 - restoreSelfUpdateFiles() tries the upgrade lock five times within a second: a converger's tick that
  *                asked at that instant left the files a self-update had replaced where they were
  * @version 1.29 - a preserved failed deployment gets no .htaccess: Apache reads none, and serves nothing beside a
@@ -164,6 +166,26 @@ class DeploymentHelper {
         } catch (Throwable $e) {
             return false;
         }
+    }
+
+    /**
+     * True on a site that passes on the release it received: other sites
+     * upgrade from it (isUpgradeServer()) and a publish from it is not a new
+     * release. dev and getjoinery are such sites, and so is anyone's
+     * management node that another node upgrades.
+     *
+     * It serves exactly what it received, so it holds no local fork of a
+     * package its release holds (AbstractExtensionManager::forkRefusal()).
+     * Asked with isUpgradeServer() and not servesReleases(), so that a site
+     * set up to pass releases on is covered before its first publish: a fork
+     * made then would stop that publish.
+     *
+     * publishes() answers "new" when settings cannot be read, so such a site
+     * is not taken for one of these. Its publish then refuses the fork
+     * itself, before it writes anything (TreeManifestPublisher::republish_packages()).
+     */
+    public static function republishes() {
+        return self::isUpgradeServer() && self::publishes() !== self::PUBLISHES_NEW;
     }
 
     /**

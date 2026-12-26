@@ -4,6 +4,8 @@ require_once(__DIR__ . '/../../includes/PathHelper.php');
 /**
  * admin_themes_logic — the Themes page.
  *
+ * @version 1.12 - a site that serves releases makes no local fork of a package its release holds: mark_preserved is
+ *                 refused there (AbstractExtensionManager::forkRefusal), and fork_refusals tells the page not to offer it
  * @version 1.11 - fork_security: the security fixes each local fork lacks (ForkRecord::lacksFromSource)
  * @version 1.10 - fork_records: what each local fork started from and which files differ (ForkRecord)
  * @version 1.9 - missing_look: the chosen look while its files are missing
@@ -127,6 +129,13 @@ function admin_themes_logic(array $input): LogicResult {
 						$theme_name = $input['theme_name'];
 						$upgradable = ($action === 'mark_upgradable');
 						$theme = Theme::get_by_theme_name($theme_name);
+						// The site releases come from, and a site that passes
+						// releases on, make no fork of a package their release
+						// holds. Turning updates on is never refused: it is the
+						// way out of a fork that is already there.
+						if (!$upgradable && ($why = $theme_manager->forkRefusal($theme_name)) !== '') {
+							throw new Exception($why);
+						}
 						if ($theme) {
 							$theme->set('thm_receives_upgrades', $upgradable);
 							$theme->save();
@@ -330,6 +339,22 @@ function admin_themes_logic(array $input): LogicResult {
 		$fork_security[$fork_name] = ForkRecord::lacksFromSource(PathHelper::getAbsolutePath('theme/' . $fork_name), 'theme', (string)$fork_name);
 	}
 
+	// Where a local fork may not be made, per theme: name => the sentence
+	// (AbstractExtensionManager::forkRefusal). Only the site releases come
+	// from and a site that passes releases on have any; every other site
+	// asks nothing here. The page then offers no way to make one.
+	$fork_refusals = array();
+	if (DeploymentHelper::isOriginNode() || DeploymentHelper::republishes()) {
+		foreach ($themes as $entry) {
+			if (!empty($entry['theme']) && $entry['directory_exists']) {
+				$why = $theme_manager->forkRefusal($entry['name']);
+				if ($why !== '') {
+					$fork_refusals[$entry['name']] = $why;
+				}
+			}
+		}
+	}
+
 	// Shipped themes whose files were changed on this site since install:
 	// name => the first differing file. A fork is left out (deploys already
 	// keep it). Reads only the files and the node's own key, so a page load
@@ -354,6 +379,7 @@ function admin_themes_logic(array $input): LogicResult {
 		'fork_versions' => $fork_versions,
 		'fork_records' => $fork_records,
 		'fork_security' => $fork_security,
+		'fork_refusals' => $fork_refusals,
 		'edited' => $edited,
 		// The two slots: the page theme and the look (specs/style_themes.md).
 		'page_theme' => (string)Globalvars::get_instance()->get_setting('theme_template', true, true),

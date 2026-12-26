@@ -1,5 +1,6 @@
 <?php
 /** @joinery-admin class=config */
+// @version 1.32 - where a local fork may not be made (the site releases come from, a site that passes releases on) the Updates switch and Keep my changes are not offered
 // @version 1.31 - a local fork lists the security fixes its source lists and its own manifest does not, or says that is not known
 // @version 1.30 - a local fork says what it started from and which files differ; its hover no longer says it was uploaded
 // @version 1.29 - a plugin whose files are missing says what becomes of it, and one that is off offers Uninstall
@@ -116,12 +117,17 @@ $fork_versions = $page_vars['fork_versions'] ?? null;
 // name => the first file that differs from the signed listing, for a shipped
 // plugin changed here since install (specs/local_edits_detected.md).
 $edited = $page_vars['edited'] ?? array();
-$edited_help = 'Changed on this site since Joinery shipped it (first difference: %s). The next deploy replaces it with the shipped version unless Keep my changes is pressed.';
+$edited_help = 'Changed on this site since Joinery shipped it (first difference: %s). The next deploy replaces it with the shipped version';
 $fork_help = 'Deploys leave it alone, so it gets no updates from Joinery, including security fixes, until Updates from Joinery is turned on.';
 // name => what a local fork started from and which files differ (ForkRecord::of()).
 $fork_records = $page_vars['fork_records'] ?? array();
 // name => the security fixes a local fork lacks (ForkRecord::lacks()).
 $fork_security = $page_vars['fork_security'] ?? array();
+// name => why a local fork may not be made here (AbstractExtensionManager::forkRefusal()).
+$fork_refusals = $page_vars['fork_refusals'] ?? array();
+// The way out of a fork that should not be here. The site releases come from
+// has nothing to upgrade from: turning updates on is all of it there.
+$fork_undo_tail = DeploymentHelper::isOriginNode() ? '.' : ', then upgrade this site again.';
 
 // Build Options dropdown links
 $altlinks = array();
@@ -436,22 +442,33 @@ $page->begin_box(array('altlinks' => $altlinks));
                     // Shipped by Joinery and changed here since: the next deploy
                     // replaces it unless the operator keeps the changes.
                     if (isset($edited[$plugin['name']])) {
-                        $status_parts[] = Markup::format(' <span class="badge bg-warning" title="%s">Edited since install</span>', sprintf($edited_help, $edited[$plugin['name']]));
+                        $status_parts[] = Markup::format(' <span class="badge bg-warning" title="%s">Edited since install</span>', sprintf($edited_help, $edited[$plugin['name']]) . (isset($fork_refusals[$plugin['name']]) ? '.' : ' unless Keep my changes is pressed.'));
                     }
                     // Whether deploys replace it, as a switch: on is the shipped
                     // copy kept current, off is a local fork. Turning it on ends
                     // a fork and the next deploy replaces the files, so it asks.
                     if ($is_shipped && $plugin['plugin']->get('plg_status') !== Plugin::STATUS_UNINSTALLED) {
                         $updates_on = (bool)$plugin['plugin']->receives_upgrades();
-                        $switch_opts = array(
-                            'hidden' => array('action' => $updates_on ? 'mark_preserved' : 'mark_upgradable', 'plugin_name' => (string)$plugin['name']),
-                            'switch' => $updates_on,
-                        );
-                        if (!$updates_on) {
-                            $switch_opts['confirm'] = 'The next deploy will replace your copy of ' . $plugin['name'] . ' with the version Joinery ships. Your copy is not kept.';
-                            $switch_opts['confirm_label'] = 'Turn on updates';
+                        $fork_refused = (string)($fork_refusals[$plugin['name']] ?? '');
+                        if ($updates_on && $fork_refused !== '') {
+                            // A site that serves releases keeps this plugin as its
+                            // release has it: there is no fork to make, so no switch.
+                            $status_parts[] = Markup::format('<div><span title="%s">Updates from Joinery: always on here</span></div>', $fork_refused);
+                        } else {
+                            $switch_opts = array(
+                                'hidden' => array('action' => $updates_on ? 'mark_preserved' : 'mark_upgradable', 'plugin_name' => (string)$plugin['name']),
+                                'switch' => $updates_on,
+                            );
+                            if (!$updates_on) {
+                                $switch_opts['confirm'] = 'The next deploy will replace your copy of ' . $plugin['name'] . ' with the version Joinery ships. Your copy is not kept.';
+                                $switch_opts['confirm_label'] = 'Turn on updates';
+                            }
+                            $status_parts[] = Markup::format('<div>%s</div>', Markup::of(AdminPage::action_button('Updates from Joinery', '/admin/admin_plugins', $switch_opts)));
+                            if (!$updates_on && $fork_refused !== '') {
+                                // A fork made before this site refused them: the switch is the way out.
+                                $status_parts[] = Markup::format('<div class="text-danger" title="%s">This site should hold no local fork: turn Updates from Joinery on%s</div>', $fork_refused, $fork_undo_tail);
+                            }
                         }
-                        $status_parts[] = Markup::format('<div>%s</div>', Markup::of(AdminPage::action_button('Updates from Joinery', '/admin/admin_plugins', $switch_opts)));
                     }
                     // Installed on the owner's acknowledgement of the warning:
                     // not built by Joinery, its host installer never runs, and
@@ -707,7 +724,7 @@ $page->begin_box(array('altlinks' => $altlinks));
                     // An edited plugin is offered the fork mark as what it means
                     // for it; the row's Updates switch is the same mark.
                     if ($plugin['plugin'] && $plugin_status !== Plugin::STATUS_UNINSTALLED && !$is_sandboxed) {
-                        if (isset($edited[$plugin['name']])) {
+                        if (isset($edited[$plugin['name']]) && !isset($fork_refusals[$plugin['name']])) {
                             // The same mark as turning the Updates switch off, offered as what
                             // it means for an edited plugin, with its cost.
                             $keep_warning = "Deploys will leave $raw_name alone, so it gets no updates from Joinery, including security fixes, until Updates from Joinery is turned on.";

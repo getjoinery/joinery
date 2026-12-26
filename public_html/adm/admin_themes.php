@@ -1,5 +1,6 @@
 <?php
 /** @joinery-admin class=config */
+// @version 1.14 - where a local fork may not be made (the site releases come from, a site that passes releases on) the Updates switch and Keep my changes are not offered
 // @version 1.13 - a local fork lists the security fixes its source lists and its own manifest does not, or says that is not known
 // @version 1.12 - a local fork says what it started from and which files differ; its hover no longer says it was uploaded
 // @version 1.11 - the chosen look is named, and can be removed, while its files are missing
@@ -61,6 +62,11 @@ $fork_help = 'Deploys leave it alone, so it gets no updates from Joinery, includ
 $fork_records = $page_vars['fork_records'] ?? array();
 // name => the security fixes a local fork lacks (ForkRecord::lacks()).
 $fork_security = $page_vars['fork_security'] ?? array();
+// name => why a local fork may not be made here (AbstractExtensionManager::forkRefusal()).
+$fork_refusals = $page_vars['fork_refusals'] ?? array();
+// The way out of a fork that should not be here. The site releases come from
+// has nothing to upgrade from: turning updates on is all of it there.
+$fork_undo_tail = DeploymentHelper::isOriginNode() ? '.' : ', then upgrade this site again.';
 
 $page = new AdminPage();
 
@@ -267,10 +273,11 @@ $page->begin_box(array('altlinks' => $altlinks));
                                 }
                                 // Shipped by Joinery and changed here since: the next
                                 // deploy replaces it unless the operator keeps the
-                                // changes, which a system theme has no way to do.
+                                // changes, which a system theme has no way to do,
+                                // nor a theme that may not be a fork on this site.
                                 if (isset($edited[$theme_name])) {
                                     $badges[] = '<span class="badge bg-warning" title="'
-                                        . htmlspecialchars(sprintf($edited_help, $edited[$theme_name]) . ($is_system ? '.' : ' unless Keep my changes is pressed.'))
+                                        . htmlspecialchars(sprintf($edited_help, $edited[$theme_name]) . ($is_system || isset($fork_refusals[$theme_name]) ? '.' : ' unless Keep my changes is pressed.'))
                                         . '">Edited since install</span>';
                                 }
                                 // Installed on the owner's acknowledgement of
@@ -325,7 +332,12 @@ $page->begin_box(array('altlinks' => $altlinks));
                                 // copy kept current, off is a local fork. A system theme is
                                 // pulled fresh by every deploy, so it has none. Turning it on
                                 // ends a fork and the next deploy replaces the files, so it asks.
-                                if ($is_shipped) {
+                                $fork_refused = (string)($fork_refusals[$theme_name] ?? '');
+                                if ($is_shipped && $receives_upgrades && $fork_refused !== '') {
+                                    // A site that serves releases keeps this theme as its
+                                    // release has it: there is no fork to make, so no switch.
+                                    $type_badge .= '<div><span title="' . htmlspecialchars($fork_refused) . '">Updates from Joinery: always on here</span></div>';
+                                } elseif ($is_shipped) {
                                     $switch_opts = array(
                                         'hidden' => array('action' => $receives_upgrades ? 'mark_preserved' : 'mark_upgradable', 'theme_name' => $theme_name),
                                         'switch' => $receives_upgrades,
@@ -335,6 +347,10 @@ $page->begin_box(array('altlinks' => $altlinks));
                                         $switch_opts['confirm_label'] = 'Turn on updates';
                                     }
                                     $type_badge .= '<div>' . AdminPage::action_button('Updates from Joinery', '/admin/admin_themes', $switch_opts) . '</div>';
+                                    if (!$receives_upgrades && $fork_refused !== '') {
+                                        // A fork made before this site refused them: the switch is the way out.
+                                        $type_badge .= '<div class="text-danger" title="' . htmlspecialchars($fork_refused) . '">This site should hold no local fork: turn Updates from Joinery on' . htmlspecialchars($fork_undo_tail) . '</div>';
+                                    }
                                 }
                                 echo '<td>' . $type_badge . '</td>';
                                 echo '<td>';
@@ -371,7 +387,7 @@ $page->begin_box(array('altlinks' => $altlinks));
                                     // upgrade ends a fork and the next deploy replaces the
                                     // files, so it asks first.
                                     if (!$is_system) {
-                                        if (isset($edited[$theme_name])) {
+                                        if (isset($edited[$theme_name]) && !isset($fork_refusals[$theme_name])) {
                                             // The same mark as turning the Updates switch off, offered as
                                             // what it means for an edited theme, with its cost.
                                             $actions['Keep my changes'] = $act('Keep my changes', 'mark_preserved', 'Deploys will leave ' . $theme_name

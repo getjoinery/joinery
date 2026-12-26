@@ -2749,7 +2749,13 @@ missing, but should be declared explicitly:
   refused with the same way out. The switch and the badge show only for a
   package the upgrade source publishes (`AbstractExtensionManager::isShipped()`:
   it carries a listing a trusted key signed, or the source's catalog names it);
-  a third party's upload has no version a deploy would put in place. A shipped package whose files were changed on
+  a third party's upload has no version a deploy would put in place. A fork is
+  made on a site no other site upgrades from: the site releases come from,
+  and a site that passes releases on to others (a management node), keep
+  every package of their release as the release has it, show "Updates from
+  Joinery: always on here" in place of the switch, and refuse an upload over
+  such a package (`AbstractExtensionManager::forkRefusal()`; see
+  [Deploy and Upgrade](deploy_and_upgrade.md#overwrite-protection)). A shipped package whose files were changed on
   the site itself is not a fork: it shows an **Edited since install** badge
   naming the first file that differs from its signed listing, offers **Keep
   my changes** (which writes `false`), and is replaced by the next deploy

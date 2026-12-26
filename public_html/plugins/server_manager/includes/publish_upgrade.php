@@ -513,7 +513,13 @@
 		// built as the platform requires, fresh against the plugin's own
 		// lock, and never one library at two builds, against core's lock or
 		// another published plugin. Asked before anything is written.
-		$vendor_refusals = publish_plugin_vendor_refusals($build_root, $full_site_dir);
+		// A republishing site is asked further down, and only about the
+		// plugins it passes on: asked here it would be asked about every
+		// plugin on its disk, its own among them, which it does not publish.
+		$vendor_refusals = array();
+		if (!$republish) {
+			$vendor_refusals = publish_plugin_vendor_refusals($build_root, $full_site_dir);
+		}
 		if (!empty($vendor_refusals)) {
 			publish_output("\nRefusing to publish {$version} — a plugin's own vendor/ is not ready:");
 			foreach ($vendor_refusals as $line) {
@@ -971,6 +977,16 @@
 			}
 		});
 
+		// What a site that passes on the release it received stages of its
+		// plugins and themes (filled below, before anything is written). A
+		// site that signs its own release stages each one in its loop.
+		$received_packages = array(
+			'staged'   => array('theme' => array(), 'plugin' => array()),
+			'left_out' => array('theme' => array(), 'plugin' => array()),
+			'missing'  => array('theme' => array(), 'plugin' => array()),
+			'refusals' => array(),
+		);
+
 		// Create directory structure
 		mkdir($core_temp_dir . '/public_html', 0755, true);
 		mkdir($core_temp_dir . '/config', 0755, true);
@@ -993,6 +1009,82 @@
 				exit(1);
 			}
 			publish_output("Core staged from the received manifest ({$staged_manifest['files']} files, each checked)");
+
+			// Every plugin and theme this site passes on is staged now, before
+			// the release row is saved and before an archive of the release
+			// before is deleted (specs/republish_checks_packages_first.md). A
+			// package that cannot be passed on used to be found in the loops
+			// below, after both, and left this site serving no package at all.
+			//
+			// Which packages is the received release's own word: its statement
+			// names each one and records its manifest. It is read from the core
+			// just staged, every byte of which was checked. A statement of
+			// another release, or none, is no list: every package on disk is
+			// then staged, as before.
+			$received_statement = class_exists('ReleaseProvenance') ? ReleaseProvenance::running($core_temp_dir . '/public_html') : null;
+			$received_named = (is_array($received_statement) && ($received_statement['version'] ?? '') === $version
+				&& is_array($received_statement['packages'] ?? null)) ? $received_statement['packages'] : null;
+			// A folder of this run's own, made here and nowhere else: the pass
+			// writes into it as root, and a name another account could guess
+			// and make first, as a folder or a link, would take those writes.
+			$packages_stage = sys_get_temp_dir() . '/joinery_packages_' . bin2hex(random_bytes(8));
+			if (!mkdir($packages_stage, 0700)) {
+				publish_output("\nRefusing to republish {$version}: the folder its packages are staged in could not be made ({$packages_stage}). Nothing has been written.");
+				exit(1);
+			}
+			$publish_stages[] = $packages_stage;
+			// A site that has published before took every package its source
+			// publishes at its last upgrade (utils/upgrade.php), so one that is
+			// missing is a fault. A site publishing for the first time was only
+			// ever offered the packages meant for it.
+			$has_published = method_exists('DeploymentHelper', 'servesReleases') && DeploymentHelper::servesReleases();
+			try {
+				$received_packages = TreeManifestPublisher::republish_packages($full_site_dir, $received_named, $packages_stage,
+					$manifest_authority, $has_published, $version);
+			} catch (Exception $e) {
+				publish_output("\nRefusing to republish {$version}: " . $e->getMessage() . '. Nothing has been written.');
+				exit(1);
+			}
+			if (!empty($received_packages['refusals'])) {
+				publish_output("\nRefusing to republish {$version}: this site cannot pass on every package of the release it received.");
+				foreach ($received_packages['refusals'] as $line) {
+					publish_output("  - {$line}");
+				}
+				publish_output("This site must serve the release it received exactly. Upgrade it again to restore the received files, then publish. Nothing has been written.");
+				exit(1);
+			}
+			foreach (array('left_out' => 'Not in the release this site received, so not passed on',
+					'missing' => 'Not on this site, so not passed on') as $set => $words) {
+				$set_names = array();
+				foreach ($received_packages[$set] as $kind => $kind_names) {
+					foreach ($kind_names as $kind_name) {
+						$set_names[] = $kind . ' ' . $kind_name;
+					}
+				}
+				if ($set_names) {
+					publish_output($words . ': ' . implode(', ', $set_names) . '.');
+				}
+			}
+			publish_output('Packages staged from their received manifests (' . count($received_packages['staged']['theme']) . ' themes, '
+				. count($received_packages['staged']['plugin']) . ' plugins, each file checked'
+				. ($received_named !== null ? ' and each manifest checked against the release statement' : '') . ')');
+
+			// A plugin's own libraries (specs/plugin_own_vendor.md), asked of
+			// what was just staged and of the staged core's lock, and of
+			// nothing else on this site's disk.
+			$staged_plugin_dirs = array();
+			foreach ($received_packages['staged']['plugin'] as $staged_name => $staged_dir) {
+				$staged_plugin_dirs[$staged_name] = $staged_dir . '/' . $staged_name;
+			}
+			$vendor_refusals = publish_plugin_vendor_refusals($core_temp_dir, null, $staged_plugin_dirs);
+			if (!empty($vendor_refusals)) {
+				publish_output("\nRefusing to republish {$version}: a plugin's own vendor/ in the release this site received is not ready:");
+				foreach ($vendor_refusals as $line) {
+					publish_output("  - {$line}");
+				}
+				publish_output("This site passes on what it received, so the fix is a later release from its source. Nothing has been written.");
+				exit(1);
+			}
 			foreach (array('theme', 'plugins') as $empty_dir) {
 				if (!is_dir($core_temp_dir . '/public_html/' . $empty_dir)) {
 					mkdir($core_temp_dir . '/public_html/' . $empty_dir, 0755, true);
@@ -1221,7 +1313,17 @@
 		}
 
 		$theme_base_dir = $build_root . '/public_html/theme';
-		foreach (glob($theme_base_dir . '/*/theme.json') as $theme_json) {
+		// A republishing site goes over what it staged above and reads each
+		// theme.json from the stage, never from the live folders: what was
+		// checked is then also what is named and versioned.
+		$theme_jsons = glob($theme_base_dir . '/*/theme.json') ?: array();
+		if ($republish) {
+			$theme_jsons = array();
+			foreach ($received_packages['staged']['theme'] as $staged_name => $staged_dir) {
+				$theme_jsons[] = $staged_dir . '/' . $staged_name . '/theme.json';
+			}
+		}
+		foreach ($theme_jsons as $theme_json) {
 			$theme_dir = dirname($theme_json);
 			$theme_name = basename($theme_dir);
 
@@ -1245,8 +1347,8 @@
 				continue;
 			}
 
-			$theme_version = $component_plan['themes'][$theme_name]['version'];
-			$current_hash = $component_plan['themes'][$theme_name]['tree_hash'];
+			$theme_version = $republish ? (string)($theme_data['version'] ?? '1.0.0') : $component_plan['themes'][$theme_name]['version'];
+			$current_hash = $component_plan['themes'][$theme_name]['tree_hash'] ?? null;
 			$new_state['themes'][$theme_name] = array('version' => $theme_version, 'tree_hash' => $current_hash);
 
 			// Per-artifact signed manifest (component G): written into the
@@ -1256,15 +1358,15 @@
 			// manifest once the archives exist, so this box keeps its copy.
 			// A site that may not sign ships the manifest already in the live
 			// directory, the one that arrived with the theme.
-			// A republishing site tars a staged copy holding exactly what the
-			// theme's received manifest lists, each file checked.
+			// A republishing site tars the copy it staged above, which holds
+			// exactly what the theme's received manifest lists, each file
+			// checked: nothing is staged or checked here, so nothing here can
+			// stop a republish.
 			$theme_tar_base = $theme_base_dir;
 			$theme_stage = null;
 			try {
 				if ($republish) {
-					$theme_stage = sys_get_temp_dir() . '/joinery_theme_' . uniqid();
-					TreeManifestPublisher::republish_artifact($theme_dir, $full_site_dir,
-						$theme_stage . '/' . $theme_name, 'public_html/theme/' . $theme_name, $manifest_authority);
+					$theme_stage = $received_packages['staged']['theme'][$theme_name];
 					$theme_tar_base = $theme_stage;
 				} else {
 					$unlisted = publish_unlisted_members($theme_dir, $build_root, $ships);
@@ -1293,7 +1395,7 @@
 				'statement_dir' => $republish ? null : $theme_dir, 'statement_rel' => 'public_html/theme/' . $theme_name . '/' . PackageSignature::STATEMENT_NAME,
 				'live_dir' => $republish ? null : $full_site_dir . '/public_html/theme/' . $theme_name,
 				'subject' => 'theme/' . $theme_name);
-			publish_output("- {$theme_name}-{$theme_version}: manifest signed");
+			publish_output("- {$theme_name}-{$theme_version}: " . ($republish ? 'as received' : 'manifest signed'));
 		}
 
 		// =====================================================
@@ -1312,7 +1414,15 @@
 		}
 
 		$plugin_base_dir = $build_root . '/public_html/plugins';
-		foreach (glob($plugin_base_dir . '/*/plugin.json') as $plugin_json) {
+		// From the stages on a republishing site, as for the themes above.
+		$plugin_jsons = glob($plugin_base_dir . '/*/plugin.json') ?: array();
+		if ($republish) {
+			$plugin_jsons = array();
+			foreach ($received_packages['staged']['plugin'] as $staged_name => $staged_dir) {
+				$plugin_jsons[] = $staged_dir . '/' . $staged_name . '/plugin.json';
+			}
+		}
+		foreach ($plugin_jsons as $plugin_json) {
 			$plugin_dir = dirname($plugin_json);
 			$plugin_name = basename($plugin_dir);
 
@@ -1336,8 +1446,8 @@
 				continue;
 			}
 
-			$plugin_version = $component_plan['plugins'][$plugin_name]['version'];
-			$current_hash = $component_plan['plugins'][$plugin_name]['tree_hash'];
+			$plugin_version = $republish ? (string)($plugin_data['version'] ?? '1.0.0') : $component_plan['plugins'][$plugin_name]['version'];
+			$current_hash = $component_plan['plugins'][$plugin_name]['tree_hash'] ?? null;
 			$new_state['plugins'][$plugin_name] = array('version' => $plugin_version, 'tree_hash' => $current_hash);
 
 			// Per-artifact signed manifest (component G) — same shape and same
@@ -1347,9 +1457,7 @@
 			$plugin_stage = null;
 			try {
 				if ($republish) {
-					$plugin_stage = sys_get_temp_dir() . '/joinery_plugin_' . uniqid();
-					TreeManifestPublisher::republish_artifact($plugin_dir, $full_site_dir,
-						$plugin_stage . '/' . $plugin_name, 'public_html/plugins/' . $plugin_name, $manifest_authority);
+					$plugin_stage = $received_packages['staged']['plugin'][$plugin_name];
 					$plugin_tar_base = $plugin_stage;
 				} else {
 					$unlisted = publish_unlisted_members($plugin_dir, $build_root, $ships);
@@ -1378,7 +1486,7 @@
 				'statement_dir' => $republish ? null : $plugin_dir, 'statement_rel' => 'public_html/plugins/' . $plugin_name . '/' . PackageSignature::STATEMENT_NAME,
 				'live_dir' => $republish ? null : $full_site_dir . '/public_html/plugins/' . $plugin_name,
 				'subject' => 'plugin/' . $plugin_name);
-			publish_output("- {$plugin_name}-{$plugin_version}: manifest signed");
+			publish_output("- {$plugin_name}-{$plugin_version}: " . ($republish ? 'as received' : 'manifest signed'));
 		}
 
 		// =====================================================
@@ -2155,16 +2263,26 @@
 	 * plugin, and library files git ignores in the working repository
 	 * $repo (the site directory, a git checkout; never the build root, an
 	 * export that holds no ignored files). Empty when every one can.
+	 *
+	 * $plugin_dirs, name => folder, is the plugins to ask about when they are
+	 * not the ones under $build_root: a republishing site passes the copies it
+	 * staged, with the staged core as $build_root and no $repo, so that it is
+	 * asked about what it passes on and about nothing else on its disk.
 	 */
-	function publish_plugin_vendor_refusals($build_root, $repo = null) {
+	function publish_plugin_vendor_refusals($build_root, $repo = null, $plugin_dirs = null) {
 		$lines = array();
 		$base = rtrim($build_root, '/') . '/public_html';
 		$core = ComposerValidator::lockPackages($base . '/composer.lock');
 		$seen = array();
-		foreach (glob($base . '/plugins/*/plugin.json') ?: array() as $plugin_json) {
-			$dir = dirname($plugin_json);
-			$name = basename($dir);
-			$data = json_decode((string)file_get_contents($plugin_json), true);
+		if ($plugin_dirs === null) {
+			$plugin_dirs = array();
+			foreach (glob($base . '/plugins/*/plugin.json') ?: array() as $plugin_json) {
+				$plugin_dirs[basename(dirname($plugin_json))] = dirname($plugin_json);
+			}
+		}
+		foreach ($plugin_dirs as $name => $dir) {
+			$name = (string)$name;
+			$data = json_decode((string)@file_get_contents($dir . '/plugin.json'), true);
 			if (!is_array($data) || ($data['included_in_publish'] ?? true) === false || !empty($data['deprecated'])) {
 				continue;
 			}

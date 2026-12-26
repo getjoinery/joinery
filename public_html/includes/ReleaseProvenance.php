@@ -20,6 +20,8 @@
  * (newerThanSite()): a plugin or theme from a newer release is refused before
  * anything is replaced, for it may need what this site's core does not have.
  *
+ * @version 1.4 - read() returns the plugins and themes the release holds, each with the hash the statement records
+ *                for its manifest (specs/republish_checks_packages_first.md D2)
  * @version 1.3 - newerThan() and newerThanSite(): the release a verified package was published with, against the site's
  * @version 1.2 - commit_url() links a core commit the public history rewrote to the commit that stands for it
  *                (ReleaseHistoryMap, specs_private_repo D5)
@@ -38,7 +40,8 @@ class ReleaseProvenance {
 	 * working tree) or the file is not one a publish writes.
 	 *
 	 * @return array{version:string, core_commit:string, agent_commit:string,
-	 *               published_at:string, log_origin:string, log_index:?int}|null
+	 *               published_at:string, log_origin:string, log_index:?int,
+	 *               packages:?array{plugin:array<string,string>, theme:array<string,string>}}|null
 	 */
 	public static function running(?string $live_directory = null): ?array {
 		$dir = rtrim($live_directory ?? PathHelper::getRootDir(), '/');
@@ -67,7 +70,32 @@ class ReleaseProvenance {
 			'published_at' => (string)($payload['published_at'] ?? ''),
 			'log_origin'   => (string)($entry['log_origin'] ?? ''),
 			'log_index'    => isset($entry['log_index']) && is_numeric($entry['log_index']) ? (int)$entry['log_index'] : null,
+			'packages'     => self::packages($payload['artifacts'] ?? null),
 		);
+	}
+
+	/**
+	 * The plugins and themes a statement's artifact list holds, each with the
+	 * hash the statement records for its manifest (PackageSignature::
+	 * statementSubject()): array('plugin' => [name => hash], 'theme' => [name => hash]).
+	 *
+	 * Null when the list is not one a publish writes. Every one has a `core`
+	 * entry, and a list without it is no ground for saying that a release holds
+	 * no packages. Names are as written: a caller that makes a path of one
+	 * checks it first (TreeManifestPublisher::republish_packages()).
+	 */
+	private static function packages($artifacts): ?array {
+		if (!is_array($artifacts) || !isset($artifacts['core'])) {
+			return null;
+		}
+		$packages = array('plugin' => array(), 'theme' => array());
+		foreach ($artifacts as $key => $subject) {
+			$parts = explode('/', (string)$key, 2);
+			if (count($parts) === 2 && isset($packages[$parts[0]])) {
+				$packages[$parts[0]][$parts[1]] = is_string($subject) ? $subject : '';
+			}
+		}
+		return $packages;
 	}
 
 	/**

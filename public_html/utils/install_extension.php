@@ -81,6 +81,8 @@
  * Updates from Joinery is turned on. The by-name form writes no mark: the catalog's
  * copy is ours and keeps receiving upgrades.
  *
+ * @version 1.26 - a staged upload is refused where a local fork may not be made: the site releases come from, and a
+ *                 site that passes releases on, for a package their release holds (AbstractExtensionManager::forkRefusal)
  * @version 1.25 - an upload never brings its own fork record (removed from root's copy before it is placed, and
  *                 again before the mark), and a replace carries the record of the copy it replaces when both have
  *                 one signed list (ForkRecord, fork_record.md D5)
@@ -959,6 +961,16 @@ try {
 				PathHelper::deleteTree($work);
 				exit(2);
 			}
+		}
+		// An upload is marked a local fork below, and the site releases come
+		// from, and a site that passes releases on, make none of a package
+		// their release holds (AbstractExtensionManager::forkRefusal()).
+		// Refused before anything moves, whether or not the folder is there.
+		// A sandboxed plugin carries no mark and no release ships one.
+		if ($kind !== 'sandboxed' && ($fork_refusal = $manager->forkRefusal($staged_name)) !== '') {
+			fwrite(STDERR, "install_extension: $fork_refusal\n");
+			PathHelper::deleteTree($work);
+			exit(2);
 		}
 		if (is_dir($target)) {
 			// Refused rather than replaced unless the operator said so:

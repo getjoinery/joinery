@@ -24,6 +24,8 @@
  * Exit 0 = done. Anything else is recorded against the request and shown to
  * whoever submitted it.
  *
+ * @version 1.20 - set_receives_upgrades refuses to write a fork mark where a fork may not be made
+ *                 (AbstractExtensionManager::forkRefusal, specs/republish_checks_packages_first.md D5)
  * @version 1.19 - set_receives_upgrades says what a fork started from (ForkRecord, fork_record.md D7)
  * @version 1.18 - remove_theme: delete theme/<name> after ThemeRemoval's checks pass
  * @version 1.17 - host_helper is refused here: the host converger carries it out itself (specs/php_service_sandbox.md D3)
@@ -380,6 +382,16 @@ switch ($kind) {
 		$dir = PathHelper::getAbsolutePath(($type === 'theme' ? 'theme/' : 'plugins/') . $name);
 		if (!is_dir($dir)) {
 			fwrite(STDERR, "root_request: $type '$name' is not on disk\n");
+			exit(1);
+		}
+		// The site releases come from, and a site that passes releases on,
+		// make no fork of a package their release holds
+		// (AbstractExtensionManager::forkRefusal()). The page refuses first;
+		// root decides for itself, because the queue is the web user's to
+		// write and a request may have been queued before the rule was here.
+		// Writing true is never refused: it is the way out of a fork.
+		if (!$value && ($fork_refusal = $manager->forkRefusal($name)) !== '') {
+			fwrite(STDERR, "root_request: $fork_refusal\n");
 			exit(1);
 		}
 		if ($manager->writeManifestReceivesUpgrades($name, $value) === false) {

@@ -29,6 +29,8 @@ require_once(PathHelper::getIncludePath('includes/Globalvars.php'));
  *                when asked ('judge_found'), so the sync inside an install does not; a directory whose
  *                signing record is another directory's (a renamed copy of a signed theme) is found too;
  *                a found package that verifies as signed loses the mark
+ * @version 1.10 - forkRefusal(): the site releases come from, and a site that passes on the release it received,
+ *                 make no local fork of a package their release holds (specs/republish_checks_packages_first.md D5)
  * @version 1.9 - writeManifestReceivesUpgrades() keeps the fork's record when it writes false and removes it
  *                when it writes true (ForkRecord, fork_record.md D5); exportZip() leaves the record out
  * @version 1.8 - sync() records a verdict on a package that is on disk and has none yet: a theme or plugin
@@ -1107,6 +1109,99 @@ abstract class AbstractExtensionManager {
             return true;
         }
         return $published === null || in_array((string)$name, $published, true);
+    }
+
+    /**
+     * Why a local fork of this package may not be made on this site, as the
+     * sentence for the operator; '' when it may
+     * (specs/republish_checks_packages_first.md D5).
+     *
+     * Two kinds of site hold every package exactly as their release has it.
+     * The site releases come from: its tree is the release, no deploy lands
+     * there to leave a fork alone, and the mark would be an uncommitted change
+     * in the tree that follows the public repository. And a site that passes
+     * on the release it received (DeploymentHelper::republishes()): a fork
+     * there is not what it received, and its publish refuses to pass it on.
+     *
+     * Asked wherever a fork is made: the Updates from Joinery switch and Keep
+     * my changes (the page's POST, and the root request it queues), and an
+     * upload (the page, and the installer). Turning updates back on is never
+     * asked: it is the way out of a fork that is already there.
+     *
+     * What a republishing site's release holds is what its statement names
+     * (ReleaseProvenance); where the release carries no statement, a folder
+     * whose listing a trusted key signed. Both are files on this machine, so
+     * root, which asks this too, never asks the network.
+     *
+     * @param string $name Extension directory name
+     * @return string
+     */
+    public function forkRefusal($name) {
+        $name = (string)$name;
+        $origin = DeploymentHelper::isOriginNode();
+        $republishes = !$origin && DeploymentHelper::republishes();
+        if (!$origin && !$republishes) {
+            return '';
+        }
+        $dir = $this->getExtensionPath($name);
+        // No release ships a sandboxed plugin, and none carries the mark.
+        if ($this->extension_type === 'plugin' && class_exists('SandboxPlugins') && SandboxPlugins::isSandboxedDir($dir)) {
+            return '';
+        }
+        $held = $republishes && self::releaseHolds($this->extension_type, $name, ReleaseProvenance::running(),
+            DeploymentHelper::runningVersion(), $dir);
+        return self::forkRefusalAnswer($this->extension_type, $name, $origin, $republishes, is_dir($dir), $held);
+    }
+
+    /**
+     * Whether the release a site runs holds this package.
+     *
+     * The release's statement names every plugin and theme it holds
+     * (ReleaseProvenance::read()'s `packages`), and it is the statement of
+     * the running release only when its version is the running one. Where
+     * the release carries no statement, the package's own folder answers: a
+     * listing a trusted key signed is one of ours, changed here since or not.
+     *
+     * @param string      $type            'plugin' or 'theme'
+     * @param string      $name
+     * @param array|null  $running         ReleaseProvenance::running()
+     * @param string      $running_version DeploymentHelper::runningVersion()
+     * @param string      $dir             the package's folder on this site
+     * @param string|null $keys_file       the key file; the node's own when null (a test's own)
+     * @return bool
+     */
+    public static function releaseHolds($type, $name, $running, $running_version, $dir, $keys_file = null) {
+        if (is_array($running) && is_array($running['packages'] ?? null)
+                && (string)($running['version'] ?? '') !== '' && (string)$running['version'] === (string)$running_version) {
+            return array_key_exists((string)$name, (array)($running['packages'][$type] ?? array()));
+        }
+        return is_dir($dir) && PackageSignature::carriesTrustedListing($dir, $keys_file);
+    }
+
+    /**
+     * forkRefusal(), with its facts passed in. Pure.
+     *
+     * @param string $type        'plugin' or 'theme'
+     * @param string $name
+     * @param bool   $origin      this is the site releases come from
+     * @param bool   $republishes this site passes on the release it received
+     * @param bool   $on_disk     the package's folder is on this site
+     * @param bool   $held        the release this site runs holds the package
+     * @return string
+     */
+    public static function forkRefusalAnswer($type, $name, $origin, $republishes, $on_disk, $held) {
+        if ($origin) {
+            return $on_disk
+                ? "This is the site releases come from. Its copy of $type '$name' is the one every site receives, "
+                    . "so it cannot be a local fork. Nothing was changed."
+                : '';
+        }
+        if ($republishes && $held) {
+            return "This site passes each release on to the sites that upgrade from it, exactly as it received it. "
+                . "A local fork of $type '$name' here would stop that. Make the fork on a site no other site upgrades from. "
+                . "Nothing was changed.";
+        }
+        return '';
     }
 
     /**

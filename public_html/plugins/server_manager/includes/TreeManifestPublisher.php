@@ -49,6 +49,10 @@
  * here is that rule. vendor/ is excluded at the site root only: a plugin's
  * Composer tree ships with the plugin and is listed (specs/package_signing.md WP0).
  *
+ * @version 1.10 - republish_packages(): every plugin and theme a republishing site passes on is staged in one
+ *                 pass, each checked against the release's own statement, before the publish deletes or records
+ *                 anything (specs/republish_checks_packages_first.md D3). The stage is a folder the caller
+ *                 made for the pass; one that is not, or that already holds a kind folder, is refused
  * @version 1.9 - signsItsOwnTree(): inside the PHP fence, where no home folder can be seen, the box every
  *                release comes from answers as the one that builds the agent (buildsAgentHere())
  * @version 1.8 - maySign(): on the box that builds the agent, a bundle built with another key that trusts
@@ -263,6 +267,157 @@ class TreeManifestPublisher {
 			@chmod($dest, fileperms($source) & 0777);
 		}
 		return array('files' => count($listed), 'manifest' => $carried['manifest'], 'carried' => true);
+	}
+
+	/**
+	 * Stage every plugin and theme a republishing site passes on, in one pass,
+	 * before the publish deletes or records anything
+	 * (specs/republish_checks_packages_first.md D3).
+	 *
+	 * The publish used to stage each package inside the loop that archives it,
+	 * after it had saved the release row and deleted the archives of the
+	 * release before. One package that could not be staged (a local fork, the
+	 * site's own upload) then left the site serving no package at all. Staged
+	 * here, all of them, a refusal costs nothing, and it names every package
+	 * and not only the first. The loops tar these same stages, so what was
+	 * checked is what ships.
+	 *
+	 * WHICH PACKAGES is the release's own word where it has one. $named is the
+	 * statement's list (ReleaseProvenance::read()'s `packages`):
+	 *   - a named package is staged from its received manifest, and its
+	 *     manifest must be the one the statement records: republish_artifact()
+	 *     checks a package against its own manifest only, so the copy an
+	 *     earlier release left here would pass it;
+	 *   - a named package that is not on this site is refused where the site
+	 *     has published before ($holds_every_package: its upgrade then takes
+	 *     every package its source publishes), and listed as missing where it
+	 *     has not: a new site was never offered the packages limited to other
+	 *     sites, and refusing would keep it from ever publishing;
+	 *   - a package on disk the statement does not name is the site's own, and
+	 *     is left out.
+	 * With no statement ($named null) every package on disk that does not say
+	 * included_in_publish: false or deprecated is staged, and one that cannot
+	 * be is refused. Nothing is left out then: with no list, a folder holding
+	 * no signed manifest may be a damaged package of the release, and leaving
+	 * it out would make every site below keep its old copy without a word.
+	 *
+	 * Writes only under $stage_root. Each package gets a directory of its own,
+	 * $stage_root/{kind}/{name}, holding {name}/...: the archive step removes a
+	 * package's stage as soon as it is tarred.
+	 *
+	 * $stage_root is a folder the caller has just made for this pass, which no
+	 * other account can write to. The pass makes {kind} under it itself and
+	 * throws where the root is not such a folder or already holds one: it
+	 * runs as root, and a folder or link left under a name it is about to
+	 * write would take the release's files somewhere else.
+	 *
+	 * @param string     $site_root
+	 * @param array|null $named               kind => [name => manifest hash], or null
+	 * @param string     $stage_root          an existing, empty directory of this call's own
+	 * @param array      $authority           from authority()
+	 * @param bool       $holds_every_package DeploymentHelper::servesReleases()
+	 * @param string     $release             the version being passed on, for a refusal's words
+	 * @return array{staged:array{theme:array<string,string>,plugin:array<string,string>},
+	 *               left_out:array{theme:string[],plugin:string[]},
+	 *               missing:array{theme:string[],plugin:string[]}, refusals:string[]}
+	 * @throws Exception when $stage_root is not a folder made for this pass
+	 */
+	public static function republish_packages($site_root, ?array $named, $stage_root, array $authority, $holds_every_package = true, $release = '') {
+		$site_root  = rtrim($site_root, '/');
+		$stage_root = rtrim($stage_root, '/');
+		$out = array(
+			'staged'   => array('theme' => array(), 'plugin' => array()),
+			'left_out' => array('theme' => array(), 'plugin' => array()),
+			'missing'  => array('theme' => array(), 'plugin' => array()),
+			'refusals' => array(),
+		);
+		if (is_link($stage_root) || !is_dir($stage_root)) {
+			throw new Exception('the folder to stage the packages in is not a folder made for this pass (' . $stage_root . ')');
+		}
+		foreach (array('theme', 'plugin') as $kind) {
+			$kind_dir = $stage_root . '/' . $kind;
+			if (is_link($kind_dir) || file_exists($kind_dir) || !mkdir($kind_dir, 0700)) {
+				throw new Exception('the folder to stage the packages in already holds "' . $kind . '", or it could not be made there (' . $stage_root . ')');
+			}
+		}
+		foreach (array('theme', 'plugin') as $kind) {
+			$rel_dir  = PackageSignature::TREE_PACKAGE_DIRS[$kind];
+			$manifest = $kind . '.json';
+			$on_disk = array();
+			foreach (glob($site_root . '/' . $rel_dir . '/*/' . $manifest) ?: array() as $manifest_path) {
+				$on_disk[] = basename(dirname($manifest_path));
+			}
+			$recorded = null;
+			if ($named !== null) {
+				$recorded = is_array($named[$kind] ?? null) ? $named[$kind] : array();
+				$to_stage = array_map('strval', array_keys($recorded));
+				$out['left_out'][$kind] = array_values(array_diff($on_disk, $to_stage));
+			} else {
+				$to_stage = array();
+				foreach ($on_disk as $name) {
+					$data = json_decode((string)@file_get_contents($site_root . '/' . $rel_dir . '/' . $name . '/' . $manifest), true);
+					if (is_array($data) && (($data['included_in_publish'] ?? true) === false || !empty($data['deprecated']))) {
+						continue;
+					}
+					$to_stage[] = $name;
+				}
+			}
+			sort($to_stage);
+
+			foreach ($to_stage as $name) {
+				// A name from the statement becomes a path below: only a plain
+				// package name does (AbstractExtensionManager::validateName()).
+				if (!preg_match('/^[a-zA-Z][a-zA-Z0-9_-]*$/', $name)) {
+					$out['refusals'][] = "{$kind} " . json_encode($name) . ': the release names it, and that is not a package name.';
+					continue;
+				}
+				$dir = $site_root . '/' . $rel_dir . '/' . $name;
+				if (is_link($dir)) {
+					$out['refusals'][] = "{$kind} {$name}: its folder on this site is a link, not a folder.";
+					continue;
+				}
+				if (!is_dir($dir)) {
+					if ($holds_every_package) {
+						$out['refusals'][] = "{$kind} {$name}: the release holds it and it is not on this site.";
+					} else {
+						$out['missing'][$kind][] = $name;
+					}
+					continue;
+				}
+				$stage = $stage_root . '/' . $kind . '/' . $name;
+				$why = '';
+				try {
+					$staged = self::republish_artifact($dir, $site_root, $stage . '/' . $name, $rel_dir . '/' . $name, $authority);
+					if (!is_file($stage . '/' . $name . '/' . $manifest)) {
+						$why = "its received manifest does not list its {$manifest}";
+					} elseif ($recorded !== null && !hash_equals((string)$recorded[$name],
+							PackageSignature::statementSubject((string)file_get_contents($staged['manifest'])))) {
+						$why = 'this is not the copy release ' . ($release !== '' ? $release . ' ' : '') . 'holds';
+					}
+				} catch (Exception $e) {
+					$why = $e->getMessage();
+				}
+				if ($why === '') {
+					$out['staged'][$kind][$name] = $stage;
+					continue;
+				}
+				if (is_dir($stage)) {
+					PathHelper::deleteTree($stage);
+				}
+				$line = "{$kind} {$name}: {$why}.";
+				$live = json_decode((string)@file_get_contents($dir . '/' . $manifest), true);
+				if ($recorded === null && !is_file($dir . '/' . self::MANIFEST_NAME)) {
+					// No statement says whose it is. The site's own package has
+					// a way out that an upgrade is not.
+					$line .= " If it is this site's own {$kind}, say \"included_in_publish\": false in its {$manifest} and it is left out.";
+				} elseif (is_array($live) && ($live['receives_upgrades'] ?? null) === false) {
+					$line .= ' It is a local fork on this site: turn Updates from Joinery on for it on the '
+						. ($kind === 'theme' ? 'Themes' : 'Plugins') . ' page, then upgrade this site again.';
+				}
+				$out['refusals'][] = $line;
+			}
+		}
+		return $out;
 	}
 
 	/**

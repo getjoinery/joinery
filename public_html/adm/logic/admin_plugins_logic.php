@@ -4,6 +4,8 @@ require_once(__DIR__ . '/../../includes/PathHelper.php');
 /**
  * admin_plugins_logic — the Plugins page.
  *
+ * @version 1.16 - a site that serves releases makes no local fork of a package its release holds: mark_preserved is
+ *                 refused there (AbstractExtensionManager::forkRefusal), and fork_refusals tells the page not to offer it
  * @version 1.15 - fork_security: the security fixes each local fork lacks (ForkRecord::lacksFromSource)
  * @version 1.14 - fork_records: what each local fork started from and which files differ (ForkRecord)
  * @version 1.13 - opening the page notes each finished removal on the plugin's row
@@ -306,8 +308,16 @@ function admin_plugins_logic(array $input): LogicResult {
 					// sync keeps it equal to the manifest from then on).
 					$upgradable = ($action === 'mark_upgradable');
 					$plugin = Plugin::get_by_plugin_name($plugin_name);
+					// The site releases come from, and a site that passes
+					// releases on, make no fork of a package their release
+					// holds. Turning updates on is never refused: it is the
+					// way out of a fork that is already there.
+					$fork_refusal = $upgradable ? '' : $plugin_manager->forkRefusal($plugin_name);
 					if (!$plugin) {
 						$message = 'Plugin record not found.';
+						$message_type = 'warning';
+					} elseif ($fork_refusal !== '') {
+						$message = htmlspecialchars($fork_refusal);
 						$message_type = 'warning';
 					} else {
 						$plugin->set('plg_receives_upgrades', $upgradable);
@@ -424,6 +434,23 @@ function admin_plugins_logic(array $input): LogicResult {
 		$fork_security[$fork_name] = ForkRecord::lacksFromSource(PathHelper::getAbsolutePath('plugins/' . $fork_name), 'plugin', (string)$fork_name);
 	}
 
+	// Where a local fork may not be made, per plugin: name => the sentence
+	// (AbstractExtensionManager::forkRefusal). Only the site releases come
+	// from and a site that passes releases on have any; every other site
+	// asks nothing here. The page then offers no way to make one.
+	$fork_refusals = array();
+	if (DeploymentHelper::isOriginNode() || DeploymentHelper::republishes()) {
+		$refusal_manager = new PluginManager();
+		foreach ($plugins as $entry) {
+			if ($entry['plugin'] && $entry['directory_exists']) {
+				$why = $refusal_manager->forkRefusal($entry['name']);
+				if ($why !== '') {
+					$fork_refusals[$entry['name']] = $why;
+				}
+			}
+		}
+	}
+
 	// Shipped plugins whose files were changed on this site since install:
 	// name => the first differing file. A fork is left out (deploys already
 	// keep it), and so is anything with no files to check. Reads only the
@@ -502,6 +529,7 @@ function admin_plugins_logic(array $input): LogicResult {
 		'fork_versions' => $fork_versions,
 		'fork_records' => $fork_records,
 		'fork_security' => $fork_security,
+		'fork_refusals' => $fork_refusals,
 		'edited' => $edited,
 		'root_actor_notice' => AdminPage::root_actor_notice()
 	));

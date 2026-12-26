@@ -37,6 +37,7 @@
  * the URL, which carries only a request id or a staged directory name that
  * is checked against staging.
  *
+ * @version 1.11 - upload() refuses where a local fork may not be made (AbstractExtensionManager::forkRefusal)
  * @version 1.10 - fork_security_html(): the security fixes a local fork lacks, or that this is not known
  * @version 1.9 - fork_record_html(): what a local fork started from and which files differ, for the Plugins and
  *                Themes pages (fork_record.md D7)
@@ -91,6 +92,17 @@ class PackageInstallPage {
 		if ($expect_name !== '' && $name !== $expect_name) {
 			self::discard($type, $staged_dir);
 			throw new Exception("That ZIP holds '$name', not '$expect_name'. Nothing was changed.");
+		}
+
+		// An upload is a local fork, and the site releases come from, and a
+		// site that passes releases on, make none of a package their release
+		// holds (AbstractExtensionManager::forkRefusal()). Asked whether or
+		// not the folder is there: a package of the release whose folder is
+		// missing is still the release's.
+		$fork_refusal = $manager->forkRefusal($name);
+		if ($fork_refusal !== '') {
+			self::discard($type, $staged_dir);
+			throw new Exception($fork_refusal);
 		}
 
 		if (is_dir(self::livePath($type, $name))) {
