@@ -9,6 +9,7 @@
  * from somewhere else (spec release_transparency, D7). Anything not signed by
  * Joinery is listed apart, said plainly as not logged.
  *
+ * @version 1.5 - Kept out of updates says which security fixes each fork lacks
  * @version 1.4 - Kept out of updates says what each fork started from
  * @version 1.3 - table cells are text unless marked as HTML (Markup)
  * @version 1.2 - a managed site gets Update now too, under a line naming its management node
@@ -212,7 +213,8 @@ if ($sideloaded === array()) {
 
 // ---- Kept out of updates ---------------------------------------------------
 if ($forks !== array()) {
-	$page->tableheader(array('Name', 'Type', 'Version here', 'Started from', 'Version Joinery ships'), array('title' => 'Kept out of updates'));
+	$page->tableheader(array('Name', 'Type', 'Version here', 'Started from', 'Version Joinery ships', 'Security fixes it does not list'),
+		array('title' => 'Kept out of updates'));
 	foreach ($forks as $fork) {
 		$page->disprow(array(
 			$fork['name'],
@@ -220,6 +222,7 @@ if ($forks !== array()) {
 			$fork['version'],
 			($fork['started'] ?? '') === 'starting version not known' ? 'not known' : preg_replace('/^started from /', '', (string)($fork['started'] ?? '')),
 			$fork['shipped'] !== '' ? $fork['shipped'] : 'unknown',
+			(string)($fork['lacks'] ?? 'not known'),
 		));
 	}
 	$page->endtable();

@@ -22,6 +22,8 @@
  * answer per folder for the whole process, and the installer asks about the
  * copy it replaces and then the new copy at the same path.
  *
+ * @version 1.3 - lacks(), lacksFromSource(), lacksSummary(): the security fixes a fork's source lists that the fork's own
+ *                manifest does not (package_security_fixes.md D4)
  * @version 1.2 - transcript(): the line after a mark, which says when the record could not be written; a folder
  *                the signed list leaves out whole (cache/, .git/) is not entered
  * @version 1.1 - counts(): how many files differ, in words, for a page
@@ -217,6 +219,76 @@ class ForkRecord {
 			return self::sentence($record) . ': ' . (string)($record['reason'] ?? '');
 		}
 		return self::sentence($record) . (empty($record['kept']) ? ' (not kept: ' . self::FILE_NAME . ' could not be written)' : '');
+	}
+
+	/**
+	 * The security fixes a fork lacks: the ones its source lists whose version
+	 * is not a key in the fork's own manifest (package_security_fixes.md D4).
+	 * No number is compared with another: entries are never removed from a
+	 * manifest, so a copy that does not list a fix was made before it. An
+	 * owner who makes the fix by hand adds its entry, and it is no longer
+	 * lacking.
+	 *
+	 * @param string     $dir       The fork's folder
+	 * @param string     $type      'plugin' or 'theme'
+	 * @param array|null $published What the source lists for this package, version => line; null when not known
+	 * @param string     $why       Why it is not known, in words for a page
+	 * @return array{known:bool, missing:array, reason:string}
+	 */
+	public static function lacks(string $dir, string $type, ?array $published, string $why = ''): array {
+		if ($published === null) {
+			return array('known' => false, 'missing' => array(), 'reason' => $why !== '' ? $why : 'the upgrade source did not say');
+		}
+		$manifest_name = $type === 'theme' ? 'theme.json' : 'plugin.json';
+		$own = json_decode((string)@file_get_contents(rtrim($dir, '/') . '/' . $manifest_name), true);
+		if (!is_array($own)) {
+			return array('known' => false, 'missing' => array(), 'reason' => "this copy's " . $manifest_name . ' could not be read');
+		}
+		return array('known' => true, 'reason' => '',
+			'missing' => ComponentBase::security_fixes_missing($published, ComponentBase::security_fixes_of($own)));
+	}
+
+	/**
+	 * lacks(), with the source's list looked up: from the catalog this site
+	 * remembers, so a page asks nothing of the source. The site releases come
+	 * from has no source to ask: its catalog is its own tree.
+	 *
+	 * @param string $dir  The fork's folder
+	 * @param string $type 'plugin' or 'theme'
+	 * @param string $name The package's folder name
+	 */
+	public static function lacksFromSource(string $dir, string $type, string $name): array {
+		$list = $type === 'theme' ? 'themes' : 'plugins';
+		try {
+			if (MarketplaceClient::is_root()) {
+				return self::lacks($dir, $type, null, 'this is the site releases come from: it has no upgrade source to ask');
+			}
+			$published = MarketplaceClient::published_security_fixes($list);
+			$why = MarketplaceClient::security_fixes_not_known($list, $name);
+			if (is_array($published) && isset($published[$name])) {
+				$lacks = self::lacks($dir, $type, $published[$name]);
+				// The source sent an entry this site could not read. The
+				// ones it could read are still listed; with none of those
+				// lacking, whether the copy lacks one is not known.
+				if ($why !== '' && $lacks['known'] && $lacks['missing'] === array()) {
+					return self::lacks($dir, $type, null, $why);
+				}
+				return $lacks;
+			}
+			return self::lacks($dir, $type, null, $why);
+		} catch (Throwable $e) {
+			error_log('ForkRecord: security fixes lookup failed for ' . $type . ' ' . $name . ': ' . $e->getMessage());
+			return self::lacks($dir, $type, null, 'the list from the upgrade source could not be read');
+		}
+	}
+
+	/** lacks() in a few words, for a table cell: the versions, "none", or "not known". */
+	public static function lacksSummary(array $lacks): string {
+		if (empty($lacks['known'])) {
+			return 'not known';
+		}
+		$versions = array_keys((array)($lacks['missing'] ?? array()));
+		return $versions === array() ? 'none' : implode(', ', array_map('strval', $versions));
 	}
 
 	/**

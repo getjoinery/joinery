@@ -1,5 +1,6 @@
 <?php
 /** @joinery-admin class=config */
+// @version 1.31 - a local fork lists the security fixes its source lists and its own manifest does not, or says that is not known
 // @version 1.30 - a local fork says what it started from and which files differ; its hover no longer says it was uploaded
 // @version 1.29 - a plugin whose files are missing says what becomes of it, and one that is off offers Uninstall
 // @version 1.28 - the question before an uninstall says when photos, earlier versions and search texts go too
@@ -119,6 +120,8 @@ $edited_help = 'Changed on this site since Joinery shipped it (first difference:
 $fork_help = 'Deploys leave it alone, so it gets no updates from Joinery, including security fixes, until Updates from Joinery is turned on.';
 // name => what a local fork started from and which files differ (ForkRecord::of()).
 $fork_records = $page_vars['fork_records'] ?? array();
+// name => the security fixes a local fork lacks (ForkRecord::lacks()).
+$fork_security = $page_vars['fork_security'] ?? array();
 
 // Build Options dropdown links
 $altlinks = array();
@@ -421,6 +424,9 @@ $page->begin_box(array('altlinks' => $altlinks));
                         $status_parts[] = Markup::format(' <span class="badge bg-warning" title="%s">Local fork</span>', $fork_help);
                         if (isset($fork_records[$plugin['name']])) {
                             $status_parts[] = Markup::of(PackageInstallPage::fork_record_html($fork_records[$plugin['name']]));
+                        }
+                        if (isset($fork_security[$plugin['name']])) {
+                            $status_parts[] = Markup::of(PackageInstallPage::fork_security_html($fork_security[$plugin['name']], 'plugin'));
                         }
                         $shipped = is_array($fork_versions) ? (string)($fork_versions[$plugin['name']] ?? '') : '';
                         if ($shipped !== '' && $shipped !== (string)$plugin['version']) {

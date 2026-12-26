@@ -246,10 +246,23 @@ try {
 		check($row_exists($timeless), 'while another run is alive, the email that names no run is left alone');
 		check(!$row_exists($dead_email), 'a dead run\'s email is reclaimed all the same', 'email ' . $dead_email->key . ' survived');
 		flock($fh, LOCK_UN);
-		if (harness_other_run_live()) {
+		// Whether another run is alive is read here and again inside the
+		// sweep, and a suite somebody runs by hand can start between the two:
+		// the sweep then leaves the email, rightly. So the sweep is made
+		// again while no run is alive and the email is still there. The
+		// reading that stopped it is the one the skip goes by: read once
+		// more afterwards, a run that had ended by then would fail the check.
+		$other_alive = false;
+		for ($try = 0; $try < 3 && $row_exists($timeless); $try++) {
+			$other_alive = harness_other_run_live();
+			if ($other_alive) {
+				break;
+			}
+			harness_cleanup_stale_fixtures();
+		}
+		if ($row_exists($timeless) && $other_alive) {
 			harness_skip('with no other run alive, the email is reclaimed', 'a real run is alive on this box right now');
 		} else {
-			harness_cleanup_stale_fixtures();
 			check(!$row_exists($timeless), 'with no other run alive, the email is reclaimed', 'email ' . $timeless->key . ' survived');
 		}
 	} else {

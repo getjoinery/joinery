@@ -21,6 +21,8 @@
  *
  * Run: php tests/run.php --only=tests/security/fork_record_test.php
  *
+ * @version 1.4 - the security fixes a fork lacks: lacks(), lacksSummary() and the line under the badge
+ *                (package_security_fixes.md D4)
  * @version 1.3 - reviewer2's R17 to R19: the transcript line, a manifest with no mark, a left-out folder
  * @version 1.2 - the words on the pages: counts() and the line under the badge (WP3)
  * @version 1.1 - the mark's writer keeps and forgets the record; a download leaves it out (WP2)
@@ -681,5 +683,63 @@ $dir = $work . '/renamed/public_html/plugins/other';
 $copy($make('renamed_source', $files), $dir);
 $r = ForkRecord::of($dir, false, $keys_file);
 check(!$r['known'] && $r['reason'] !== '', 'a list that describes a folder of another name says nothing of this one', $r['reason']);
+
+section('The security fixes a fork lacks');
+
+// What its source lists against what its own manifest lists. No number is
+// compared: this fork started from 1.3.5 and the fix is marked 0.8.7.
+$published = array('0.8.7' => 'A booking could be read without signing in', '0.8.9' => 'A second hole');
+$lacking = $work . '/lacks/plugin_none';
+@mkdir($lacking, 0755, true);
+file_put_contents($lacking . '/plugin.json', "{\n  \"name\": \"fixture\",\n  \"version\": \"1.3.5\",\n  \"receives_upgrades\": false\n}\n");
+$l = ForkRecord::lacks($lacking, 'plugin', $published);
+check($l['known'] === true && $l['missing'] === $published && $l['reason'] === '', 'a fork whose manifest has no security_fixes key lacks every fix its source lists',
+	json_encode($l));
+check(ForkRecord::lacksSummary($l) === '0.8.7, 0.8.9', 'in a few words: the versions', ForkRecord::lacksSummary($l));
+
+$some = $work . '/lacks/plugin_some';
+@mkdir($some, 0755, true);
+file_put_contents($some . '/plugin.json', json_encode(array('name' => 'fixture', 'version' => '1.3.5', 'receives_upgrades' => false,
+	'security_fixes' => array('0.8.7' => 'Made by hand here'))));
+$l = ForkRecord::lacks($some, 'plugin', $published);
+check($l['known'] === true && $l['missing'] === array('0.8.9' => 'A second hole'), 'a fix the fork lists, in its owner\'s own words, is not lacking', json_encode($l));
+file_put_contents($some . '/plugin.json', json_encode(array('name' => 'fixture', 'version' => '1.3.5', 'receives_upgrades' => false,
+	'security_fixes' => array('0.8.7' => 'x', '0.8.9' => 'y'))));
+$l = ForkRecord::lacks($some, 'plugin', $published);
+check($l['known'] === true && $l['missing'] === array() && ForkRecord::lacksSummary($l) === 'none', 'a fork that lists them all lacks none');
+check(ForkRecord::lacks($lacking, 'plugin', array())['known'] === true && ForkRecord::lacksSummary(ForkRecord::lacks($lacking, 'plugin', array())) === 'none',
+	'a source that lists none: none, and that is known');
+
+$l = ForkRecord::lacks($lacking, 'plugin', null, 'the upgrade source did not say');
+check($l['known'] === false && $l['missing'] === array() && $l['reason'] === 'the upgrade source did not say' && ForkRecord::lacksSummary($l) === 'not known',
+	'what the source did not say is not known, never none');
+check(ForkRecord::lacks($lacking, 'plugin', null)['reason'] !== '', 'and not known always carries a reason');
+
+$broken = $work . '/lacks/plugin_broken';
+@mkdir($broken, 0755, true);
+file_put_contents($broken . '/plugin.json', '{ not json');
+$l = ForkRecord::lacks($broken, 'plugin', $published);
+check($l['known'] === false && strpos($l['reason'], 'plugin.json could not be read') !== false, 'a manifest that is not JSON: not known, and it says which file', json_encode($l));
+$l = ForkRecord::lacks($work . '/lacks/no_such_folder', 'theme', $published);
+check($l['known'] === false && strpos($l['reason'], 'theme.json could not be read') !== false, 'a theme is read from theme.json');
+
+section('The line under the badge for the fixes it lacks');
+
+$html = PackageInstallPage::fork_security_html(ForkRecord::lacks($lacking, 'plugin', $published), 'plugin');
+check(strpos($html, 'Security fixes published for this plugin that this copy does not list:') !== false
+	&& strpos($html, '0.8.7, A booking could be read without signing in') !== false && strpos($html, '0.8.9, A second hole') !== false,
+	'each fix is listed, version then line', $html);
+check(strpos(PackageInstallPage::fork_security_html(ForkRecord::lacks($lacking, 'theme', $published), 'theme'), 'not known') !== false,
+	'a theme folder with no theme.json: not known');
+check(strpos(PackageInstallPage::fork_security_html(array('known' => true, 'missing' => $published, 'reason' => ''), 'theme'), 'published for this theme') !== false,
+	'a theme is called a theme');
+check(PackageInstallPage::fork_security_html(ForkRecord::lacks($some, 'plugin', $published), 'plugin') === '', 'none lacking: nothing is added to the row');
+$html = PackageInstallPage::fork_security_html(ForkRecord::lacks($lacking, 'plugin', null, 'the list is from 2026-10-01, "too old"'), 'plugin');
+check(strpos($html, 'Security fixes this copy does not list: not known') !== false && strpos($html, 'title="the list is from 2026-10-01, &quot;too old&quot;"') !== false,
+	'not known is said, with the reason on hover', $html);
+$html = PackageInstallPage::fork_security_html(array('known' => true, 'reason' => '',
+	'missing' => array('0.8.7' => '<script>alert(1)</script>', '"><b>' => 'a & b')), 'plugin');
+check(strpos($html, '<script>') === false && strpos($html, '<b>') === false && strpos($html, '&lt;script&gt;alert(1)&lt;/script&gt;') !== false
+	&& strpos($html, 'a &amp; b') !== false, 'a version or a line holding markup is shown as text', $html);
 
 harness_finish();

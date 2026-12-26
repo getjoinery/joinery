@@ -4,6 +4,7 @@ require_once(__DIR__ . '/../../includes/PathHelper.php');
 /**
  * admin_themes_logic — the Themes page.
  *
+ * @version 1.11 - fork_security: the security fixes each local fork lacks (ForkRecord::lacksFromSource)
  * @version 1.10 - fork_records: what each local fork started from and which files differ (ForkRecord)
  * @version 1.9 - missing_look: the chosen look while its files are missing
  * @version 1.8 - Permanently Delete is a root request, whose panel ?removal_request= shows again; the row of a
@@ -321,6 +322,14 @@ function admin_themes_logic(array $input): LogicResult {
 		}
 	}
 
+	// The security fixes each local fork lacks: the ones its source lists
+	// that its own manifest does not. From the catalog this site remembers,
+	// so a page load asks nothing of the source; "not known" has a reason.
+	$fork_security = array();
+	foreach (array_keys($fork_records) as $fork_name) {
+		$fork_security[$fork_name] = ForkRecord::lacksFromSource(PathHelper::getAbsolutePath('theme/' . $fork_name), 'theme', (string)$fork_name);
+	}
+
 	// Shipped themes whose files were changed on this site since install:
 	// name => the first differing file. A fork is left out (deploys already
 	// keep it). Reads only the files and the node's own key, so a page load
@@ -344,6 +353,7 @@ function admin_themes_logic(array $input): LogicResult {
 		'replace_panel' => $replace_panel,
 		'fork_versions' => $fork_versions,
 		'fork_records' => $fork_records,
+		'fork_security' => $fork_security,
 		'edited' => $edited,
 		// The two slots: the page theme and the look (specs/style_themes.md).
 		'page_theme' => (string)Globalvars::get_instance()->get_setting('theme_template', true, true),

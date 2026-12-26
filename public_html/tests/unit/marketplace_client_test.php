@@ -17,6 +17,11 @@
  *
  * Run: php tests/unit/marketplace_client_test.php
  *
+ * @version 1.4 - reviewer2's C1, C2 and T1 to T3: entries a site cannot read, no source set, a corrected source, an answer naming
+ *                no package, a copy that cannot be written, the copy read through the reader
+ * @version 1.3 - the copy keeps the security fixes the source lists, tells "none" from "not known", stops
+ *                believing an old "none", and an ask that fails is not repeated for an hour
+ *                (package_security_fixes.md D3)
  * @version 1.2 - published_names(): the day-old copy answers, a stale copy
  *                stands in for a source that cannot be reached
  * @version 1.1 - install() is a root request (specs/package_signing.md WP4)
@@ -221,12 +226,21 @@ section('published_names answers from the day-old copy');
 $copy_file = PathHelper::getSiteRoot() . '/cache/marketplace_plugins.json';
 $had_copy = is_file($copy_file) ? file_get_contents($copy_file) : null;
 $had_mtime = is_file($copy_file) ? filemtime($copy_file) : null;
-harness_defer(function () use ($copy_file, $had_copy, $had_mtime) {
+// Beside it, the time of the last ask that failed. Put back too, or a test
+// run would stop this site asking its source for an hour.
+$failed_file = PathHelper::getSiteRoot() . '/cache/marketplace_plugins.failed';
+$had_failed = is_file($failed_file) ? filemtime($failed_file) : null;
+harness_defer(function () use ($copy_file, $had_copy, $had_mtime, $failed_file, $had_failed) {
+	MarketplaceClient::catalog_fetcher(null);
 	if ($had_copy === null) {
 		@unlink($copy_file);
 	} else {
 		file_put_contents($copy_file, $had_copy);
 		@touch($copy_file, $had_mtime);
+	}
+	@unlink($failed_file);
+	if ($had_failed !== null) {
+		@touch($failed_file, $had_failed);
 	}
 });
 
@@ -257,6 +271,299 @@ touch($copy_file, time() - 60);
 $answer = MarketplaceClient::published_names('plugins');
 check($answer === null || (is_array($answer) && filemtime($copy_file) > time() - 60),
 	'A corrupt copy is ignored: the source is asked, and with no answer nothing is known (null)');
+
+// ------------------------------------- the copy and the security fixes it keeps
+
+section('The copy keeps the security fixes the source lists');
+
+// The source is the test's own from here: it counts the asks and answers
+// with whatever $source_says holds (null is an ask that failed).
+$asks = 0;
+$source_says = null;
+$own_source = function ($type) use (&$asks, &$source_says) { $asks++; return $source_says; };
+$new_request = function () use ($own_source) { MarketplaceClient::catalog_fetcher($own_source); };
+$new_request();
+
+$too_many = array();
+for ($i = 0; $i <= MarketplaceClient::SECURITY_FIXES_MAX_ENTRIES; $i++) { $too_many['9.0.' . $i] = 'fix ' . $i; }
+$catalog = array('bytes' => 900, 'items' => array(
+	array('directory_name' => 'alpha', 'version' => '1.0.2',
+		'security_fixes' => array('1.0.1' => 'A hole', '1.0' => 'two numbers', '1.0.2' => "two\nlines", '0.9.9' => 'From before a renumbering')),
+	array('directory_name' => 'beta', 'version' => '2.0.0', 'security_fixes' => array()),
+	array('directory_name' => 'gamma', 'version' => '3.0.0'),
+	array('directory_name' => 'delta', 'version' => '4.0.0', 'security_fixes' => $too_many),
+	array('directory_name' => 'epsilon', 'version' => '5.0.0', 'security_fixes' => 'yes'),
+));
+@unlink($copy_file);
+@unlink($failed_file);
+$source_says = $catalog;
+$fixes = MarketplaceClient::published_security_fixes('plugins');
+check($asks === 1, 'with no copy the source is asked once', 'asks ' . $asks);
+check(($fixes['alpha'] ?? null) === array('0.9.9' => 'From before a renumbering', '1.0.1' => 'A hole'),
+	'the well-formed entries are kept, whatever their number', json_encode($fixes['alpha'] ?? null));
+check(($fixes['beta'] ?? null) === array(), 'a package the source says has none is kept as none');
+check(is_array($fixes) && !array_key_exists('gamma', $fixes), 'an item with no key is not known, not none');
+check(is_array($fixes) && !array_key_exists('delta', $fixes), 'an item listing more than the limit is not known');
+check(is_array($fixes) && !array_key_exists('epsilon', $fixes), 'an item whose key is not a list is not known');
+check(MarketplaceClient::security_fixes_not_known('plugins', 'beta') === '', 'a package with a whole answer has no reason for not knowing');
+check(strpos(MarketplaceClient::security_fixes_not_known('plugins', 'alpha'), 'cannot read') !== false,
+	'a package with an entry that was dropped says the source lists fixes this site cannot read');
+check(strpos(MarketplaceClient::security_fixes_not_known('plugins', 'gamma'), 'did not say') !== false, 'a listed package the source said nothing about: it did not say');
+check(strpos(MarketplaceClient::security_fixes_not_known('plugins', 'omega'), 'does not offer this plugin') !== false, 'a package not in the catalog: not offered');
+check(MarketplaceClient::published_versions('plugins') === array('alpha' => '1.0.2', 'beta' => '2.0.0', 'gamma' => '3.0.0', 'delta' => '4.0.0', 'epsilon' => '5.0.0')
+	&& $asks === 1, 'names and versions are kept as before, from the same ask');
+$raw = (string)file_get_contents($copy_file);
+$on_disk = json_decode($raw, true);
+check(strpos($raw, '"beta":{}') !== false && array_keys((array)($on_disk['security_fixes'] ?? null)) === array('alpha', 'beta'),
+	'the copy on disk holds none as an empty object, and nothing for what is not known', substr($raw, 0, 300));
+
+// A later request reads the copy, not the source.
+touch($copy_file, time() - 120);
+$new_request();
+$again = MarketplaceClient::published_security_fixes('plugins');
+check($again === $fixes && $asks === 1, 'a later request answers the same from the copy, asking nothing', json_encode($again));
+
+section('A copy from before the fixes were kept');
+
+file_put_contents($copy_file, json_encode(array('fetched' => time(), 'names' => array('alpha'), 'versions' => array('alpha' => '1.0.2'))));
+touch($copy_file, time() - 60);
+$new_request();
+check(MarketplaceClient::published_security_fixes('plugins') === array(), 'it answers no package: every name is not known');
+check(strpos(MarketplaceClient::security_fixes_not_known('plugins', 'alpha'), 'did not say') !== false, 'and says the source did not say');
+check(MarketplaceClient::published_names('plugins') === array('alpha'), 'its names still answer');
+
+section('An old "none" is not believed');
+
+$write_copy = function (int $age) use ($copy_file) {
+	file_put_contents($copy_file, json_encode(array('fetched' => time(), 'names' => array('alpha', 'beta'),
+		'versions' => array('alpha' => '1.0.2', 'beta' => '2.0.0'),
+		'security_fixes' => array('alpha' => array('1.0.1' => 'A hole'), 'beta' => new stdClass()))));
+	touch($copy_file, time() - $age);
+};
+$write_copy(8 * 86400);
+@unlink($failed_file);
+$source_says = null;
+$asks = 0;
+$new_request();
+$old = MarketplaceClient::published_security_fixes('plugins');
+check(($old['alpha'] ?? null) === array('1.0.1' => 'A hole'), 'a copy eight days old still gives the fixes it knows');
+check(is_array($old) && !array_key_exists('beta', $old), 'but its "none" has become not known');
+check(strpos(MarketplaceClient::security_fixes_not_known('plugins', 'beta'), gmdate('Y-m-d', time() - 8 * 86400)) !== false
+	&& strpos(MarketplaceClient::security_fixes_not_known('plugins', 'beta'), 'too old') !== false, 'and the reason gives the copy\'s date',
+	MarketplaceClient::security_fixes_not_known('plugins', 'beta'));
+$write_copy(6 * 86400);
+file_put_contents($failed_file, "https://source.test\n");
+$new_request();
+$younger = MarketplaceClient::published_security_fixes('plugins');
+check(($younger['beta'] ?? null) === array(), 'a copy six days old is still believed when it says none');
+
+section('An ask that fails is not repeated for an hour');
+
+$write_copy(2 * 86400);
+@unlink($failed_file);
+$source_says = null;
+$asks = 0;
+$new_request();
+MarketplaceClient::published_names('plugins');
+MarketplaceClient::published_versions('plugins');
+MarketplaceClient::published_security_fixes('plugins');
+MarketplaceClient::security_fixes_not_known('plugins', 'alpha');
+check($asks === 1, 'four calls in one request with a source that fails make one ask', 'asks ' . $asks);
+check(MarketplaceClient::published_names('plugins') === array('alpha', 'beta'), 'and the stale copy stands');
+check(is_file($failed_file) && filemtime($copy_file) < time() - 86400, 'the failed ask is recorded beside the copy, whose own time is untouched');
+$new_request();
+MarketplaceClient::published_names('plugins');
+check($asks === 1, 'a second request within the hour does not ask');
+touch($failed_file, time() - MarketplaceClient::FAILED_ASK_WAIT - 5);
+$new_request();
+MarketplaceClient::published_names('plugins');
+check($asks === 2, 'after the hour the source is asked again', 'asks ' . $asks);
+// With no copy at all the same holds: nothing is known, and it is not asked again.
+@unlink($copy_file);
+@unlink($failed_file);
+$asks = 0;
+$new_request();
+check(MarketplaceClient::published_names('plugins') === null && MarketplaceClient::published_security_fixes('plugins') === null && $asks === 1,
+	'with no copy and no answer nothing is known, after one ask', 'asks ' . $asks);
+check(strpos(MarketplaceClient::security_fixes_not_known('plugins', 'alpha'), 'no list of packages') !== false, 'and the reason says there is no list');
+// The source answers again: the copy is written and the record of the failure goes.
+$source_says = $catalog;
+touch($failed_file, time() - MarketplaceClient::FAILED_ASK_WAIT - 5);
+$new_request();
+check(MarketplaceClient::published_names('plugins') === array('alpha', 'beta', 'gamma', 'delta', 'epsilon') && !is_file($failed_file)
+	&& filemtime($copy_file) > time() - 60, 'when the source answers again the copy is fresh and the failure is forgotten');
+
+section('No source set, a corrected source, and a record dated ahead');
+
+// No source is nobody to ask: nothing is recorded as failed, so naming a
+// source is answered at once.
+@unlink($copy_file);
+@unlink($failed_file);
+$asks = 0;
+$source_says = $catalog;
+MarketplaceClient::catalog_fetcher($own_source, null);
+check(MarketplaceClient::published_names('plugins') === null && $asks === 0 && !is_file($failed_file),
+	'with no source set nothing is asked and no failed ask is recorded', 'asks ' . $asks . ', marker ' . json_encode(is_file($failed_file)));
+$new_request();
+check(MarketplaceClient::published_names('plugins') === array('alpha', 'beta', 'gamma', 'delta', 'epsilon') && $asks === 1,
+	'a source named a moment later is answered at once', 'asks ' . $asks);
+// A failed ask counts for the address it was made to.
+@unlink($copy_file);
+$source_says = null;
+$asks = 0;
+MarketplaceClient::catalog_fetcher($own_source, 'https://wrong.test');
+MarketplaceClient::published_names('plugins');
+check($asks === 1 && trim((string)@file_get_contents($failed_file)) === 'https://wrong.test', 'a failed ask records the address it was made to');
+$source_says = $catalog;
+$new_request();
+check(MarketplaceClient::published_names('plugins') !== null && $asks === 2, 'a corrected address is asked at once, not after the hour', 'asks ' . $asks);
+// An address saved with a space at an end still matches its own record.
+@unlink($copy_file);
+@unlink($failed_file);
+$source_says = null;
+$asks = 0;
+foreach (array(1, 2, 3) as $page_load) {
+	MarketplaceClient::catalog_fetcher($own_source, ' https://spaced.test ');
+	MarketplaceClient::published_names('plugins');
+}
+check($asks === 1, 'three requests to an address with a stray space make one ask, not three', 'asks ' . $asks);
+$source_says = $catalog;
+// A record dated ahead of now is no record.
+@unlink($copy_file);
+file_put_contents($failed_file, "https://source.test\n");
+touch($failed_file, time() + 86400);
+$asks = 0;
+$new_request();
+check(MarketplaceClient::published_names('plugins') !== null && $asks === 1, 'a failed ask dated in the future does not stop the asking', 'asks ' . $asks);
+
+section('An answer that names no package leaves the copy standing');
+
+$write_copy(2 * 86400);
+@unlink($failed_file);
+$before = (string)file_get_contents($copy_file);
+foreach (array('no items' => array(), 'items with no name' => array(array('version' => '1.0.0'), 'text')) as $what => $items) {
+	$source_says = array('bytes' => 40, 'items' => $items);
+	$asks = 0;
+	@unlink($failed_file);
+	$new_request();
+	check(MarketplaceClient::published_names('plugins') === array('alpha', 'beta') && (string)file_get_contents($copy_file) === $before
+		&& filemtime($copy_file) < time() - 86400, "$what: the copy is not written over, and its names still answer");
+	MarketplaceClient::published_names('plugins');
+	check($asks === 1 && is_file($failed_file), "$what: it counts as an ask that failed", 'asks ' . $asks);
+}
+
+section('A copy that cannot be written');
+
+// A folder stands where the copy goes, so the write fails. The answer is
+// good: this request keeps it, and does not ask again for every call.
+@unlink($copy_file);
+@unlink($failed_file);
+mkdir($copy_file);
+$source_says = $catalog;
+$asks = 0;
+$new_request();
+$first = MarketplaceClient::published_names('plugins');
+MarketplaceClient::published_versions('plugins');
+$kept = MarketplaceClient::published_security_fixes('plugins');
+check($first === array('alpha', 'beta', 'gamma', 'delta', 'epsilon') && ($kept['alpha'] ?? null) === array('0.9.9' => 'From before a renumbering', '1.0.1' => 'A hole'),
+	'the answer is used though it could not be kept on disk');
+check($asks === 1 && is_dir($copy_file), 'and three calls in the request make one ask', 'asks ' . $asks);
+rmdir($copy_file);
+
+section('The copy on disk is read as strictly as a source is');
+
+file_put_contents($copy_file, json_encode(array('fetched' => time(), 'names' => array('alpha', 'beta'),
+	'versions' => array('alpha' => '1.0.2', 'beta' => '2.0.0'),
+	'security_fixes' => array('alpha' => array('1.0.1' => 'A hole', '1.0' => 'two numbers', '1.0.3' => "two\nlines", '1.0.4' => 7), 'beta' => 'none'),
+	'security_fixes_unread' => array('alpha', 9, array('x')))));
+touch($copy_file, time() - 60);
+$new_request();
+$from_disk = MarketplaceClient::published_security_fixes('plugins');
+check($from_disk === array('alpha' => array('1.0.1' => 'A hole')), 'an entry in the copy that is not well formed is dropped, and a list that is not one is not known',
+	json_encode($from_disk));
+check(strpos(MarketplaceClient::security_fixes_not_known('plugins', 'alpha'), 'cannot read') !== false
+	&& strpos(MarketplaceClient::security_fixes_not_known('plugins', 'beta'), 'did not say') !== false, 'and the reasons follow');
+
+section('Entries this site cannot read are not "none"');
+
+$fork_base = harness_scratch_dir('marketplace_unread');
+$fork_of = function (string $name, array $own_fixes) use ($fork_base) {
+	$dir = $fork_base . '/' . $name . '_' . count($own_fixes);
+	@mkdir($dir, 0755, true);
+	file_put_contents($dir . '/plugin.json', json_encode(array('name' => $name, 'version' => '1.0.0', 'receives_upgrades' => false)
+		+ ($own_fixes ? array('security_fixes' => $own_fixes) : array())));
+	return $dir;
+};
+@unlink($copy_file);
+@unlink($failed_file);
+$source_says = array('bytes' => 600, 'items' => array(
+	array('directory_name' => 'alpha', 'version' => '1.0.2', 'security_fixes' => array('1.0.1' => 'A hole', '1.0.2' => str_repeat('x', 201))),
+	array('directory_name' => 'beta', 'version' => '2.0.0', 'security_fixes' => array()),
+	array('directory_name' => 'eta', 'version' => '1.0.0', 'security_fixes' => array('0.8.7.1' => 'four numbers')),
+	array('directory_name' => 'theta', 'version' => '1.0.0', 'security_fixes' => array('a', 'b')),
+));
+$new_request();
+foreach (array('as asked' => false, 'from the copy' => true) as $when => $reread) {
+	if ($reread) {
+		touch($copy_file, time() - 60);
+		$new_request();
+	}
+	$unread = MarketplaceClient::published_security_fixes('plugins');
+	check(is_array($unread) && !array_key_exists('eta', $unread) && !array_key_exists('theta', $unread),
+		"$when: a package whose every entry was dropped is not kept as none", json_encode($unread));
+	check(strpos(MarketplaceClient::security_fixes_not_known('plugins', 'eta'), 'cannot read') !== false
+		&& strpos(MarketplaceClient::security_fixes_not_known('plugins', 'theta'), 'cannot read') !== false, "$when: and the reason says the source lists fixes this site cannot read");
+	check(($unread['beta'] ?? null) === array() && MarketplaceClient::security_fixes_not_known('plugins', 'beta') === '', "$when: a source that sent none is still none");
+	check(($unread['alpha'] ?? null) === array('1.0.1' => 'A hole'), "$when: the entries that could be read are kept");
+	if (!MarketplaceClient::is_root()) {
+		$l = ForkRecord::lacksFromSource($fork_of('alpha', array()), 'plugin', 'alpha');
+		check($l['known'] === true && array_keys($l['missing']) === array('1.0.1'), "$when: a fork lacking a readable fix is told of it", json_encode($l));
+		$l = ForkRecord::lacksFromSource($fork_of('alpha', array('1.0.1' => 'done here')), 'plugin', 'alpha');
+		check($l['known'] === false && strpos($l['reason'], 'cannot read') !== false,
+			"$when: a fork listing every readable fix is not told it lacks none", json_encode($l));
+		$l = ForkRecord::lacksFromSource($fork_of('eta', array()), 'plugin', 'eta');
+		check($l['known'] === false && strpos($l['reason'], 'cannot read') !== false, "$when: nor is a fork of a package whose entries were all dropped");
+		$l = ForkRecord::lacksFromSource($fork_of('beta', array()), 'plugin', 'beta');
+		check($l['known'] === true && $l['missing'] === array(), "$when: a fork of a package with none lacks none, known");
+	}
+}
+// Put back the copy the next section reads.
+@unlink($copy_file);
+@unlink($failed_file);
+$source_says = $catalog;
+$new_request();
+MarketplaceClient::published_names('plugins');
+
+section('A fork is told what it lacks from the copy');
+
+// ForkRecord::lacksFromSource() joins the two: what the copy says the source
+// lists, and the manifest in the fork's own folder.
+$fork_dir = harness_scratch_dir('marketplace_fork') . '/alpha';
+@mkdir($fork_dir, 0755, true);
+file_put_contents($fork_dir . '/plugin.json', json_encode(array('name' => 'alpha', 'version' => '7.7.7', 'receives_upgrades' => false)));
+$asks_before = $asks;
+$l = ForkRecord::lacksFromSource($fork_dir, 'plugin', 'alpha');
+if (MarketplaceClient::is_root()) {
+	check($l['known'] === false && strpos($l['reason'], 'the site releases come from') !== false, 'on the site releases come from nothing is known, and it says why');
+} else {
+	check($l['known'] === true && array_keys($l['missing']) === array('0.9.9', '1.0.1'),
+		'a fork numbered above both fixes lacks both: no number is compared', json_encode($l));
+	$l = ForkRecord::lacksFromSource($fork_dir, 'plugin', 'beta');
+	check($l['known'] === true && $l['missing'] === array(), 'a package the source says has none: none, known');
+	$l = ForkRecord::lacksFromSource($fork_dir, 'plugin', 'gamma');
+	check($l['known'] === false && strpos($l['reason'], 'did not say') !== false, 'a package the source said nothing about: not known');
+	$l = ForkRecord::lacksFromSource($fork_dir, 'plugin', 'omega');
+	check($l['known'] === false && strpos($l['reason'], 'does not offer') !== false, 'a package the source does not offer: not known');
+	check($asks === $asks_before, 'and none of it asked the source', 'asks ' . $asks . ', before ' . $asks_before);
+}
+
+section('An answer over the size limit');
+
+@unlink($copy_file);
+$source_says = array('bytes' => MarketplaceClient::CATALOG_MAX_BYTES + 1, 'items' => $catalog['items']);
+$new_request();
+check(MarketplaceClient::published_security_fixes('plugins') === array(), 'no security fixes are kept from it');
+check(count((array)MarketplaceClient::published_names('plugins')) === 5, 'its names are');
 
 harness_finish();
 ?>

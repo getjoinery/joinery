@@ -61,6 +61,132 @@ abstract class ComponentBase {
         }
         return $folder;
     }
+
+    /** A version as `security_fixes` names one: three whole numbers. */
+    const SECURITY_FIX_VERSION = '/^\d{1,9}\.\d{1,9}\.\d{1,9}$/D';
+    /** The longest line a `security_fixes` entry may hold, in characters. */
+    const SECURITY_FIX_LINE_MAX = 200;
+
+    /**
+     * Why one `security_fixes` entry is not well formed, or '' when it is:
+     * the key is a version of three whole numbers, the value one line of
+     * text of 1 to 200 characters (package_security_fixes.md D1).
+     */
+    public static function security_fix_fault($version, $line): string {
+        if (!is_string($version) || preg_match(self::SECURITY_FIX_VERSION, $version) !== 1) {
+            return 'its version is not three whole numbers';
+        }
+        if (!is_string($line)) {
+            return 'its line is not text';
+        }
+        if (preg_match('//u', $line) !== 1 || preg_match('/[\x00-\x1f\x7f]/', $line) === 1) {
+            return 'its line is not one line of plain text';
+        }
+        if (trim($line) === '') {
+            return 'its line is empty';
+        }
+        if (preg_match_all('/./su', $line) > self::SECURITY_FIX_LINE_MAX) {
+            return 'its line is over ' . self::SECURITY_FIX_LINE_MAX . ' characters';
+        }
+        return '';
+    }
+
+    /**
+     * The versions of a package that fixed a security problem, as its
+     * manifest's `security_fixes` says: version => one line on what was
+     * fixed. An entry that is not well formed is dropped.
+     *
+     * The order is by version and is for display only. Nothing is dropped
+     * for being old or one of many: packages were renumbered once, so "the
+     * newest" by number is not the newest.
+     */
+    public static function security_fixes_of(array $manifest): array {
+        $raw = $manifest['security_fixes'] ?? null;
+        if (!is_array($raw)) {
+            return array();
+        }
+        $out = array();
+        foreach ($raw as $version => $line) {
+            if (self::security_fix_fault($version, $line) === '') {
+                $out[$version] = $line;
+            }
+        }
+        uksort($out, 'version_compare');
+        return $out;
+    }
+
+    /**
+     * The fixes a copy lacks: every entry its source lists whose version is
+     * not a key in the copy's own list. Both are security_fixes_of() answers.
+     *
+     * No number is compared with another. Entries are never removed from a
+     * manifest, so every release after a fix carries the fix's entry, and a
+     * copy whose manifest does not list it was made before the fix.
+     */
+    public static function security_fixes_missing(array $source_entries, array $own_entries): array {
+        return array_diff_key($source_entries, $own_entries);
+    }
+
+    /**
+     * What is wrong with a manifest's `security_fixes`, one line a problem
+     * (package_security_fixes.md D5):
+     *
+     *   1. each entry is well formed;
+     *   2. each entry the last release had is still there, with the same line;
+     *   3. each other entry names a version above the last released one and
+     *      not above this manifest's version. For a package whose version is
+     *      below the last released one (it was renumbered) the first half is
+     *      left out.
+     *
+     * @param array|null $released_manifest The package's manifest in the last
+     *        release: null when no last release is known (rule 1 only), an
+     *        empty array for a package that release did not hold.
+     * @return string[]
+     */
+    public static function security_fixes_problems(array $manifest, ?array $released_manifest): array {
+        if (array_key_exists('security_fixes', $manifest) && !is_array($manifest['security_fixes'])) {
+            return array('security_fixes is not a list of version: line');
+        }
+        $raw = $manifest['security_fixes'] ?? array();
+        $problems = array();
+        foreach ($raw as $version => $line) {
+            $fault = self::security_fix_fault($version, $line);
+            if ($fault !== '') {
+                $problems[] = 'security_fixes ' . json_encode((string)$version) . ': ' . $fault;
+            }
+        }
+        if ($released_manifest === null) {
+            return $problems;
+        }
+
+        $released = self::security_fixes_of($released_manifest);
+        foreach ($released as $version => $line) {
+            if (!array_key_exists($version, $raw)) {
+                $problems[] = 'security_fixes ' . json_encode($version) . ' was released and is gone: entries stay';
+            } elseif ($raw[$version] !== $line) {
+                $problems[] = 'security_fixes ' . json_encode($version) . ' was released with another line: a released line is not reworded';
+            }
+        }
+
+        $three = function ($v) {
+            return is_string($v) && preg_match(self::SECURITY_FIX_VERSION, $v) === 1;
+        };
+        $version_now = $manifest['version'] ?? null;
+        $version_released = $released_manifest['version'] ?? null;
+        $renumbered = $three($version_now) && $three($version_released) && version_compare($version_now, $version_released, '<');
+        foreach (self::security_fixes_of($manifest) as $version => $line) {
+            if (array_key_exists($version, $released)) {
+                continue;
+            }
+            if ($three($version_now) && version_compare($version, $version_now, '>')) {
+                $problems[] = 'security_fixes ' . json_encode($version) . " is above this manifest's version {$version_now}: raise the version to it";
+            } elseif (!$renumbered && $three($version_released) && version_compare($version, $version_released, '<=')) {
+                $problems[] = 'security_fixes ' . json_encode($version) . " is new, and {$version_released} is already released without it: "
+                    . 'raise the version and name that one';
+            }
+        }
+        return $problems;
+    }
     
     /**
      * Get requirements

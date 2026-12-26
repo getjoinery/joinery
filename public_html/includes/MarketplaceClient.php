@@ -13,6 +13,9 @@
  * /admin/admin_marketplace page and the marketplace_catalog /
  * marketplace_install API actions.
  *
+ * @version 1.4.0 - published_security_fixes(): the security fixes the source lists for each package, kept in
+ *                  the same copy; an ask of the source that fails is not repeated for an hour, and the copy is
+ *                  parsed once for each state of its file (package_security_fixes.md D3)
  * @version 1.3.4 - local_names('theme') means present on disk too: a deleted theme reads as not installed
  * @version 1.3.3 - published_versions(): the remembered catalog's version for each
  *                  name, from the same day-old copy, so a page can say how far a
@@ -158,12 +161,52 @@ class MarketplaceClient {
 	 * @return array Catalog items; empty on any failure (logged)
 	 */
 	public static function fetch_catalog($type) {
+		$answer = self::catalog_answer($type);
+		return $answer === null ? array() : $answer['items'];
+	}
+
+	/** A test's own source, called in place of the network; null asks the real one. */
+	private static $catalog_fetcher = null;
+	/** The address that test source stands at; null is a site with no source set. */
+	private static $catalog_fetcher_source = null;
+
+	/**
+	 * Answer catalog asks from $fetcher: function ($type) giving
+	 * ['items' => array, 'bytes' => int], or null for an ask that failed.
+	 * $source is the address it stands at, null for a site with no source
+	 * set. For tests; a null $fetcher puts the real source back. Either way
+	 * this process forgets what it remembered, as a new request would.
+	 */
+	public static function catalog_fetcher(?callable $fetcher, ?string $source = 'https://source.test'): void {
+		self::$catalog_fetcher = $fetcher;
+		self::$catalog_fetcher_source = $fetcher === null ? null : $source;
+		self::$failed_ask = array();
+		self::$parsed_copy = array();
+		self::$unwritten = array();
+	}
+
+	/**
+	 * One ask of the source for a catalog: its items and the size of its
+	 * answer, or null when the source is unset, did not answer, or answered
+	 * with something that is not a catalog (logged).
+	 *
+	 * @return array{items:array, bytes:int}|null
+	 */
+	private static function catalog_answer($type) {
 		if ($type !== 'themes' && $type !== 'plugins') {
 			throw new InvalidArgumentException("Catalog type must be 'themes' or 'plugins', got '$type'");
 		}
+		if (self::$catalog_fetcher !== null) {
+			if (self::$catalog_fetcher_source === null) {
+				return null;
+			}
+			$answer = call_user_func(self::$catalog_fetcher, $type);
+			return is_array($answer) && is_array($answer['items'] ?? null)
+				? array('items' => $answer['items'], 'bytes' => (int)($answer['bytes'] ?? 0)) : null;
+		}
 		$source = self::source();
 		if ($source === null) {
-			return array();
+			return null;
 		}
 
 		$url = $source . '/admin/server_manager/publish_theme?list=' . urlencode($type)
@@ -182,31 +225,40 @@ class MarketplaceClient {
 
 		if ($http_code !== 200 || !$response) {
 			error_log("Marketplace: failed to fetch $type catalog from $url — HTTP $http_code, $curl_error");
-			return array();
+			return null;
 		}
 
 		$data = json_decode($response, true);
-		if (!$data || empty($data['success'])) {
-			return array();
+		if (!$data || empty($data['success']) || !is_array($data[$type] ?? null)) {
+			return null;
 		}
 
-		return $data[$type] ?? array();
+		return array('items' => $data[$type], 'bytes' => strlen($response));
 	}
 
 	/** How long a remembered catalog answers for before the source is asked again. */
 	const PUBLISHED_NAMES_MAX_AGE = 86400;
+	/** After an ask that failed, how long before the source is asked again. */
+	const FAILED_ASK_WAIT = 3600;
+	/** A remembered catalog older than this still gives the security fixes it knows, but no longer says "none". */
+	const SECURITY_FIXES_NONE_MAX_AGE = 604800;
+	/** A package listing more security fixes than this is not kept: it reads as not known. */
+	const SECURITY_FIXES_MAX_ENTRIES = 1000;
+	/** From a catalog answer larger than this, no security fixes are kept. */
+	const CATALOG_MAX_BYTES = 4194304;
 
 	/**
 	 * The directory names the source publishes for a type, from a copy kept
 	 * for a day in cache/marketplace_<type>.json.
 	 *
 	 * For a page that only needs "is this still published?" (the Plugins
-	 * page, for an uninstalled plugin's record). fetch_catalog() is a remote
-	 * call with a 15 second timeout; asked on every page load it would make
-	 * the page depend on the source being up, for as long as the record
+	 * page, for an uninstalled plugin's record). An ask of the source is a
+	 * remote call with a 15 second timeout; made on every page load it would
+	 * make the page depend on the source being up, for as long as the record
 	 * exists. The copy is refreshed when it is older than a day, or when
-	 * there is none; a fetch that fails leaves the copy where it is, and
-	 * where there is no copy either the answer is null: unknown.
+	 * there is none; an ask that fails leaves the copy where it is and is
+	 * not repeated for an hour, and where there is no copy either the answer
+	 * is null: unknown.
 	 *
 	 * @param string $type 'themes' or 'plugins'
 	 * @return array|null Directory names, or null when nothing is known
@@ -231,45 +283,217 @@ class MarketplaceClient {
 	}
 
 	/**
-	 * The remembered catalog for a type: ['names' => string[], 'versions' => string[name]].
-	 * Fresh from the copy when it is under a day old, otherwise re-fetched;
-	 * a fetch that fails leaves the copy standing. null when nothing is known.
+	 * The security fixes the source lists for each package of a type, from
+	 * the same copy: name => (version => one line). null when no catalog is
+	 * remembered.
+	 *
+	 * Only packages the source SAID something about are in the answer. An
+	 * empty list means the source said there are none. A name that is
+	 * missing means not known: security_fixes_not_known() says why. A copy
+	 * more than a week old still gives the fixes it knows, but a "none" that
+	 * old is no longer believed, and is left out.
+	 *
+	 * A list may be short: an entry the source sent that this site could not
+	 * read is not in it. security_fixes_not_known() says so for that
+	 * package, and then a copy that lists every entry here is not known to
+	 * lack none.
+	 *
+	 * @param string $type 'themes' or 'plugins'
+	 * @return array|null
+	 */
+	public static function published_security_fixes($type) {
+		$remembered = self::remembered_catalog($type);
+		if ($remembered === null) {
+			return null;
+		}
+		$fixes = $remembered['security_fixes'];
+		if (time() - $remembered['fetched'] > self::SECURITY_FIXES_NONE_MAX_AGE) {
+			$fixes = array_filter($fixes, function ($entries) { return $entries !== array(); });
+		}
+		return $fixes;
+	}
+
+	/**
+	 * Why published_security_fixes() has no answer for a package, or not
+	 * the whole one, in words for a page. '' when it has all of it.
+	 *
+	 * @param string $type 'themes' or 'plugins'
+	 * @param string $name The package's directory name
+	 */
+	public static function security_fixes_not_known($type, $name): string {
+		$remembered = self::remembered_catalog($type);
+		if ($remembered === null) {
+			return 'this site has no list of packages from its upgrade source';
+		}
+		$name = (string)$name;
+		if (in_array($name, $remembered['unread'], true)) {
+			return 'the upgrade source lists security fixes for it that this version of Joinery cannot read';
+		}
+		if (isset($remembered['security_fixes'][$name])) {
+			if ($remembered['security_fixes'][$name] === array()
+					&& time() - $remembered['fetched'] > self::SECURITY_FIXES_NONE_MAX_AGE) {
+				return 'the list from the upgrade source is from ' . gmdate('Y-m-d', $remembered['fetched']) . ', too old to say there are none';
+			}
+			return '';
+		}
+		if (!in_array($name, $remembered['names'], true)) {
+			return 'the upgrade source does not offer this ' . ($type === 'themes' ? 'theme' : 'plugin');
+		}
+		return 'the upgrade source did not say (it may run an older version of Joinery)';
+	}
+
+	/** The last ask that failed in this process, type => ['at' => time, 'of' => the address asked]. */
+	private static $failed_ask = array();
+	/** The copy as last parsed in this process, type => [file stamp, value]. */
+	private static $parsed_copy = array();
+	/** An answer the copy could not be written from, kept for this process: type => value. */
+	private static $unwritten = array();
+
+	/**
+	 * The remembered catalog for a type: names, versions (name => version),
+	 * security_fixes (name => entries, for the items that carried the key),
+	 * unread (the names with an entry this site could not read) and fetched,
+	 * the time the copy was written. null when nothing is known.
+	 *
+	 * Fresh from the copy when it is under a day old, otherwise asked again.
+	 * An ask that fails, or that names no package, leaves the copy standing
+	 * and is not repeated for an hour: its time is kept in a file of its own
+	 * beside the copy, so the copy's own time stays the time it was written.
+	 * One page makes this call several times, and each failed ask can wait
+	 * 15 seconds. The file holds the address asked: a site given a source,
+	 * or a corrected one, is asked at once.
 	 */
 	private static function remembered_catalog($type) {
 		if ($type !== 'themes' && $type !== 'plugins') {
 			throw new InvalidArgumentException("Catalog type must be 'themes' or 'plugins', got '$type'");
 		}
 		$file = PathHelper::getSiteRoot() . '/cache/marketplace_' . $type . '.json';
-		$remembered = null;
-		if (is_file($file)) {
-			$decoded = json_decode((string)@file_get_contents($file), true);
-			if (is_array($decoded) && isset($decoded['names']) && is_array($decoded['names'])) {
-				$versions = isset($decoded['versions']) && is_array($decoded['versions'])
-					? array_map('strval', $decoded['versions']) : array();
-				$remembered = array('names' => array_map('strval', $decoded['names']), 'versions' => $versions);
-				if (time() - (int)@filemtime($file) < self::PUBLISHED_NAMES_MAX_AGE) {
-					return $remembered;
+		$failed_file = PathHelper::getSiteRoot() . '/cache/marketplace_' . $type . '.failed';
+		$remembered = self::read_copy($type, $file);
+		if ($remembered !== null && time() - $remembered['fetched'] < self::PUBLISHED_NAMES_MAX_AGE) {
+			return $remembered;
+		}
+		if (isset(self::$unwritten[$type])) {
+			return self::$unwritten[$type];
+		}
+		// No source set is nobody to ask, and so no failed ask on record.
+		$asked_of = self::$catalog_fetcher !== null ? self::$catalog_fetcher_source : self::source();
+		if ($asked_of === null || self::failed_ask_age($type, $failed_file, $asked_of) < self::FAILED_ASK_WAIT) {
+			return $remembered;
+		}
+
+		$dir = dirname($file);
+		$writable = is_dir($dir) || @mkdir($dir, 0770, true) || is_dir($dir);
+		$answer = self::catalog_answer($type);
+
+		$names = array();
+		$versions = array();
+		$fixes = array();
+		$unread = array();
+		$keep_fixes = $answer !== null && $answer['bytes'] <= self::CATALOG_MAX_BYTES;
+		foreach ($answer === null ? array() : $answer['items'] as $item) {
+			$name = is_array($item) ? (string)($item['directory_name'] ?? $item['name'] ?? '') : '';
+			if ($name === '') {
+				continue;
+			}
+			$names[] = $name;
+			$versions[$name] = (string)($item['version'] ?? '');
+			// The catalog is signed by nobody: what it says goes through the
+			// same reader a manifest does. An item with no key says nothing.
+			if ($keep_fixes && is_array($item['security_fixes'] ?? null)
+					&& count($item['security_fixes']) <= self::SECURITY_FIXES_MAX_ENTRIES) {
+				$kept = ComponentBase::security_fixes_of($item);
+				// An entry this site cannot read is not "none": the package
+				// is remembered as holding one, and an empty list is kept
+				// only when the source sent an empty one.
+				if (count($kept) < count($item['security_fixes'])) {
+					$unread[] = $name;
+				}
+				if ($kept !== array() || $item['security_fixes'] === array()) {
+					$fixes[$name] = $kept;
 				}
 			}
 		}
-		$catalog = self::fetch_catalog($type);
-		if ($catalog === array()) {
+		if ($names === array()) {
+			// No answer, or one naming no package: the copy stands. Written
+			// over it, an empty catalog would say nothing is published.
+			self::$failed_ask[$type] = array('at' => time(), 'of' => $asked_of);
+			if ($writable) {
+				@file_put_contents($failed_file, $asked_of . "\n", LOCK_EX);
+			}
 			return $remembered;
 		}
-		$names = array();
-		$versions = array();
-		foreach ($catalog as $item) {
-			$name = (string)($item['directory_name'] ?? $item['name'] ?? '');
-			if ($name !== '') {
-				$names[] = $name;
-				$versions[$name] = (string)($item['version'] ?? '');
+		unset(self::$failed_ask[$type]);
+		$fresh = array('names' => $names, 'versions' => $versions, 'security_fixes' => $fixes, 'unread' => $unread, 'fetched' => time());
+		$as_objects = array_map(function ($entries) { return (object)$entries; }, $fixes);
+		$written = $writable && @file_put_contents($file, json_encode(array('fetched' => time(), 'names' => $names,
+			'versions' => $versions, 'security_fixes' => (object)$as_objects, 'security_fixes_unread' => $unread)), LOCK_EX) !== false;
+		if ($written) {
+			@unlink($failed_file);
+		} else {
+			// The answer is good and the copy could not be written: this
+			// process keeps it, so one page does not ask again and again.
+			self::$unwritten[$type] = $fresh;
+		}
+		return $fresh;
+	}
+
+	/**
+	 * Seconds since the last ask of $asked_of that failed, or PHP_INT_MAX
+	 * when none is on record. The record is this process's own and the file
+	 * beside the copy, which holds the address that was asked. One for
+	 * another address, or dated in the future, is no record.
+	 */
+	private static function failed_ask_age($type, $failed_file, $asked_of): int {
+		// The file is read trimmed, so the address is compared trimmed: one
+		// saved with a space at an end would never match its own record.
+		$asked_of = trim((string)$asked_of);
+		$at = 0;
+		clearstatcache(true, $failed_file);
+		$marker_at = (int)@filemtime($failed_file);
+		if ($marker_at > 0 && $marker_at <= time() && trim((string)@file_get_contents($failed_file)) === $asked_of) {
+			$at = $marker_at;
+		}
+		$own = self::$failed_ask[$type] ?? null;
+		if (is_array($own) && trim((string)$own['of']) === $asked_of && $own['at'] <= time()) {
+			$at = max($at, (int)$own['at']);
+		}
+		return $at > 0 ? time() - $at : PHP_INT_MAX;
+	}
+
+	/**
+	 * The copy on disk, parsed once for each state of the file in a process:
+	 * the same shape remembered_catalog() gives, or null when there is no
+	 * copy or it is not one. `fetched` is the file's own time.
+	 */
+	private static function read_copy($type, $file) {
+		clearstatcache(true, $file);
+		if (!is_file($file)) {
+			unset(self::$parsed_copy[$type]);
+			return null;
+		}
+		$stamp = $file . ':' . (int)@filemtime($file) . ':' . (int)@filesize($file);
+		if (isset(self::$parsed_copy[$type]) && self::$parsed_copy[$type][0] === $stamp) {
+			return self::$parsed_copy[$type][1];
+		}
+		$copy = null;
+		$decoded = json_decode((string)@file_get_contents($file), true);
+		if (is_array($decoded) && isset($decoded['names']) && is_array($decoded['names'])) {
+			$versions = isset($decoded['versions']) && is_array($decoded['versions'])
+				? array_map('strval', $decoded['versions']) : array();
+			$fixes = array();
+			foreach (is_array($decoded['security_fixes'] ?? null) ? $decoded['security_fixes'] : array() as $name => $entries) {
+				if (is_array($entries)) {
+					$fixes[(string)$name] = ComponentBase::security_fixes_of(array('security_fixes' => $entries));
+				}
 			}
+			$unread = is_array($decoded['security_fixes_unread'] ?? null)
+				? array_values(array_filter($decoded['security_fixes_unread'], 'is_string')) : array();
+			$copy = array('names' => array_map('strval', $decoded['names']), 'versions' => $versions,
+				'security_fixes' => $fixes, 'unread' => $unread, 'fetched' => (int)@filemtime($file));
 		}
-		$dir = dirname($file);
-		if (is_dir($dir) || @mkdir($dir, 0770, true) || is_dir($dir)) {
-			@file_put_contents($file, json_encode(array('fetched' => time(), 'names' => $names, 'versions' => $versions)), LOCK_EX);
-		}
-		return array('names' => $names, 'versions' => $versions);
+		self::$parsed_copy[$type] = array($stamp, $copy);
+		return $copy;
 	}
 
 	/**

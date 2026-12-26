@@ -1,5 +1,6 @@
 <?php
 /** @joinery-admin class=config */
+// @version 1.13 - a local fork lists the security fixes its source lists and its own manifest does not, or says that is not known
 // @version 1.12 - a local fork says what it started from and which files differ; its hover no longer says it was uploaded
 // @version 1.11 - the chosen look is named, and can be removed, while its files are missing
 // @version 1.10 - a theme being deleted says so, with its request's state and transcript, and offers no action until it is done
@@ -58,6 +59,8 @@ $edited_help = 'Changed on this site since Joinery shipped it (first difference:
 $fork_help = 'Deploys leave it alone, so it gets no updates from Joinery, including security fixes, until Updates from Joinery is turned on.';
 // name => what a local fork started from and which files differ (ForkRecord::of()).
 $fork_records = $page_vars['fork_records'] ?? array();
+// name => the security fixes a local fork lacks (ForkRecord::lacks()).
+$fork_security = $page_vars['fork_security'] ?? array();
 
 $page = new AdminPage();
 
@@ -251,6 +254,11 @@ $page->begin_box(array('altlinks' => $altlinks));
                                     $badges[] = '<span class="badge bg-warning" title="' . htmlspecialchars($fork_help) . '">Local fork</span>';
                                     if (isset($fork_records[$theme_name])) {
                                         $badges[] = PackageInstallPage::fork_record_html($fork_records[$theme_name]);
+                                    }
+                                    $lacks_html = isset($fork_security[$theme_name])
+                                        ? PackageInstallPage::fork_security_html($fork_security[$theme_name], 'theme') : '';
+                                    if ($lacks_html !== '') {
+                                        $badges[] = $lacks_html;
                                     }
                                     $shipped = is_array($fork_versions) ? (string)($fork_versions[$theme_name] ?? '') : '';
                                     if ($shipped !== '' && $shipped !== (string)$version) {

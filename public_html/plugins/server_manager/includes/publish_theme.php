@@ -16,6 +16,8 @@
  *   ?download=name&type=plugin - Download a plugin archive
  *   ?core              - Redirect to core archive download
  *
+ * Version: 1.8.0 - each catalog item carries security_fixes: the versions of the package that fixed a security
+ *                  problem, from its manifest, and an empty object when it lists none (package_security_fixes.md D2)
  * Version: 1.7.1 - every answer is declared JSON with nosniff before any branch runs; an error that
  *                  echoed the requested name was served as text/html (reflected script)
  * Version: 1.7.0 - the catalog lists, and the download serves, the newest published archive; an extension
@@ -61,6 +63,23 @@ function catalog_audience_allows($audience, $requesting_site) {
 }
 
 /**
+ * The versions of this package that fixed a security problem, for its catalog
+ * item: an object of version => one line, empty when the manifest lists none.
+ * Every entry is sent, whatever its number: a site compares this list with
+ * the one in its own copy's manifest, never one version with another.
+ *
+ * null when core has no reader for it yet (the guard above explains the
+ * ordering); the item then carries no key, which a site reads as "not known",
+ * not as "none".
+ */
+function catalog_security_fixes(array $manifest) {
+    if (!method_exists('ComponentBase', 'security_fixes_of')) {
+        return null;
+    }
+    return (object)ComponentBase::security_fixes_of($manifest);
+}
+
+/**
  * The newest archive publish built for this extension, or null when none has
  * been: ['path' => ..., 'version' => ...].
  *
@@ -101,7 +120,7 @@ if (isset($_GET['list']) && $_GET['list'] === 'themes') {
             }
             $published = published_archive($full_site_dir . '/static_files/themes', basename(dirname($json_file)));
             if ($included && !$is_deprecated && $published) {
-                $themes[] = [
+                $item = [
                     'name' => $theme_data['name'] ?? basename(dirname($json_file)),
                     'directory_name' => basename(dirname($json_file)),
                     'display_name' => ComponentBase::display_name_of($theme_data, basename(dirname($json_file))),
@@ -113,6 +132,11 @@ if (isset($_GET['list']) && $_GET['list'] === 'themes') {
                     'unlisted' => !empty($audience),
                     'included_in_publish' => true,
                 ];
+                $fixes = catalog_security_fixes($theme_data);
+                if ($fixes !== null) {
+                    $item['security_fixes'] = $fixes;
+                }
+                $themes[] = $item;
             }
         }
     }
@@ -141,7 +165,7 @@ if (isset($_GET['list']) && $_GET['list'] === 'plugins') {
             }
             $published = published_archive($full_site_dir . '/static_files/plugins', basename(dirname($json_file)));
             if ($included && !$is_deprecated && $published) {
-                $plugins[] = [
+                $item = [
                     'name' => basename(dirname($json_file)),
                     'directory_name' => basename(dirname($json_file)),
                     'display_name' => $plugin_data['name'] ?? basename(dirname($json_file)),
@@ -155,6 +179,11 @@ if (isset($_GET['list']) && $_GET['list'] === 'plugins') {
                     'requires_entitlement' => $plugin_data['requires_entitlement'] ?? false,
                     'included_in_publish' => true,
                 ];
+                $fixes = catalog_security_fixes($plugin_data);
+                if ($fixes !== null) {
+                    $item['security_fixes'] = $fixes;
+                }
+                $plugins[] = $item;
             }
         }
     }

@@ -18,6 +18,7 @@
  *
  * Run: php plugins/server_manager/tests/extension_catalog_test.php [base_url] [origin_ip]
  *
+ * @version 1.1 - every item carries security_fixes, as an object (package_security_fixes.md D2)
  * @version 1.0
  */
 
@@ -40,6 +41,15 @@ foreach (array('plugins' => 'plugin', 'themes' => 'theme') as $list => $type) {
 		harness_skip('this site has published no ' . $type);
 		continue;
 	}
+	// Which versions fixed a security problem: always said, so a site can tell
+	// "none" from a source that does not say. An empty PHP array would go out
+	// as a JSON list, which a reader takes for something else.
+	$saying = array_filter($items, function ($item) {
+		return is_array($item) && array_key_exists('security_fixes', $item) && is_array($item['security_fixes']);
+	});
+	check(count($saying) === count($items), 'every listed ' . $type . ' carries security_fixes', count($saying) . ' of ' . count($items));
+	check(strpos((string)$r['body'], '"security_fixes":[') === false && strpos((string)$r['body'], '"security_fixes":{') !== false,
+		'and it is an object, empty when the ' . $type . ' lists none');
 	foreach ($items as $item) {
 		$name = (string)($item['directory_name'] ?? $item['name'] ?? '');
 		$version = (string)($item['version'] ?? '');
@@ -50,5 +60,15 @@ foreach (array('plugins' => 'plugin', 'themes' => 'theme') as $list => $type) {
 			'status ' . $d['status'] . (is_array($d['json']) ? ' ' . ($d['json']['error'] ?? '') : ''));
 	}
 }
+
+section('A source that cannot read the key says nothing');
+
+// No key at all is read by a site as "not known". An empty list sent from a
+// core with no reader for the key would say "none", which nobody checked.
+$endpoint = (string)file_get_contents(PathHelper::getIncludePath('plugins/server_manager/includes/publish_theme.php'));
+check(strpos($endpoint, "if (!method_exists('ComponentBase', 'security_fixes_of')) {") !== false,
+	'the catalog asks whether core can read security_fixes before it answers');
+check(substr_count($endpoint, '$fixes = catalog_security_fixes(') === 2 && substr_count($endpoint, 'if ($fixes !== null) {') === 2,
+	'and both lists leave the key out when it cannot');
 
 harness_finish();

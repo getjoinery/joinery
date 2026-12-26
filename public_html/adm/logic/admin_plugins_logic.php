@@ -4,6 +4,7 @@ require_once(__DIR__ . '/../../includes/PathHelper.php');
 /**
  * admin_plugins_logic — the Plugins page.
  *
+ * @version 1.15 - fork_security: the security fixes each local fork lacks (ForkRecord::lacksFromSource)
  * @version 1.14 - fork_records: what each local fork started from and which files differ (ForkRecord)
  * @version 1.13 - opening the page notes each finished removal on the plugin's row
  * @version 1.12 - ?installer_request= also shows a remove_plugin request's panel, which an uninstalled plugin's
@@ -415,6 +416,14 @@ function admin_plugins_logic(array $input): LogicResult {
 		}
 	}
 
+	// The security fixes each local fork lacks: the ones its source lists
+	// that its own manifest does not. From the catalog this site remembers,
+	// so a page load asks nothing of the source; "not known" has a reason.
+	$fork_security = array();
+	foreach (array_keys($fork_records) as $fork_name) {
+		$fork_security[$fork_name] = ForkRecord::lacksFromSource(PathHelper::getAbsolutePath('plugins/' . $fork_name), 'plugin', (string)$fork_name);
+	}
+
 	// Shipped plugins whose files were changed on this site since install:
 	// name => the first differing file. A fork is left out (deploys already
 	// keep it), and so is anything with no files to check. Reads only the
@@ -492,6 +501,7 @@ function admin_plugins_logic(array $input): LogicResult {
 		'replace_panel' => $replace_panel,
 		'fork_versions' => $fork_versions,
 		'fork_records' => $fork_records,
+		'fork_security' => $fork_security,
 		'edited' => $edited,
 		'root_actor_notice' => AdminPage::root_actor_notice()
 	));

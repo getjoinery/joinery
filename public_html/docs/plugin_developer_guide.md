@@ -586,7 +586,7 @@ Email templates name an area page through a variable the sender fills from the a
 > The keys the loader actually consumes are `name`, `version`, `description`, `requires`,
 > `depends`/`conflicts`, `uses`, `extends`, `kind`, `settings`, `adminMenu`, `profileMenu`, `contracts`, `ownContracts`,
 > `signals`, `appAccess`, `host_installer`, `host_remover`, `receives_upgrades`, `included_in_publish`,
-> `audience`, `status`, and `deprecated`/`superseded_by`.
+> `audience`, `status`, `security_fixes`, and `deprecated`/`superseded_by`.
 
 #### Licensing and maturity metadata
 
@@ -651,6 +651,26 @@ Two more rules govern how a version is used:
 **Dependency version constraints** (`depends`) are evaluated against the dependency's **live manifest** version, read from its `plugin.json` on disk — not a cached copy. A constraint like `"depends": {"mailbox": ">=1.0.0"}` is satisfied whenever the installed `mailbox` manifest reports a version that meets it.
 
 **A plugin others depend on stays on.** Deactivating it is refused while an active plugin's `depends` names it, and uninstalling it is refused while any installed plugin's does. An extension holds its parent the same way: the plugin it `extends` counts as one it depends on, at any version. Both read each plugin's live `plugin.json`, so a `depends` or `extends` an upgrade adds holds from that upgrade on. `uses` holds nothing on.
+
+#### Marking a Security Fix
+
+A plugin or theme says which of its versions fixed a security problem, in its own manifest:
+
+```json
+"security_fixes": {
+  "0.8.7": "A booking could be read without signing in"
+}
+```
+
+The key is the version that holds the fix, three numbers. The value is one line, up to 200 characters, saying what was fixed.
+
+- **The commit that fixes the problem adds the entry**, and raises the component's version to the number the entry names.
+- **Entries stay.** An entry is never removed and its line is never reworded: every release after a fix carries the fix's entry. A wrong line is corrected by a new entry.
+- **A mark added late names the next version.** An entry may not name a version that is already released, so a fix that shipped unmarked is marked at the version after the last release.
+
+A site with a local fork is told which fixes the fork lacks by comparing two lists: the entries its upgrade source lists for the package, and the entries in the fork's own manifest. A fix the source lists and the fork does not is shown on the fork's row. No version is compared with another, so the comparison holds however a component has been renumbered. A fork's owner who makes the same fix by hand adds the entry to the fork's manifest, and the line is gone.
+
+`ComponentBase::security_fixes_of()` reads the entries, dropping any that is not well formed; `security_fixes_missing()` compares two lists; `security_fixes_problems()` holds the rules. `tests/unit/manifest_security_fixes_test.php` reads every manifest against the last release (the newest commit that changed `VERSION`) and fails on an entry that is malformed, on a released entry that is gone or reworded, and on a new entry that names a released version or one above the manifest's own. It is the only thing that holds these rules: the publish checks no mark.
 
 #### Declaring Dependencies
 
@@ -2713,7 +2733,17 @@ missing, but should be declared explicitly:
   `set_receives_upgrades` root request. A fork shows a **Local fork** badge
   that says the cost: no updates from Joinery, including security fixes,
   until Updates from Joinery is turned on, and how far behind the shipped version it
-  is when the catalog is known. A marketplace install of a fork's name is
+  is when the catalog is known. The row lists the security fixes the upgrade
+  source lists for the package that the fork's own manifest does not (see
+  [Marking a Security Fix](#marking-a-security-fix)), or says that this is
+  not known. Under the badge the row says what the fork
+  started from ("started from 1.3.5, release 0.8.537") and how many files
+  were changed, added or removed since, opening to their names: the site
+  keeps that in a `FORK_RECORD` file in the fork's folder, written with the
+  mark and removed when Updates from Joinery is turned on (`ForkRecord`; see
+  [Deploy and Upgrade](deploy_and_upgrade.md#overwrite-protection)). A
+  package never ships that file, and one in an upload is removed. A
+  marketplace install of a fork's name is
   refused with the same way out. The switch and the badge show only for a
   package the upgrade source publishes (`AbstractExtensionManager::isShipped()`:
   it carries a listing a trusted key signed, or the source's catalog names it);

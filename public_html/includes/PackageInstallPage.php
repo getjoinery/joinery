@@ -37,6 +37,7 @@
  * the URL, which carries only a request id or a staged directory name that
  * is checked against staging.
  *
+ * @version 1.10 - fork_security_html(): the security fixes a local fork lacks, or that this is not known
  * @version 1.9 - fork_record_html(): what a local fork started from and which files differ, for the Plugins and
  *                Themes pages (fork_record.md D7)
  * @version 1.8 - folder deletes go through PathHelper::deleteTree(), which removes a link and never what it points to
@@ -588,5 +589,33 @@ class PackageInstallPage {
 		}
 		return $html . '<details><summary><small class="text-muted">' . $e($counts) . '</small></summary>'
 			. '<small style="display:block;max-height:14rem;overflow:auto;">' . $lists . '</small></details>';
+	}
+
+	/**
+	 * The security fixes a local fork lacks, for the line under its badge:
+	 * each fix its source lists that its own manifest does not, nothing when
+	 * there is none, and "not known" (the reason on hover) when the site
+	 * cannot tell. Every value is escaped here; the result is HTML.
+	 *
+	 * @param array  $lacks ForkRecord::lacks()'s answer
+	 * @param string $type  'plugin' or 'theme'
+	 */
+	public static function fork_security_html(array $lacks, string $type): string {
+		$e = function ($v) { return htmlspecialchars((string)$v, ENT_QUOTES, 'UTF-8'); };
+		if (empty($lacks['known'])) {
+			$why = (string)($lacks['reason'] ?? '');
+			return '<br><small class="text-muted"' . ($why !== '' ? ' title="' . $e($why) . '"' : '') . '>'
+				. 'Security fixes this copy does not list: not known</small>';
+		}
+		$missing = (array)($lacks['missing'] ?? array());
+		if ($missing === array()) {
+			return '';
+		}
+		$html = '<br><small><strong>Security fixes published for this ' . ($type === 'theme' ? 'theme' : 'plugin')
+			. ' that this copy does not list:</strong>';
+		foreach ($missing as $version => $line) {
+			$html .= '<br>' . $e($version . ', ' . $line);
+		}
+		return $html . '</small>';
 	}
 }
