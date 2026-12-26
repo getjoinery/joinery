@@ -14,6 +14,8 @@
  *  - with the plugin on, campaigns go out with mailing_list_footer, and a
  *    campaign to a list carries the list's unsubscribe link, even where the
  *    site has deleted that row (the plugin's own text stands in);
+ *  - a campaign whose template was deleted or renamed after it was queued
+ *    stays queued with the reason on it, and the others go out;
  *  - el_002 adds the two templates where a site has none: the campaign footer
  *    is the site's own default_footer when that still carries the list block
  *    (an edited one included), the plugin's file otherwise; a row a site has
@@ -23,11 +25,14 @@
  *
  * Run: php tests/run.php db --filter=campaign_templates
  *
+ * @version 1.1 - a campaign whose template is gone
  * @version 1.0
  */
 
 require_once(__DIR__ . '/../../../tests/lib/harness.php');
 harness_boot();
+require_once(PathHelper::getIncludePath('tests/lib/mail_capture.php'));
+require_once(PathHelper::getIncludePath('plugins/email_lists/tasks/SendCampaigns.php'));
 
 section('Core ships no list template');
 $core_names = array_column(EmailTemplateDefaults::all(), 'name');
@@ -66,6 +71,64 @@ try {
 		'with the site\'s footer deleted, a campaign to a list still carries its unsubscribe link');
 } finally {
 	$db->rollBack();
+}
+
+section('A campaign whose template is gone holds up nobody else');
+harness_set_setting_mem('email_service', 'smtp');
+$db = DbConnector::get_instance()->get_db_link();
+if ((int)$db->query('SELECT count(*) FROM eml_emails WHERE eml_status = ' . Email::EMAIL_QUEUED)->fetchColumn() > 0) {
+	harness_skip('a send pass goes on past it', 'other queued campaigns exist on this box, which a send pass would touch');
+} else {
+	$run = bin2hex(random_bytes(3));
+	$list = new MailingList(NULL);
+	$list->set('mlt_name', harness_fixture_name('Gone template ' . $run));
+	$list->set('mlt_link', 'harnesstest-gone-template-' . $run);
+	$list->set('mlt_is_active', true);
+	$list->set('mlt_visibility', MailingList::VISIBILITY_PUBLIC);
+	$list->save();
+	$list->load();
+	harness_register_row('mlt_mailing_lists', 'mlt_mailing_list_id', $list->key);
+	$list->add_registrant($member->key, array('source' => MailingListRegistrant::SOURCE_ADMIN));
+	$queue = function (string $what, string $template) use ($list, $run): Email {
+		$email = CampaignSender::queue_to_list((int)$list->key, harness_fixture_name($what . ' ' . $run), '<p>' . $what . '</p>', $template);
+		harness_register_model('Email', $email->key);
+		return $email;
+	};
+	$gone = 'harnesstest-gone-' . $run;
+	// One on either side of it, whichever way the pass goes through them.
+	$before = $queue('Before', 'blank_template');
+	$broken = $queue('Broken', $gone);
+	$after = $queue('After', 'blank_template');
+	$db->prepare("UPDATE eml_emails SET eml_scheduled_time = now() - interval '1 hour' WHERE eml_email_id IN (?, ?, ?)")
+		->execute(array($before->key, $broken->key, $after->key));
+	$result = null;
+	$threw = '';
+	$mails = harness_captured_mail(function () use (&$result, &$threw) {
+		try {
+			$result = (new SendCampaigns())->run(array());
+		} catch (\Throwable $e) {
+			$threw = $e->getMessage();
+		}
+	});
+	$state = function (Email $email): int { return (int)(new Email($email->key, TRUE))->get('eml_status'); };
+	$texts = implode(' | ', array_column($mails, 'text'));
+	check($state($before) === Email::EMAIL_SENT && $state($after) === Email::EMAIL_SENT && strpos($texts, 'Before') !== false && strpos($texts, 'After') !== false, 'the others go out', $threw . ' ' . $texts);
+	$held = new Email($broken->key, TRUE);
+	check($state($broken) === Email::EMAIL_QUEUED && strpos((string)$held->get('eml_held_reason'), $gone) !== false, 'it stays queued, and its page can say why', (string)$held->get('eml_held_reason'));
+	check(($result['status'] ?? '') === 'error' && strpos((string)($result['message'] ?? ''), (string)$held->get('eml_subject')) !== false, 'and the task reports it by name', json_encode($result) . ' ' . $threw);
+
+	$template = new EmailTemplate(NULL);
+	$template->set('emt_name', $gone);
+	$template->set('emt_type', EmailTemplate::TEMPLATE_TYPE_INNER);
+	$template->set('emt_subject', '*subject*');
+	$template->set('emt_body', '<p>*!body*</p>');
+	$template->save();
+	$template->load();
+	harness_register_row('emt_email_templates', 'emt_email_template_id', (int)$template->key);
+	$mails = harness_captured_mail(function () use (&$result) { $result = (new SendCampaigns())->run(array()); });
+	$held = new Email($broken->key, TRUE);
+	check($state($broken) === Email::EMAIL_SENT && !$held->get('eml_held_reason') && strpos(implode(' | ', array_column($mails, 'text')), 'Broken') !== false
+		&& strpos((string)$result['message'], (string)$held->get('eml_subject')) === false, 'with the template back it goes out on the next run', json_encode($result));
 }
 
 section('el_002 adds the templates a site does not have');

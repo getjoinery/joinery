@@ -341,6 +341,14 @@ Content if variable is falsy (NOT)
 {end}
 ```
 
+**Braces and brackets that are only text.** Braces that hold no name, comparison, loop
+or `end`, and brackets that hold no operation, are printed as they stand, so a pasted
+email keeps its CSS rules and `<!--[if mso]>` lines. A word alone in braces is always a
+condition: `{name}` with no `{end}` is refused when the template is saved
+(`EmailTemplateRenderer::fault_in()`, asked by `EmailTemplate::prepare()`), and the edit
+page says why and keeps the text. Write `&#123;` for a brace before a single word. An
+outer template has no conditions; all its braces are text.
+
 **Variable operations:**
 ```
 {condition}

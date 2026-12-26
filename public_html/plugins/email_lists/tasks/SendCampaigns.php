@@ -4,6 +4,7 @@
  *
  * Sends queued campaigns through CampaignSender::send_due().
  *
+ * @version 1.1.0 - names the campaigns that could not be sent
  * @version 1.0.0
  */
 
@@ -19,7 +20,11 @@ class SendCampaigns implements ScheduledTaskInterface {
 		if ($totals['emails'] === 0) {
 			return array('status' => 'success', 'message' => 'No queued campaigns', 'run_chain' => false);
 		}
-		return array('status' => 'success', 'message' => $totals['emails'] . ' campaign(s): ' . $totals['sent'] . ' sent, '
-			. $totals['failed'] . ' failed, ' . $totals['skipped'] . ' no longer subscribed');
+		$message = $totals['emails'] . ' campaign(s): ' . $totals['sent'] . ' sent, '
+			. $totals['failed'] . ' failed, ' . $totals['skipped'] . ' no longer subscribed';
+		if ($totals['stopped']) {
+			return array('status' => 'error', 'message' => $message . '. Not sent: ' . implode('; ', $totals['stopped']));
+		}
+		return array('status' => 'success', 'message' => $message);
 	}
 }

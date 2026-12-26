@@ -21,6 +21,7 @@
  * assertions had gone stale (a removed CreateLegacyTemplate method, a
  * missing-subject "exception" the model never actually raised).
  *
+ * @version 1.4 - braces and brackets that are only text; a template no email could be made of is refused when saved
  * @version 1.3 - a link written for a page ('/profile/...') arrives absolute on the site's address
  * @version 1.2 - a site with no name yet is named by its address
  * @version 1.1 - subjects and the outer template take placeholders; a soft-deleted
@@ -171,6 +172,84 @@ check(strpos($link_html, 'href="' . $site . '/profile/server_manager/services"')
 check(strpos($link_html, 'href="https://elsewhere.example/x"') !== false, 'a full link is left alone');
 check(strpos($link_html, 'href="//cdn.example/y"') !== false, 'a protocol-relative link is left alone');
 check(strpos($link_html, 'href="/profile') === false, 'no root-relative link survives');
+
+section('braces and brackets that hold no condition are text');
+$sent = function (string $body, array $values = array()): string {
+	$values += array('code' => 'CODE-9', 'on' => true, 'n' => 5);
+	try {
+		return (string)EmailMessage::fromTemplate(tpl_fixture('Text', $body), $values)->getHtmlBody();
+	} catch (\Throwable $e) {
+		return 'STOPPED: ' . $e->getMessage();
+	}
+};
+foreach (array(
+	'a CSS rule' => 'p {color:red}',
+	'a CSS rule over lines' => "p {\n  color: red;\n  margin: 0;\n}",
+	'a media rule' => '@media (max-width: 600px) { p > a {color:red} .b {width:100%} }',
+	'a media rule written tight' => '@media screen {p > a {color:red}}',
+	'an Outlook comment' => '<!--[if mso]><table><tr><td><![endif]-->',
+	'a note in brackets' => '[see our site, it helps]',
+	'words in braces' => '{your name here}',
+) as $what => $text) {
+	$html = $sent($text . '<p>*code*</p>');
+	check(strpos($html, $text) !== false && strpos($html, 'CODE-9') !== false, $what . ' goes out as written', substr($html, 0, 200));
+}
+$html = $sent('p {color:red}{on}<b>YES</b>{end}{~on}<b>NO</b>{end}{n > 3}<b>MORE</b>{end}{n == "x:y"}<b>COLON</b>{end}*code*');
+check(strpos($html, 'YES') !== false && strpos($html, 'MORE') !== false && !preg_match('/NO<|COLON|\{on|\{end/', $html), 'conditions beside a CSS rule still hold', $html);
+$html = $sent('[count=5][count-=2]{count == 3}<b>THREE</b>{end}[more+=2]{more == 2}<b>TWO</b>{end}');
+check(strpos($html, 'THREE') !== false && strpos($html, 'TWO') !== false, '[name-=2] takes away, and [name+=2] starts from nothing', $html);
+
+section('what would stop every email made of a template is refused when it is saved');
+$never = array(
+	'a name with no end' => 'Dear {name}, *code*',
+	'a condition left open' => '<p>Hi</p>{~on}<p>*code*</p>',
+	'a loop left open' => '{loop items as item}<p>*item*</p>',
+	'an end too many' => '<p>*code*</p>{end}',
+);
+foreach ($never as $what => $body) {
+	$said = '';
+	try {
+		tpl_fixture('Refused', $body);
+	} catch (EmailTemplateException $e) {
+		$said = $e->getMessage();
+	}
+	check($said !== '' && strpos($said, '{end}') !== false, $what . ', and the reason names what is missing', $said);
+}
+$render = new ReflectionMethod('EmailTemplateRenderer', '_render_string');
+$blank = new EmailTemplateRenderer('blank_template');
+$agree = true;
+foreach ($never + array('p {color:red}', '{on}x{end}', '{loop items as item}{on}*item*{end}{end}', '/** {on} **/ x', '{a}{b}x{end}{end}', '{a}{end}{end}') as $body) {
+	try {
+		$render->invoke($blank, $body, array('on' => true, 'items' => array('i'), 'a' => 1, 'b' => 1));
+		$goes = true;
+	} catch (EmailTemplateError $e) {
+		$goes = false;
+	}
+	if ($goes !== (EmailTemplateRenderer::fault_in($body) === null)) {
+		$agree = $body;
+	}
+}
+check($agree === true, 'the rule refuses exactly what the mailer stops on', (string)$agree);
+$outer = tpl_fixture('Outer', '<style>p {color:red} {x}</style>*!**mail_body**!*', EmailTemplate::TEMPLATE_TYPE_OUTER);
+check($outer !== '', 'an outer template has no conditions: any braces are saved');
+$old = (new MultiEmailTemplate(array('email_template_name' => tpl_fixture('Old', '<p>Hi</p>'))))->first();
+DbConnector::get_instance()->get_db_link()->prepare('UPDATE emt_email_templates SET emt_body = ? WHERE emt_email_template_id = ?')->execute(array('Dear {name}', $old->key));
+$old->load();
+$old->set('emt_subject', 'New subject');
+$old->save();
+check((new EmailTemplate($old->key, TRUE))->get('emt_subject') === 'New subject', 'one stored before the rule still takes a new subject');
+
+section('the edit page says why, and keeps what was written');
+require_once(__DIR__ . '/../lib/page.php');
+$edited = (new MultiEmailTemplate(array('email_template_name' => tpl_fixture('Edited', '<p>Before</p>'))))->first();
+$as = array('user' => (int)make_user('TplEditor', 10)->key, 'level' => 10);
+$form = array('edit_primary_key_value' => (string)$edited->key, 'emt_name' => $edited->get('emt_name'), 'emt_subject' => 'Edited', 'emt_type' => '2');
+list($page, , $errors) = harness_page_in_child('adm/admin_email_template_edit.php', $as + array('post' => $form + array('emt_body' => '<p>After, dear {name}</p>')));
+check(strpos($page, 'Not saved.') !== false && strpos($page, '{name} has no {end}') !== false, 'the page says it was not saved and why', substr($errors, -300));
+check(strpos($page, 'After, dear {name}') !== false, 'with the text still in the form');
+check((new EmailTemplate($edited->key, TRUE))->get('emt_body') === '<p>Before</p>', 'and the template as it was');
+harness_page_in_child('adm/admin_email_template_edit.php', $as + array('post' => $form + array('emt_body' => '<p>After, dear *name*</p>')));
+check((new EmailTemplate($edited->key, TRUE))->get('emt_body') === '<p>After, dear *name*</p>', 'put right, it is saved');
 
 section('a missing template fails loudly');
 $threw = false;

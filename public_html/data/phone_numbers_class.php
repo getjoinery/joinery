@@ -211,7 +211,7 @@ public static $phone_carriers = array(
 	
 	function get_phone_string() {
 		$country_code = $this->get_formatted_country_code();
-		$digits = preg_replace('/[^0-9]/', '', $this->get('phn_phone_number'));
+		$digits = preg_replace('/[^0-9]/', '', (string)$this->get('phn_phone_number'));
 
 		// North America (country code +1): format as (xxx) xxx-xxxx
 		if ($country_code === '+1' && strlen($digits) === 10) {

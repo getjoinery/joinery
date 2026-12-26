@@ -13,6 +13,8 @@
  * resumes where it stopped. On the included email nothing is queued or sent
  * (CampaignRules); a test send to yourself still is.
  *
+ * @version 1.7 - a campaign that cannot be sent (its template was deleted or renamed) stays queued with the reason on
+ *   it, and the campaigns after it still go out
  * @version 1.6 - a campaign to no list can be stopped too (CampaignOptOut): the headers, a footer link, and the check at
  *   send time; preview() is the message as it would go out
  * @version 1.5 - a campaign to a list carries the one-click unsubscribe headers (CampaignUnsubscribe)
@@ -25,12 +27,15 @@
 class CampaignSender {
 
 	/**
-	 * Send every queued campaign whose scheduled time has passed.
+	 * Send every queued campaign whose scheduled time has passed. One that
+	 * cannot be sent keeps its place in the queue and says why
+	 * (eml_held_reason); the others still go out.
 	 *
-	 * @return array{emails:int, sent:int, failed:int, skipped:int, held:int}
+	 * @return array{emails:int, sent:int, failed:int, skipped:int, held:int, stopped:string[]} stopped: what
+	 *   stopped a campaign, a line for each
 	 */
 	public static function send_due(): array {
-		$totals = array('emails' => 0, 'sent' => 0, 'failed' => 0, 'skipped' => 0, 'held' => 0);
+		$totals = array('emails' => 0, 'sent' => 0, 'failed' => 0, 'skipped' => 0, 'held' => 0, 'stopped' => array());
 		$emails = new MultiEmail(array('scheduleddate' => MultiEmail::SCHEDULED_PAST, 'status' => Email::EMAIL_QUEUED));
 		// Queued before the site moved back to included email: held, not sent,
 		// and its page says why (spec email_lists_plugin §5).
@@ -45,8 +50,19 @@ class CampaignSender {
 			return $totals;
 		}
 		foreach ($emails as $email) {
-			$result = self::send_email($email);
 			$totals['emails']++;
+			$said = $email->get('eml_held_reason');
+			try {
+				$result = self::send_email($email);
+			} catch (\Throwable $e) {
+				$totals['stopped'][] = 'campaign "' . $email->get('eml_subject') . '": ' . $e->getMessage();
+				$why = mb_substr('This campaign could not be sent, and is tried again on every run: ' . $e->getMessage(), 0, 255);
+				if ($why !== $said) {
+					$email->set('eml_held_reason', $why);
+					$email->save();
+				}
+				continue;
+			}
 			foreach (array('sent', 'failed', 'skipped') as $k) {
 				$totals[$k] += $result[$k];
 			}

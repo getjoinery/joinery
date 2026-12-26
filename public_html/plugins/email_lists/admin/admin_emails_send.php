@@ -5,6 +5,7 @@
  * buttons (POST) on the campaign pages; the sending is CampaignSender's, the
  * same code the SendCampaigns task runs.
  *
+ * @version 2.1 - says which campaigns could not be sent, and why
  * @version 2.0 - calls CampaignSender instead of sending inline
  */
 
@@ -44,6 +45,9 @@
 		}
 		echo '<p>' . (int)$totals['emails'] . ' queued email(s): ' . (int)$totals['sent'] . ' sent, '
 			. (int)$totals['failed'] . ' failed, ' . (int)$totals['skipped'] . ' skipped (no longer subscribed).</p>';
+		foreach ($totals['stopped'] as $why) {
+			echo '<p>Not sent: ' . htmlspecialchars($why) . '</p>';
+		}
 		echo '<p><a href="/plugins/email_lists/admin/admin_emails">Return to the emails page</a></p>';
 	}
 

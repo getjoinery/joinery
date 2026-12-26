@@ -73,7 +73,15 @@ private function _check_for_duplicate_email_template() {
 		if(!$this->key){
 			if($this->_check_for_duplicate_email_template()){
 				throw new EmailTemplateException(
-				'This email_template already exists');
+				'There is a template of this name already.');
+			}
+		}
+		// One left open stops every email made of the template, a password reset
+		// among them, and only the people waiting for it would notice.
+		if ((int)$this->get('emt_type') !== self::TEMPLATE_TYPE_OUTER && ($this->value_changes('emt_body') || $this->value_changes('emt_type'))) {
+			$fault = EmailTemplateRenderer::fault_in((string)$this->get('emt_body'));
+			if ($fault !== null) {
+				throw new EmailTemplateException($fault);
 			}
 		}
 

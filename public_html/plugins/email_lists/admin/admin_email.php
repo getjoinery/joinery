@@ -124,7 +124,8 @@
 		$page->begin_box($pageoptions);
 		if ($email->get('eml_status') == Email::EMAIL_QUEUED && $email->get('eml_held_reason')) {
 			echo '<div class="alert alert-warning">' . htmlspecialchars((string)$email->get('eml_held_reason'))
-				. ' <a href="' . HostedPlanNotice::OWN_EMAIL_PROVIDER_URL . '">' . HostedPlanNotice::OWN_EMAIL_PROVIDER_LABEL . '</a></div>';
+				. ($email->get('eml_held_reason') === CampaignRules::HELD
+					? ' <a href="' . HostedPlanNotice::OWN_EMAIL_PROVIDER_URL . '">' . HostedPlanNotice::OWN_EMAIL_PROVIDER_LABEL . '</a>' : '') . '</div>';
 		}
 		$time= '';
 		if($email->get('eml_delete_time')){

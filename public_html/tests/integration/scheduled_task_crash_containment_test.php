@@ -26,6 +26,8 @@
  *      stale last-run-success.
  *   G. A task dies of a fatal error (out of memory). The site's fatal handler
  *      records it and must not exit before the runner's handler marks the row.
+ *   J. An upgrade replaces the site's code while the pass runs. The task it hit
+ *      has not failed and has not run; the tasks after it wait for the next pass.
  *
  * The test drives the real runner as a subprocess, because the containment
  * lives in process-level control flow that an in-process call cannot exercise.
@@ -33,6 +35,7 @@
  *
  * Run: php tests/integration/scheduled_task_crash_containment_test.php
  *
+ * @version 1.8 - J: a pass stops when an upgrade replaces the site's code under it, and the task it hit is due again
  * @version 1.7 - I: a task whose dates cannot be read does not end the pass
  * @version 1.6 - H: a failure whose counts moved is recorded once; one naming another site is recorded
  * @version 1.5 - a failing task is recorded as an error once, not every run; G: a fatal (out of memory) still marks the row
@@ -100,6 +103,8 @@ $status_of = function ($class) use ($db) {
 };
 
 $remove_fixtures();
+$entry = PathHelper::getIncludePath('serve.php');
+$entry_time = (int)filemtime($entry);
 
 // The box's own cron runs the same runner against this database every minute,
 // and would run the fixtures too. Real passes are held off while they exist;
@@ -447,7 +452,50 @@ PHP
 		'and its own row says why it does not run', json_encode($unread));
 	check(count($errors_at('CrashTestFatal')) === $errors_before + 1, 'recorded as an error once, not every minute', json_encode($errors_at('CrashTestFatal')));
 
+	// -----------------------------------------------------------------------
+	section('J. An upgrade that replaces the code under a pass fails no task');
+
+	// An upgrade's swap puts another serve.php in place before the first file
+	// leaves. The fixture gives the entry script another time, which is all the
+	// runner looks at, then dies as a task does whose file is gone.
+	$die_mid_swap = function ($end) use ($write_task, $activate, $db, $runner, $entry, $entry_time) {
+		$db->exec("DELETE FROM sct_scheduled_tasks WHERE sct_task_class LIKE 'CrashTest%'");
+		$write_task('CrashTestFatal', "<?php\nrequire_once(PathHelper::getIncludePath('includes/ScheduledTaskInterface.php'));\n"
+			. "class CrashTestFatal implements ScheduledTaskInterface { public function run(array \$config) {\n"
+			. "touch(PathHelper::getIncludePath('serve.php'), " . ($entry_time - 60) . ");\n$end\n} }\n");
+		$hit_id = $activate('CrashTestFatal');
+		$activate('CrashTestCanary');
+		$db->prepare("UPDATE sct_scheduled_tasks SET sct_frequency = 'daily', sct_schedule_time = '00:00:00',
+			sct_last_run_time = '2026-01-01 00:00:00' WHERE sct_scheduled_task_id = ?")->execute(array($hit_id));
+		$output = array();
+		exec('php ' . escapeshellarg($runner) . ' 2>&1', $output);
+		touch($entry, $entry_time);
+		return array($hit_id, implode("\n", $output));
+	};
+	foreach (array(
+		'throws' => 'return new HtsClassThatIsGone();',
+		'returns an error' => "return array('status' => 'error', 'message' => 'HtsClassThatIsGone not found');",
+		'ends the process' => 'exit(0);',
+	) as $how => $end) {
+		$errors_before = count($errors_at('CrashTestFatal'));
+		list($hit_id, $log) = $die_mid_swap($end);
+		$hit = $status_of('CrashTestFatal');
+		check($hit['sct_last_run_status'] === 'retry' && strpos((string)$hit['sct_last_run_message'], 'An upgrade replaced') === 0,
+			"a task that $how then: its row says why and that it runs again", json_encode($hit) . ' ' . $log);
+		check((new ScheduledTask($hit_id, TRUE))->is_due(), 'a daily one is still due');
+		check(count($errors_at('CrashTestFatal')) === $errors_before, 'no error is recorded', json_encode($errors_at('CrashTestFatal')));
+		check((string)$status_of('CrashTestCanary')['sct_last_run_message'] !== 'canary ran', 'the task after it waits for the next pass');
+	}
+	// The upgrade is over: the task's file is whole again.
+	$write_task('CrashTestFatal', "<?php\nrequire_once(PathHelper::getIncludePath('includes/ScheduledTaskInterface.php'));\n"
+		. "class CrashTestFatal implements ScheduledTaskInterface { public function run(array \$config) { return array('status' => 'success', 'message' => 'ran after the upgrade'); } }\n");
+	exec('php ' . escapeshellarg($runner) . ' 2>&1');
+	check($status_of('CrashTestFatal')['sct_last_run_message'] === 'ran after the upgrade'
+		&& $status_of('CrashTestCanary')['sct_last_run_message'] === 'canary ran', 'the next pass runs both',
+		json_encode(array($status_of('CrashTestFatal'), $status_of('CrashTestCanary'))));
+
 } finally {
+	touch($entry, $entry_time);
 	$remove_fixtures();
 	// Restore exactly the tasks this test paused, by id.
 	if ($paused_ids) {

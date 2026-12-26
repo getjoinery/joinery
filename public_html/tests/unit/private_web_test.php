@@ -204,7 +204,7 @@ check(coverage_function_change($page, $open) === COVERAGE_SEEN_UNLOADED && !cove
 check(coverage_code_unchanged(array('p.php' => array($page, str_replace('Prose', 'Other prose', $page)))) === array('p.php' => true) && coverage_function_change($page, str_replace('1', '2', $page)) === array('fx' => true), 'any other comment is still prose, and a body still its function\'s');
 
 // What the map keeps: a run that may have reached less adds to the list, and the list is known in full only if each part is.
-mkdir($copy . '/cache/tests', 0755, true);
+if (!is_dir($copy . '/cache/tests')) mkdir($copy . '/cache/tests', 0755, true);
 $key = 'public_html/tests/x_test.php';
 $after = function (array ...$runs) use ($copy, $key) {
 	@unlink(coverage_map_path($copy . '/public_html'));

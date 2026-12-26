@@ -555,10 +555,21 @@ same database the cron does, so it holds real passes off while it runs
 `pass` advisory lock, shared, for its whole length; a test holds the
 `test_hold` lock, shared, and waits for a pass already under way to end. A pass
 takes its lock first and then looks for a hold; finding one, it writes the
-heartbeat, logs `Held: a test is using scheduled tasks`, and does nothing. Both
+heartbeat, logs a line that begins `Held: a test`, and does nothing. Both
 locks end with their connection, so a hold never outlives the test. A pass a
 test starts itself carries `JOINERY_TASK_PASS_HOLDER=1` in its environment and
 is not held.
+
+### An upgrade during a pass
+
+An upgrade replaces the site's code file by file, and puts another `serve.php`
+in place before the first file leaves. The runner looks at `serve.php` before
+each task. Once it is not the one the pass began with, the pass stops, and what
+is still due runs on the next pass. A task that fails in that moment gets the
+status `retry` with a message that says so: no error is recorded, its last run
+time stays, and it runs again on the next pass. A pass that begins while the
+code is being replaced logs `Held: an upgrade is replacing the site's code` and
+does nothing.
 
 ### Setup
 

@@ -19,6 +19,8 @@ class EmailTemplateError extends Exception {}
  * fill_template() has the site fill them with this same class, so every
  * getter answers as it would on the site.
  *
+ * @version 1.8 - braces and brackets that hold no condition or operation (a CSS rule, [if mso]) are text; fault_in()
+ *                says what in a template would stop every email made of it; [name-=1] takes away
  * @version 1.7 - a template prints no column of its recipient that needs more than reading a person does
  * @version 1.6 - what a loop wrote is not read as template again: a {word} or *word* in a buyer's answer or an entry's
  *                title is text
@@ -29,6 +31,13 @@ class EmailTemplateError extends Exception {}
  * @version 1.1 - filled on the site when EmailSender::$remote is set (specs/sandboxed_plugin_email.md)
  */
 class EmailTemplateRenderer {
+    /** Text in braces, and what makes it a directive: a name, a comparison, a loop (pieces()). */
+    const IN_BRACES = '/(?<!\\\\){([^\}]+)}/';
+    const CONDITION_NAME = '/^(~)?(\S+)$/';
+    const CONDITION_COMPARES = '/^(\S+?)([\+-][0-9]+)? (==|<>|!=|>|>=|<|<=|%%|&|includes) (.+)$/';
+    const LOOP = '/^loop\s+(\S+)\s+as\s+(\S+)$/';
+    const COMMENT = '/\/\*\*.*?\*\*\//ms';
+
     /** @var array|null the template names, inside the fence only */
     private $remote_names = null;
 
@@ -505,9 +514,7 @@ class EmailTemplateRenderer {
             return $template_string;
         }
 
-        $parts = preg_split(
-            '/(?<!\\\\){([^\}]+)}/', $template_string, -1,
-            PREG_SPLIT_DELIM_CAPTURE);
+        $parts = self::pieces((string)$template_string);
         $n = count($parts);
 
         // Pair each opening directive with its matching {end} so we can find
@@ -545,7 +552,7 @@ class EmailTemplateRenderer {
             }
 
             $directive = $parts[$i];
-            if (preg_match('/^loop\s+(\S+)\s+as\s+(\S+)$/', $directive, $m)) {
+            if (preg_match(self::LOOP, $directive, $m)) {
                 $array_path = $m[1];
                 $var_name = $m[2];
                 $end_idx = $pairs[$i];
@@ -588,15 +595,58 @@ class EmailTemplateRenderer {
         return $output;
     }
 
+    /**
+     * $text cut at its directives: text at the even places, a directive at
+     * the odd ones. Braces that hold neither a name, a comparison, a loop nor
+     * an end are text (a CSS rule in a pasted email).
+     */
+    private static function pieces(string $text): array {
+        $pieces = array('');
+        foreach (preg_split(self::IN_BRACES, $text, -1, PREG_SPLIT_DELIM_CAPTURE) as $i => $piece) {
+            $is_text = $i % 2 === 0;
+            if ($is_text || (strpos($piece, 'end') !== 0 && !preg_match(self::LOOP, $piece)
+                    && !(preg_match(self::CONDITION_NAME, $piece) && strpbrk($piece, ':;{') === false)
+                    && !(preg_match(self::CONDITION_COMPARES, $piece) && strpos($piece, '{') === false))) {
+                $pieces[count($pieces) - 1] .= $is_text ? $piece : '{' . $piece . '}';
+            } else {
+                array_push($pieces, $piece, '');
+            }
+        }
+        return $pieces;
+    }
+
+    /**
+     * What in this text, an inner template's or a footer's, would stop every
+     * email made of it: a sentence for the person writing it, or null. An
+     * outer template has no conditions, and its braces are all text.
+     */
+    public static function fault_in(string $text): ?string {
+        // A loop is expanded before the comments are taken out.
+        if (strpos($text, '{loop ') === false) {
+            $text = (string)preg_replace(self::COMMENT, '', $text);
+        }
+        $open = array();
+        foreach (self::pieces($text) as $i => $piece) {
+            if ($i % 2 === 0) {
+                continue;
+            }
+            if (strpos($piece, 'end') !== 0) {
+                $open[] = $piece;
+            } elseif (array_pop($open) === null) {
+                return 'There is an {end} with no condition or loop before it to close.';
+            }
+        }
+        return !$open ? null : '{' . mb_strimwidth(end($open), 0, 60, '...') . '} has no {end} after it. A name in braces is a condition, '
+            . 'and shows what follows up to its {end}. To print a value write *name*; for a brace that is only text write &#123;.';
+    }
+
     protected function _process_conditionals($values, $template_string) {
         $set_values = array();
 
         // First remove all comments
-        $template_string = preg_replace('/\/\*\*.*?\*\*\//ms', '', $template_string);
+        $template_string = preg_replace(self::COMMENT, '', $template_string);
 
-        $split_template = preg_split(
-            '/(?<!\\\){([^\}]+)}/', $template_string, -1,
-            PREG_SPLIT_DELIM_CAPTURE);
+        $split_template = self::pieces((string)$template_string);
 
         $template_pairs = array();
         $parser_stack = array();
@@ -646,14 +696,14 @@ class EmailTemplateRenderer {
                     $i = $end_point;
                     continue;
                 }
-                if (preg_match('/^(~)?(\S+)$/', $conditional, $matches)) {
+                if (preg_match(self::CONDITION_NAME, $conditional, $matches)) {
                     list($unused, $negative, $item) = $matches;
                     $item_value = $this->_process_value($item, $values);
                     if (($negative && $item_value) || (!$negative && !$item_value)) {
                         $i = $end_point;
                         continue;
                     }
-                } else if (preg_match('/^(\S+?)([\+-][0-9]+)? (==|<>|!=|>|>=|<|<=|%%|&|includes) (.+)$/', $conditional, $matches)) {
+                } else if (preg_match(self::CONDITION_COMPARES, $conditional, $matches)) {
                     list($unused, $first_item,
                         $first_item_qualifier, $operator, $second_item) = $matches;
 
@@ -742,8 +792,9 @@ class EmailTemplateRenderer {
             } else {
                 // Its the in between of conditionals, so lets pull out all the [] counter
                 // operations and process them
+                // (never the bracket of <![endif], an email's Outlook lines)
                 $operations = preg_split(
-                    '/\[([^\]]+)\]/', $split_template[$i], -1,
+                    '/(?<!<!)\[([^\]]+)\]/', $split_template[$i], -1,
                     PREG_SPLIT_DELIM_CAPTURE);
 
                 $operations_size = count($operations);
@@ -757,10 +808,10 @@ class EmailTemplateRenderer {
                                     $set_values[$variable] = intval($value);
                                     break;
                                 case '+=':
-                                    $set_values[$variable] += intval($value);
+                                    $set_values[$variable] = intval($set_values[$variable] ?? 0) + intval($value);
                                     break;
                                 case '-=':
-                                    $set_values[$variable] += intval($value);
+                                    $set_values[$variable] = intval($set_values[$variable] ?? 0) - intval($value);
                                     break;
                                 case ' setbit ':
                                     // Handle the "setbit" operation here, which just flips the bit on the variable
@@ -795,7 +846,8 @@ class EmailTemplateRenderer {
                                 return array(implode('', $valid_values), $set_values);
                             }
                         } else {
-                            throw new EmailTemplateError('Invalid Operation, Programming Error - ' . $operations[$ii]);
+                            // Brackets that hold no operation are text ([if mso], a note).
+                            $valid_values[] = '[' . $operations[$ii] . ']';
                         }
                     } else {
                         $valid_values[] = $operations[$ii];

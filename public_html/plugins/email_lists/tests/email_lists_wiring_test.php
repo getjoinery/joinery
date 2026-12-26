@@ -98,6 +98,19 @@ $synced = make_user('list_synced');
 $mails = harness_captured_mail(function () use ($welcoming, $synced) { $welcoming->add_registrant($synced->key, array('source' => MailingListRegistrant::SOURCE_PROVIDER)); });
 check($mails === array() && $welcoming->is_user_in_list($synced->key), 'one the mail provider reports was there already and gets no welcome');
 
+$welcome->set('emt_body', '{no_such_value > 1}<p>Hello</p>{end}');
+$welcome->save();
+$kept = make_user('list_welcome_broken');
+$threw = '';
+harness_captured_mail(function () use ($welcoming, $kept, &$threw) {
+	try {
+		$welcoming->add_registrant($kept->key, array('source' => MailingListRegistrant::SOURCE_ADMIN));
+	} catch (\Throwable $e) {
+		$threw = $e->getMessage();
+	}
+});
+check($threw === '' && $welcoming->is_user_in_list($kept->key), 'a welcome email that cannot be made does not fail the sign-up', $threw);
+
 section('G5: the registration box');
 ob_start();
 $fw = new FormWriterV2HTML5('form1');

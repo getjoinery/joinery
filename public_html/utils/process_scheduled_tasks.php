@@ -15,6 +15,7 @@
  * stop the tasks ordered after it, and it cannot leave its row showing a stale
  * last-run-success.
  *
+ * @version 2.14 - a pass stops when an upgrade replaces the site's code under it; a task that fails then is due again, not failed
  * @version 2.13 - a task whose dates cannot be read (a time zone PHP does not know) is an error on its own row; it ended the pass
  * @version 2.12 - a failure whose words are the same and only its counts moved is the same failure, recorded once
  * @version 2.11 - the held line also names dev's follow_main.sh, which takes the same hold across a pull
@@ -53,6 +54,29 @@ require_once(PathHelper::getIncludePath('includes/LibraryFunctions.php'));
 require_once(PathHelper::getIncludePath('data/scheduled_tasks_class.php'));
 require_once(PathHelper::getIncludePath('includes/ScheduledTaskInterface.php'));
 require_once(PathHelper::getIncludePath('includes/ScheduledTaskRegistry.php'));
+
+/**
+ * Whether the site's code was replaced since this pass began. An upgrade puts
+ * another serve.php in place before the first file leaves
+ * (DeploymentHelper::swapLiveTree()), so the entry script tells it in time:
+ * from there on a file this pass loads is missing, or another release's.
+ */
+function scheduled_tasks_code_replaced(): bool {
+	static $began_with = null;
+	$entry = PathHelper::getIncludePath('serve.php');
+	clearstatcache(true, $entry);
+	$stat = @stat($entry);
+	$stamp = $stat ? $stat['ino'] . ':' . $stat['mtime'] . ':' . $stat['size'] : 'gone';
+	$began_with ??= $stamp;
+	return $stamp !== $began_with;
+}
+
+/** What a task's row says when the code was replaced under it. */
+function scheduled_task_replaced_words(string $message): string {
+	return mb_substr('An upgrade replaced the site\'s code while this ran, so it runs again on the next pass: ' . $message, 0, 500);
+}
+
+scheduled_tasks_code_replaced();   // remembers the code this pass begins with
 
 $timestamp = date('Y-m-d H:i:s');   // the pass's start, for the heartbeat
 echo "[$timestamp] Scheduled tasks cron runner started\n";
@@ -117,10 +141,11 @@ register_shutdown_function(function () use (&$current_task_id, &$current_task) {
 		return;
 	}
 	$error = error_get_last();
+	$replaced = scheduled_tasks_code_replaced();
 	if (!$error || !in_array($error['type'], array(E_ERROR, E_PARSE, E_CORE_ERROR, E_COMPILE_ERROR), true)) {
 		// A task that called exit() leaves no error; it still died mid-run.
 		$message = 'Task ended the process without returning a result';
-		if ($current_task !== null) {
+		if ($current_task !== null && !$replaced) {
 			scheduled_task_record_failure($current_task, $message);
 		}
 	} else {
@@ -131,9 +156,11 @@ register_shutdown_function(function () use (&$current_task_id, &$current_task) {
 		DbConnector::end_abandoned_transaction('a scheduled task that ended the process');
 		$dying = new ScheduledTask($current_task_id, true);
 		if ($dying->key) {
-			$dying->set('sct_last_run_time', 'now()');
-			$dying->set('sct_last_run_status', 'error');
-			$dying->set('sct_last_run_message', mb_substr($message, 0, 500));
+			if (!$replaced) {
+				$dying->set('sct_last_run_time', 'now()');
+			}
+			$dying->set('sct_last_run_status', $replaced ? 'retry' : 'error');
+			$dying->set('sct_last_run_message', $replaced ? scheduled_task_replaced_words($message) : mb_substr($message, 0, 500));
 			$dying->save();
 		}
 	} catch (Throwable $e) {
@@ -192,6 +219,13 @@ if (getenv('JOINERY_TASK_PASS_HOLDER') !== '1') {
 		echo "[$timestamp] Held: a test, or a dev pull waiting on its schema change, holds scheduled tasks, so this pass does nothing\n";
 		exit(0);
 	}
+}
+
+// An upgrade is replacing the code right now: a task whose file has not arrived
+// yet would be retired below, and one that has would load half a release.
+if (scheduled_tasks_code_replaced() || DeploymentHelper::isHoldingScript(PathHelper::getIncludePath('serve.php'))) {
+	echo "[$timestamp] Held: an upgrade is replacing the site's code, so this pass does nothing\n";
+	exit(0);
 }
 
 // The RAM store's entries expire by time and its lifetime-bound ones end with
@@ -254,6 +288,11 @@ foreach ($tasks as $task) {
 		$tasks_errored++;
 		scheduled_task_record_failure($unread_task, $failure);   // at the task's own file: where it threw names no task
 		continue;
+	}
+
+	if (scheduled_tasks_code_replaced()) {
+		echo "[" . cron_stamp() . "] Stopped: an upgrade replaced the site's code, so what is still due runs on the next pass\n";
+		break;
 	}
 
 	echo "[" . cron_stamp() . "] Running task: $task_name ($task_class)\n";
@@ -351,6 +390,11 @@ foreach ($tasks as $task) {
 				$message = null;
 			}
 
+			if (!in_array($status, array('success', 'skipped', 'retry'), true) && scheduled_tasks_code_replaced()) {
+				$message = scheduled_task_replaced_words((string)($message ?? 'status ' . $status));
+				$status = 'retry';
+			}
+
 			// Update task record. The message column is 500 chars — a long task
 			// message must truncate, never abort the record update (an aborted
 			// update reads as a task failure and eats the real message). A
@@ -405,6 +449,15 @@ foreach ($tasks as $task) {
 			// mid-loop and silently skipping every task ordered after this one.
 			echo "[" . cron_stamp() . "]   " . get_class($e) . " (" . number_format(microtime(true) - $task_started, 1) . "s): "
 				. $e->getMessage() . "\n";
+			if (scheduled_tasks_code_replaced()) {
+				// Not this task's failure, and not a run: a daily task marked as
+				// run here would wait for the next day.
+				$task->set('sct_last_run_status', 'retry');
+				$task->set('sct_last_run_message', scheduled_task_replaced_words($e->getMessage()));
+				$task->save();
+				$tasks_skipped++;
+				continue;
+			}
 			$task->set('sct_last_run_time', 'now()');
 			$task->set('sct_last_run_status', 'error');
 			$task->set('sct_last_run_message', mb_substr($e->getMessage(), 0, 500));

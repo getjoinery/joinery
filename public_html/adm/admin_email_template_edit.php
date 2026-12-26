@@ -19,6 +19,7 @@
 		$email_template = new EmailTemplate(NULL);
 	}
 
+	$refused = null;
 	if($_POST){
 
 		$editable_fields = array('emt_body', 'emt_name', 'emt_type', 'emt_subject');
@@ -29,12 +30,14 @@
 			}
 		}
 
-		$email_template->prepare();
-		$email_template->save();
-		$email_template->load();
-
-		LibraryFunctions::redirect('/admin/admin_email_template?emt_email_template_id='. $email_template->key);
-		return;
+		try {
+			$email_template->save();
+			LibraryFunctions::redirect('/admin/admin_email_template?emt_email_template_id='. $email_template->key);
+			return;
+		} catch (EmailTemplateException $e) {
+			// The form comes back with what was written, and why it was not saved.
+			$refused = $e->getMessage();
+		}
 	}
 
 	$title = $email_template->get('emt_name');
@@ -58,6 +61,9 @@
 
 	$pageoptions['title'] = "Edit Email Template";
 	$page->begin_box($pageoptions);
+	if ($refused !== null) {
+		echo '<div class="alert alert-danger" role="alert">Not saved. ' . htmlspecialchars($refused, ENT_QUOTES, 'UTF-8') . '</div>';
+	}
 
 	echo '<div class="row">
     <div class="col-md-8">

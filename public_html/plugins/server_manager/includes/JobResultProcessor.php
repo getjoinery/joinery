@@ -5,6 +5,7 @@
  * Called when a job transitions to 'completed'. Extracts meaningful data
  * from raw command output and updates related records.
  *
+ * @version 1.216 - an arrival count from a site that names no rule for unmatched mail reads without a warning
  * @version 1.215 - a result that could not be stored says so on its job's page (NOT_RECORDED), until a later look stores it
  * @version 1.214 - a status keeps since when a site's recovery key and root's record of it have disagreed; a record
  *                  root cannot read is still unusable when the stored status is read back
@@ -5523,7 +5524,7 @@ HTML;
 		$out .= $md['last_received_time'] !== null
 			? ', the newest ' . str_replace(array('T', 'Z'), array(' ', ' UTC'), $md['last_received_time'])
 			: ', none ever';
-		$unmatched = $md['unmatched'] ?? null;
+		$unmatched = (string)($md['unmatched'] ?? '');
 		if (isset(self::MAILBOX_UNMATCHED_WORDS[$unmatched])) {
 			$out .= '; ' . self::MAILBOX_UNMATCHED_WORDS[$unmatched]
 				. (in_array($unmatched, array('store', 'forward'), true) ? ' and is not counted' : '');

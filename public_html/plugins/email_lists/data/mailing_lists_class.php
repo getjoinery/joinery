@@ -19,6 +19,7 @@ class DisplayablePermanentMailingListException extends MailingListException impl
 /**
  * MailingList — a list people subscribe to, at /lists/{link}.
  *
+ * @version 1.4 - a welcome email that cannot be sent no longer fails the sign-up, which has been saved by then
  * @version 1.3 - nor is a disabled account counted, or among the people a campaign goes to
  * @version 1.2 - a closed account is no subscriber (the registrants' consented filter)
  * @version 1.1 - $url_area (the lists area) in place of /list/; RESERVED_SLUGS refused in prepare() when the link is set
@@ -254,15 +255,20 @@ class MailingList extends SystemBase {	public static $prefix = 'mlt';
 			// sync must not greet the whole list.
 			if($this->get('mlt_emt_email_template_id') && $user->get('usr_email') && ($consent['source'] ?? '') !== MailingListRegistrant::SOURCE_PROVIDER){
 				//SEND WELCOME EMAIL
-				$template = new EmailTemplate($this->get('mlt_emt_email_template_id'), TRUE);
-				EmailSender::sendTemplate($template->get('emt_name'),
-					$user->get('usr_email'),
-					[
-						'subject' => $template->get('emt_subject'),
-						'mailing_list' => $this,
-						'recipient' => $user->export_as_array()
-					]
-				);
+				// The person is on the list by now, and stays on it when this fails.
+				try {
+					$template = new EmailTemplate($this->get('mlt_emt_email_template_id'), TRUE);
+					EmailSender::sendTemplate($template->get('emt_name'),
+						$user->get('usr_email'),
+						[
+							'subject' => $template->get('emt_subject'),
+							'mailing_list' => $this,
+							'recipient' => $user->export_as_array()
+						]
+					);
+				} catch (\Exception $e) {
+					error_log('MailingList: the welcome email of list ' . $this->key . ' could not be sent: ' . $e->getMessage());
+				}
 			}
 			
 			$status = $this->sync_subscribe($usr_user_id);
