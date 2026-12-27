@@ -1117,7 +1117,10 @@ class StripeHelper {
 	 * @return array ['charge' => \Stripe\Charge, 'gone_back' => what went back
 	 *         on it so far, in cents (amount_gone_back()), 'is_order_charge' =>
 	 *         bool, 'what' => what is being refunded, for the page] or
-	 *         ['charge' => null, 'reason' => why there is nothing to refund here]
+	 *         ['charge' => null, 'reason' => why there is nothing to refund here],
+	 *         with 'test_payment_gone' => true when the order is a test-mode one
+	 *         and Stripe's test account no longer holds its payment
+	 *         (close_gone_test_payment())
 	 * @throws StripeHelperException when Stripe cannot be asked.
 	 */
 	public function refundable_charge_for_item($order_item) {
@@ -1159,12 +1162,58 @@ class StripeHelper {
 			$back = $charge ? $this->amount_gone_back($charge) : 0;
 		}
 		catch (\Stripe\Exception\ExceptionInterface $e) {
+			// Test money only: a test account's data can be cleared, or the test
+			// keys moved to another account, and its old payments are gone. A
+			// live payment Stripe cannot find is never closed here.
+			if ($this->test_mode && $e instanceof \Stripe\Exception\InvalidRequestException
+					&& $e->getStripeCode() === 'resource_missing') {
+				return array('charge' => null, 'test_payment_gone' => true,
+					'reason' => 'Stripe\'s test account no longer holds this test payment: its test data was cleared, or the '
+						. 'test keys now open another account. No real money was taken, so it cannot be refunded at Stripe; '
+						. 'record it as ' . ($order_item->get('odi_is_subscription') ? 'ended' : 'refunded') . ' here to close the line.');
+			}
 			throw new StripeHelperException($e->getMessage(), 0, $e);
 		}
 		if (!$charge) {
 			return array('charge' => null, 'reason' => 'This order has no Stripe card payment to refund.');
 		}
 		return array('charge' => $charge, 'gone_back' => $back, 'is_order_charge' => true, 'what' => 'the order\'s card payment');
+	}
+
+	/**
+	 * Close a line of a test-mode order whose payment Stripe's test account no
+	 * longer holds (refundable_charge_for_item() says test_payment_gone), so
+	 * what waits on the line (a hosted site's provision, its dismissal) is free.
+	 * Nothing is asked of Stripe and nobody is emailed: no money moved. A
+	 * one-time line is recorded refunded in full (OrderItem::record_refund(),
+	 * which takes back what it bought); a subscription line is recorded ended
+	 * (OrderItem::end_here_now(), which tells whatever listens for a cancel).
+	 * Stripe is asked again under the order's refund lock, so a payment the
+	 * page saw gone is checked as it stands now.
+	 *
+	 * @return array ['refunded' => float, 'ended_subscription' => bool, 'ended' => string[]]
+	 * @throws SystemDisplayableError when Stripe still holds the payment, or it is not a test one
+	 * @throws StripeHelperException when Stripe cannot be asked
+	 */
+	public function close_gone_test_payment(OrderItem $order_item, string $note = ''): array {
+		$by = (int)SessionControl::get_instance()->get_user_id() ?: null;
+		return Order::with_payment_lock('refund:' . (int)$order_item->get('odi_ord_order_id'), function () use ($order_item, $note, $by) {
+			$order_item->load();
+			$found = $this->refundable_charge_for_item($order_item);
+			if (empty($found['test_payment_gone'])) {
+				throw new SystemDisplayableError('This line is not a test payment Stripe has lost: '
+					. ($found['charge'] ? 'Stripe holds it, so refund it.' : $found['reason']));
+			}
+			if ($order_item->get('odi_is_subscription')) {
+				if (!$order_item->subscription_has_ended()) {
+					$order_item->end_here_now();
+				}
+				return array('refunded' => 0.0, 'ended_subscription' => true, 'ended' => array());
+			}
+			$amount = round((float)$order_item->get('odi_price') - (float)$order_item->get('odi_refund_amount'), 2);
+			$ended = $amount > 0 ? $order_item->record_refund($amount, $note, null, $by) : array();
+			return array('refunded' => max(0.0, $amount), 'ended_subscription' => false, 'ended' => $ended);
+		});
 	}
 
 	/**

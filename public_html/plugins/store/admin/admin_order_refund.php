@@ -28,7 +28,29 @@
 	)
 	);
 
-	if (!empty($_POST['confirm'])){
+	if (($_POST['action'] ?? '') === 'close_gone_test_payment') {
+		// A test payment Stripe's test account no longer holds: recorded here,
+		// at the order items' level, as a refund is.
+		Access::demand(OrderItem::access_level('write'), $session);
+		$order_item = new OrderItem($_POST['order_item_id'] ?? null, TRUE);
+		$order_item->assert_found();
+		try {
+			$result = $stripe_helper->close_gone_test_payment($order_item, 'Test payment no longer held by Stripe\'s test account');
+		} catch (StripeHelperException $e) {
+			throw new SystemDisplayableError('The payment cannot be read: ' . $e->getMessage());
+		}
+		$order = $order_item->get_order();
+
+		$page->begin_box(array('title' => 'Test payment closed'));
+		echo $result['ended_subscription']
+			? 'The test subscription is recorded as ended'
+			: 'The test payment is recorded as refunded (' . $currency_symbol . number_format($result['refunded'], 2) . ', no money moved)';
+		echo ' on order <a href="/plugins/store/admin/admin_order?ord_order_id=' . $order->key . '">' . $order->key . '</a>.';
+		if ($result['ended']) {
+			echo ' Ended with it: ' . htmlspecialchars(implode(', ', $result['ended'])) . '.';
+		}
+	}
+	else if (!empty($_POST['confirm'])){
 		// A refund is money leaving: the order items' level, asked before Stripe
 		// is (the row's owner is the buyer, who does not refund themselves).
 		Access::demand(OrderItem::access_level('write'), $session);
@@ -89,6 +111,14 @@ else{
 
 	if (empty($found['charge'])) {
 		echo '<p>' . htmlspecialchars($found['reason']) . '</p>';
+		if (!empty($found['test_payment_gone'])) {
+			$closes = $order_item->get('odi_is_subscription') ? 'Record as ended' : 'Record as refunded';
+			echo '<p>' . AdminPage::action_button($closes, '/plugins/store/admin/admin_order_refund', array(
+				'hidden'  => array('action' => 'close_gone_test_payment', 'order_item_id' => (int)$order_item->key),
+				'confirm' => $closes . ': this test line closes here, and nothing is asked of Stripe.',
+				'class'   => 'btn btn-primary',
+			)) . '</p>';
+		}
 	}
 	else {
 		$charge = $found['charge'];

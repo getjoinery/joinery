@@ -27,6 +27,11 @@
  * announced (subscription.refunded); a part of it, or a refund of one that runs
  * on, is not.
  *
+ * A test-mode line whose payment Stripe's test account no longer holds
+ * (its test data cleared, or the test keys moved) is closed here instead:
+ * recorded refunded, or a subscription ended, with nothing asked of Stripe and
+ * nobody emailed. A live payment Stripe cannot find is never closed so.
+ *
  * Stripe is doubled through OrderItem's stripe_helper() seam; nothing
  * reaches Stripe.
  *
@@ -42,9 +47,16 @@ require_once(PathHelper::getIncludePath('plugins/store/includes/StripeHelper.php
 require_once(PathHelper::getIncludePath('plugins/store/data/orders_class.php'));
 require_once(PathHelper::getIncludePath('plugins/store/data/order_items_class.php'));
 
+// What Stripe answers for something its account does not hold.
+function rf_missing(string $what) {
+	return \Stripe\Exception\InvalidRequestException::factory('No such ' . $what, 404, null, null, null, 'resource_missing');
+}
+
 class RfFakeSubscriptions {
 	public $invoices = array();
+	public $gone = array();   // subscription id => true: the account no longer holds it
 	public function retrieve($id, $params = array()) {
+		if (isset($this->gone[$id])) { throw rf_missing('subscription: ' . $id); }
 		$invoice = $this->invoices[$id] ?? array('id' => 'in_none', 'object' => 'invoice', 'charge' => null, 'number' => null, 'created' => time());
 		return \Stripe\Subscription::constructFrom(array('id' => $id, 'object' => 'subscription', 'latest_invoice' => $invoice));
 	}
@@ -73,7 +85,11 @@ class RfStripe extends StripeHelper {
 	}
 	// A fresh copy each time, as Stripe answers: a refund made after the read
 	// does not change the copy already in hand.
-	public function get_charge($id) { return clone $this->charges[$id]; }
+	public $gone = array();   // charge id => true: the account no longer holds it
+	public function get_charge($id) {
+		if (isset($this->gone[$id])) { throw rf_missing('charge: ' . $id); }
+		return clone $this->charges[$id];
+	}
 	protected function get_disputes(string $charge_id): iterable { return $this->disputes[$charge_id] ?? array(); }
 	public function get_charge_from_payment_intent($id) { return isset($this->intents[$id]) ? clone $this->charges[$this->intents[$id]] : false; }
 	public $locks_held = 0;   // while Stripe was asked for a refund
@@ -679,6 +695,60 @@ $db->exec('DROP TRIGGER rf_refuse ON own_ownerships');
 check($said === 500 && $rf_holds() === 'RF diamond' && !$rf_sent, 'of two lines, one that fails keeps the other as it was, and nobody is told', json_encode(array($said, $rf_holds(), $rf_sent)));
 $said = $all_back();
 check($said === 200 && $rf_holds() !== 'RF diamond' && count($rf_sent) === 1, 'the next try takes back both, and the member is told once', json_encode(array($said, $rf_holds(), $rf_sent)));
+
+section('A test payment Stripe\'s test account no longer holds');
+$stripe->test_mode = true;
+$stripe->add_charge('ch_lost', 3999);
+$stripe->gone['ch_lost'] = true;
+$lost_order = rf_order(array('ord_stripe_charge_id' => 'ch_lost', 'ord_total_cost' => '39.99'));
+$lost_line = rf_line($lost_order, '39.99');
+$found = $stripe->refundable_charge_for_item($lost_line);
+check(!empty($found['test_payment_gone']) && $found['charge'] === null && strpos($found['reason'], 'record it as refunded') !== false,
+	'the refund page is told the test payment is gone, not an error', json_encode($found));
+$refunds_before = count($stripe->refunds);
+$why = rf_throws(function () use ($lost_line) { $lost_line->refund_payment(1); });
+check(strpos($why, 'no longer holds') !== false && count($stripe->refunds) === $refunds_before, 'a refund of it is refused, as before', $why);
+$rf_sent = $rf_said = array();
+$closed = $stripe->close_gone_test_payment($lost_line, 'gone');
+$lost_line->load();
+$lost_order->load();
+check($closed['refunded'] === 39.99 && $closed['ended_subscription'] === false && $lost_line->refunded_in_full()
+	&& abs((float)$lost_order->get('ord_refund_amount') - 39.99) < 0.001,
+	'closing it records the whole price refunded, on the line and the order', json_encode(array($closed, $lost_line->get('odi_refund_amount'), $lost_order->get('ord_refund_amount'))));
+check(count($stripe->refunds) === $refunds_before && !$rf_sent, 'with no refund asked of Stripe, and nobody emailed', json_encode($rf_sent));
+$again = $stripe->close_gone_test_payment($lost_line, 'gone');
+$lost_line->load();
+check($again['refunded'] === 0.0 && abs((float)$lost_line->get('odi_refund_amount') - 39.99) < 0.001, 'closed twice, it is recorded once');
+
+$stripe->subscriptions->gone['sub_lost'] = true;
+$lost_sub_order = rf_order(array('ord_total_cost' => '9.99'));
+$lost_sub = rf_line($lost_sub_order, '9.99', array('odi_is_subscription' => true, 'odi_stripe_subscription_id' => 'sub_lost',
+	'odi_payment_source' => 'stripe', 'odi_subscription_status' => 'active'));
+$found = $stripe->refundable_charge_for_item($lost_sub);
+check(!empty($found['test_payment_gone']) && strpos($found['reason'], 'record it as ended') !== false, 'a test subscription the account lost is gone too', json_encode($found));
+$cancels_before = count($stripe->cancels);
+$closed = $stripe->close_gone_test_payment($lost_sub);
+$lost_sub->load();
+check($closed['ended_subscription'] === true && $lost_sub->subscription_is_cancelled() && $lost_sub->subscription_has_ended()
+	&& count($stripe->cancels) === $cancels_before,
+	'closing it records the subscription ended, with no cancel asked of Stripe', json_encode(array($closed, $lost_sub->get('odi_subscription_status'), $stripe->cancels)));
+
+$held_order = rf_order(array('ord_stripe_charge_id' => 'ch_domain', 'ord_total_cost' => '20.00'));
+$held_line = rf_line($held_order, '20.00');
+$why = rf_throws(function () use ($stripe, $held_line) { $stripe->close_gone_test_payment($held_line); });
+$held_line->load();
+check(strpos($why, 'Stripe holds it') !== false && (float)$held_line->get('odi_refund_amount') == 0, 'a payment Stripe still holds is not closed here', $why);
+
+$stripe->test_mode = false;
+$live_lost = rf_order(array('ord_test_mode' => false, 'ord_stripe_charge_id' => 'ch_lost', 'ord_total_cost' => '39.99'));
+$live_lost_line = rf_line($live_lost, '39.99');
+$threw = '';
+try { $stripe->refundable_charge_for_item($live_lost_line); } catch (StripeHelperException $e) { $threw = $e->getMessage(); }
+check(strpos($threw, 'No such charge') !== false, 'a live payment Stripe cannot find is an error, never gone', $threw);
+$why = rf_throws(function () use ($stripe, $live_lost_line) { $stripe->close_gone_test_payment($live_lost_line); });
+$live_lost_line->load();
+check($why !== '' && (float)$live_lost_line->get('odi_refund_amount') == 0, 'and is never closed here', $why);
+$stripe->test_mode = true;
 
 section('An order that was paid, and an attempt that was not');
 $rf_attempt = rf_order(array('ord_status' => Order::STATUS_ERROR));
