@@ -49,8 +49,9 @@ pub fn prepare(ollama: &Ollama, profile: &Value, gpu_memory_gb: Option<u64>, mut
     match source["kind"].as_str() {
         Some("ollama") => {
             let tag = source["tag"].as_str().unwrap_or(model);
-            ensure_disk(ollama.models_dir(), profile["download_bytes"].as_u64().unwrap_or(0))?;
-            ollama.pull(tag, |done, total| {
+            let size = profile["download_bytes"].as_u64().unwrap_or(0);
+            ensure_disk(ollama.models_dir(), size)?;
+            ollama.pull(tag, size, |done, total| {
                 progress(Progress { done, total, detail: format!("Downloading {}", gb_of(done, total)) })
             })
         }
@@ -277,12 +278,18 @@ pub(crate) fn ensure_disk(dir: &Path, needed: u64) -> OllamaResult<()> {
 }
 
 fn gb_of(done: u64, total: u64) -> String {
-    format!("{} of {} GB", done / 1_000_000_000, total.div_ceil(1_000_000_000))
+    format!("{:.1} of {:.1} GB", done as f64 / 1e9, total as f64 / 1e9)
 }
 
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    #[test]
+    fn a_download_is_told_in_tenths_of_a_gigabyte() {
+        assert_eq!(gb_of(0, 4_336_000_000), "0.0 of 4.3 GB");
+        assert_eq!(gb_of(986_833_312, 4_336_000_000), "1.0 of 4.3 GB");
+    }
 
     #[test]
     fn a_pin_must_be_complete() {

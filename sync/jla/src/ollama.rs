@@ -18,6 +18,7 @@
 use crate::direct::{self, Reply};
 use crate::splash::Turn;
 use serde_json::{json, Value};
+use std::collections::HashMap;
 use std::ffi::OsString;
 use std::io::Read;
 use std::path::PathBuf;
@@ -430,8 +431,12 @@ impl Ollama {
         }
     }
 
-    /// Pull an Ollama-library tag, reporting (done, total) bytes.
-    pub fn pull(&self, tag: &str, mut progress: impl FnMut(u64, u64)) -> OllamaResult<()> {
+    /// Pull an Ollama-library tag, reporting (done, total) bytes of the whole
+    /// model. Ollama tells of one part at a time and names no sum, so `size` is
+    /// what the model is known to take; the parts count when they come to
+    /// clearly more. A little more is the few small files at the end, which
+    /// Ollama never says are done: the count stays full then.
+    pub fn pull(&self, tag: &str, size: u64, mut progress: impl FnMut(u64, u64)) -> OllamaResult<()> {
         let r = self
             .agent
             .post(&format!("{}/api/pull", self.base))
@@ -439,14 +444,19 @@ impl Ollama {
             .map_err(err("asking Ollama to download the model"))?;
         let reader = std::io::BufReader::new(r.into_reader());
         use std::io::BufRead;
+        let mut parts: HashMap<String, (u64, u64)> = HashMap::new();
         for line in reader.lines() {
             let line = line.map_err(err("reading Ollama's download progress"))?;
             let Ok(v) = serde_json::from_str::<Value>(&line) else { continue };
             if let Some(e) = v["error"].as_str() {
                 return Err(OllamaError(format!("Ollama could not download the model: {e}")));
             }
-            if let (Some(done), Some(total)) = (v["completed"].as_u64(), v["total"].as_u64()) {
-                progress(done, total);
+            // A part with nothing here yet comes without `completed`.
+            if let (Some(part), Some(total)) = (v["digest"].as_str(), v["total"].as_u64()) {
+                parts.insert(part.into(), (v["completed"].as_u64().unwrap_or(0), total));
+                let (done, known) = parts.values().fold((0, 0), |(d, t), p| (d + p.0, t + p.1));
+                let total = if known > size + size / 100 { known } else { size };
+                progress(done.min(total), total);
             }
             if v["status"].as_str() == Some("success") {
                 return Ok(());
@@ -674,6 +684,62 @@ mod tests {
         assert_eq!(p.sampling, [named("min_p", 0.0), named("temperature", 1.0), named("top_k", 20.0), named("top_p", 0.95)]);
         // A model from Ollama's library names a tag or nothing at all.
         assert_eq!(parts_of(&json!({"modelfile": "FROM qwen3.5:9b"})), ModelParts { files: vec![], sampling: vec![] });
+    }
+
+    /// As Ollama 0.40.21 tells it of Gemma 4 E2B: one part after another, each with its own size.
+    #[test]
+    fn a_download_of_several_parts_is_counted_as_one() {
+        use std::io::{BufRead, BufReader, Read, Write};
+        let part = |of: &str, total: u64, done: Option<u64>| {
+            let mut v = json!({"status": format!("pulling {of}"), "digest": format!("sha256:{of}"), "total": total});
+            if let Some(done) = done {
+                v["completed"] = done.into();
+            }
+            v.to_string()
+        };
+        let lines = [
+            r#"{"status":"pulling manifest"}"#.to_string(),
+            part("58c1", 986_833_312, None),
+            part("58c1", 986_833_312, Some(500_000_000)),
+            part("58c1", 986_833_312, Some(986_833_312)),
+            part("3646", 3_349_514_112, Some(1_000_000_000)),
+            part("3646", 3_349_514_112, Some(3_349_514_112)),
+            part("0d54", 10_174, None),
+            r#"{"status":"verifying sha256 digest"}"#.into(),
+            r#"{"status":"success"}"#.into(),
+        ]
+        .join("\n");
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for mut stream in listener.incoming().flatten() {
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut length = 0;
+                let mut line = String::new();
+                while reader.read_line(&mut line).unwrap_or(0) > 0 && line != "\r\n" {
+                    if let Some(n) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                        length = n.trim().parse().unwrap();
+                    }
+                    line.clear();
+                }
+                let _ = std::io::copy(&mut reader.take(length), &mut std::io::sink());
+                let _ = write!(stream, "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{lines}", lines.len());
+            }
+        });
+        let o = Ollama::external(&base, PathBuf::new());
+        let pull = |size: u64| {
+            let mut seen = Vec::new();
+            o.pull("gemma4:e2b-it-qat", size, |done, total| seen.push((done, total))).unwrap();
+            seen
+        };
+        let size = 4_336_000_000;
+        assert_eq!(
+            pull(size),
+            [(0, size), (500_000_000, size), (986_833_312, size), (1_986_833_312, size), (size, size), (size, size)],
+            "one count out of the whole model, that never goes back"
+        );
+        assert_eq!(pull(2_000_000_000).last(), Some(&(4_336_347_424, 4_336_357_598)), "a model that grew since its size was listed");
+        assert_eq!(pull(0).last(), Some(&(4_336_347_424, 4_336_357_598)), "a size nobody gave is made up of the parts");
     }
 
     /// Ollama's memory is free only when it says so: an answer that fails, or
