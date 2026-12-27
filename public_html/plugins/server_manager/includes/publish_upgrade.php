@@ -641,11 +641,11 @@
 		}
 
 		if ($agent_bundle['status'] === AgentDistPublisher::STATUS_FAILED) {
-			publish_output("\nRefusing to publish {$version} — the agent bundle is at v"
-				. ($agent_bundle['bundled_version'] ?: 'none')
-				. " but this box has agent source at v" . ($agent_bundle['source_version'] ?: '?')
-				. ", and the rebuild failed. Publishing now would ship an agent known to be stale.");
-			publish_output("Fix the agent build and publish again. Nothing has been written.");
+			// The step fails for more than a build: a version that is not three
+			// numbers, or one this machine's own agent rolled back. Its own words.
+			publish_output("\nRefusing to publish {$version}: the agent it would ship is not ready.");
+			publish_output($agent_bundle['message']);
+			publish_output("Fix that and publish again. Nothing has been written.");
 			exit(1);
 		}
 

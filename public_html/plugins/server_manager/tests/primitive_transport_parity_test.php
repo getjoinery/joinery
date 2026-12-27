@@ -102,17 +102,18 @@ foreach (get_class_methods('JobCommandBuilder') as $method) {
 
 section('The plane waits at least as long as the node intends to work');
 
-// The fourth drift, and the one that starts a second copy of running work.
+// The fourth drift, and the one that calls running work lost.
 //
 // The agent applies its own deadline per primitive (Primitive.Timeout, compiled
-// in). The plane independently decides when a claim is lost and requeues the
-// job. If the plane gives up FIRST it requeues a job that is still running, and
-// the node begins a second backup of the same chain — and it is the agent's own
-// poll that triggers the sweep, so a long job asks to be killed every fifteen
-// seconds. The observed longest primitive job is 631s against a 900s floor.
+// in). The plane independently decides when a claim is lost and fails the job
+// (ManagementJob::failStaleClaims()). If the plane gives up FIRST, a person reads
+// that a job was lost while the node is still working on it, and may start it a
+// second time — and it is the agent's own poll that triggers the sweep, so a long
+// job asks for it every fifteen seconds. The observed longest primitive job is
+// 631s against a 900s floor.
 //
 // The safety property is one-directional: plane budget >= agent timeout. Longer
-// only slows recovery from a genuine crash; shorter duplicates live work.
+// only slows the news of a genuine crash; shorter fails live work.
 
 /**
  * Package-level duration constants in the agent's primitives package, as
@@ -200,8 +201,8 @@ foreach ($agent_timeouts as $name => $seconds) {
 	$plane = $budgets[$name] ?? ManagementJob::CLAIM_TIMEOUT_SECONDS;
 	check($plane >= $seconds,
 		"the plane lets {$name} run as long as the node will ({$seconds}s)",
-		"the plane requeues it after {$plane}s while the node works for up to {$seconds}s — "
-		. 'the job would be handed out again while the first copy is still running. '
+		"the plane fails it as lost after {$plane}s while the node works for up to {$seconds}s: "
+		. 'a person would read that the job was lost while it is still running. '
 		. 'Raise ManagementJob::PRIMITIVE_CLAIM_BUDGETS[' . $name . '].');
 }
 

@@ -1572,7 +1572,7 @@ function harness_cleanup_stale_fixtures() {
 					}
 				}
 				$u = new User((int)$row['usr_user_id'], TRUE);
-				if ($u->key) { $u->permanent_delete(); }
+				if ($u->key) { harness_delete_through_model($u); }
 				harness_boot_note("  reclaimed stale fixture user " . $row['usr_email'] . " (a killed run's leftover)\n");
 			} catch (\Throwable $e) {
 				harness_boot_note("  WARNING: could not reclaim stale fixture user " . $row['usr_email'] . ": " . $e->getMessage() . "\n");
@@ -1866,6 +1866,25 @@ function harness_register_model($class, $id) {
 }
 
 /**
+ * Permanently delete a row a test made, and once more when a table a deletion
+ * rule names was gone (SQLSTATE 42P01). The rules are read first and the rows
+ * in each table counted after, and a suite that removes a plugin of its own in
+ * between takes table and rule with it. Any other failure is the caller's, and
+ * so is a second one.
+ */
+function harness_delete_through_model($row) {
+	try {
+		$row->permanent_delete();
+	} catch (\Throwable $e) {
+		for ($cause = $e; $cause && (string)$cause->getCode() !== '42P01'; $cause = $cause->getPrevious());
+		if (!$cause) throw $e;
+		$db = DbConnector::get_instance()->get_db_link();
+		if ($db->inTransaction()) $db->rollBack();
+		$row->permanent_delete();
+	}
+}
+
+/**
  * Delete the users a WHERE clause on usr_users names, each through the model,
  * so every row a user owns goes by the deletion rules with it. A raw DELETE
  * FROM usr_users leaves those rows behind, and referential_integrity then
@@ -1881,7 +1900,7 @@ function harness_delete_users($where, array $params = array()) {
 	foreach ($q->fetchAll(PDO::FETCH_COLUMN) as $id) {
 		try {
 			$u = new User((int)$id, TRUE);
-			if ($u->key) { $u->permanent_delete(); $n++; }
+			if ($u->key) { harness_delete_through_model($u); $n++; }
 		} catch (\Throwable $e) {
 			harness_teardown_problem("could not delete user $id: " . $e->getMessage() . "");
 		}
@@ -1909,7 +1928,7 @@ function harness_register_user($user) {
 	harness_defer(function () use ($user) {
 		$db = DbConnector::get_instance()->get_db_link();
 		try {
-			$user->permanent_delete();
+			harness_delete_through_model($user);
 		} catch (\Throwable $e) {
 			// A teardown that cannot delete its fixture is the suite's OWN
 			// failure. Left as a warning, the stranded row reds

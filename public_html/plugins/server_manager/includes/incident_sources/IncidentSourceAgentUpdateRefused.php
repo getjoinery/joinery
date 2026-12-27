@@ -12,13 +12,18 @@
  *    publisher was made to sign that nobody can see. Critical.
  *  - verify_failed: the artifact failed its checksum or signature. Damaged
  *    or tampered in transit or at rest. Critical.
- *  - version_rejected: the new agent failed to start here and was rolled
- *    back; the agent holds at its version until a newer release ships.
- *    Warning: the node works, it just stops taking agent updates.
+ *  - version_rejected: the new agent did not start here, or did not keep
+ *    running and was rolled back; the agent holds at its version until a
+ *    newer release ships. Warning: the node works, it just stops taking
+ *    agent updates.
+ *
+ * A machine that is full or too busy to install an update is none of these:
+ * its agent reports fetch_failed and tries again by itself.
  *
  * Each verdict holds until the release on offer changes, so the incident
  * clears when the agent installs or accepts a later release and says so.
  *
+ * @version 1.1 - version_rejected covers an agent that never started, which was not rolled back
  * @version 1.0
  */
 class IncidentSourceAgentUpdateRefused implements IncidentSource {
@@ -44,10 +49,10 @@ class IncidentSourceAgentUpdateRefused implements IncidentSource {
 		),
 		'version_rejected' => array(
 			'severity' => IncidentRecord::SEVERITY_WARNING,
-			'title'    => 'The agent update failed to start and was rolled back',
-			'means'    => 'The new agent version failed to start on this machine, so the agent went back to its previous version. '
-				. 'It holds there until a newer release ships.',
-			'next'     => 'Read the agent\'s log on the node for why the new version failed to start, fix it and publish a newer release.',
+			'title'    => 'The new agent version did not work on this machine',
+			'means'    => 'The new agent version did not start, or did not keep running, on this machine, so the agent stays on its '
+				. 'previous version until a newer release ships.',
+			'next'     => 'Read the agent\'s log on the node for why the new version did not run, fix it and publish a newer release.',
 		),
 	);
 

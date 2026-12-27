@@ -22,6 +22,7 @@
  * Everything runs in one transaction that is rolled back: no account changes,
  * and only a few user numbers are used up.
  *
+ * @version 1.1 - quick in a runner's worker database, whose user numbers start at 100 million
  * @version 1.0
  */
 require_once(__DIR__ . '/../lib/harness.php');
@@ -42,10 +43,18 @@ $member = function (int $id, string $as = '') use ($db, $mail) {
 		->execute(array($mail . $id . $as . '@example.com', $id));
 	$db->exec("DELETE FROM log_logins WHERE log_usr_user_id = $id");
 };
-$seq = (int)$one('SELECT last_value FROM usr_users_usr_user_id_seq');
 
 $db->beginTransaction();
 try {
+	// To find a deleted member the migration goes through every number given
+	// out. A runner's worker database starts its numbers at 100 million or
+	// more, where that takes half a minute, so here they go on from the last
+	// account below that. The rollback puts the counter back.
+	if ((int)$one('SELECT last_value FROM usr_users_usr_user_id_seq') > 10000000) {
+		$db->exec('ALTER SEQUENCE usr_users_usr_user_id_seq RESTART WITH '
+			. ((int)$one('SELECT MAX(usr_user_id) FROM usr_users WHERE usr_user_id < 10000000') + 1));
+	}
+	$seq = (int)$one("SELECT nextval('usr_users_usr_user_id_seq')");
 	// This site's own files of the system user, out of the way until the rollback.
 	$db->exec('UPDATE fil_files SET fil_usr_user_id = NULL WHERE fil_usr_user_id = 2');
 	section('Nothing to do where both hold their numbers');

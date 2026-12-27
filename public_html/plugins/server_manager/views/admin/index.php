@@ -4,6 +4,8 @@
  * Server Manager Dashboard
  * URL: /admin/server_manager
  *
+ * @version 1.76.2 - an agent update a full or busy machine could not install says so (fetch_failed), and one that did not start
+ *                 here no longer says it was rolled back: it may never have been put in place
  * @version 1.76.1 - a job result that cannot be recorded is logged and the page is still drawn
  * @version 1.76 - the row chooser of an asking data root has the look of the form fields
  * @version 1.75 - a finished test site is listed on the board, so it can still be discarded: finished sites were listed
@@ -664,9 +666,9 @@ if ($agent_online) {
 		$agent_update_alert = "Agent update to v{$bundled} REFUSED: the binary carries the release signature, but its release is not shown to be in the public log, and this machine installs only releases it can see there. Publish a logged release; the agent checks again when it changes.";
 		$agent_update_class = 'danger';
 	} elseif ($update_state === 'fetch_failed') {
-		$agent_update_alert = "Agent update to v{$bundled} could not be fetched yet (the artifact was unreadable or the request timed out — common while a publish is still writing it). The agent retries on its next check.";
+		$agent_update_alert = "Agent update to v{$bundled} could not be fetched or installed yet: the artifact was unreadable or the request timed out (common while a publish is still writing it), or the machine had no room or was too busy. The agent tries again by itself.";
 	} elseif ($update_state === 'version_rejected') {
-		$agent_update_alert = "Agent v{$bundled} failed to start on this host and was rolled back; the agent is holding at v{$agent->get('ahb_agent_version')} until a newer release ships.";
+		$agent_update_alert = "Agent v{$bundled} did not start, or did not keep running, on this host; the agent is holding at v{$agent->get('ahb_agent_version')} until a newer release ships.";
 		$agent_update_class = 'danger';
 	} elseif ($update_state === 'unsigned_build') {
 		$agent_update_alert = "Agent v{$bundled} is available, but the running agent was built without an update key and cannot self-update. Reinstall once from a published build (Run Plugin Installers on this management node).";

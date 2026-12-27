@@ -28,7 +28,8 @@
  *  - a run alive in another copy of the tree, whose lock file is not here, is
  *    live by its lock in the database;
  *  - a row a finished run left under its own token fails that run;
- *  - a tier that promises no side effects (safe) never sweeps.
+ *  - a tier that promises no side effects (safe) never sweeps;
+ *  - a delete that met a table another suite had just removed is made once more.
  *
  * The other runs are faked: a lock file this suite holds stands in for a live
  * run, one it leaves unheld for a dead run, and no file for an unknown one; a
@@ -318,6 +319,28 @@ try {
 	} else {
 		harness_skip('a forgotten row is named', 'event_manager not active here');
 	}
+
+	// ------------------------------------------------------------------
+	section('A table another suite took away while a row was deleted');
+
+	// A model whose first deletes fail as the server answers $asks.
+	$row_failing = function (string $asks, int $times) use ($db) {
+		return new class($db, $asks, $times) {
+			public int $tries = 0;
+			public function __construct(private PDO $db, private string $asks, private int $times) {}
+			public function permanent_delete() { if (++$this->tries <= $this->times) { $this->db->beginTransaction(); $this->db->query($this->asks); } }
+		};
+	};
+	$left = function ($row) use ($db): string {
+		try { harness_delete_through_model($row); return ''; }
+		catch (\Throwable $e) { if ($db->inTransaction()) { $db->rollBack(); } return (string)$e->getCode(); }
+	};
+	$gone = $row_failing('SELECT 1 FROM no_such_table_here', 1);
+	check($left($gone) === '' && $gone->tries === 2 && !$db->inTransaction(), 'the delete is made once more, and goes through');
+	$still = $row_failing('SELECT 1 FROM no_such_table_here', 2);
+	check($left($still) === '42P01' && $still->tries === 2, 'a second failure is said, not tried for ever');
+	$other = $row_failing('SELECT 1/0', 1);
+	check($left($other) === '22012' && $other->tries === 1, 'any other failure is said at once');
 
 	// ------------------------------------------------------------------
 	section('A no-side-effects tier never sweeps');

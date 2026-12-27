@@ -18,6 +18,7 @@
  * Exit 0 when the bundle is current (built, unchanged or carried), 1 when a
  * rebuild was needed and failed.
  *
+ * @version 1.1 - a rebuild that did not happen is refused in the words of the step that refused it
  * @version 1.0
  */
 
@@ -61,6 +62,6 @@ switch ($result['status']) {
 		echo "No agent source on this machine; agent_dist v{$bundled} carried forward unchanged.\n";
 		exit(0);
 	default:
-		fwrite(STDERR, "agent_dist is v{$bundled} but the agent source is v{$source}, and the rebuild failed. Fix the agent build and run this again.\n");
+		fwrite(STDERR, "agent_dist stays at v{$bundled}; the agent source is v{$source}.\n{$result['message']}\nFix that and run this again.\n");
 		exit(1);
 }
