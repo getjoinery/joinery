@@ -6,7 +6,8 @@
 # env: any
 # needs: []
 # timeout: 60
-# covers: [maintenance_scripts/dev_tools/follow_main.sh, public_html/includes/ReleaseCommit.php]
+# slow: true
+# covers: [maintenance_scripts/dev_tools/follow_main.sh, maintenance_scripts/install_tools/_site_db.sh, maintenance_scripts/install_tools/_config_value.php, public_html/includes/ReleaseCommit.php]
 #
 # follow_main.sh (dev's every-minute pull of main) run against a scratch clone
 # through FOLLOW_MAIN_REPO: a file whose mode alone differs from git is the
