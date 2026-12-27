@@ -19,7 +19,7 @@ actor pace, at most one run every two hours, seeds from 29001.
 | `reset.ps1` | Stops the devices, archives the last run to `C:\soak-win\evidence\`, wipes, provisions the next account and starts the devices. Called by `forever.ps1`. |
 | `device.ps1` | One device's supervisor (tasks `SoakWin-device-a`, `SoakWin-device-b`, as `soak-a` and `soak-b`): runs its daemon and starts it again whenever it exits. |
 | `provision.ps1` | Links one device to the run's account as that device's own account (tasks `SoakWin-provision-a`, `-b`). Called by `reset.ps1`. |
-| `build.ps1` | Builds the client and the orchestrator in `C:\src\sync`, runs jd-soak's tests, and stages both binaries for the next run (task `SoakWin-Build`). |
+| `build.ps1` | Builds the client and the orchestrator in `C:\src\sync`, runs jd-soak's tests, and stages both binaries for the next run when they pass (task `SoakWin-Build`). |
 | `fleet.json` | The fleet: two devices, each with its own copy of the program. |
 | `push.sh` | From the dev box: copies these scripts to the box, sends it a source tree (the repo's HEAD by default) and starts a build. |
 | `soak_win_pool.sh` | From the dev box: makes the next `soak-mac-win-N` accounts on the rig, adds them to the box's `accounts.txt`, and writes the box's `soak.env` if it has none. |
@@ -128,8 +128,10 @@ never started (see `reset.log`, `forever.log`).
 ## Changing it
 
 - **A new client:** `bash push.sh` (HEAD) or `bash push.sh DIR`. The build stages
-  `bin\*.new`; the next reset moves them into place and copies the program to
-  each device, so a run in flight is never touched.
+  `bin\*.new` once jd-soak's tests pass, and nothing when one fails
+  (`build.log` then ends `=== build exit` and a number other than 0); the next
+  reset moves them into place and copies the program to each device, so a run
+  in flight is never touched.
 - **Stop:** `New-Item C:\soak-win\STOP` ends the loop after the run in flight
   (or at once, between runs). Remove the file and start `SoakWin-Forever` to
   resume.

@@ -1,5 +1,5 @@
 # Build the Windows soak line's client and orchestrator, test the
-# orchestrator, and stage both for the next run.
+# orchestrator, and stage both for the next run once its tests pass.
 #
 # The source arrives as C:\soak-win\sync-src.tgz (push.sh puts it there) and
 # replaces the crates in C:\src\sync, whose target\ is kept so only what
@@ -91,7 +91,13 @@ try {
     Note "release build exit $built"
     if ($built -eq 0) {
         cmd /d /c "cargo test -p jd-soak >> `"$Log`" 2>&1"
-        Note "jd-soak tests exit $LASTEXITCODE"
+        $built = $LASTEXITCODE
+        Note "jd-soak tests exit $built"
+        # An orchestrator whose own tests fail would judge every run it saw,
+        # so nothing is staged and the line keeps what it runs.
+        if ($built -ne 0) { Note "nothing staged: the jd-soak tests failed" }
+    }
+    if ($built -eq 0) {
         New-Item -ItemType Directory -Force "$S\bin" | Out-Null
         foreach ($exe in 'joinery-drive.exe', 'jd-soak.exe') {
             Copy-Item "$Tree\target\release\$exe" "$S\bin\$exe.new" -Force

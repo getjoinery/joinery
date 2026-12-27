@@ -648,9 +648,11 @@ mod tests {
         let body = format!("recycled by {} at {:?}", std::process::id(), std::time::SystemTime::now());
         bed.write("root/gone.txt", &body);
         let root = bed.0.join("root");
-        // Trashed the way the daemon trashes, by the engine's own code.
+        // Trashed the way the daemon trashes, by the engine's own code, on a
+        // path built down from the root as the engine spells it: `\\?\C:\...`
+        // on Windows, where a path from the root as given is refused (S46).
         let vfs = jd_vfs::OsVfs::new(root.clone(), bed.0.join("spool")).unwrap();
-        vfs.trash(&root.join("gone.txt")).unwrap();
+        vfs.trash(&vfs.root_path().join("gone.txt")).unwrap();
         assert!(!root.join("gone.txt").exists());
 
         let sha = sha_of(&body);
