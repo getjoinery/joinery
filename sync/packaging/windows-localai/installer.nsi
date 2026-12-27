@@ -19,7 +19,10 @@
 Unicode true
 ManifestDPIAware true
 RequestExecutionLevel user
-SetCompressor /SOLID lzma
+; Stored as it is, so that a virus scanner sees the program inside. Packed into
+; one LZMA block, Microsoft Defender took this installer for a trojan
+; (Bearfoos.A!ml, a guess by its model) while it passed the program itself.
+SetCompress off
 ; A file that cannot be written stops the installer rather than being skipped.
 AllowSkipFiles off
 

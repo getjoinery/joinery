@@ -9,7 +9,7 @@ x64 only: the Ollama the app runs is an x64 build, which a Windows on ARM PC
 would only emulate (specs/joinery_local_ai_windows.md). It builds on an ARM64 PC too,
 through Visual Studio's x64 tools.
 
-The installer carries only the app (about 10 MB). The app downloads its pinned
+The installer carries only the app (about 4 MB). The app downloads its pinned
 Ollama (sync/jla/src/dist.rs) and the model itself. The installer is
 NSIS with `RequestExecutionLevel user`: no administrator and no UAC prompt
 (installer.nsi).
@@ -135,6 +135,16 @@ $setup = Join-Path $OutDir $name
 Write-Host '--- makensis ---'
 Invoke-Native $MakeNsis (@('/V2') + $nsisArgs + @("/DOUTFILE=$setup", (Join-Path $PSScriptRoot 'installer.nsi')))
 if ($Signing) { Invoke-Sign $setup }
+
+# Windows deletes a download its own scanner takes for a virus, also by mistake.
+# Report only: nothing is removed here. Exit code 2 is a finding, or no scan.
+$defender = Join-Path $env:ProgramFiles 'Windows Defender\MpCmdRun.exe'
+if (Test-Path $defender) {
+    Write-Host '--- scan by Microsoft Defender ---'
+    foreach ($made in $exe, $setup) { Invoke-Native $defender @('-Scan', '-ScanType', '3', '-File', $made, '-DisableRemediation') | Write-Host }
+} else {
+    Write-Warning 'Microsoft Defender is not on this PC: the installer was not scanned.'
+}
 
 # What sites link to: committed as public_html/plugins/joinery_ai/local_ai_app_windows.json.
 $pin = [ordered]@{

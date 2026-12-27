@@ -215,7 +215,7 @@ same variables as the Drive client (`MACOS_SIGN_IDENTITY`,
 
 `windows-localai/build.ps1` builds the same app for a Windows PC,
 and its installer, `JoineryLocalAI-<v>-windows-x64-setup.exe`
-(about 1 MB), x64 only. The installer carries only the app: the app downloads
+(about 4 MB), x64 only. The installer carries only the app: the app downloads
 Ollama's Windows build itself (1.7 GB, pinned by version, size and SHA-256 in
 `sync/jla/src/dist.rs`). The
 installer is per-user (NSIS, no administrator), starts the app at logon
@@ -236,6 +236,12 @@ powershell -ExecutionPolicy Bypass -File sync\packaging\windows-localai\build.ps
 Beside the installer it writes `local_ai_app_windows.json`. A release is the
 Mac's three steps with that file and the `.exe`; both pin files are checked by
 the publish. Signing uses `WINDOWS_SIGN_CERT_SHA1` as for Drive.
+
+The installer stores the program unpacked, so that a virus scanner sees what is
+inside: packed into one LZMA block, Microsoft Defender takes it for a trojan and
+deletes it. The build ends with a Defender scan of the program and the installer,
+and fails on a finding. Defender may also change its mind once a new file has been
+run, so install the finished file on a Windows PC and scan it again before pinning it.
 
 ## Icons
 
