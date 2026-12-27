@@ -26,7 +26,7 @@
  * installed copy and the uploaded one side by side, with Replace and
  * Discard. Replace queues the request with `replace: true`, which the
  * dispatcher turns into the installer's --replace: the installed copy is set
- * aside (kept beside the new one) only after the verdict and, for an
+ * aside (kept in .replaced/) only after the verdict and, for an
  * unsigned page theme or plugin, the acknowledgement — the warning path is
  * exactly as long as for a fresh install. A system extension is refused
  * here: every deploy replaces it with the shipped version, so a replacement
@@ -37,6 +37,7 @@
  * the URL, which carries only a request id or a staged directory name that
  * is checked against staging.
  *
+ * @version 1.12 - whatStops(): the warning says what an unsigned copy of a Joinery plugin cannot do
  * @version 1.11 - upload() refuses where a local fork may not be made (AbstractExtensionManager::forkRefusal)
  * @version 1.10 - fork_security_html(): the security fixes a local fork lacks, or that this is not known
  * @version 1.9 - fork_record_html(): what a local fork started from and which files differ, for the Plugins and
@@ -339,6 +340,7 @@ class PackageInstallPage {
 			'staged_dir' => $staged_dir,
 			// A refused replacement is still a replacement once acknowledged.
 			'replace'    => (($args['replace'] ?? false) === true),
+			'stops'      => $type === 'plugin' ? self::whatStops($manifest) : '',
 			'warning'    => PackageAcknowledgement::warning($verdict),
 			// The machine refuses it outright: the page says why and offers no button.
 			'refusal'    => PackageAcknowledgement::refusal(),
@@ -431,6 +433,37 @@ class PackageInstallPage {
 	}
 
 	/**
+	 * What does not work in a plugin Joinery did not build, or '' when its
+	 * manifest lists nothing under a contract that is for Joinery's own plugins
+	 * (PluginContracts::NOT_OURS). An edited copy of a Joinery plugin does.
+	 */
+	public static function whatStops(array $manifest): string {
+		$block = is_array($manifest['contracts'] ?? null) ? $manifest['contracts'] : array();
+		$internal = array();
+		foreach (array_keys(array_filter($block)) as $contract) {
+			if (PluginContracts::isInternal((string)$contract)) {
+				$internal[] = (string)$contract;
+			}
+		}
+		if ($internal === array()) {
+			return '';
+		}
+		$named = array();
+		foreach (array(
+			'encrypted files it keeps cannot be opened'                     => array('file_decrypt', 'file_decrypt_stream'),
+			'nobody on this site can change their encryption keys'          => array('vault_reseal', 'vault_reseal_model'),
+			'what it has opened is not cleared when a person locks their vault' => array('vault_wipe'),
+		) as $what => $contracts) {
+			if (array_intersect($internal, $contracts) !== array()) {
+				$named[] = $what;
+			}
+		}
+		$last = array_pop($named);
+		return 'It connects to parts of the site that only Joinery\'s own copy of a plugin may use. Those connections stop while this copy is installed'
+			. ($last === null ? '' : ': ' . ($named === array() ? '' : implode(', ', $named) . ', and ') . $last) . '.';
+	}
+
+	/**
 	 * The warning block, for a page's view: the owner's words, the package's
 	 * facts, the verdict, and the one button. FormWriter mints the token;
 	 * the button is the single-button action form that carries it.
@@ -492,7 +525,8 @@ class PackageInstallPage {
 			. '<p>' . $e($refused['warning']) . '</p>'
 			. '<table>' . $rows . '</table>'
 			. ($replacing ? '<p class="jy-unsigned-warning__second">It replaces the installed copy of '
-				. $e($refused['name']) . '; the previous copy is kept beside it.</p>' : '')
+				. $e($refused['name']) . '; the previous copy is kept.</p>' : '')
+			. (($refused['stops'] ?? '') !== '' ? '<p class="jy-unsigned-warning__second">' . $e($refused['stops']) . '</p>' : '')
 			. '<p class="jy-unsigned-warning__second">Installing it needs your second-factor confirmation. '
 			. 'Its database migrations run as the web server user rather than root, every superadmin is emailed, '
 			. 'and it is marked Unsigned on this page for as long as it is installed.</p>'
@@ -545,7 +579,7 @@ class PackageInstallPage {
 		);
 		$replace = AdminPage::action_button('Replace', $post_url, array(
 			'hidden'  => array('action' => 'replace_staged') + $hidden,
-			'confirm' => 'Replace the installed ' . $type . ' ' . $name . ' with the uploaded one? The previous copy is kept beside it.',
+			'confirm' => 'Replace the installed ' . $type . ' ' . $name . ' with the uploaded one? The previous copy is kept.',
 			'confirm_label' => 'Replace',
 			'class'   => 'btn btn-primary',
 		));

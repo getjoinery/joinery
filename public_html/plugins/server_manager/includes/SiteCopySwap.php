@@ -34,6 +34,7 @@
  * A swap made anywhere else would leave the copy signing as itself against a
  * row that no longer holds its key.
  *
+ * @version 1.13 - mgn_agent_update_since moves with the machine
  * @version 1.12 - no root password column moves with a machine: none is stored (specs/remove_emergency_root_access.md)
  * @version 1.11 - a sold provision stays with the site: only its machine columns move (PROVISION_MACHINE_COLUMNS),
  *                 so its order, billing row, relay slot and mail account are not removed with the old machine
@@ -69,7 +70,7 @@ class SiteCopySwap {
 		'mgn_last_host_report', 'mgn_last_host_report_time',
 		'mgn_agent_public_key', 'mgn_agent_kem_public_key', 'mgn_agent_kem_signature', 'mgn_agent_paired_time', 'mgn_agent_quiet_time', 'mgn_agent_last_poll',
 		'mgn_agent_version', 'mgn_agent_primitives', 'mgn_agent_recipes', 'mgn_agent_bundle_version',
-		'mgn_agent_log_access', 'mgn_agent_server_manager', 'mgn_agent_update_state', 'mgn_agent_update_offered', 'mgn_agent_bundle_state', 'mgn_agent_unseal_daemon',
+		'mgn_agent_log_access', 'mgn_agent_server_manager', 'mgn_agent_update_state', 'mgn_agent_update_offered', 'mgn_agent_update_since', 'mgn_agent_bundle_state', 'mgn_agent_unseal_daemon',
 		'mgn_script_trust', 'mgn_script_trust_since', 'mgn_script_trust_reason', 'mgn_script_trust_job_type',
 	);
 

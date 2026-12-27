@@ -105,6 +105,7 @@
  * errorsFor() with no $against compares unique values with every plugin on
  * disk, switched on or off; install, activation and sync name the active ones.
  *
+ * @version 1.9.1 - isOurs(), whether Joinery built a plugin; isInternal(), whether only such a plugin may list a contract
  * @version 1.9.0 - the object kind; the seven retired top-level keys are refused by errorsFor(), each naming its contract
  * @version 1.8.1 - errorsFor() refuses the retired top-level bootstrap key
  * @version 1.8.0 - unusableIn(): the active plugins that list a contract and did not have every entry read, for a caller that fails closed; sole() is built on it; manifestFor() (WP6)
@@ -1281,6 +1282,21 @@ class PluginContracts {
 			}
 		}
 		return self::$not_ours;
+	}
+
+	/**
+	 * Did Joinery build this plugin? False for one whose internal contract
+	 * entries nothing reads (notOurs()).
+	 *
+	 * @throws RuntimeException when the marks cannot be read
+	 */
+	public static function isOurs(string $plugin): bool {
+		return !isset(self::notOurs()[$plugin]);
+	}
+
+	/** Is this a declared contract that only a plugin Joinery built may list? */
+	public static function isInternal(string $contract): bool {
+		return (self::declarationOf($contract)['status'] ?? null) === 'internal';
 	}
 
 	/** @return string[] every plugin folder holding a plugin.json */

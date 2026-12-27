@@ -14,6 +14,7 @@ require_once(PathHelper::getIncludePath('includes/Globalvars.php'));
  * utils/install_extension.php. refreshFromUpstream() refuses at the door when
  * called under the web server.
  *
+ * @version 1.18 - a row marked unsigned or unlogged loses the mark when the signed copy is back on disk, as a found one does
  * @version 1.17 - refreshFromUpstream() refuses a verified package from a newer release than this site (PackageTooNewException)
  * @version 1.16 - the unsigned-package alert is plain text whatever the package calls itself (sendText())
  * @version 1.15 - a fetched extension is extracted under umask 022, whatever the caller's; the status a cleared row
@@ -791,33 +792,39 @@ abstract class AbstractExtensionManager {
     }
 
     /**
-     * Record diskVerdict() on a row no install path has judged. Every install
-     * (upload, marketplace, by name) writes its own verdict; a directory put
-     * in the tree by hand reaches the registry only through sync(), and
-     * without this it would carry no Unsigned badge and no health row.
+     * Record diskVerdict() on a row, where the files say something the row
+     * does not. Every install (upload, marketplace, by name) writes its own
+     * verdict; a directory put in the tree by hand reaches the registry only
+     * through sync(), and without this it would carry no Unsigned badge and
+     * no health row.
      *
      * A row with no verdict that is found is marked TRUST_FOUND: the event
      * log gets a row, and the superadmins are told when the package is new
-     * to the registry and can run code (a style theme cannot). A row marked
-     * found whose files verify again (the signed copy was put back) loses
-     * the mark. A row with any other verdict is an install's, and is left
-     * alone.
+     * to the registry and can run code (a style theme cannot).
+     *
+     * A row marked as not Joinery's (PluginContracts::NOT_OURS) whose files
+     * verify as signed loses the mark: a release, or a person, put the signed
+     * copy back, and the mark was about the files that are gone. Kept, it
+     * would leave Joinery's own plugin without its internal contracts, the
+     * vault hooks among them. Any other verdict of an install is left alone.
      *
      * @return string|null what was recorded: TRUST_FOUND, 'cleared', or null when nothing changed
      */
     protected function recordDiskVerdict($model, string $name, bool $is_new, bool $publisher_box, ?callable $verify = null): ?string {
         $column = $this->table_prefix . '_trust';
         $held = (string)$model->get($column);
-        if ($held !== '' && $held !== self::TRUST_FOUND) {
+        $not_ours = in_array($held, PluginContracts::NOT_OURS, true);
+        if ($held !== '' && !$not_ours) {
             return null;
         }
         $verdict = self::diskVerdict($this->getExtensionPath($name), $publisher_box, $verify);
-        if ($verdict === PackageSignature::SIGNED && $held === self::TRUST_FOUND) {
+        if ($verdict === PackageSignature::SIGNED && $not_ours) {
             $model->set($column, null);
             $model->save();
+            PluginContracts::forgetActiveSet();
             return 'cleared';
         }
-        if ($verdict !== self::TRUST_FOUND || $held === self::TRUST_FOUND) {
+        if ($verdict !== self::TRUST_FOUND || $not_ours) {
             return null;
         }
         $model->set($column, self::TRUST_FOUND);

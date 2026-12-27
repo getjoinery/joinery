@@ -632,8 +632,8 @@ function install_extension_kind(string $type, string $dir): string {
 
 /**
  * The unsigned restrictions that are a record rather than a limit: the row
- * says 'unsigned' for good, every superadmin is told, and the event log has
- * it. Root does this after the web user's half, so the trust value is root's
+ * says 'unsigned' until a copy Joinery signed is on disk again, every
+ * superadmin is told, and the event log has it. Root does this after the web user's half, so the trust value is root's
  * word and not the migration's.
  *
  * A style theme is the one unsigned package nobody is warned about: the

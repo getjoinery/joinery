@@ -49,6 +49,7 @@
  * entries: meets(). No read site relies on the activation check (errorsFor())
  * having run, because a release replaces a manifest after activation.
  *
+ * @version 1.2 - deployFaults(): what an upgrade's check asks, a plugin Joinery did not build named and not judged
  * @version 1.1 - an active plugin carrying the retired bootstrap key is unusable for every vault contract
  * @version 1.0
  */
@@ -178,6 +179,47 @@ class VaultDeclaredHooks {
 			}
 		}
 		return false;
+	}
+
+	/**
+	 * What is wrong with the vault hooks of the active plugins Joinery built,
+	 * for the check an upgrade makes on the code it has just put in place
+	 * (tests/deploy/bootstrap_test.php): 'unusable', one line for each contract
+	 * a plugin lists without every entry read and callable, and 'unmet', what
+	 * VaultConsumers::unmetObligations() says.
+	 *
+	 * A plugin Joinery did not build is in neither, and is named in 'not_ours'
+	 * when it would have been: nothing reads its entries on any release, and
+	 * no release replaces its files, so the site was like that before the
+	 * upgrade and stays like that when the upgrade is taken back. Every read
+	 * site still takes the closed answer for it.
+	 *
+	 * Empty lists when get() says 'unreadable'; the caller looks there first.
+	 *
+	 * @return array{unusable:string[],unmet:array<string,string[]>,not_ours:string[]}
+	 * @throws RuntimeException when who built the plugins cannot be read
+	 */
+	public static function deployFaults(): array {
+		$out = array('unusable' => array(), 'unmet' => array(), 'not_ours' => array());
+		foreach (self::get()['unusable'] as $contract => $plugins) {
+			foreach ($plugins as $plugin => $why) {
+				if (PluginContracts::isOurs((string)$plugin)) {
+					$out['unusable'][] = $plugin . ' (' . $contract . ': ' . $why . ')';
+				} else {
+					$out['not_ours'][(string)$plugin] = (string)$plugin;
+				}
+			}
+		}
+		foreach (VaultConsumers::unmetObligations() as $name => $missing) {
+			$plugin = (string)(VaultConsumers::declaration((string)$name)['plugin'] ?? '');
+			if ($plugin === '' || PluginContracts::isOurs($plugin)) {
+				$out['unmet'][$name] = $missing;
+			} else {
+				$out['not_ours'][$plugin] = $plugin;
+			}
+		}
+		$out['not_ours'] = array_values($out['not_ours']);
+		return $out;
 	}
 
 	/**

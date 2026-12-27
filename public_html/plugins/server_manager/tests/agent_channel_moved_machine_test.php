@@ -120,6 +120,20 @@ $r = $claim((int)$node->key, sodium_crypto_sign_secretkey($copy_machine));
 $node->load();
 check($r['status'] === 200 && (string)$node->get('mgn_joinery_version') === '0.8.401',
 	'a check-in that does not say (an older agent, a site whose files could not be read) leaves it standing', (string)$node->get('mgn_joinery_version'));
+// Since when an agent has been trying to take an update (IncidentSourceAgentUpdateRefused).
+$says = function (string $state, string $offered) use ($claim, $node, $copy_machine) {
+	$r = $claim((int)$node->key, sodium_crypto_sign_secretkey($copy_machine), null, array('update_state' => $state, 'update_offered' => $offered));
+	$node->load();
+	return $r['status'] === 200 ? (string)$node->get('mgn_agent_update_since') : 'status ' . $r['status'];
+};
+check($says('current', '1.84.2') === '', 'an agent that is up to date: no time');
+$since = $says('fetch_failed', '1.85.0');
+check($since !== '' && abs(time() - (int)strtotime($since . ' UTC')) < 60, 'the first check-in that says it is trying sets it', $since);
+$node->set('mgn_agent_update_since', '2026-01-02 03:04:05');
+$node->save();
+check(strpos($says('update_pending', '1.86.0'), '2026-01-02 03:04:05') === 0, 'and it stands while the state and the version on offer change');
+check($says('none', '') === '', 'and goes when nothing is on offer');
+check($says('no_binary', '1.86.0') === '' && $says('verify_failed', '1.86.0') === '', 'an offer it does not try, or one it refused, sets none');
 $r = $claim((int)$node->key, sodium_crypto_sign_secretkey($stranger));
 check($r['status'] === 401, 'a retired row\'s key that is not this switch-over\'s is refused', (string)$r['status']);
 $r = $claim((int)$node->key, sodium_crypto_sign_secretkey($old_machine), (int)$retired->key);

@@ -247,7 +247,8 @@ check(DeploymentHelper::nextReleasePatch(763, false, '', '0.8.763') === 763,
     'and so does one on a site that never received a release');
 check(DeploymentHelper::deliveredVersion(' 0.8.763 ', '0.8.763') && !DeploymentHelper::deliveredVersion('', ''),
     'the delivered number is compared trimmed, and nothing delivered matches nothing');
-check(strpos($publisher_src, 'DeploymentHelper::nextReleasePatch(') !== false,
+check(strpos($publisher_src, 'ReleaseNumber::next(') !== false
+        && strpos((string)file_get_contents(PathHelper::getIncludePath('plugins/server_manager/includes/ReleaseNumber.php')), 'DeploymentHelper::nextReleasePatch(') !== false,
     'the publisher chooses the next number by that rule');
 $exists_at = strpos($publisher_src, 'Check if this version already exists in the database');
 check(DeploymentHelper::atOrBelowDelivered('0.8.763', '0.8.763') && DeploymentHelper::atOrBelowDelivered('0.8.763', '0.8.1')

@@ -172,7 +172,7 @@ function admin_plugins_logic(array $input): LogicResult {
 				try {
 					if ($action === 'replace_staged') {
 						$root_request_id = PackageInstallPage::confirmReplace('plugin', $staged_dir, (int)$session->get_user_id());
-						$message = 'Root is asked to verify the uploaded plugin and replace the installed copy with it; the previous copy is kept beside it.';
+						$message = 'Root is asked to verify the uploaded plugin and replace the installed copy with it; the previous copy is kept.';
 						$message_type = 'success';
 					} else {
 						$name = PackageInstallPage::discard('plugin', $staged_dir);

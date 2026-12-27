@@ -731,7 +731,31 @@ foreach (array('', 'none', 'current', 'update_pending', 'fetch_failed', 'unsigne
 	check($refused->evaluate($node) === null, "Update state '{$state}': nothing");
 }
 check(strpos($refused->cleared_text($node), 'v1.66.0') !== false, 'The clear names the version now on offer');
-$set(array('mgn_agent_update_state' => null, 'mgn_agent_update_offered' => null, 'mgn_agent_version' => null, 'mgn_agent_public_key' => null));
+$ago = function (int $seconds) { return gmdate('Y-m-d H:i:s', time() - $seconds); };
+$last_poll = $node->get('mgn_agent_last_poll');
+foreach (array('fetch_failed', 'update_pending') as $state) {
+	$set(array('mgn_agent_update_state' => $state, 'mgn_agent_last_poll' => $ago(30), 'mgn_agent_update_since' => $ago(86400 - 600)));
+	check($refused->evaluate($node) === null, "'{$state}' for a little under a day: nothing");
+	$set(array('mgn_agent_update_since' => $ago(86400 + 60)));
+	$v = $refused->evaluate($node);
+	check(($v['severity'] ?? '') === 'warning' && strpos($v['title'], 'for a day') !== false && $v['detail']['On offer'] === '1.66.0'
+		&& $v['detail']['Running'] === '1.65.0' && strpos($v['detail']['Since'], gmdate('Y-m-d', time() - 86460)) === 0,
+		"'{$state}' for a day: a warning naming both versions and since when", json_encode($v));
+}
+$set(array('mgn_agent_update_since' => $ago(90600), 'mgn_agent_last_poll' => $ago(90000)));
+check($refused->evaluate($node) === null, 'ten minutes of it, then a machine that is off for 25 hours: nothing, it is not trying');
+$set(array('mgn_agent_last_poll' => null));
+check($refused->evaluate($node) === null, 'no check-in on record: nothing');
+$set(array('mgn_agent_last_poll' => $ago(30)));
+foreach (array('none', 'current', 'unsigned_build', 'no_binary') as $state) {
+	$set(array('mgn_agent_update_state' => $state));
+	check($refused->evaluate($node) === null, "'{$state}' however long: nothing");
+}
+$set(array('mgn_agent_update_state' => 'verify_failed'));
+check(($refused->evaluate($node)['severity'] ?? '') === 'critical', 'A refusal is still told as the refusal it is');
+$set(array('mgn_agent_update_state' => 'current'));
+check($refused->cleared_text($node) === 'The agent is up to date (v1.66.0).', 'The clear of an agent that took it says so', $refused->cleared_text($node));
+$set(array('mgn_agent_last_poll' => $last_poll, 'mgn_agent_update_since' => null, 'mgn_agent_update_state' => null, 'mgn_agent_update_offered' => null, 'mgn_agent_version' => null, 'mgn_agent_public_key' => null));
 
 // ---------------------------------------------------------------------------
 section('Unseal daemon');

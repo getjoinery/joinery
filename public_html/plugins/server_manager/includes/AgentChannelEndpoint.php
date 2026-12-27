@@ -41,6 +41,7 @@
  * data object itself, so a node cannot hand the plane a payload the plane will
  * store verbatim and later parse as its own.
  *
+ * @version 1.77 - a claim's update_state sets or clears mgn_agent_update_since
  * @version 1.76 - how many joins may wait is counted by where they came from (WaitingRequests), for a new request and
  *                for one that is asked again after it ran out, which is then recorded as asked from where it was
  * @version 1.75 - a result moves the staged rollout its job belongs to on now, as it does a site copy
@@ -1531,6 +1532,11 @@ class AgentChannelEndpoint {
 				if ($value !== (string)$node->get($column)) {
 					$node->set($column, $value);
 				}
+			}
+			if (!in_array((string)$in['update_state'], ManagedNode::AGENT_UPDATE_WAITING, true)) {
+				$node->set('mgn_agent_update_since', null);
+			} elseif (!$node->get('mgn_agent_update_since')) {
+				$node->set('mgn_agent_update_since', gmdate('Y-m-d H:i:s'));
 			}
 		}
 

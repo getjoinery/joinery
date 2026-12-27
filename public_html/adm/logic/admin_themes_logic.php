@@ -186,7 +186,7 @@ function admin_themes_logic(array $input): LogicResult {
 						}
 						if ($action === 'replace_staged') {
 							$root_request_id = PackageInstallPage::confirmReplace('theme', $staged_dir, (int)$session->get_user_id());
-							$message = 'Root is asked to verify the uploaded theme and replace the installed copy with it; the previous copy is kept beside it.';
+							$message = 'Root is asked to verify the uploaded theme and replace the installed copy with it; the previous copy is kept.';
 						} else {
 							$name = PackageInstallPage::discard('theme', $staged_dir);
 							$message = "The uploaded copy of '$name' is discarded. Nothing was changed.";

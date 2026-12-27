@@ -20,6 +20,7 @@
  *
  * Run: php tests/unit/extension_staging_test.php
  *
+ * @version 1.8 - what a refused archive leaves is looked for by its own mark: other suites stage beside it
  * @version 1.7 - the fork mark's call carries the record of the copy it replaced (fork_record.md D5)
  * @version 1.6 - on the publishing box a sandboxed plugin from disk is checked against the switch and recorded sandboxed
  * @version 1.5 - the publishing box refuses an unverified staged package ahead of the acknowledgement (D6);
@@ -104,9 +105,16 @@ foreach ($hostile as $label => $entries) {
 }
 
 // A staging failure must not leave the unpacked bytes lying around.
-$before = count(glob(PathHelper::getSiteRoot() . '/uploads/staging/*') ?: array());
-try { $manager->stage($zip_of('hostile.zip', array('index.php' => "<?php\n"))); } catch (Exception $e) {}
-check(count(glob(PathHelper::getSiteRoot() . '/uploads/staging/*') ?: array()) === $before,
+// Other suites stage packages in the same folder while this one runs, so what
+// is looked for is this archive's own file, by the mark inside it.
+$mark = 'refused-' . bin2hex(random_bytes(8));
+$refused = false;
+try { $manager->stage($zip_of('hostile.zip', array('index.php' => "<?php // $mark\n"))); } catch (Exception $e) { $refused = true; }
+$left = array_filter(array_merge(glob(PathHelper::getSiteRoot() . '/uploads/staging/*/index.php') ?: array(),
+	glob(PathHelper::getSiteRoot() . '/uploads/staging/*/*/index.php') ?: array()), function (string $file) use ($mark): bool {
+	return strpos((string)@file_get_contents($file), $mark) !== false;
+});
+check($refused && $left === array(),
 	'a refused archive leaves nothing in staging');
 
 section('Installing a staged package is root\'s to do, from its own copy');

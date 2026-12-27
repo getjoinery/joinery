@@ -878,8 +878,8 @@ answer. Root checks the acknowledgement against the second-factor marker
 (`PackageAcknowledgement`) and then installs under the **unsigned
 restrictions**: the plugin's table creation and migrations run as the web
 server user, never root; the row records `plg_trust = 'unsigned'` (`thm_trust`
-for a theme) and the page shows an **Unsigned** badge for as long as the row
-exists; every superadmin is emailed with the name, version, who approved it,
+for a theme) and the page shows an **Unsigned** badge until a copy Joinery
+signed is on disk again; every superadmin is emailed with the name, version, who approved it,
 when and from where; the event log has an `unsigned_package_installed` row;
 and the plugin's `host_installer` is never run. The health panel lists every
 unsigned plugin and theme present.
@@ -898,8 +898,10 @@ found in the site's files, and has an `unsigned_package_installed` event log
 row saying `found_on_disk=yes`; when the sync has just registered it and it
 can run code, every superadmin is emailed. `'found'` is not `'unsigned'`:
 nobody answered the warning for it, so installing it by name from disk is
-refused as for any unverified package. A found package that verifies as
-signed at a later sync loses the mark. A shipped package with a file changed
+refused as for any unverified package. A row marked `'found'`, `'unsigned'` or
+`'unlogged'` whose files verify as signed at a sync loses the mark: a release
+or a person put the signed copy back, and the plugin's entries under
+[internal contracts](#the-list) are read again. A shipped package with a file changed
 is a local edit, shown as Edited since install, and is not marked; nor is
 anything on the publishing box, whose tree is its source. The sync inside an
 install never judges: that verdict is root's to write when the install ends.
@@ -1615,7 +1617,7 @@ A contract may name one field whose value a single plugin holds (`unique`), such
 
 - **A block that is wrong is refused** when the plugin is installed or activated: a contract that does not exist, a missing or mistyped field, a field the contract does not have, a class the plugin does not declare or that core also declares, a class that is abstract or does not implement the contract's interface, a method its class does not declare as public and static, a unique value core holds, and a unique value an active plugin holds. Every sync reports the same for the active plugins, on the Plugins page and in `update_database`.
 - **Only an active plugin implements anything.** Entries are read in the order of the active plugins, and within a plugin in the order written (`PluginContracts::entries($contract)`, cached per request). An entry that is not usable is left out, and of two plugins holding one unique value the first keeps it.
-- A contract's status (alpha, beta, stable) is the one in [The list](#the-list). A contract marked `internal` in `contracts.json` is for Joinery's own plugins: entries listed under one by a plugin Joinery did not build (installed unsigned, or found in the site's files) are not read, and every sync says so.
+- A contract's status (alpha, beta, stable) is the one in [The list](#the-list). A contract marked `internal` in `contracts.json` is for Joinery's own plugins: entries listed under one by a plugin Joinery did not build (installed unsigned, or found in the site's files) are not read, every sync says so, and the warning before such a plugin is installed says what stops (`PackageInstallPage::whatStops()`).
 
 **A contract a plugin owns.** A plugin declares contracts of its own under `ownContracts` in its `plugin.json`, in the shape `contracts.json` uses, and reads their entries with `PluginContracts::entries('plugin.contract')` or `instances()`:
 

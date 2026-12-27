@@ -253,7 +253,7 @@ $sm_do = function (string $fn, array $args = array(), bool $btn_last = false): s
 			// What that comes to for this node, and whose number it is.
 			$site_days = (int)$node->get('mgn_backup_keep_days');
 			$kept_days = FleetBackupPolicy::retention_days($policy, $node);
-			echo '. <strong>Keeping ' . $kept_days . ' days:</strong> '
+			echo '. <strong>Keeping ' . $kept_days . ($kept_days === 1 ? ' day' : ' days') . ':</strong> '
 			   . htmlspecialchars($site_days <= 0
 			       ? 'the site has not reported its own setting yet, so its default of ' . BackupRunner::DEFAULT_KEEP_DAYS . ' days'
 			       : ($site_days >= (int)$policy['keep_days']

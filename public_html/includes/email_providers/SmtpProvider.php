@@ -12,6 +12,7 @@
  * forwarding relay. The EmailMessage→PHPMailer mapping lives once in
  * SmtpMailer::applyMessage().
  *
+ * @version 1.11 - validateConfiguration(): a server that asks for a sign-in needs its user name and password too
  * @version 1.10 - getSpfMechanism(): a server given as an address in numbers is authorized by it (ip4: or ip6:)
  * @version 1.9 - unansweredPortNote() asks a server given as an IPv6 address too
  * @version 1.8 - unansweredPortNote(): a failed connection to a server that never answered says the host may block
@@ -104,8 +105,21 @@ class SmtpProvider implements EmailServiceProvider, RawMessageRelay, SendReceipt
         $settings = Globalvars::get_instance();
         $errors = [];
 
-        if (empty($settings->get_setting('smtp_host'))) {
+        if (trim((string)$settings->get_setting('smtp_host')) === '') {
             $errors[] = 'SMTP host not configured';
+        }
+
+        // With authentication on, SmtpMailer signs in on every connection and
+        // sends nothing when that fails, so a missing half is a service that
+        // cannot send, however well the server answers. A relay that asks for
+        // no sign-in (the machine's own) has smtp_auth off.
+        if ($settings->get_setting('smtp_auth')) {
+            if (trim((string)$settings->get_setting('smtp_username')) === '') {
+                $errors[] = 'SMTP username not configured (authentication is on)';
+            }
+            if (trim((string)$settings->get_setting('smtp_password')) === '') {
+                $errors[] = 'SMTP password not configured (authentication is on)';
+            }
         }
 
         return [

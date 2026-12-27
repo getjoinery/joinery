@@ -19,6 +19,7 @@
  *
  * Run: php tests/run.php --only=tests/security/package_replace_test.php
  *
+ * @version 1.4 - the warning says what an unsigned copy of a Joinery plugin cannot do
  * @version 1.3 - the copy is set aside by DeploymentHelper::setAsidePackage(), run in deploy_preserve_fork_test
  * @version 1.2 - the fork's record: read before the old copy moves, never brought by an upload, carried
  *                after the mark (fork_record.md D5)
@@ -161,5 +162,27 @@ check($args === array('type' => 'theme', 'staged_dir' => 'theme_abc/oceanlook', 
 	'Replace queues type, staged_dir and replace: true, and nothing about trust');
 check(strpos($page, '$manager->isSystemExtension($name)') !== false,
 	'an upload naming a system extension is refused on the page');
+
+// ---------------------------------------------------------------------------
+section('The warning says what an unsigned copy of a plugin cannot do');
+
+check(PackageInstallPage::whatStops(array()) === '' && PackageInstallPage::whatStops(array('contracts' => 'x')) === ''
+	&& PackageInstallPage::whatStops(array('contracts' => array('no_such_contract' => array(array())))) === '',
+	'a plugin that lists nothing only ours may use: nothing to say');
+$stops = function (string ...$contracts): string {
+	return PackageInstallPage::whatStops(array('contracts' => array_fill_keys($contracts, array(array('class' => 'X', 'method' => 'y')))));
+};
+$general = 'It connects to parts of the site that only Joinery\'s own copy of a plugin may use. Those connections stop while this copy is installed';
+check($stops('site_link') === $general . '.' && $stops('vault_client_reseal') === $general . '.', 'one that lists any other: the general sentence alone', $stops('site_link'));
+check($stops('file_decrypt_stream') === $general . ': encrypted files it keeps cannot be opened.', 'its encrypted files', $stops('file_decrypt_stream'));
+$vault = $stops('file_decrypt', 'vault_reseal_model', 'vault_wipe');
+check($vault === $general . ': encrypted files it keeps cannot be opened, nobody on this site can change their encryption keys, '
+	. 'and what it has opened is not cleared when a person locks their vault.', 'files, keys and locking, each where it is listed', $vault);
+$refused = array('type' => 'plugin', 'name' => 'x', 'version' => '1', 'author' => 'a', 'file_count' => 1, 'verdict' => 'unsigned: x', 'request_id' => 'r',
+	'warning' => 'w', 'replace' => true);
+$page_stub = new class { public function getFormWriter($id) { return new FormWriterV2HTML5($id); } };
+check(strpos(PackageInstallPage::warning_html($refused + array('stops' => $vault), '/x', $page_stub), htmlspecialchars($vault, ENT_QUOTES, 'UTF-8')) !== false
+	&& strpos(PackageInstallPage::warning_html($refused + array('stops' => ''), '/x', $page_stub), 'connects to parts') === false,
+	'and the warning page carries it');
 
 harness_finish();

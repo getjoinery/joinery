@@ -107,57 +107,15 @@
 		$cli_patch = $rm[3];
 	}
 
-	// Auto-detect next version if not specified. Prefer the VERSION file as source of
-	// truth (it's authoritative for "what's currently published"); fall back to the
-	// last upg_upgrades row if VERSION doesn't exist yet.
+	// Auto-detect next version if not specified, by the rule the Upgrades form follows too.
 	if ($cli_major === null || $cli_minor === null || $cli_patch === null) {
-		require_once(PathHelper::getIncludePath('includes/LibraryFunctions.php'));
-		$current = LibraryFunctions::get_joinery_version();
-
-		if ($current !== '' && preg_match('/^(\d+)\.(\d+)\.(\d+)$/', $current, $m)) {
-			// A VERSION with no release row names a release that was prepared
-			// and not yet published: the previous publish wrote it, refused
-			// because the tree was not committed, and the owner has since
-			// committed it (specs/release_transparency.md D1). Publish THAT
-			// version; bumping again would mint a number for every retry.
-			$prepared = new MultiUpgrade(
-				array('major_version' => $m[1], 'minor_version' => $m[2], 'patch_version' => $m[3]), array(), 1);
-			$prepared->load();
-			// A number upstream delivered is spent, whatever the rows here
-			// say: a box that becomes the origin was installed from the one
-			// before it and may hold no row for the release it runs.
-			$next_patch = DeploymentHelper::nextReleasePatch((int)$m[3], $prepared->count() > 0,
-				(string)Globalvars::get_instance()->get_setting('upgrade_received_version'), $current);
-			$spent = $next_patch !== (int)$m[3];
-			$cli_major = $cli_major ?? $m[1];
-			$cli_minor = $cli_minor ?? $m[2];
-			$cli_patch = $cli_patch ?? $next_patch;
-			// A number whose statement reached the public log is spent even
-			// when its publish failed after logging: one number, one
-			// statement (ReleaseLogEntry).
-			while (class_exists('ReleaseLogEntry') && ReleaseLogEntry::versionLogged("{$cli_major}.{$cli_minor}.{$cli_patch}")) {
-				echo "{$cli_major}.{$cli_minor}.{$cli_patch} was logged publicly by a publish that did not finish, so it is not used again.\n";
-				$cli_patch++;
-			}
-			if (!$spent && "{$cli_major}.{$cli_minor}.{$cli_patch}" === $current) {
-				echo "VERSION names {$current}, which has no release yet: publishing it rather than the next number.\n";
-			}
-		} else {
-			$latest = new MultiUpgrade(array(), array('upgrade_id' => 'DESC'), 1);
-			$latest->load();
-			if ($latest->count() > 0) {
-				$last = $latest->get(0);
-				$cli_major = $cli_major ?? $last->get('upg_major_version');
-				$cli_minor = $cli_minor ?? $last->get('upg_minor_version');
-				$cli_patch = $cli_patch ?? ($last->get('upg_patch_version') + 1);
-				while (class_exists('ReleaseLogEntry') && ReleaseLogEntry::versionLogged("{$cli_major}.{$cli_minor}.{$cli_patch}")) {
-					$cli_patch++;
-				}
-			} else {
-				$cli_major = $cli_major ?? 0;
-				$cli_minor = $cli_minor ?? 8;
-				$cli_patch = $cli_patch ?? 1;
-			}
+		$given = array_map(static function ($part) { return $part === null ? null : (int)$part; }, array($cli_major, $cli_minor, $cli_patch));
+		$next_release = ReleaseNumber::next(...$given);
+		$cli_major = $next_release['major'];
+		$cli_minor = $next_release['minor'];
+		$cli_patch = $next_release['patch'];
+		foreach ($next_release['notes'] as $note) {
+			echo $note . "\n";
 		}
 	}
 

@@ -16,6 +16,7 @@
  * There is no plane-local queue and no other transport — the signing key is
  * root-only, and the root agent is its one reader.
  *
+ * @version 1.36 - the form offers the number the publisher would take (ReleaseNumber)
  * @version 1.35 - Update agent: on the site that writes new release numbers, a button that has this site's own agent
  *                  build itself from the agent's source and restart into it, with no release
  * @version 1.34 - a site upgraded by its management node offers the rollout with no publish too: with its release
@@ -446,26 +447,8 @@ if ($show_all) {
 	$display_rows = array_slice($live_rows, 0, $default_limit);
 }
 
-// Still needed for next-version auto-detection below.
-$upgrades = new MultiUpgrade([], ['upgrade_id' => 'DESC'], 50);
-$upgrades->load();
-
-// Auto-detect next version
+// The version this site runs, as VERSION names it.
 $current = LibraryFunctions::get_joinery_version();
-if ($current !== '' && preg_match('/^(\d+)\.(\d+)\.(\d+)$/', $current, $m)) {
-	$next_major = (int)$m[1];
-	$next_minor = (int)$m[2];
-	$next_patch = (int)$m[3] + 1;
-} elseif ($upgrades->count() > 0) {
-	$last = $upgrades->get(0);
-	$next_major = (int)$last->get('upg_major_version');
-	$next_minor = (int)$last->get('upg_minor_version');
-	$next_patch = (int)$last->get('upg_patch_version') + 1;
-} else {
-	$next_major = 0;
-	$next_minor = 8;
-	$next_patch = 1;
-}
 
 // Can this dashboard publish at all? Publishing is a job of this management
 // node's own agent, so the plane needs a record of itself whose agent carries
@@ -564,11 +547,9 @@ function publisher_matches_signed_release() {
 // next patch here is what made a bumped number one unremarkable click — the
 // CLI guard behind this form refuses it, but the form should not invite it.
 $may_mint = DeploymentHelper::mayMintReleaseVersion();
-if (!$may_mint && $current !== '' && preg_match('/^(\d+)\.(\d+)\.(\d+)$/', $current, $m)) {
-	$next_major = (int)$m[1];
-	$next_minor = (int)$m[2];
-	$next_patch = (int)$m[3];
-}
+$next_release = (!$may_mint && preg_match('/^(\d+)\.(\d+)\.(\d+)$/', (string)$current, $m))
+	? array('major' => (int)$m[1], 'minor' => (int)$m[2], 'patch' => (int)$m[3], 'notes' => array())
+	: ReleaseNumber::next();
 
 // A site that republishes has two things it can publish: what it runs, once,
 // and what its upgrade source offers, by applying it first (Apply and publish,
@@ -733,7 +714,10 @@ if ($root_publish) {
 } else {
 ?>
 <?php if ($may_mint): ?>
-<p class="text-muted">Build upgrade archives from the current management node source code, as a job of this node's own agent (<?php echo htmlspecialchars($self_node->get('mgn_name')); ?>). The version numbers default to the auto-detected next patch; override if you need a specific version.</p>
+<p class="text-muted">Build upgrade archives from the current management node source code, as a job of this node's own agent (<?php echo htmlspecialchars($self_node->get('mgn_name')); ?>). The version numbers are the ones a publish takes by itself; override them if you need a specific version.</p>
+<?php if ($next_release['notes']): ?>
+<div class="jy-callout jy-callout-info"><?php echo htmlspecialchars(implode(' ', $next_release['notes'])); ?></div>
+<?php endif; ?>
 <?php elseif ($apply_target !== ''): ?>
 <div class="jy-callout jy-callout-info">This site runs <?php echo htmlspecialchars($current); ?>, exactly what
 its upgrade source delivered, and the source now offers <?php echo htmlspecialchars($apply_target); ?>.
@@ -752,7 +736,7 @@ $formwriter->hiddeninput('action', '', ['value' => 'publish_upgrade']);
 $formwriter->hiddeninput(SmAdminCsrf::FIELD, '', ['value' => SmAdminCsrf::token()]);
 $formwriter->numberinput('version_major', 'Major', [
 	'required' => true,
-	'value'    => $next_major,
+	'value'    => $next_release['major'],
 	'min'      => 0,
 	'readonly' => !$may_mint,
 	// A browser that reloads the page puts back what the field held before; the
@@ -761,14 +745,14 @@ $formwriter->numberinput('version_major', 'Major', [
 ]);
 $formwriter->numberinput('version_minor', 'Minor', [
 	'required' => true,
-	'value'    => $next_minor,
+	'value'    => $next_release['minor'],
 	'min'      => 0,
 	'readonly' => !$may_mint,
 	'autocomplete' => 'off',
 ]);
 $formwriter->numberinput('version_patch', 'Patch', [
 	'required' => true,
-	'value'    => $next_patch,
+	'value'    => $next_release['patch'],
 	'min'      => 0,
 	'readonly' => !$may_mint,
 	'autocomplete' => 'off',

@@ -186,6 +186,21 @@ foreach (array('unsigned', 'unlogged', 'signed') as $installed) {
 	check($record->invoke($manager, $r, TLT_FIXTURE, false, false) === null && $trust_of() === $installed,
 		"a row an install judged ($installed) is left alone");
 }
+// The signed copy is back on disk: the mark was about the files that are gone.
+file_put_contents($fixture_dir . '/' . PackageSignature::MANIFEST_NAME, "fixture\n");
+foreach (array('unsigned' => 'cleared', 'unlogged' => 'cleared', 'sandboxed' => null, 'signed' => null) as $installed => $want) {
+	$r = Theme::get_by_theme_name(TLT_FIXTURE);
+	$r->set('thm_trust', $installed);
+	$r->save();
+	foreach (array(PackageSignature::TAMPERED, PackageSignature::UNLOGGED) as $other) {
+		check($record->invoke($manager, $r, TLT_FIXTURE, false, false, $says($other)) === null && $trust_of() === $installed,
+			"marked $installed, files that verify as $other: the mark stays");
+	}
+	check($record->invoke($manager, $r, TLT_FIXTURE, false, false, $says(PackageSignature::SIGNED)) === $want
+		&& $trust_of() === ($want === 'cleared' ? '' : $installed),
+		"marked $installed, files that verify as signed: " . ($want === 'cleared' ? 'the mark goes' : 'left alone'));
+}
+@unlink($fixture_dir . '/' . PackageSignature::MANIFEST_NAME);
 $r = Theme::get_by_theme_name(TLT_FIXTURE);
 $r->set('thm_trust', null);
 $r->save();

@@ -275,6 +275,8 @@ exec('cp -a ' . escapeshellarg($tree . '/public_html/plugins/good') . ' ' . esca
 $put($tree . '/public_html/theme/looks', array('theme.json' => '{"name":"looks","styles":["css/a.css"]}', 'css/a.css' => "body{}\n"));
 // Data folders and config/ are never walked: whatever is in them is not code the check owns.
 $put($tree, array('uploads/x.php' => "<?php evil();\n", 'config/anything.php' => "<?php\n", 'static_files/y.php' => "<?php\n"));
+// The agent files a site writes at the top of public_html: no release ships them, and nothing runs them.
+$put($tree, array('public_html/CLAUDE.md' => "# notes\n", 'public_html/GEMINI.md' => "# notes\n", 'public_html/My_notes-2.md' => "# notes\n"));
 $style = null;
 $core_verdict = null;
 $passed_over = null;
@@ -285,6 +287,32 @@ check($f === array(), 'a node-shaped tree of signed packages verifies, data fold
 	json_encode(array_map(function ($x) { return $x['what'] . ': ' . $x['verdict']->line(); }, $f)));
 check($passed_over === array(), 'the fourth argument keeps its place for the code check of the release before, and is handed back empty');
 check($style === array('looks'), 'an unsigned style theme is not a failure, and is named as passed over', json_encode($style));
+
+// Nothing else passes for an agent file, and one stands in no other package or place.
+foreach (array('public_html/GEMINI.md.php', 'public_html/x.php', 'public_html/.hidden.md', 'public_html/a.b.md', 'public_html/includes/CLAUDE.md', 'maintenance_scripts/CLAUDE.md') as $stray) {
+	$put($tree, array($stray => "x\n"));
+	$f = PackageSignature::verifyTree($tree, $keys_file);
+	check(count($f) === 1 && $f[0]['kind'] === 'core' && $f[0]['verdict']->verdict === PackageSignature::EXTRA_FILE && $f[0]['verdict']->file === $stray,
+		"$stray is a file nobody signed, beside the agent files", $f ? $f[0]['verdict']->line() : 'no failure');
+	unlink($tree . '/' . $stray);
+}
+symlink($tree . '/public_html/CLAUDE.md', $tree . '/public_html/LINK.md');
+$f = PackageSignature::verifyTree($tree, $keys_file);
+check(count($f) === 1 && $f[0]['verdict']->file === 'public_html/LINK.md', 'a link named like an agent file is not one', $f ? $f[0]['verdict']->line() : 'no failure');
+unlink($tree . '/public_html/LINK.md');
+file_put_contents($tree . '/public_html/plugins/good/CLAUDE.md', "x\n");
+$f = PackageSignature::verifyTree($tree, $keys_file);
+check(count($f) === 1 && $f[0]['name'] === 'good' && $f[0]['verdict']->file === 'CLAUDE.md', 'nor is one inside a plugin', $f ? $f[0]['verdict']->line() : 'no failure');
+unlink($tree . '/public_html/plugins/good/CLAUDE.md');
+foreach (array('CLAUDE.md', 'GEMINI.md', 'AGENTS.md', 'a-b_C9.md', 'CLAUDE.php.md', '-x.md', '.md', 'CLAUDE.MD', "CLAUDE.md\n", 'x.php') as $name) {
+	try {
+		AgentFile::validate_target_filename($name);
+		$ok = true;
+	} catch (AgentFileException $e) {
+		$ok = false;
+	}
+	check((preg_match(PackageSignature::AGENT_FILE_PATTERN, 'public_html/' . $name) === 1) === $ok, json_encode($name) . ($ok ? ' is' : ' is not') . ' a name the site may write, to the check and to the writer alike');
+}
 
 $put($tree . '/public_html/plugins/evil', array('plugin.json' => '{"name":"evil"}'));
 // A sandboxed plugin (manifest.json and src/) is code like any other: unsigned, it is a failure.

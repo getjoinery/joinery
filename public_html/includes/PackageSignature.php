@@ -37,6 +37,7 @@
  * The rule lives in core because the reader runs on nodes where the publisher
  * plugin is not active.
  *
+ * @version 1.16 - verifyTree() passes over the agent files a site writes at the top of public_html
  * @version 1.15 - packageEntries(): the folders verifyTree() judges in plugins/ and theme/, the replaced copies in
  *                REPLACED_DIR among them, each under the name of the package it was
  * @version 1.14 - PackageTooNewException, beside PackageUnverifiedException
@@ -166,6 +167,15 @@ class PackageSignature {
 	const EXCLUDED_SEGMENTS  = array('.git', 'cache', 'logs', 'uploads', 'backups', 'specs', '.claude', 'node_modules');
 	const EXCLUDED_TOP_LEVEL = array('config', 'vendor');
 	const EXCLUDED_BASENAMES = array('.gitignore', self::MANIFEST_NAME, self::SIGNATURE_NAME);
+
+	/**
+	 * An agent file (CLAUDE.md, GEMINI.md, a name an admin gave), which the
+	 * site writes at the top of public_html and no release ships
+	 * (AgentFile::validate_target_filename() holds the same pattern). It is
+	 * text nothing runs, so verifyTree() passes over one no manifest lists; a
+	 * listed file of such a name (LICENSE.md) is checked like any other.
+	 */
+	const AGENT_FILE_PATTERN = '~^public_html/[A-Za-z0-9][A-Za-z0-9_-]*\.md\z~';
 
 	/** Whether a site-root-relative path is left out of a manifest. */
 	public static function excluded(string $rel): bool {
@@ -696,6 +706,9 @@ class PackageSignature {
 				continue;
 			}
 			if (!isset($listed[$rel])) {
+				if ($walk !== null && preg_match(self::AGENT_FILE_PATTERN, $rel)) {
+					continue;
+				}
 				return new PackageVerdict(self::EXTRA_FILE, 'a file is present that the manifest does not list: ' . $sub,
 					$root, $verified_by, $sub);
 			}

@@ -299,7 +299,19 @@ check(!VaultDeclaredHooks::meets('wdh_a', 'reseals') && isset(VaultConsumers::un
 check(wdh_rotation_refuses(), 'a rotation is refused');
 check(wdh_hardened(VaultUnlock::capsForUser(1)), 'the window takes the hardened caps');
 check(VaultDeclaredHooks::sourceBlocked('wdh_tag'), 'and its file tag is not served as stored');
+// An upgrade is not taken back over it: it was so before, and no release replaces its files.
+$faults = VaultDeclaredHooks::deployFaults();
+check($faults['unusable'] === array() && !isset($faults['unmet']['wdh_a']) && !isset($faults['unmet']['wdh_b']) && $faults['not_ours'] === array('wdh_a'),
+	'an upgrade\'s check names it and does not judge it', json_encode($faults));
+PluginContracts::useNotOursForTest(array('wdh_b'));
+$stand_up(array('wdh_a' => json_decode(str_replace('wipeA', 'noSuchWipe', json_encode($manifest_a)), true), 'wdh_b' => $manifest_b));
+$faults = VaultDeclaredHooks::deployFaults();
+check(count($faults['unusable']) === 1 && strpos($faults['unusable'][0], 'wdh_a (vault_wipe: ') === 0 && isset($faults['unmet']['wdh_a']) && !in_array('wdh_a', $faults['not_ours'], true),
+	'and still judges a plugin of ours beside it', json_encode($faults));
 PluginContracts::useNotOursForTest(null);
+$stand_up(array('wdh_a' => $manifest_a, 'wdh_b' => $manifest_b));
+$faults = VaultDeclaredHooks::deployFaults();
+check($faults['unusable'] === array() && $faults['not_ours'] === array() && !isset($faults['unmet']['wdh_a']), 'with both ours and whole it finds nothing', json_encode($faults));
 
 // ---------------------------------------------------------------------------
 section('an active plugin whose manifest does not parse counts against every contract');

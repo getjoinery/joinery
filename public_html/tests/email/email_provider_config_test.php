@@ -23,6 +23,7 @@
  * tests/email/suites framework. The real-send checks move to the live tier
  * (email_send_delivery_test); nothing here touches the network.
  *
+ * @version 1.1 - SMTP with authentication on needs its user name and password
  * @version 1.0
  */
 
@@ -127,5 +128,23 @@ foreach ($provider_reqs as $key => $spec) {
 	}
 	check(empty($missing), "$key is configured with every required field", 'missing: ' . implode(', ', $missing));
 }
+
+section('SMTP is set up only when it can sign in');
+
+// Blank here is a space: a setting held empty in memory is read from its row.
+$smtp_with = function (string $auth, string $username, string $password, string $host = 'smtp.example.test'): array {
+	foreach (array('smtp_host' => $host, 'smtp_auth' => $auth, 'smtp_username' => $username, 'smtp_password' => $password) as $name => $value) {
+		harness_set_setting_mem($name, $value);
+	}
+	return SmtpProvider::validateConfiguration();
+};
+check($smtp_with('1', 'user', 'pw')['valid'], 'a server, a user name and a password: set up');
+$v = $smtp_with('1', 'user', ' ');
+check(!$v['valid'] && count($v['errors']) === 1 && strpos($v['errors'][0], 'password') !== false, 'no password: not set up, and the password is named', json_encode($v));
+$v = $smtp_with('1', ' ', 'pw');
+check(!$v['valid'] && count($v['errors']) === 1 && strpos($v['errors'][0], 'username') !== false, 'no user name: not set up, and the user name is named', json_encode($v));
+check($smtp_with('0', ' ', ' ')['valid'], 'a server that asks for no sign-in needs neither');
+$v = $smtp_with('0', 'user', 'pw', ' ');
+check(!$v['valid'] && $v['errors'] === array('SMTP host not configured'), 'no server: not set up', json_encode($v));
 
 harness_finish();

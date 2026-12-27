@@ -1318,7 +1318,7 @@ The email system uses a provider abstraction so that new email services can be a
 | Key | Label | Batch | Live API check | Notes |
 |---|---|---|---|---|
 | `mailgun` | Mailgun | Native (recipient-variables, 500/chunk) | Yes (domain show) | EU region supported via `mailgun_eu_api_link` |
-| `smtp` | SMTP | Per-recipient loop via PHPMailer | Yes (connect + auth) | Generic SMTP, works with any provider that supports it |
+| `smtp` | SMTP | Per-recipient loop via PHPMailer | Yes (connect + auth) | Generic SMTP, works with any provider that supports it. Counts as set up with a host and, while `smtp_auth` is on, a username and a password |
 | `sendgrid` | SendGrid | Native (personalizations, 1000/chunk) | Yes (`/v3/user/account`) | Global or EU region via `sendgrid_region`; supports sandbox mode and per-message click-tracking toggle |
 | `ses` | Amazon SES | Per-recipient SESv2 send loop (no native non-templated batch) | Yes (`GET /v2/email/account`) | Access key and secret both required; `ses_region` is an AWS region name (China `cn-*` and isolated `*-iso*` regions are refused, GovCloud works); optional Configuration Set for engagement tracking |
 | `postmark` | Postmark | Native (`/email/batch`, 500/chunk, per-recipient failure status) | Yes (`GET /server`) | Server token (not Account token); message stream selection (transactional vs broadcast); per-message open and link tracking |

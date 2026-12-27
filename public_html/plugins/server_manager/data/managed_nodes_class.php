@@ -2,6 +2,7 @@
 /**
  * ManagedNode - A remote Joinery server or container managed by the management node.
  *
+ * @version 1.99 - mgn_agent_update_since: since when the node's agent has been trying to take an update
  * @version 1.98 - while an API key is stored, where it is sent changes only at the key's level (authenticate_columns)
  * @version 1.97.1 - a slug is judged among live nodes only: a hidden node whose name a newer one took can still be saved
  * @version 1.97 - whether a site's hosting still bills is asked of the line that pays for it now, which a plan change moves
@@ -566,6 +567,9 @@ class ManagedNode extends SystemBase {
 		// A refusal here is an incident (IncidentSourceAgentUpdateRefused).
 		'mgn_agent_update_state'   => array('type'=>'varchar(24)'),
 		'mgn_agent_update_offered' => array('type'=>'varchar(20)'),
+		// Since when the agent has reported a state of AGENT_UPDATE_WAITING and
+		// no other. Empty while its last report is anything else.
+		'mgn_agent_update_since'   => array('type'=>'timestamp(6)'),
 		// A siteless machine's verdict on the support bundle on offer
 		// (current, unlogged, verify_failed); empty where none was reported.
 		'mgn_agent_bundle_state' => array('type'=>'varchar(24)'),
@@ -622,6 +626,9 @@ class ManagedNode extends SystemBase {
 		'retired'        => 'Retired source',
 		'held'           => 'Held stopped',
 	);
+
+	/** The states of mgn_agent_update_state an agent leaves by itself: it tries again, or waits for a job to end. */
+	const AGENT_UPDATE_WAITING = array('fetch_failed', 'update_pending');
 
 	/**
 	 * Bring the held state of the site rows on a Docker host into line with
