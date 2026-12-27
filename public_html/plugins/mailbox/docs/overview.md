@@ -4278,6 +4278,42 @@ the one picked. On save the editor calls `InboundEmailMailboxGrant::sync_for_ali
 which diffs the set (insert added, delete removed). Grants cascade-delete with
 either the alias or the user.
 
+**Opening a mailbox in use is confirmed first, and every change is written down**
+(`MailboxAccessChanges`, `includes/MailboxAccessChanges.php`). Two things hand a
+mailbox's mail to someone: a grant, and a forwarding address on the mailbox or in
+a filter. A third takes it from the people who have it: the mailbox stops getting
+the mail of its address, because it or its domain is renamed, switched off or put
+in the trash, or it moves to another domain. That one is written down and not
+asked.
+
+A mailbox is *in use* once somebody holds it or it has mail. When an admin who
+does not hold it saves a new grant or a new forwarding address, or changes which
+mail a forwarding filter matches, the alias editor and the Filters page come back
+unsaved, say who uses the mailbox and what the change does, and ask for a tick;
+the Gmail filter import asks on its preview, and Enable on a switched-off
+forwarding filter asks as its button is pressed. Restoring a mailbox or its domain
+from the trash, and switching a mailbox on, write down where it forwards and ask
+nothing; a mailbox in the trash is not edited until it is restored. The tick
+carries the key of the change that was shown, so it confirms that change and no
+other. A filter for every mailbox in a domain asks when one the admin does not
+hold is in use.
+
+The models write the record, in the transaction of the change, so a change whose
+record cannot be written is not made: a grant's `save()` and `permanent_delete()`
+for each person added or removed, `InboundEmailAlias::save()` and
+`InboundEmailFilter::save()` for each address that mail starts going to
+(`new_forwards()`, `new_forward()`), and `InboundEmailAlias::save()` or
+`InboundEmailDomain::save()` for the mailbox's own address once its mail no longer
+arrives there. The relay is told of the change once, after the commit
+(`MailboxAccessChanges::together()`). The record is one `mail_access_change` row
+in the general event log with the note `alias={id} domain={id}
+change={given|removed|forward|stopped}` and `user={id}`, `to={address}` or
+`address={address}`; `alias=0` is a filter for the whole domain. A change with no
+signed-in person behind it (an install script) writes none. The holders read the
+last 90 days under *Changes to who gets your mail* in their Email settings, admins
+at the foot of the alias editor. The editor of a connected (IMAP) mailbox, level
+10, writes the same record and asks nothing.
+
 The reader's **left rail** is a switcher over the addresses the viewer has been
 granted, each independently badged with its unread count, each with its folders
 beneath it. Selecting one scopes the whole reader to that mailbox.

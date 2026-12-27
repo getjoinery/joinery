@@ -14,6 +14,7 @@
  * Members with an end-to-end encrypted (Fortress) mailbox also set where their
  * own AI model answers, through the mailbox/device_ai_host API action.
  *
+ * @version 1.5.0 - access_changes: who was given each of the member's mailboxes, and where its mail is forwarded, last 90 days
  * @version 1.4.0 - looked_at: who has read each of the member's mailboxes without a grant, last 90 days (MailboxReadAudit)
  * @version 1.3.0 - device_ai_site_model: the site's own model, offered with one click
  * @version 1.2.0 - has_fortress, device_ai_origin: where the member's own AI model answers
@@ -45,6 +46,7 @@ function mailbox_settings_page_logic(array $input): LogicResult {
 			'address'   => (string)$alias->get_full_address(),
 			'signature' => InboundEmailMailboxGrant::signatureFor($user_id, intval($alias->key)),
 			'fortress'  => $alias->security_level() === InboundEmailDomain::LEVEL_FORTRESS,
+			'domain_id' => intval($alias->get('iea_ied_inbound_email_domain_id')),
 		);
 	}
 	usort($mailboxes, function ($a, $b) { return strcasecmp($a['address'], $b['address']); });
@@ -80,6 +82,15 @@ function mailbox_settings_page_logic(array $input): LogicResult {
 		$looked_at[$mb['alias_id']] = array_values($groups);
 	}
 
+	// Who was given each mailbox, who lost it, and where its mail is forwarded.
+	$access_changes = array();
+	foreach ($mailboxes as $mb) {
+		$access_changes[$mb['alias_id']] = array_map(function ($change) use ($tz) {
+			$change['when'] = LibraryFunctions::convert_time($change['time'], 'UTC', $tz, 'M j, Y g:i a');
+			return $change;
+		}, MailboxAccessChanges::forMailbox($mb['alias_id'], $mb['domain_id']));
+	}
+
 	return LogicResult::render(array(
 		'session'        => $session,
 		'settings'       => $settings,
@@ -87,6 +98,8 @@ function mailbox_settings_page_logic(array $input): LogicResult {
 		// alias id => the reads of that mailbox by non-holders, newest first.
 		'looked_at'      => $looked_at,
 		'looked_at_days' => MailboxReadAudit::HOLDER_VIEW_DAYS,
+		// alias id => the changes to who gets that mailbox's mail, newest first.
+		'access_changes' => $access_changes,
 		// Importing old mail is a deployment switch, so the way to it only
 		// appears where there is something to reach.
 		'import_enabled' => (bool)$settings->get_setting('mailbox_import_enabled'),

@@ -43,6 +43,8 @@
  * Either one hardens its holders (userHasHardenedDomain): short unlock-window
  * caps.
  *
+ * @version 1.23 - save() writes down, on each mailbox, that a renamed or switched-off domain stops its mail
+ *   (MailboxAccessChanges)
  * @version 1.22 - a domain is judged on every save of a live row, so one is not restored beside a newer row of its name
  * @version 1.21 - unmatched_policy(): what becomes of mail for an address no mailbox answers, the one answer the router, the status word and the Setup tab read
  * @version 1.20 - $anchor_fact = 'domain': every row carries a Fortress anchor seal
@@ -84,19 +86,42 @@ class InboundEmailDomain extends SystemBase {
 		permanent_delete as private permanentDeleteNotifyingRelay;
 	}
 
-	/**
-	 * Deleting the last row for a domain takes its Joinery Direct signing
-	 * identities with it. They are minted for a domain this deployment is
-	 * authoritative for (the mailbox's authority resolver reads this table),
-	 * so with the row gone none of them can sign or be minted again, and
-	 * nothing else removes them: they name the domain by text, not by key.
-	 */
+	/** Renaming or switching off a domain is written down on each mailbox it stops the mail of, or not made. */
 	public function save($debug = false) {
-		$result = $this->saveNotifyingRelay($debug);
+		$lost = $debug ? array() : $this->lost_addresses();
+		if ($lost) {
+			$result = MailboxAccessChanges::together(function () use ($debug, $lost) {
+				$result = $this->saveNotifyingRelay($debug);
+				foreach ($lost as $alias_id => $address) {
+					MailboxAccessChanges::stopped($alias_id, intval($this->key), $address);
+				}
+				return $result;
+			});
+		} else {
+			$result = $this->saveNotifyingRelay($debug);
+		}
 		if (!$debug) {
 			$this->keep_direct_key_custody();
 		}
 		return $result;
+	}
+
+	/**
+	 * The addresses this save takes from their mailboxes, by mailbox: every
+	 * live one's, when the domain is renamed or switched off. (Deleting a
+	 * domain puts its mailboxes in the trash, and each writes its own.)
+	 */
+	private function lost_addresses(): array {
+		if ($this->key === NULL || !$this->access_stored('ied_is_enabled') || $this->access_stored('ied_delete_time')
+				|| ($this->get('ied_is_enabled')
+					&& strcasecmp((string)$this->access_stored('ied_domain'), trim((string)$this->get('ied_domain'))) === 0)) {
+			return array();
+		}
+		$out = array();
+		foreach (new MultiInboundEmailAlias(array('domain_id' => intval($this->key), 'deleted' => false, 'iea_is_enabled' => true)) as $alias) {
+			$out[intval($alias->key)] = $alias->get('iea_alias') . '@' . $this->access_stored('ied_domain');
+		}
+		return $out;
 	}
 
 	/**
@@ -121,6 +146,13 @@ class InboundEmailDomain extends SystemBase {
 		}
 	}
 
+	/**
+	 * Deleting the last row for a domain takes its Joinery Direct signing
+	 * identities with it. They are minted for a domain this deployment is
+	 * authoritative for (the mailbox's authority resolver reads this table),
+	 * so with the row gone none of them can sign or be minted again, and
+	 * nothing else removes them: they name the domain by text, not by key.
+	 */
 	public function permanent_delete($debug = false) {
 		$domain = strtolower(trim((string)$this->get('ied_domain')));
 		$result = $this->permanentDeleteNotifyingRelay($debug);

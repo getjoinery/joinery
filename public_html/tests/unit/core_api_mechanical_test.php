@@ -429,6 +429,7 @@ $rule_permitted = array(
 	'plugins/mailbox/includes/ForwardConfirmation.php' => 'the person at a forwarding destination agrees to it, signed out: the mailed token is the authority',
 	'plugins/mailbox/includes/MailboxDrafts.php' => 'a draft\'s own purges after the grant and authorship checks (loadDraftInScope, canAccess)',
 	'plugins/mailbox/includes/MailboxFortressParse.php' => 'a refused device parse removes the part Files it made; standing() checked the sealed owner',
+	'plugins/mailbox/includes/MailboxAccessChanges.php' => 'the event-log row of a mailbox given to someone, taken away or forwarded somewhere new, in the transaction of the change its model just admitted',
 	'plugins/mailbox/includes/DeliverabilityReportDownload.php' => 'the event-log row a report original\'s download writes, once Access::decide(personal:write) admitted the download',
 	'plugins/mailbox/includes/MailboxRelayPin.php' => 'storing a mailbox\'s relay pin after grantedAlias checked the caller\'s grant',
 	'plugins/mailbox/includes/MailboxSender.php' => 'deleting a sent Fortress draft after loadDraftInScope checked grant and author',

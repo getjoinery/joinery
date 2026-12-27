@@ -37,6 +37,7 @@
  * wrapper differs.
  *
  * @see specs/implemented/inbound_email_filters.md
+ * @version 1.16 - save() writes down a filter that starts forwarding mail to an address (MailboxAccessChanges)
  * @version 1.15 - switching a stored filter off is never refused
  * @version 1.14 - a rule's forward is relayed from the message in hand and logged by what the relay answered;
  *   the match log names its message, and carries no sender for sealed mail
@@ -69,6 +70,16 @@ require_once(PathHelper::getIncludePath('plugins/mailbox/data/inbound_email_alia
 require_once(PathHelper::getIncludePath('plugins/mailbox/data/inbound_email_logs_class.php'));
 
 class InboundEmailFilterException extends SystemBaseException {}
+
+/** A save that must be confirmed first; $ask is the question (MailboxAccessChanges::confirmation()). */
+class InboundEmailFilterUnconfirmedException extends InboundEmailFilterException {
+	public $ask;
+
+	public function __construct(array $ask) {
+		parent::__construct(MailboxAccessChanges::notSavedYet());
+		$this->ask = $ask;
+	}
+}
 
 class InboundEmailFilter extends SystemBase {
 	public static $prefix = 'ief';
@@ -213,6 +224,46 @@ class InboundEmailFilter extends SystemBase {
 			trim((string)$this->get('ief_forward_ack_destination')),
 			trim((string)$this->get('ief_action_forward_to'))
 		) === 0;
+	}
+
+	/**
+	 * The address this save would start forwarding to, or null: the filter is on
+	 * and forwards, and as stored it did not forward the same mail there. A
+	 * filter whose mailbox or criteria change may match other mail, so it counts.
+	 */
+	function new_forward(): ?string {
+		$to = $this->forwards_to($this->get('ief_is_enabled') ?? true, $this->get('ief_delete_time'), $this->get('ief_action_forward_to'));
+		if ($to === null || $this->key === NULL) {
+			return $to;
+		}
+		foreach (array_keys(static::$field_specifications) as $column) {
+			$decides_mail = strpos($column, 'ief_match_') === 0
+				|| in_array($column, array('ief_iea_inbound_email_alias_id', 'ief_ied_inbound_email_domain_id'), true);
+			if ($decides_mail && $this->value_changes($column)) {
+				return $to;
+			}
+		}
+		return $to === $this->forwards_to($this->access_stored('ief_is_enabled'), $this->access_stored('ief_delete_time'),
+			$this->access_stored('ief_action_forward_to')) ? null : $to;
+	}
+
+	private function forwards_to($enabled, $deleted, $address): ?string {
+		$address = strtolower(trim((string)$address));
+		return $enabled && !$deleted && $address !== '' ? $address : null;
+	}
+
+	/** A save that starts forwarding somewhere new is written down with it, or not made. */
+	public function save($debug = false) {
+		$to = $debug ? null : $this->new_forward();
+		if ($to === null) {
+			return parent::save($debug);
+		}
+		return DbConnector::transaction(function () use ($debug, $to) {
+			$result = parent::save($debug);
+			MailboxAccessChanges::forwarding(intval($this->get('ief_iea_inbound_email_alias_id')),
+				intval($this->get('ief_ied_inbound_email_domain_id')), $to);
+			return $result;
+		});
 	}
 
 	/** Record the acknowledgment against the destination it was given for. */

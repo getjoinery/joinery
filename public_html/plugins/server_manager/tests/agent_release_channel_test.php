@@ -359,7 +359,9 @@ if (!is_file($real_src . '/update.go')) {
 		&& $rb[1] === AgentDistPublisher::ROLLED_BACK_BUILDS_SUFFIX,
 		'ROLLED_BACK_BUILDS_SUFFIX is the agent\'s own rejectedBuildPath()', $rb[1] ?? 'not found');
 	check(strpos($updater, 'b.WriteString(r.version + "\n" + r.sum + "\n")') !== false
-		&& strpos($updater, 'return os.WriteFile(path, []byte(b.String()), 0644)') !== false,
+		&& strpos($updater, 'return replaceFile(path, []byte(b.String()))') !== false
+		&& preg_match('/func replaceFile\(.*?\n}/s', (string)file_get_contents($real_src . '/releaselog.go'), $rf) === 1
+		&& strpos($rf[0], 'tmp.Chmod(0o644)') !== false,
 		'and the agent writes it as a version line then a hash line for each build, readable by everyone');
 }
 

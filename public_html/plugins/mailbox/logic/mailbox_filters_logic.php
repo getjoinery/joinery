@@ -21,6 +21,7 @@
  *
  * @see specs/implemented/inbound_email_filters.md
  * @see specs/inbound_email_filter_import.md
+ * @version 2.5 - a filter that forwards mail of a mailbox in use, and not one's own, is confirmed first (MailboxAccessChanges)
  * @version 2.4 - a filter that cannot be switched on says why
  * @version 2.3 - turning a filter on or off, deleting, saving and importing are a POST only
  * @version 2.2 - text cut to a length is cut between characters, never inside one
@@ -148,6 +149,7 @@ function mailbox_filters_logic(array $input, array $mount = array()): LogicResul
 			'active_scope_label' => $scope['options'][$active_scope] ?? $active_scope,
 			'candidates'         => $candidates,
 			'import_xml'         => $xml,
+			'confirm_change'     => _filter_import_confirmation($candidates, null, $active_scope, $scope['alias_domain']),
 			'session'            => $session,
 			'settings'           => $settings,
 		));
@@ -161,6 +163,26 @@ function mailbox_filters_logic(array $input, array $mount = array()): LogicResul
 		$checked = (isset($input['import_row']) && is_array($input['import_row']))
 			? array_map('intval', array_keys($input['import_row'])) : array();
 		try {
+			// The tick answers for every filter the preview offered; it is owed
+			// once one that forwards is among the checked.
+			$candidates = InboundEmailFilter::parseGmailExport($xml);
+			$confirm_change = _filter_import_confirmation($candidates, null, $active_scope, $scope['alias_domain']);
+			if ($confirm_change !== null && !MailboxAccessChanges::confirmed($input, $confirm_change)
+					&& _filter_import_confirmation($candidates, $checked, $active_scope, $scope['alias_domain']) !== null) {
+				return LogicResult::render(array(
+					'mode'               => 'import_preview',
+					'scope_options'      => $scope['options'],
+					'active_scope'       => $active_scope,
+					'active_scope_label' => $scope['options'][$active_scope] ?? $active_scope,
+					'candidates'         => $candidates,
+					'checked_rows'       => $checked,
+					'import_xml'         => $xml,
+					'confirm_change'     => $confirm_change,
+					'error'              => MailboxAccessChanges::notSavedYet(),
+					'session'            => $session,
+					'settings'           => $settings,
+				));
+			}
 			$summary = _filter_import_confirm($xml, $checked, $active_scope, $scope['alias_domain']);
 		} catch (\Throwable $e) {
 			return LogicResult::render(array(
@@ -213,6 +235,7 @@ function mailbox_filters_logic(array $input, array $mount = array()): LogicResul
 				'scope_options' => $scope['options'],
 				'label_options' => _filter_label_options($values['scope']),
 				'forward_ack_domain' => _filter_forward_ack_domain($values['scope']),
+				'confirm_change' => $e instanceof InboundEmailFilterUnconfirmedException ? $e->ask : null,
 				'error'         => $e->getMessage(),
 				'session'       => $session,
 				'settings'      => $settings,
@@ -492,6 +515,7 @@ function _filter_collect_input(array $input): array {
 		'ief_action_forward_to'=> trim((string)($input['ief_action_forward_to'] ?? '')),
 		'ief_forward_ack'      => !empty($input['ief_forward_ack']),
 		'apply_existing'       => !empty($input['apply_existing']),
+		MailboxAccessChanges::FIELD => $input[MailboxAccessChanges::FIELD] ?? '',
 	);
 }
 
@@ -616,6 +640,17 @@ function _filter_save(array $v, array $alias_domain): InboundEmailFilter {
 		$filter->set('ief_match_size_bytes', null);
 	}
 
+	// Forwarding the mail of a mailbox in use is asked first, before anything
+	// below writes (a new label). An address that is none is refused at the save.
+	$filter->set('ief_action_forward_to', $v['ief_action_forward_to'] !== '' ? $v['ief_action_forward_to'] : null);
+	$new_forward = $filter->new_forward();
+	if ($new_forward !== null && filter_var($new_forward, FILTER_VALIDATE_EMAIL)) {
+		$ask = MailboxAccessChanges::confirmation(intval($alias_id), intval($domain_id), array(), array($new_forward));
+		if ($ask !== null && !MailboxAccessChanges::confirmed($v, $ask)) {
+			throw new InboundEmailFilterUnconfirmedException($ask);
+		}
+	}
+
 	// Actions. The label is one of the filter's mailbox's — a label id, or 'new' to
 	// mint one inline (Gmail's "New label…"); a domain-wide filter cannot apply one.
 	$filter->set('ief_action_ilb_inbound_email_label_id', _filter_resolve_label($v, $alias_id));
@@ -625,7 +660,6 @@ function _filter_save(array $v, array $alias_domain): InboundEmailFilter {
 	$filter->set('ief_action_mark_spam', $v['ief_action_mark_spam']);
 	$filter->set('ief_action_never_spam', $v['ief_action_never_spam']);
 	$filter->set('ief_action_delete', $v['ief_action_delete']);
-	$filter->set('ief_action_forward_to', $v['ief_action_forward_to'] !== '' ? $v['ief_action_forward_to'] : null);
 
 	// Forwarding off a protected domain is an egress and needs the operator to
 	// say so in writing (specs/implemented/sealed_content_egress.md § resolved decision 7).
@@ -733,9 +767,21 @@ function _filter_list_rows(string $scope = ''): array {
 			'criteria'  => _filter_criteria_summary($f),
 			'actions'   => _filter_action_summary($f),
 			'pending'   => (bool)$f->get('ief_apply_existing_pending'),
+			'confirm_enable' => _filter_enable_question($f),
 		);
 	}
 	return $rows;
+}
+
+/** What switching this filter on must have confirmed (it starts forwarding a mailbox in use), or ''. */
+function _filter_enable_question(InboundEmailFilter $f): string {
+	$to = strtolower(trim((string)$f->get('ief_action_forward_to')));
+	if ($f->get('ief_is_enabled') || $to === '') {
+		return '';
+	}
+	$ask = MailboxAccessChanges::confirmation(intval($f->get('ief_iea_inbound_email_alias_id')),
+		intval($f->get('ief_ied_inbound_email_domain_id')), array(), array($to));
+	return $ask === null ? '' : $ask['text'] . ' Switch it on?';
 }
 
 /** Compact human summary of a filter's criteria for the list. */
@@ -894,6 +940,25 @@ function _filter_import_confirm(string $xml, array $checked, string $scope, arra
 			: '; ' . $deleteFlagged . ' filters delete mail and were imported disabled — review and enable them';
 	}
 	return $summary . '.';
+}
+
+/**
+ * What an import must have confirmed (MailboxAccessChanges::confirmation()): the
+ * addresses its filters would forward to. $checked limits it to those rows,
+ * null takes every importable one. A filter that deletes is imported switched
+ * off, so it forwards nothing until somebody switches it on, which asks then.
+ */
+function _filter_import_confirmation(array $candidates, ?array $checked, string $scope, array $alias_domain): ?array {
+	list($alias_id, $domain_id) = _filter_scope_to_ids($scope, $alias_domain);
+	$addresses = array();
+	foreach ($candidates as $i => $cand) {
+		$to = strtolower(trim((string)($cand['fields']['ief_action_forward_to'] ?? '')));
+		if ($to !== '' && !empty($cand['importable']) && empty($cand['fields']['ief_action_delete'])
+				&& ($checked === null || in_array($i, $checked, true))) {
+			$addresses[] = $to;
+		}
+	}
+	return $domain_id ? MailboxAccessChanges::confirmation(intval($alias_id), $domain_id, array(), $addresses) : null;
 }
 
 /** True when a parsed candidate does something besides apply a label. */

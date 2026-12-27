@@ -17,7 +17,9 @@
  *
  * Run: php tests/run.php test-db --filter=relay_map_notify
  *
- * @version 1.0
+ * RelayMapSync::once() holds the push until the work inside it is over.
+ *
+ * @version 1.1 - once()
  */
 
 require_once(__DIR__ . '/../../../tests/lib/harness.php');
@@ -49,6 +51,18 @@ try {
 	$domain->set('ied_reject_unmatched', true);
 	$domain->save();
 	check(rmn_forgotten($memo), 'changing a domain runs the relay hook');
+
+	section('Several changes in one piece of work');
+
+	$holding = new ReflectionProperty('RelayMapSync', 'holding');
+	$waiting = new ReflectionProperty('RelayMapSync', 'waiting');
+	RelayMapSync::once(function () use ($domain, $waiting) {
+		RelayMapSync::once(function () use ($domain) { $domain->save(); });
+		check($waiting->getValue() === true, 'a change inside once() waits, also when the call inside it is over');
+	});
+	check($holding->getValue() === 0 && $waiting->getValue() === false, 'and is pushed when the outermost one is');
+	try { RelayMapSync::once(function () use ($domain) { $domain->save(); throw new RuntimeException('stop'); }); } catch (RuntimeException $e) {}
+	check($holding->getValue() === 0 && $waiting->getValue() === false, 'work that fails leaves nothing held');
 
 	section('An alias');
 

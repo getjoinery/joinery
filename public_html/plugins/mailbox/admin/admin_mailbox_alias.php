@@ -3,6 +3,7 @@
 /**
  * Inbound Email - Create/Edit Alias
  *
+ * @version 1.14 - the confirmation for a mailbox already in use, and who was given it in the last 90 days
  * @version 1.13 - any user can be given access: a user search beside the list of staff and current holders
  * @version 1.12 - store-only where the mailbox's level does not offer forwarding; each
  *   forwarding destination's confirmation state with Resend (specs/relay_receive_only_forwarding.md)
@@ -190,6 +191,7 @@ $formwriter->dropinput('add_access_user', empty($user_options) ? 'Give a user ac
 	'helptext' => 'Any user of this site, a member or staff. They get access when you save.',
 ]);
 
+MailboxAccessChanges::renderQuestion($formwriter, $confirm_change ?? null);
 $formwriter->submitbutton('btn_submit', 'Save Alias');
 
 echo $formwriter->end_form();
@@ -200,6 +202,18 @@ if ($is_edit && $forwarding_offered && $alias->mode_forwards()) {
 	echo mailbox_forward_confirmation_panel(intval($alias->get('iea_ied_inbound_email_domain_id')), intval($alias->key),
 		$alias->get_destinations_array(), '/plugins/mailbox/admin/admin_mailbox_alias',
 		array('iea_inbound_email_alias_id' => intval($alias->key)));
+}
+
+// Who was given this mailbox's mail, and by whom: what its holders see too.
+if (!empty($access_changes)) {
+	echo '<h3>Changes to who gets this mail</h3>'
+		. '<p class="jy-muted">The last ' . MailboxReadAudit::HOLDER_VIEW_DAYS . ' days. Everyone with access sees this list in their Email settings.</p>'
+		. '<table class="jy-table jy-w-full"><thead><tr><th>When</th><th>Who</th><th>What</th></tr></thead><tbody>';
+	foreach ($access_changes as $change) {
+		echo '<tr><td>' . htmlspecialchars(LibraryFunctions::convert_time($change['time'], 'UTC', $session->get_timezone(), 'M j, Y g:i a'))
+			. '</td><td>' . htmlspecialchars($change['who']) . '</td><td>' . htmlspecialchars($change['what']) . '</td></tr>';
+	}
+	echo '</tbody></table>';
 }
 
 $page->end_box();

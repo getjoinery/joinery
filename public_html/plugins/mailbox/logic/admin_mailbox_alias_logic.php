@@ -1,5 +1,7 @@
 <?php
 /**
+ * @version 1.4 - giving somebody a mailbox already in use, or forwarding its mail somewhere new, is confirmed first;
+ *   the editor shows who was given it (MailboxAccessChanges)
  * @version 1.3 - a save and a resend are a POST only: a link to the editor opens it and changes nothing
  * @version 1.2 - any user can be given access: the list shows staff and whoever holds a grant, and
  *   add_access_user (the site's user search) adds anyone else, a member included
@@ -27,6 +29,13 @@ function admin_mailbox_alias_logic(array $input): LogicResult {
 		$alias->assert_found();
 	} else {
 		$alias = new InboundEmailAlias(NULL);
+	}
+
+	// A mailbox in the trash is restored first: a change made there would start with the restore, unasked.
+	if ($alias->key && $alias->get('iea_delete_time')) {
+		$session->save_message(new DisplayMessage('This mailbox is in the trash. Restore it, then change it.', 'Nothing changed',
+			'~/plugins/mailbox/admin/~', DisplayMessage::MESSAGE_ERROR, DisplayMessage::MESSAGE_DISPLAY_IN_PAGE));
+		return LogicResult::redirect('/plugins/mailbox/admin/admin_mailbox_accounts');
 	}
 
 	// Resend a forwarding confirmation request (a single-button form under the
@@ -157,6 +166,25 @@ function admin_mailbox_alias_logic(array $input): LogicResult {
 
 		try {
 			$alias->prepare();
+
+			// Opening a mailbox already in use to somebody new is asked first.
+			$confirm_change = !$was_edit ? null : MailboxAccessChanges::confirmation(
+				intval($alias->key), intval($alias->get('iea_ied_inbound_email_domain_id')),
+				array_diff($submitted_grant_users, InboundEmailMailboxGrant::user_ids_for_alias(intval($alias->key))),
+				$alias->new_forwards());
+			if ($confirm_change !== null && !MailboxAccessChanges::confirmed($input, $confirm_change)) {
+				return LogicResult::render(array(
+					'alias' => $alias,
+					'error' => MailboxAccessChanges::notSavedYet(),
+					'confirm_change' => $confirm_change,
+					'session' => $session,
+					'settings' => $settings,
+					'domains' => new MultiInboundEmailDomain(array('deleted' => false), array('ied_domain' => 'ASC')),
+					'user_options' => _mailbox_alias_user_options($submitted_grant_users),
+					'granted_user_ids' => $submitted_grant_users,
+				));
+			}
+
 			$alias->save();
 			$alias->load();
 
@@ -234,6 +262,8 @@ function admin_mailbox_alias_logic(array $input): LogicResult {
 		'domains' => $domains,
 		'user_options' => _mailbox_alias_user_options($granted_user_ids),
 		'granted_user_ids' => $granted_user_ids,
+		'access_changes' => $alias->key
+			? MailboxAccessChanges::forMailbox(intval($alias->key), intval($alias->get('iea_ied_inbound_email_domain_id'))) : array(),
 	));
 }
 

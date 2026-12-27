@@ -33,7 +33,6 @@ $known = array(
 	'logic/drive_key_grants_reseal_logic.php'          => 'an API action for a signed-in member, on that member\'s own grants',
 	'logic/notification_mark_all_read_logic.php'       => 'an API action for a signed-in member, on that member\'s own notifications',
 	'plugins/mail_apps/logic/mail_submit_logic.php'    => 'an API action behind a mail app credential (MailAppAction)',
-	'plugins/mailbox/logic/admin_mailbox_domains_logic.php' => 'restores a domain\'s mailboxes after the domain\'s own undelete() was checked',
 	'plugins/mailbox/logic/check_mail_logic.php'       => 'an API action for a signed-in mailbox viewer: a rate-limit stamp taken before one fetch',
 );
 

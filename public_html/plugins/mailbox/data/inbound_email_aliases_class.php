@@ -18,6 +18,8 @@
  * decision asks the alias; domain identity (DKIM, protected identity, DNS shape,
  * relay export) keeps asking the domain.
  *
+ * @version 2.3 - save() writes down each address the mailbox's mail is newly forwarded to, and its own
+ *   address once mail to it no longer reaches the mailbox (MailboxAccessChanges)
  * @version 2.2.1 - an address is judged among live mailboxes only, and what is refused is said to the person
  * @version 2.2 - iea_ai_processing_enabled + ai_switch_is_own() + ai_processing_allowed(): a mailbox
  *   sealed at a level of its own answers the AI question with its own switch (off until turned on),
@@ -47,7 +49,9 @@ class InboundEmailAliasException extends SystemBaseException implements Displaya
 require_once(PathHelper::getIncludePath('plugins/mailbox/includes/NotifiesRelayMapOnChange.php'));
 
 class InboundEmailAlias extends SystemBase {
-	use NotifiesRelayMapOnChange;
+	use NotifiesRelayMapOnChange {
+		save as private saveNotifyingRelay;
+	}
 	public static $anchor_fact = 'mailbox';
 	public static $prefix = 'iea';
 	public static $tablename = 'iea_inbound_email_aliases';
@@ -187,6 +191,78 @@ class InboundEmailAlias extends SystemBase {
 			}
 		}
 
+	}
+
+	/**
+	 * The addresses this save would start forwarding the mailbox's mail to:
+	 * those it forwards to as set now, less those it forwards to as stored. A
+	 * mailbox that is switched off, in the trash or store-only forwards nowhere.
+	 *
+	 * @return string[]
+	 */
+	function new_forwards(): array {
+		$now = $this->forwards_to(array(
+			'iea_is_enabled'    => $this->get('iea_is_enabled') ?? true,
+			'iea_delete_time'   => $this->get('iea_delete_time'),
+			'iea_delivery_mode' => $this->get('iea_delivery_mode') ?? self::MODE_FORWARD,
+			'iea_destinations'  => $this->get('iea_destinations'),
+		));
+		if ($this->key === NULL) {
+			return $now;
+		}
+		$stored = array();
+		foreach (array('iea_is_enabled', 'iea_delete_time', 'iea_delivery_mode', 'iea_destinations') as $column) {
+			$stored[$column] = $this->access_stored($column);
+		}
+		return array_values(array_diff($now, $this->forwards_to($stored)));
+	}
+
+	private function forwards_to(array $row): array {
+		if (!$row['iea_is_enabled'] || $row['iea_delete_time']
+				|| !in_array($row['iea_delivery_mode'], array(self::MODE_FORWARD, self::MODE_FORWARD_AND_STORE), true)) {
+			return array();
+		}
+		return array_values(array_unique($this->parse_destinations($row['iea_destinations'])));
+	}
+
+	/**
+	 * The mailbox's address, when this save stops its mail from reaching the
+	 * mailbox: renamed, moved to another domain, switched off or put in the
+	 * trash. Null when it still does, or did not before.
+	 */
+	private function lost_address(): ?string {
+		if ($this->key === NULL || !$this->access_stored('iea_is_enabled') || $this->access_stored('iea_delete_time')) {
+			return null;
+		}
+		if ($this->get('iea_is_enabled') && !$this->get('iea_delete_time')
+				&& strcasecmp((string)$this->access_stored('iea_alias'), (string)$this->get('iea_alias')) === 0
+				&& !$this->value_changes('iea_ied_inbound_email_domain_id')) {
+			return null;
+		}
+		$domain = new InboundEmailDomain($this->access_stored('iea_ied_inbound_email_domain_id'), TRUE);
+		return $this->access_stored('iea_alias') . '@' . $domain->get('ied_domain');
+	}
+
+	/**
+	 * A save that starts forwarding somewhere new, or stops the mailbox's own
+	 * mail from reaching it, is written down with it, or not made.
+	 */
+	public function save($debug = false) {
+		$new_forwards = $debug ? array() : $this->new_forwards();
+		$lost = $debug ? null : $this->lost_address();
+		if (!$new_forwards && $lost === null) {
+			return $this->saveNotifyingRelay($debug);
+		}
+		return MailboxAccessChanges::together(function () use ($debug, $new_forwards, $lost) {
+			$result = $this->saveNotifyingRelay($debug);
+			if ($lost !== null) {
+				MailboxAccessChanges::stopped(intval($this->key), intval($this->get('iea_ied_inbound_email_domain_id')), $lost);
+			}
+			foreach ($new_forwards as $address) {
+				MailboxAccessChanges::forwarding(intval($this->key), intval($this->get('iea_ied_inbound_email_domain_id')), $address);
+			}
+			return $result;
+		});
 	}
 
 	/**

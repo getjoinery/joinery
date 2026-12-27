@@ -17,6 +17,7 @@
  * periodic reconcile (the relay reconcile scheduled task), so freshness beats the
  * reject_unmatched gate.
  *
+ * @version 2.9 - once(): one push after a piece of work, outside its transaction
  * @version 2.8 - what a push came to is kept on a page view too
  * @version 2.7 - pushedHash(): the stored map hash includes the relay's identity pin, so a map pushed to one
  *                machine is owed again to another (a moved slot's new shard never went without its addresses)
@@ -47,14 +48,39 @@ class RelayMapSync {
 	 * failures (the periodic reconcile retries).
 	 */
 	public static function onChange(): void {
-		$relay = MailboxRelay::active();
-		if ($relay === null) {
+		if (self::$holding > 0) {
+			self::$waiting = true;
 			return;
 		}
 		try {
-			self::push($relay);
+			$relay = MailboxRelay::active();
+			if ($relay !== null) {
+				self::push($relay);
+			}
 		} catch (\Throwable $e) {
 			error_log('RelayMapSync::onChange push failed: ' . $e->getMessage());
+		}
+	}
+
+	/** How many once() calls are open, and whether a change made in one waits for its push. */
+	private static $holding = 0;
+	private static $waiting = false;
+
+	/**
+	 * Run $work, and tell the relay once after it of whatever it changed. Goes
+	 * AROUND a transaction: the relay is called with no row locked, and is
+	 * never told of a change that was taken back.
+	 */
+	public static function once(callable $work) {
+		self::$holding++;
+		try {
+			return $work();
+		} finally {
+			self::$holding--;
+			if (self::$holding === 0 && self::$waiting) {
+				self::$waiting = false;
+				self::onChange();
+			}
 		}
 	}
 

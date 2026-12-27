@@ -1,7 +1,10 @@
 {
     "name": "Mailbox",
     "description": "Self-hosted email: receiving, forwarding, local mailboxes, webmail reader, IMAP sync, DKIM/SRS",
-    "version": "1.0.48",
+    "version": "1.0.49",
+    "security_fixes": {
+        "1.0.49": "An admin who opens a mailbox already in use to somebody new, or forwards its mail, confirms it first, and its holders see who did it."
+    },
     "author": "Joinery",
     "license": "PolyForm-Noncommercial-1.0.0",
     "status": "stable",

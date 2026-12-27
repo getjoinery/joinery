@@ -11,6 +11,7 @@
  * Everything is FormWriter, and every mutation is a POST: Edit is the one GET,
  * because it only opens the form.
  *
+ * @version 1.4 - the confirmation for forwarding the mail of a mailbox in use: on the form, the import preview and Enable
  * @version 1.3 - the mailbox switcher navigates by navigate_on_change and Delete confirms by the button's 'confirm' option (no inline handlers)
  * @version 1.2 - a domain-wide filter shows "Apply the label" disabled, saying why
  * @version 1.1 - "Never send it to Spam" says what it cannot lift (mail the sender's domain disowned)
@@ -184,6 +185,7 @@ function mailbox_render_filter_form($page, array $vars, string $base, array $pag
 			'helptext' => 'Runs in the background. Forwarding is not applied to existing mail.',
 		));
 
+		MailboxAccessChanges::renderQuestion($formwriter, $vars['confirm_change'] ?? null);
 		$formwriter->submitbutton('save_filter', $is_edit ? 'Save filter' : 'Create filter');
 	}
 
@@ -246,7 +248,7 @@ function mailbox_render_filter_import_preview($page, array $vars, string $base, 
 		echo '<td>';
 		if (!empty($c['importable'])) {
 			$formwriter->checkboxinput('import_row[' . intval($i) . ']', '', array(
-				'checked' => true,
+				'checked' => !isset($vars['checked_rows']) || in_array(intval($i), $vars['checked_rows'], true),
 				'id' => 'import_row_' . intval($i),
 			));
 		} else {
@@ -281,6 +283,7 @@ function mailbox_render_filter_import_preview($page, array $vars, string $base, 
 	}
 	echo '</tbody></table>';
 
+	MailboxAccessChanges::renderQuestion($formwriter, $vars['confirm_change'] ?? null);
 	$formwriter->submitbutton('save_import', 'Create ' . $importable . ' filter' . ($importable === 1 ? '' : 's'));
 	echo $formwriter->end_form();
 
@@ -380,7 +383,8 @@ function mailbox_render_filter_list($page, array $vars, string $base, array $pag
 		$toggle->hiddeninput('op', '', array('value' => 'toggle'));
 		$toggle->hiddeninput('id', '', array('value' => $r['id']));
 		$toggle->hiddeninput('scope', '', array('value' => $active_scope));
-		$toggle->submitbutton('toggle_btn', $r['enabled'] ? 'Disable' : 'Enable');
+		$toggle->submitbutton('toggle_btn', $r['enabled'] ? 'Disable' : 'Enable',
+			$r['confirm_enable'] !== '' ? array('confirm' => $r['confirm_enable']) : array());
 		echo $toggle->end_form();
 
 		$del = $page->getFormWriter('delete_' . $r['id'], array('action' => $base, 'method' => 'POST'));

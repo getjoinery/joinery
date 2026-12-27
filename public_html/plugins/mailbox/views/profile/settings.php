@@ -20,6 +20,7 @@
  * confirmation. The key and model name are kept in the browser, and Test
  * sends the model a real-sized judgement from here.
  *
+ * @version 2.9 - "Changes to who gets your mail": who was given each mailbox, and where its mail is forwarded
  * @version 2.8 - the device AI settings are a JSON block (no inline script)
  * @version 2.7 - "Who has looked at your mail": reads of each mailbox by someone holding no grant on it
  * @version 2.6 - More links Contacts
@@ -182,6 +183,33 @@ $sig_asset = PathHelper::getIncludePath('plugins/mailbox/assets/mailbox_signatur
 										echo htmlspecialchars(implode(', ', $what));
 									?></td>
 									<td><?php echo intval($r['count']); ?></td>
+								</tr>
+							<?php endforeach; ?>
+							</tbody>
+						</table>
+					<?php endif; ?>
+				<?php endforeach; ?>
+			</div>
+			<?php endif; ?>
+
+			<?php if (!empty($page_vars['mailboxes'])): ?>
+			<div class="jy-panel jy-form-actions" id="access-changes">
+				<h2>Changes to who gets your mail</h2>
+				<p class="jy-muted">Every time someone is given access to one of your mailboxes or loses it, its mail is
+					forwarded to a new address, or mail to its address stops reaching it, it is written down. The last <?php echo intval($page_vars['looked_at_days']); ?> days.</p>
+				<?php foreach ($page_vars['mailboxes'] as $mb): $changes = $page_vars['access_changes'][$mb['alias_id']] ?? array(); ?>
+					<h3 class="mbx-sig-address"><?php echo htmlspecialchars($mb['address']); ?></h3>
+					<?php if (!$changes): ?>
+						<p class="jy-muted">None.</p>
+					<?php else: ?>
+						<table class="jy-table jy-w-full">
+							<thead><tr><th>When</th><th>Who</th><th>What</th></tr></thead>
+							<tbody>
+							<?php foreach ($changes as $c): ?>
+								<tr>
+									<td><?php echo htmlspecialchars($c['when']); ?></td>
+									<td><?php echo htmlspecialchars($c['who']); ?></td>
+									<td><?php echo htmlspecialchars($c['what']); ?></td>
 								</tr>
 							<?php endforeach; ?>
 							</tbody>

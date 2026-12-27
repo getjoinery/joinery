@@ -32,6 +32,8 @@
  * mailbox whose whole promise is that it does not. The protection ceremony
  * checks both at the raise; this is what holds them afterwards.
  *
+ * @version 1.13 - a new grant, and one removed, is written down with it (MailboxAccessChanges); the relay is
+ *   told after the commit
  * @version 1.12 - level 8, which gives access to a mailbox, also takes it away
  * @version 1.11 - a new grant puts the mail its mailbox already holds in the person's search index
  * @version 1.10 - a protected mailbox in the trash says so when it keeps its last member
@@ -232,32 +234,16 @@ class InboundEmailMailboxGrant extends SystemBase {
 	 * @throws InboundEmailMailboxGrantException
 	 */
 	static function sync_for_alias(int $alias_id, array $user_ids): void {
-		require_once(PathHelper::getIncludePath('plugins/mailbox/data/inbound_email_aliases_class.php'));
-
 		// One sync per mailbox at a time. The rule below is check-then-write, and
 		// two concurrent syncs that each read an empty grant set would each pass
 		// the one-holder check and each insert — two holders on a sealing
 		// mailbox, the exact state this method exists to make unreachable. The
 		// advisory lock is transaction-scoped, so it releases itself however this
 		// call ends.
-		$db = DbConnector::get_instance()->get_db_link();
-		$own_tx = !$db->inTransaction();
-		if ($own_tx) {
-			$db->beginTransaction();
-		}
-		try {
-			$lock = $db->prepare('SELECT pg_advisory_xact_lock(?, ?)');
-			$lock->execute(array(self::SYNC_LOCK_CLASS, $alias_id));
+		MailboxAccessChanges::together(function ($db) use ($alias_id, $user_ids) {
+			$db->prepare('SELECT pg_advisory_xact_lock(?, ?)')->execute(array(self::SYNC_LOCK_CLASS, $alias_id));
 			self::sync_for_alias_locked($alias_id, $user_ids);
-			if ($own_tx) {
-				$db->commit();
-			}
-		} catch (\Throwable $e) {
-			if ($own_tx && $db->inTransaction()) {
-				$db->rollBack();
-			}
-			throw $e;
-		}
+		});
 	}
 
 	/** Which vault this mailbox's mail seals to (InboundEmailMessage::sealScopeFor()). */
@@ -332,10 +318,28 @@ class InboundEmailMailboxGrant extends SystemBase {
 		}
 	}
 
-	/** Saving a new grant also queues the mail the mailbox already holds for the person's search index. */
+	/** The domain of this grant's mailbox, 0 when the mailbox is gone. */
+	private function domain_id(): int {
+		$alias = new InboundEmailAlias(intval($this->get('ieg_iea_inbound_email_alias_id')), TRUE);
+		return $alias->key ? intval($alias->get('iea_ied_inbound_email_domain_id')) : 0;
+	}
+
+	/**
+	 * Saving a new grant writes it down for the mailbox's holders and admins
+	 * (MailboxAccessChanges) in the same transaction: no record, no grant. It
+	 * also queues the mail the mailbox already holds for the person's search index.
+	 */
 	public function save($debug = false) {
 		$is_new = !$this->key;
-		$result = $this->saveNotifyingRelay($debug);
+		if ($is_new && !$debug) {
+			$result = MailboxAccessChanges::together(function () use ($debug) {
+				$result = $this->saveNotifyingRelay($debug);
+				MailboxAccessChanges::given(intval($this->get('ieg_iea_inbound_email_alias_id')), $this->domain_id(), intval($this->get('ieg_usr_user_id')));
+				return $result;
+			});
+		} else {
+			$result = $this->saveNotifyingRelay($debug);
+		}
 		if ($is_new) {
 			require_once(PathHelper::getIncludePath('plugins/mailbox/includes/MailboxIndex.php'));
 			MailboxIndex::enqueueMailbox(intval($this->get('ieg_usr_user_id')), intval($this->get('ieg_iea_inbound_email_alias_id')));
@@ -386,7 +390,16 @@ class InboundEmailMailboxGrant extends SystemBase {
 				}
 			}
 		}
-		return $this->permanentDeleteNotifyingRelay($debug);
+		if ($debug) {
+			return $this->permanentDeleteNotifyingRelay($debug);
+		}
+		$user_id = intval($this->get('ieg_usr_user_id'));
+		$domain_id = $this->domain_id();
+		return MailboxAccessChanges::together(function () use ($debug, $alias_id, $domain_id, $user_id) {
+			$result = $this->permanentDeleteNotifyingRelay($debug);
+			MailboxAccessChanges::removed($alias_id, $domain_id, $user_id);
+			return $result;
+		});
 	}
 }
 
