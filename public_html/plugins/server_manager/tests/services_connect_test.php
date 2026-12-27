@@ -16,7 +16,8 @@
  *     error and mints nothing.
  *   - The code gets the key once, for the site it was issued to, with the
  *     proof, while it is young, the account is in good standing and its
- *     password unchanged, and no Disconnect came between. A site that sends no proof hash gets the pair.
+ *     password unchanged, and no Disconnect came between. A link without the
+ *     proof's hash makes none, and says the site must be updated.
  *   - One active key per site per account: a second connect deactivates the
  *     first key and moves the site's rows to the new one; both services get
  *     an unpaid row on first contact.
@@ -32,6 +33,7 @@
  *
  * Run: php tests/run.php --only=plugins/server_manager/tests/services_connect_test.php
  *
+ * @version 1.5 - a link with no proof hash makes no key
  * @version 1.4 - the one-time code
  * @version 1.3 - the key's scope
  * @version 1.2 - Disconnect cancels the paying subscription, first
@@ -301,14 +303,14 @@ $_SESSION = array();
 $host2 = 'auth-' . substr(md5(uniqid('', true)), 0, 6) . '.example.com';
 $return = 'https://' . $host2 . '/services_connected';
 $res = harness_call_logic('plugins/server_manager/logic/services_authorize_logic.php', 'services_authorize_logic',
-	array('site' => $host2, 'return' => $return, 'state' => 'abc123'), 'GET');
+	array('site' => $host2, 'return' => $return, 'state' => 'abc123', 'challenge' => str_repeat('a', 64)), 'GET');
 check(strpos((string)$res->redirect, '/login?return=') === 0 && strpos(urldecode((string)$res->redirect), '/services/authorize?site=' . $host2) !== false,
 	'signed out: sent to sign in with this page as the return', (string)$res->redirect);
 check(strpos((string)SessionControl::get_instance()->get_return(), '/services/authorize?') === 0, 'the session return slot points back here');
 
 $_SESSION = array('loggedin' => 1, 'usr_user_id' => (int)$owner->key, 'permission' => 0);
 $res = harness_call_logic('plugins/server_manager/logic/services_authorize_logic.php', 'services_authorize_logic',
-	array('site' => $host2, 'return' => $return, 'state' => 'abc123'), 'GET');
+	array('site' => $host2, 'return' => $return, 'state' => 'abc123', 'challenge' => str_repeat('a', 64)), 'GET');
 check($res->redirect === null && $res->data['problem'] === '' && $res->data['host'] === $host2 && $res->data['account'] === (string)$owner->get('usr_email'),
 	'signed in: the page names the site and the account', json_encode($res->data['problem'] ?? null));
 $res = harness_call_logic('plugins/server_manager/logic/services_authorize_logic.php', 'services_authorize_logic',
@@ -318,7 +320,7 @@ $res = harness_call_logic('plugins/server_manager/logic/services_authorize_logic
 	array('site' => '', 'return' => $return, 'state' => 'abc123'), 'GET');
 check(strpos((string)$res->data['problem'], 'does not name a site') !== false, 'no site is refused');
 $res = harness_call_logic('plugins/server_manager/logic/services_authorize_logic.php', 'services_authorize_logic',
-	array('site' => $host2, 'return' => $return, 'state' => ''), 'GET');
+	array('site' => $host2, 'return' => $return, 'state' => '', 'challenge' => str_repeat('a', 64)), 'GET');
 check(strpos((string)$res->data['problem'], 'expired or is incomplete') !== false, 'no state is refused');
 
 // Approve: a POST with the form's token (minted afresh by every render).
@@ -329,7 +331,7 @@ $token = function (): array {
 	return array($m[1] ?? 'csrf_token' => $m[2] ?? '');
 };
 
-// A site on this release sends the hash of its proof, and gets a code.
+// The site sends the hash of its proof, and gets a code.
 $authorize = function (array $input, string $method) {
 	return harness_call_logic('plugins/server_manager/logic/services_authorize_logic.php', 'services_authorize_logic', $input, $method);
 };
@@ -350,6 +352,9 @@ $approve = function (array $over = array()) use ($authorize, $ask, $token): stri
 	return (string)($got['code'] ?? '');
 };
 check($authorize(array('challenge' => 'nope') + $ask, 'GET')->data['problem'] !== '', 'a proof hash of another shape is refused');
+$bare = $authorize(array_diff_key($ask, array('challenge' => 1)) + array('decision' => 'approve') + $token(), 'POST');
+check($bare->redirect === null && strpos((string)$bare->data['problem'], 'needs the newest Joinery release') !== false && !ServiceTenant::forHost($owner->key, $host3),
+	'a link with none makes no key, and says the site must be updated');
 $page = $authorize($ask, 'GET')->data;
 check($page['problem'] === '' && $page['challenge'] === $ask['challenge'], 'the page keeps the proof hash for the form');
 $_SESSION = array();
@@ -403,30 +408,23 @@ check($held !== '' && $redeem($held, $proof, $host3) === $no && $keys_of($owner-
 	'Disconnect ends a code still waiting: the site does not connect itself again');
 $db->prepare('DELETE FROM act_activation_codes WHERE act_usr_user_id = ?')->execute(array($owner->key));
 
-// A site from before the code sends no hash, and reads the pair.
-$csrf = $token();
-$res = harness_call_logic('plugins/server_manager/logic/services_authorize_logic.php', 'services_authorize_logic',
-	array('site' => $host2, 'return' => $return, 'state' => 'abc123', 'decision' => 'approve') + $csrf, 'POST');
-check($res->redirect !== null && strpos((string)$res->redirect, $return . '?') === 0, 'an older site: approval redirects to the return');
-parse_str((string)parse_url((string)$res->redirect, PHP_URL_QUERY), $back);
-check(preg_match('/^public_/', (string)($back['public_key'] ?? '')) && preg_match('/^secret_/', (string)($back['secret_key'] ?? ''))
-	&& ($back['state'] ?? '') === 'abc123', 'the redirect carries the pair and the state');
+// A second site of the account, connected the same way.
+$ask2 = array('site' => $host2, 'return' => $return, 'state' => 'abc123', 'challenge' => $ask['challenge']);
+$redeem($approve($ask2), $proof, $host2);
 $track_rows($owner->key);
 $minted = ServiceTenant::forHost($owner->key, $host2);
-check(count($minted) === 2, 'the site\'s rows exist');
-$new_key_id = (int)$minted[0]->get('svt_apk_api_key_id');
+$new_key_id = $minted ? (int)$minted[0]->get('svt_apk_api_key_id') : 0;
 harness_register_key_id($new_key_id);
-$kk = new ApiKey($new_key_id, TRUE);
-check((string)$kk->get('apk_public_key') === (string)$back['public_key'], 'the key in the redirect is the key on the rows');
+check(count($minted) === 2 && $keys_of($owner->key)[$new_key_id] === true, 'another site of the account gets a key and rows of its own');
 
 $res = harness_call_logic('plugins/server_manager/logic/services_authorize_logic.php', 'services_authorize_logic',
-	array('site' => $host2, 'return' => $return, 'state' => 'zzz', 'decision' => 'decline') + $token(), 'POST');
+	array('state' => 'zzz', 'decision' => 'decline') + $ask2 + $token(), 'POST');
 check((string)$res->redirect === $return . '?state=zzz&error=declined', 'Cancel redirects with an error', (string)$res->redirect);
 $keys_after = $keys_of($owner->key);
 check(count(array_filter($keys_after)) === 1, 'Cancel minted nothing: one active key on the account');
 
 $res = harness_call_logic('plugins/server_manager/logic/services_authorize_logic.php', 'services_authorize_logic',
-	array('site' => $host2, 'return' => $return, 'state' => 'abc124', 'decision' => 'approve'), 'POST');
+	array('state' => 'abc124', 'decision' => 'approve') + $ask2, 'POST');
 check(strpos((string)($res->data['problem'] ?? ''), 'token') !== false, 'a POST without the form token is refused');
 
 // ── The profile page ────────────────────────────────────────────────────────

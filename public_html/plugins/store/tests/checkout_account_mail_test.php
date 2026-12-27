@@ -19,6 +19,11 @@
  *  - So does an order completed for nothing. A second order while the link is
  *    good, or by an account whose address is proven, brings neither; an older
  *    member who never proved their address gets the link and no welcome.
+ *  - Free orders from one network reach twenty people in fifteen minutes. A
+ *    signed-in buyer whose address is proven is none of them, so a member
+ *    ordering for themselves is never held up; an address a guest typed and is
+ *    signed in as counts each time. An order over it makes no account and mails
+ *    nobody; one that is paid for is not counted.
  *  - They go out once the order's lines are written, and also when writing
  *    them failed: the account is made and paid for all the same.
  *
@@ -166,6 +171,72 @@ $taker = $address('taker');
 $guest($pin, $taker);
 $said = $pays($taker, eb_stripe(), array('complete_order' => '1'));
 check($said[0] && ($said[2][$taker] ?? null) === $both, 'once it is complete, it mails the same', $text($said));
+
+section('Free orders reach only so many people from one network');
+$networks = array('203.0.113.51', '203.0.113.52');
+$forget = function () use ($networks) {
+	DbConnector::get_instance()->get_db_link()->prepare("DELETE FROM rql_request_logs WHERE rql_feature = 'free_order' AND rql_ip_network IN (?, ?)")->execute($networks);
+};
+$forget();
+harness_defer($forget);
+$from = $_SERVER['REMOTE_ADDR'] ?? null;
+$_SERVER['REMOTE_ADDR'] = $networks[0];
+$so_far = function (): int { return RequestLogger::attempt_limit_state('free_order', 20, 900)['count']; };
+$free = array('complete_order' => '1');
+$one = $address('onefree');
+$mate = $address('freemate');
+$guest($pin, $one, $mate);
+$said = $pays($one, eb_stripe(), $free);
+check($said[0] && isset($said[2][$one], $said[2][$mate]) && $so_far() === 2, 'an order for a buyer and a friend counts two', $so_far() . ' ' . $text($said));
+$signed_in_as = function (): int { return (int)($_SESSION['usr_user_id'] ?? 0); };
+$fill($pin, $one);
+$said = $pays($one, eb_stripe(), $free);
+check($signed_in_as() === (int)User::GetByEmail($one)->key && $said[0] && $so_far() === 3, 'that order signed the guest in as the address they typed: another to it counts again', $so_far() . ' ' . $text($said));
+$proven = User::GetByEmail($one);
+$proven->set('usr_email_is_verified', true);
+$proven->save();
+$_SESSION = array('loggedin' => 1, 'usr_user_id' => (int)$proven->key, 'permission' => 0, 'test_mode' => true, 'send_emails' => false);
+$fill($pin, $one);
+$said = $pays($one, eb_stripe(), $free);
+check($said[0] && $so_far() === 3, 'once the address is proven, one for themselves counts nobody', $so_far() . ' ' . $text($said));
+for ($i = 0; $i < 16; $i++) { RequestLogger::log('free_order', 'person'); }
+$two = $address('twofree');
+$other = $address('otherfree');
+$guest($pin, $two, $other);
+$said = $pays($two, eb_stripe(), $free);
+check(!$said[0] && strpos($said[1], 'for 20 people in 15 minutes') !== false && $said[2] === array(), 'at nineteen, one for two more is refused and says why', $text($said));
+check(!User::GetByEmail($two) && !User::GetByEmail($other) && $so_far() === 19, 'it makes no account and counts for nothing');
+$guest($pin, $two);
+$said = $pays($two, eb_stripe(), $free);
+check($said[0] && $so_far() === 20, 'one for a single person is the twentieth', $so_far() . ' ' . $text($said));
+$_SESSION = array('loggedin' => 1, 'usr_user_id' => (int)User::GetByEmail($one)->key, 'permission' => 0, 'test_mode' => true, 'send_emails' => false);
+$fill($pin, $one, $mate);
+$said = $pays($one, eb_stripe(), $free);
+check(strpos($said[1], '20 people') !== false && $said[2] === array(), 'then a member cannot order for a friend, whose account is already there', $text($said));
+$fill($pin, $one);
+$said = $pays($one, eb_stripe(), $free);
+check($said[0] && $said[1] === '', 'but still for themselves', $text($said));
+$typed = $address('typed');
+$guest($shirt, $typed);
+$said = $pays($typed, eb_stripe(), array());
+check($signed_in_as() === (int)User::GetByEmail($typed)->key && $said[2] === array(), 'a charge posted with no card signs in as the address typed, and mails it nothing', $text($said));
+$fill($pin, $typed);
+$said = $pays($typed, eb_stripe(), $free);
+check(!$said[0] && $said[2] === array(), 'a free order after it is refused too: it is still a stranger\'s address', $text($said));
+$payer = $address('payer');
+$guest($shirt, $payer);
+$said = $pays($payer, eb_stripe());
+check($said[0] && $so_far() === 20, 'and one that is paid for goes through', $text($said));
+$_SERVER['REMOTE_ADDR'] = $networks[1];
+$guest($pin, $other);
+$said = $pays($other, eb_stripe(), $free);
+check($said[0], 'another network is not held up', $text($said));
+$guest($pin, 'harness-many-0@example.com');
+for ($i = 1; $i < 21; $i++) {
+	ShoppingCart::current()->items[] = array_replace(array_values(ShoppingCart::current()->items)[0], array(2 => array('email' => 'harness-many-' . $i . '@example.com')));
+}
+check(ShoppingCart::current()->free_order_refusal('') !== null && $so_far() === 1, 'nor does one order reach twenty-one at once');
+if ($from === null) { unset($_SERVER['REMOTE_ADDR']); } else { $_SERVER['REMOTE_ADDR'] = $from; }
 
 section('Somebody known already');
 $member = make_user('CamMember' . $run);

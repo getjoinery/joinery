@@ -735,6 +735,36 @@ class ShoppingCart {
 		return $coupon ? 'Coupon code not valid.' : 'Coupon code not found.';
 	}
 
+	/** People free orders from one network may reach, in how many seconds. */
+	const FREE_ORDER_PEOPLE = array(20, 900);
+
+	/**
+	 * Why this cart is not taken as a free order now, or null. Placing one costs
+	 * nothing, and it makes an account for, and mails, whatever addresses are
+	 * typed into it. So each address counts against the network it comes from,
+	 * except $own_email, the signed-in buyer's own once they have proven it: a
+	 * member ordering for themselves counts nothing.
+	 */
+	public function free_order_refusal(string $own_email): ?string {
+		$people = array(strtolower(trim((string)($this->billing_user['billing_email'] ?? ''))));
+		foreach ($this->items as $cart_item) {
+			$people[] = strtolower(trim((string)($cart_item[2]['email'] ?? '')));
+		}
+		$people = array_diff(array_unique($people), array('', strtolower(trim($own_email))));
+		if (!$people) {
+			return null;
+		}
+		list($most, $seconds) = self::FREE_ORDER_PEOPLE;
+		if (RequestLogger::attempt_limit_state('free_order', $most, $seconds)['count'] + count($people) > $most) {
+			return 'Free orders from one network can be for ' . $most . ' people in ' . intdiv($seconds, 60)
+				. ' minutes. Order for fewer people, or try again in a few minutes.';
+		}
+		foreach ($people as $person) {
+			RequestLogger::log('free_order', 'person');
+		}
+		return null;
+	}
+
 	/** Is this code one any line in the cart accepts (global, or tied to the line's product)? */
 	private function coupon_applies_here(string $code): bool {
 		foreach ($this->items as $cart_item) {

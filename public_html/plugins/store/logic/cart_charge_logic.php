@@ -1057,6 +1057,16 @@ require_once(PathHelper::getIncludePath('includes/LogicResult.php'));
 		return _checkout_error('An account already uses ' . $billing_user->get('usr_email')
 			. '. Log in to check out with it.');
 	}
+	// Before any account is made: a free order says for how many people it is.
+	if($return === null && $card_resume === null && !($charge_total > 0)){
+		// Only a proven address is the buyer's own: a guest's checkout signs them
+		// in as whatever address they typed.
+		$buyer = $session->get_user_id() ? new User($session->get_user_id(), TRUE) : null;
+		$own_email = $buyer && $buyer->get('usr_email_is_verified') ? (string)$buyer->get('usr_email') : '';
+		if(($too_many = $cart->free_order_refusal($own_email)) !== null){
+			return _checkout_error($too_many);
+		}
+	}
 	if(!$billing_user){
 		$user_data = array(
 			'usr_first_name' => $billing_details['billing_first_name'] ?? '',

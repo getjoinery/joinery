@@ -69,6 +69,15 @@ existing account other than the one signed in. A free order completes when the
 billing form posts to `/cart/charge`; a GET there persists something only when
 it is a payment gateway's verified return.
 
+**Free orders have a limit.** One costs nothing to place, and it makes an account
+for, and mails, whatever addresses it names. So free orders from one network reach
+at most twenty people in fifteen minutes (`ShoppingCart::FREE_ORDER_PEOPLE`,
+`free_order_refusal()`): the billing address and each person a line is for, but not
+a signed-in buyer whose address is proven, so a member ordering for themselves never
+meets it. An address nobody has proven counts even when its account is signed in,
+because a guest's checkout signs them in as the address they typed. The check comes
+before any account is made. An order with something to pay is not counted.
+
 ### The card form (`stripe_regular`)
 
 The card is entered on the checkout page itself. Stripe.js turns it into a

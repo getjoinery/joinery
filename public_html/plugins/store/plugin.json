@@ -1,6 +1,9 @@
 {
     "name": "Store",
-    "version": "1.0.36",
+    "version": "1.0.37",
+    "security_fixes": {
+        "1.0.37": "Free orders from one network reach at most 20 people in 15 minutes: each makes an account and mails it, and had no limit."
+    },
     "ownContracts": {
         "fulfillment": {
             "summary": "delivers what a customer bought",

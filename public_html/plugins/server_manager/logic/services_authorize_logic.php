@@ -13,13 +13,11 @@
  * code and the state back, and the site collects its key with the code and the
  * proof (services_redeem).
  *
- * A site older than the code sends no hash and reads its key from the address,
- * so it still gets it there (card 393 ends that).
- *
  * The return address must be on the site's own host over https, so a
  * crafted link cannot send a code elsewhere; the site checks the state and
  * its own origin again on landing.
  *
+ * @version 1.2 - a link without the proof's hash makes no key
  * @version 1.1 - a one-time code in the address, not the key
  * @version 1.0
  */
@@ -40,13 +38,14 @@ function services_authorize_logic(array $input): LogicResult {
 		$problem = 'This link does not name a site. Start again from your site\'s setup page.';
 	} elseif ($return === '') {
 		$problem = 'This link\'s return address is not on the site it names, or is not https. Start again from your site\'s setup page.';
+	} elseif ($challenge === '') {
+		$problem = 'This site needs the newest Joinery release before it can be linked. Update it, then press Connect again.';
 	} elseif ($state === '' || strlen($state) > 200 || !preg_match('/^[A-Za-z0-9._~-]+$/', $state)
-			|| !preg_match('/^([0-9a-f]{64})?$/D', $challenge)) {
+			|| !preg_match('/^[0-9a-f]{64}$/D', $challenge)) {
 		$problem = 'This link has expired or is incomplete. Start again from your site\'s setup page.';
 	}
 
-	$self_url = '/services/authorize?' . http_build_query(array('site' => $host, 'return' => (string)($input['return'] ?? ''), 'state' => $state)
-		+ ($challenge === '' ? array() : array('challenge' => $challenge)));
+	$self_url = '/services/authorize?' . http_build_query(array('site' => $host, 'return' => (string)($input['return'] ?? ''), 'state' => $state, 'challenge' => $challenge));
 
 	$user_id = (int)$session->get_user_id();
 	if (!$user_id && $problem === '') {
@@ -66,17 +65,8 @@ function services_authorize_logic(array $input): LogicResult {
 		} elseif ((string)($input['decision'] ?? '') === 'decline') {
 			return LogicResult::redirect(ServicesConnect::returnUrl($return, array('state' => $state, 'error' => 'declined')));
 		} else {
-			$answer = null;
-			try {
-				$answer = $challenge !== '' ? array('code' => ServicesConnect::issueCode($user_id, $host, $challenge))
-					: array_diff_key(ServicesConnect::mintKey($user_id, $host), array('key_id' => true));
-			} catch (\Throwable $e) {
-				error_log('services_authorize: linking ' . $host . ' failed: ' . $e->getMessage());
-				$problem = 'The site could not be linked: ' . $e->getMessage();
-			}
-			if ($answer !== null) {
-				return LogicResult::redirect(ServicesConnect::returnUrl($return, $answer + array('state' => $state)));
-			}
+			return LogicResult::redirect(ServicesConnect::returnUrl($return,
+				array('code' => ServicesConnect::issueCode($user_id, $host, $challenge), 'state' => $state)));
 		}
 	}
 

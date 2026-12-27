@@ -1998,8 +1998,7 @@ write, no delete, named *Joinery services* — `apk_name` is varchar(32), so the
 host is recorded on the tenant rows, not the key; its scope is
 `ServicesConnect::KEY_ACTIONS`, the actions a site calls for its services and
 for Help, so it reaches nothing else of the account's). The return must be on
-the site's host over https. A site on a release without the code sends no
-`challenge` and is answered with the pair on the return address. One active key per site per account: a
+the site's host over https. One active key per site per account: a
 re-connect mints a new key, moves the site's rows to it and deactivates the
 earlier one. Connecting is the site's first contact: one `ServiceTenant` row
 per service is created at `unpaid`.
