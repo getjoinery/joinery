@@ -1,0 +1,191 @@
+<?php
+/** @joinery-test
+ * name: package_replace_run
+ * tier: test-db
+ * env: dev-only
+ * slow: true
+ * needs: []
+ * covers: [public_html/utils/install_extension.php, public_html/includes/DeploymentHelper.php, public_html/includes/PluginManager.php]
+ */
+/**
+ * A plugin that has a table is replaced by an upload: the whole of
+ * utils/install_extension.php --replace, files and database half.
+ *
+ * The copy it replaces holds the same classes and tables as the new one, so
+ * the database half is done only when that copy is out of the list of plugins
+ * (DeploymentHelper::setAsidePackage()). Two replacements in a row, the second
+ * adding a column; then a copy step that fails, a link where the copies go,
+ * and an old copy with a parse error.
+ *
+ * The install program runs as it is, in a stand-in site of this test's own: a
+ * copy of the code folders it reads, a release key made here and one signed
+ * plugin. Its database is the test database.
+ *
+ * Run: php tests/run.php --slow --only=tests/integration/package_replace_run_test.php
+ *
+ * @version 1.0
+ */
+if (php_sapi_name() !== 'cli') { echo "This test must be run from the command line.\n"; exit(1); }
+
+require_once(__DIR__ . '/../lib/harness.php');
+require_once(__DIR__ . '/../lib/test_plugins.php');
+harness_boot();
+harness_hold_test_plugins();
+harness_test_mode();
+
+$db = DbConnector::get_instance()->get_db_link();
+$database = (string)$db->query('SELECT current_database()')->fetchColumn();
+if (strpos($database, 'test_') !== 0) { echo "Not the test database: $database\n"; exit(1); }
+const REPLACE_RUN_PLUGIN = 'zzkeptplug';
+
+// Not under the site: the key files' owner and modes are read (PackageSignature::keyFileRefusal()).
+$tmp = harness_owned_scratch_dir('replace_run');
+$sh = function (string $command): string { exec($command . ' 2>&1', $out, $rc); if ($rc !== 0) { throw new RuntimeException($command . ': ' . implode(' ', $out)); } return implode("\n", $out); };
+
+$last_event = (int)$db->query('SELECT coalesce(max(evl_event_log_id), 0) FROM evl_event_logs')->fetchColumn();
+$clean = function () use ($db, $last_event) {
+	$db->exec('DROP TABLE IF EXISTS zkx_kept_things CASCADE');
+	foreach (array('pld_plugin_dependencies' => 'pld_plugin_name', 'plm_plugin_migrations' => 'plm_plugin_name',
+			'plv_plugin_versions' => 'plv_plugin_name', 'plg_plugins' => 'plg_name') as $table => $column) {
+		if ($db->query('SELECT to_regclass(' . $db->quote("public.$table") . ')')->fetchColumn()) {
+			$db->prepare("DELETE FROM $table WHERE $column = ?")->execute(array(REPLACE_RUN_PLUGIN));
+		}
+	}
+	$db->prepare("DELETE FROM evl_event_logs WHERE evl_event_log_id > ? AND evl_note LIKE '%name=' || ? || ' %'")->execute(array($last_event, REPLACE_RUN_PLUGIN));
+};
+$clean(); // what a run that was killed left
+harness_defer($clean);
+
+// --- the stand-in site ------------------------------------------------------
+$pair = sodium_crypto_sign_keypair();
+$release_key = array('secret' => sodium_crypto_sign_secretkey($pair), 'public' => sodium_crypto_sign_publickey($pair));
+$site = "$tmp/site";
+$tree = "$site/public_html";
+$parent = "$tree/plugins";
+foreach (array($parent, "$tree/theme", "$site/config", "$site/uploads/staging", "$site/cache", "$site/logs", "$tmp/work") as $dir) { mkdir($dir, 0755, true); }
+foreach (array('includes', 'data', 'utils', 'migrations') as $folder) {
+	$sh('cp -a ' . escapeshellarg(PathHelper::getIncludePath($folder)) . ' ' . escapeshellarg("$tree/"));
+}
+foreach (glob(PathHelper::getRootDir() . '/*.json') as $file) { copy($file, $tree . '/' . basename($file)); }
+symlink((string)realpath(PathHelper::getSiteRoot() . '/vendor'), "$site/vendor");
+file_put_contents("$site/config/Globalvars_site.php", '<?php require ' . var_export(PathHelper::getSiteRoot() . '/config/Globalvars_site.php', true) . ";\n"
+	. '$this->settings["dbname"] = ' . var_export($database, true) . ";\n"
+	. '$this->settings["dbusername"] = $this->settings["dbusername_test"]; $this->settings["dbpassword"] = $this->settings["dbpassword_test"];' . "\n"
+	. '$this->settings["webDir"] = "stand-in.invalid"; $this->settings["root_node"] = "origin.invalid"; $this->settings["upgrade_source"] = "http://127.0.0.1:9";' . "\n"
+	. '$this->settings["system_version"] = "0.8.99";' . "\n");
+file_put_contents("$site/config/release_verify_keys", base64_encode($release_key['public']) . "\n");
+chmod("$site/config/release_verify_keys", 0644);
+file_put_contents("$tree/VERSION", "0.8.99\n");
+
+/** The signed plugin at $version: one table, with one column more when $extra; with a parse error in a view when $broken. */
+$package = function (string $version, bool $extra = false, bool $broken = false) use ($tmp, $release_key): string {
+	$dir = "$tmp/build/public_html/plugins/" . REPLACE_RUN_PLUGIN;
+	harness_remove_tree($dir);
+	mkdir("$dir/data", 0755, true);
+	mkdir("$dir/views", 0755, true);
+	file_put_contents("$dir/plugin.json", json_encode(array('name' => REPLACE_RUN_PLUGIN, 'version' => $version, 'description' => 'A test plugin', 'author' => 'Test')));
+	file_put_contents("$dir/views/index.php", $broken ? "<?php if (\n" : "<?php\n");
+	file_put_contents("$dir/data/zz_kept_things_class.php", "<?php\nclass ZzKeptThing extends SystemBase {\n"
+		. "\tpublic static \$prefix = 'zkx';\n\tpublic static \$tablename = 'zkx_kept_things';\n\tpublic static \$pkey_column = 'zkx_kept_thing_id';\n"
+		. "\tpublic static \$permissions = array('read' => 10, 'write' => 10);\n"
+		. "\tpublic static \$field_specifications = array(\n\t\t'zkx_kept_thing_id' => array('type'=>'int8', 'is_nullable'=>false, 'serial'=>true),\n"
+		. "\t\t'zkx_name' => array('type'=>'varchar(50)'),\n" . ($extra ? "\t\t'zkx_added' => array('type'=>'varchar(50)'),\n" : '')
+		. "\t\t'zkx_delete_time' => array('type'=>'timestamp(6)'),\n\t);\n}\n"
+		. "class MultiZzKeptThing extends SystemMultiBase {\n\tprotected static \$model_class = 'ZzKeptThing';\n}\n");
+	TreeManifestPublisher::write($dir, "$tmp/build", $release_key);
+	return $dir;
+};
+/** An upload of $dir: [exit code, what it said]. */
+$install = function (string $dir, array $args = array(), string $script = 'install_extension.php') use ($site, $tree, $tmp, $sh): array {
+	$staged = "$site/uploads/staging/" . bin2hex(random_bytes(4));
+	mkdir($staged, 0755);
+	$sh('cp -a ' . escapeshellarg($dir) . ' ' . escapeshellarg("$staged/"));
+	$out = array();
+	exec('TMPDIR=' . escapeshellarg("$tmp/work") . ' ' . escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg("$tree/utils/$script") . ' plugin '
+		. escapeshellarg("--staged=$staged/" . REPLACE_RUN_PLUGIN) . ' ' . implode(' ', $args) . ' 2>&1', $out, $rc);
+	return array($rc, implode("\n", $out));
+};
+$row = function () use ($db): array {
+	$q = $db->prepare('SELECT plg_active, plg_status, plg_install_error FROM plg_plugins WHERE plg_name = ?');
+	$q->execute(array(REPLACE_RUN_PLUGIN));
+	return $q->fetch(PDO::FETCH_ASSOC) ?: array();
+};
+$has_column = function (string $column) use ($db): bool {
+	$q = $db->prepare("SELECT 1 FROM information_schema.columns WHERE table_name = 'zkx_kept_things' AND column_name = ?");
+	$q->execute(array($column));
+	return (bool)$q->fetchColumn();
+};
+$version_of = function (string $dir): string { return (string)(json_decode((string)@file_get_contents("$dir/plugin.json"), true)['version'] ?? ''); };
+$live = $parent . '/' . REPLACE_RUN_PLUGIN;
+
+section('A plugin with a table is installed');
+list($rc, $said) = $install($package('1.0.0'));
+check($rc === 0 && $has_column('zkx_name') && ($row()['plg_status'] ?? '') === 'inactive', 'installed, with its table', "exit $rc\n$said");
+$db->exec("INSERT INTO zkx_kept_things (zkx_name) VALUES ('a row')");
+$db->exec("UPDATE plg_plugins SET plg_status = 'active', plg_active = 1 WHERE plg_name = '" . REPLACE_RUN_PLUGIN . "'");
+
+section('It is replaced by an upload, twice');
+foreach (array('1.0.1' => false, '1.0.2' => true) as $version => $extra) {
+	sleep(1); // a kept copy is named by the second
+	list($rc, $said) = $install($package($version, $extra), array('--replace'));
+	// plg_active is what says a plugin runs (Plugin::is_active()).
+	check($rc === 0 && ($row()['plg_install_error'] ?? null) === null && ($row()['plg_status'] ?? 'error') !== 'error' && (int)($row()['plg_active'] ?? 0) === 1,
+		"$version: the database half is done and the plugin is still on", "exit $rc " . json_encode($row()) . "\n$said");
+	check($version_of($live) === $version, "$version: its files are live");
+}
+check($has_column('zkx_added'), 'the column the new version adds is made');
+check((int)$db->query('SELECT count(*) FROM zkx_kept_things')->fetchColumn() === 1, 'the plugin\'s own rows are kept');
+$kept = glob("$parent/.replaced/*") ?: array();
+check(count($kept) === 1 && $version_of($kept[0]) === '1.0.1' && glob("$parent/*") === array($live),
+	'one kept copy, the last one replaced, and nothing beside the plugin', json_encode(glob("$parent/{,.replaced/}*", GLOB_BRACE)));
+
+section('A kept theme copy is no theme');
+mkdir("$tree/theme/.replaced/zzkepttheme.20260101000000", 0755, true);
+file_put_contents("$tree/theme/.replaced/zzkepttheme.20260101000000/theme.json", '{"name":"zzkepttheme"}');
+mkdir("$tree/theme/zzlivetheme", 0755);
+file_put_contents("$tree/theme/zzlivetheme/theme.json", '{"name":"zzlivetheme"}');
+file_put_contents("$tree/utils/zz_list_themes.php", "<?php\nrequire_once(__DIR__ . '/../includes/PathHelper.php');\n"
+	. "\$on_disk = array_filter(Theme::get_all_themes_with_status(), function (\$t) { return !empty(\$t['directory_exists']); });\n"
+	. "echo 'THEMES=' . json_encode(array_values(array_column(\$on_disk, 'name'))) . \"\\n\";\n");
+$listed = (string)shell_exec(escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg("$tree/utils/zz_list_themes.php") . ' 2>&1');
+check(strpos($listed, 'THEMES=["zzlivetheme"]') !== false, 'the list of themes holds the live one alone', substr($listed, 0, 400));
+
+section('When the new files do not land, the old ones are back');
+sleep(1);
+$cut = str_replace('$copied = install_extension_copy_tree($dir, $target);', '$copied = install_extension_copy_tree($dir, $target) && false;',
+	(string)file_get_contents("$tree/utils/install_extension.php"), $cuts);
+file_put_contents("$tree/utils/install_extension_cut.php", $cut);
+list($rc, $said) = $install($package('1.0.3', true), array('--replace'), 'install_extension_cut.php');
+check($cuts === 1 && $rc === 1 && $version_of($live) === '1.0.2', 'the version that was live is live again', "exit $rc\n$said");
+
+section('A link where the copies go is not followed');
+harness_remove_tree("$parent/.replaced");
+mkdir("$tmp/elsewhere", 0755);
+symlink("$tmp/elsewhere", "$parent/.replaced");
+list($rc, $said) = $install($package('1.0.4', true), array('--replace'));
+check($rc === 1 && $version_of($live) === '1.0.2' && glob("$tmp/elsewhere/*") === array(), 'the replacement is refused and nothing moved', "exit $rc\n$said");
+unlink("$parent/.replaced");
+
+section('A replaced copy with a parse error does not fail the check a deploy ends with');
+sleep(1);
+list($rc_broken, $said) = $install($package('1.0.5', true, true), array('--replace'));
+sleep(1);
+list($rc_fixed, $said_fixed) = $install($package('1.0.6', true), array('--replace'));
+$kept = glob("$parent/.replaced/*") ?: array();
+check($rc_broken === 0 && $rc_fixed === 0 && count($kept) === 1 && $version_of($kept[0]) === '1.0.5', 'the broken version is the kept copy', "exit $rc_broken, $rc_fixed\n$said_fixed");
+mkdir("$tree/tests/lib", 0755, true);
+mkdir("$tree/tests/deploy", 0755);
+$sh('cp -a ' . escapeshellarg(PathHelper::getIncludePath('tests/lib')) . '/. ' . escapeshellarg("$tree/tests/lib/"));
+copy(PathHelper::getIncludePath('tests/deploy/syntax_sweep_test.php'), "$tree/tests/deploy/syntax_sweep_test.php");
+$sweep = function () use ($tree): array {
+	$out = array();
+	exec(escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg("$tree/tests/deploy/syntax_sweep_test.php") . ' 2>&1', $out, $rc);
+	return array($rc, implode("\n", $out));
+};
+list($rc, $said) = $sweep();
+check($rc === 0, 'the sweep passes with the broken copy kept', "exit $rc\n" . substr($said, -600));
+file_put_contents("$live/views/index.php", "<?php if (\n");
+list($rc, $said) = $sweep();
+check($rc !== 0 && strpos($said, REPLACE_RUN_PLUGIN . '/views/index.php') !== false, 'the same error in the live plugin still fails it', "exit $rc\n" . substr($said, -600));
+
+harness_finish();

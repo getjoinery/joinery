@@ -112,9 +112,9 @@ function ld_read_json($path) {
 function ld_plugin_manifests($public_html) {
 	$manifests = array();
 	foreach (glob($public_html . '/plugins/*/plugin.json') as $path) {
-		// Only a directory named as a plugin is one. The kept copy of a
-		// replaced plugin (<name>.replaced.<time>, install_extension.php) is
-		// not, and is not read.
+		// Only a directory named as a plugin is one. A replaced plugin's kept
+		// copy lying beside the plugins (<name>.replaced.<time>) is not, and
+		// is not read.
 		if (!preg_match('/^[a-z][a-z0-9_]{1,49}$/', basename(dirname($path)))) {
 			continue;
 		}

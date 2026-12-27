@@ -19,6 +19,7 @@
  *
  * Run: php tests/run.php --only=tests/core/deploy_preserve_fork_test.php
  *
+ * @version 1.3 - a replaced copy: kept out of the list of packages, one per package, and carried by a deploy
  * @version 1.2 - a mark still queued for root counts
  * @version 1.1 - a live sandboxed plugin is kept
  * @version 1.0
@@ -111,6 +112,58 @@ $put($stage, 'plugins', 'stringy', array('receives_upgrades' => true), 'incoming
 check(DeploymentHelper::preserveReason("$live/plugins/stringy", "$stage/plugins/stringy", 'plugin.json') === '',
 	'only the JSON boolean false is the fork mark; a string is not');
 
+section('A replaced copy is kept where nothing that lists the packages meets it');
+
+// One plugin with an admin page and a data class, replaced by the installer's
+// own two calls. The kept copy holds the same class and the same page.
+$site = "$work/replace";
+$parent = "$site/plugins";
+$place = function (string $marker) use ($site, $put) {
+	$put($site, 'plugins', 'shelf', array('name' => 'shelf'), $marker);
+	@mkdir("$site/plugins/shelf/data", 0770, true);
+	@mkdir("$site/plugins/shelf/admin", 0770, true);
+	file_put_contents("$site/plugins/shelf/data/shelf_items_class.php", "<?php\nclass ShelfItem {}\n");
+	file_put_contents("$site/plugins/shelf/admin/admin_shelf.php", "<?php\n/** @joinery-admin class=content */\n");
+};
+$put($site, 'plugins', 'shelf_two', array('name' => 'shelf_two'), 'another plugin');
+$place('first');
+$umask = umask(077);
+$kept = DeploymentHelper::setAsidePackage($parent, 'shelf');
+umask($umask);
+check(preg_match('#^\.replaced/shelf\.\d{14}$#', $kept) === 1 && $marker($site, 'plugins', $kept) === 'first' && !file_exists("$parent/shelf"),
+	'the installed copy is moved to .replaced/<name>.<UTC time>, whole', $kept);
+check((fileperms("$parent/.replaced") & 0777) === 0755, 'in a folder others can read, whatever the umask');
+$place('second');
+check(glob("$parent/*/data") === array("$parent/shelf/data") && array_keys(harness_plugin_manifests($parent)) === array("$parent/shelf/plugin.json", "$parent/shelf_two/plugin.json"),
+	'a list of the plugins\' data folders and manifests holds the live copy alone', json_encode(glob("$parent/*/*")));
+$pages = AccessDeclarations::pages($site);
+check(count($pages) === 1 && ($pages['/plugins/shelf/admin/admin_shelf']['plugin'] ?? '') === 'shelf',
+	'and so does the platform\'s own list of admin pages', json_encode($pages));
+check(!file_exists("$parent/.replaced/plugin.json") && !is_dir("$parent/.replaced/data"),
+	'a list that also reads dot folders finds no manifest and no class directly in it');
+check(DeploymentHelper::setAsidePackage($parent, 'not_there') === '', 'a package that is not there is not moved, and the answer says so');
+
+// The newest only, per package; one an earlier release left beside the plugins goes too.
+rename("$parent/$kept", "$parent/.replaced/shelf.20260101000000");
+$put($site, 'plugins', '.replaced/shelf_two.20260101000000', null, 'another plugin\'s copy');
+$put($site, 'plugins', 'shelf.replaced.20251231000000', array('name' => 'shelf'), 'beside');
+$second = DeploymentHelper::setAsidePackage($parent, 'shelf');
+$place('third');
+$removed = DeploymentHelper::pruneReplacedCopies($parent, 'shelf');
+sort($removed);
+check($removed === array('.replaced/shelf.20260101000000', 'shelf.replaced.20251231000000') && $marker($site, 'plugins', $second) === 'second',
+	'only the newest copy of a package remains', json_encode($removed));
+check($marker($site, 'plugins', '.replaced/shelf_two.20260101000000') === 'another plugin\'s copy' && $marker($site, 'plugins', 'shelf') === 'third',
+	'another plugin whose name starts the same keeps its copy, and the live plugin is untouched');
+check(DeploymentHelper::pruneReplacedCopies($parent, 'shelf') === array(), 'and a second pass removes nothing');
+
+$linked = "$work/linked/plugins";
+@mkdir("$linked/shelf", 0770, true);
+@mkdir("$work/elsewhere", 0770, true);
+symlink("$work/elsewhere", "$linked/.replaced");
+check(DeploymentHelper::setAsidePackage($linked, 'shelf') === '' && is_dir("$linked/shelf") && glob("$work/elsewhere/*") === array(),
+	'a link where the folder belongs is not followed: nothing is moved');
+
 section('copyPreservedToStaging(): the bytes that end up in staging');
 
 $live = "$work/copy/live";
@@ -128,6 +181,10 @@ $put($live, 'plugins', 'forkplug', array('receives_upgrades' => false), 'live-fo
 $put($stage, 'plugins', 'forkplug', array('receives_upgrades' => true), 'incoming');
 $put($live, 'plugins', 'plainplug', array('receives_upgrades' => true), 'live');
 $put($stage, 'plugins', 'plainplug', array('receives_upgrades' => true), 'incoming');
+// replaced copies: where they are kept, and one lying beside the packages
+$put($live, 'plugins', '.replaced/plainplug.20260101000000', array('receives_upgrades' => true), 'kept plugin');
+$put($live, 'plugins', 'forkplug.replaced.20260102000000', array('receives_upgrades' => false), 'beside plugin');
+$put($live, 'theme', '.replaced/forked.20260103000000', array('receives_upgrades' => false), 'kept theme');
 // a plain file under theme/ is not an extension and is skipped
 file_put_contents("$live/theme/README", 'x');
 
@@ -147,7 +204,28 @@ check($marker($stage, 'theme', 'preserved_by_publisher') === 'live', 'a package 
 check($marker($stage, 'theme', 'upgraded') === 'incoming', 'a theme true on both sides is the incoming copy');
 check($marker($stage, 'plugins', 'forkplug') === 'live-fork', 'a forked plugin keeps its live bytes');
 check($marker($stage, 'plugins', 'plainplug') === 'incoming', 'a plain plugin is the incoming copy');
+check($marker($stage, 'plugins', '.replaced/plainplug.20260101000000') === 'kept plugin' && $marker($stage, 'theme', '.replaced/forked.20260103000000') === 'kept theme',
+	'a replaced copy, which no release holds, is carried');
+check($marker($stage, 'plugins', '.replaced/forkplug.20260102000000') === 'beside plugin' && glob("$stage/plugins/*.replaced.*") === array(),
+	'one lying beside the plugins is carried to where they are kept');
+check($result['plugins_kept'] === array('forkplug'), 'and none is named as a plugin the deploy kept', json_encode($result['plugins_kept']));
 check(!file_exists("$stage/theme/README"), 'a plain file under theme/ is not carried');
+
+$linked_live = "$work/copy/linked_live";
+$linked_stage = "$work/copy/linked_stage";
+foreach (array("$linked_live/plugins", "$linked_live/theme", "$linked_stage/plugins", "$linked_stage/theme", "$work/private/keys") as $dir) { @mkdir($dir, 0770, true); }
+file_put_contents("$work/private/keys/key", 'private');
+symlink("$work/private", "$linked_live/plugins/.replaced");
+$result = DeploymentHelper::copyPreservedToStaging($linked_live, $linked_stage, false);
+check($result['success'] === true && !file_exists("$linked_stage/plugins/.replaced") && is_file("$work/private/keys/key"),
+	'a link where the live tree keeps its copies is not followed: nothing beyond it is copied into the site', json_encode($result));
+
+$blocked = "$work/copy/blocked";
+@mkdir("$blocked/plugins", 0770, true);
+symlink("$work/elsewhere", "$blocked/plugins/.replaced");
+$result = DeploymentHelper::copyPreservedToStaging($live, $blocked, false);
+check($result['success'] === false && in_array('Failed to copy replaced copy: plugins/.replaced/plainplug.20260101000000', $result['errors'], true),
+	'a replaced copy that cannot be carried fails the step and is named: the swap would lose it', json_encode($result['errors']));
 
 section('Updates turned on: a live true lets the next deploy replace the fork');
 

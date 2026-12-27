@@ -37,6 +37,8 @@
  * The rule lives in core because the reader runs on nodes where the publisher
  * plugin is not active.
  *
+ * @version 1.15 - packageEntries(): the folders verifyTree() judges in plugins/ and theme/, the replaced copies in
+ *                REPLACED_DIR among them, each under the name of the package it was
  * @version 1.14 - PackageTooNewException, beside PackageUnverifiedException
  * @version 1.13 - an unknown_key verdict says whether the signing key is one this machine retired (PackageVerdict::$retired)
  * @version 1.12 - carriesTrustedListing(): whether a key this machine trusts signed the package's listing, edited since or not
@@ -131,6 +133,13 @@ class PackageSignature {
 	const UNLOGGED     = 'unlogged';      // signed by a key we trust, but not shown to be in the public log
 	const UNAUTHORIZED_KEYS = 'unauthorized_keys'; // changes the keys this node trusts without the authority to
 	const WRONG_RELEASE = 'wrong_release'; // the signed core manifest is another release's than the code (verifyTree())
+
+	/**
+	 * Where a replaced copy is kept, inside plugins/ and theme/: REPLACED_DIR/<name>.<UTC time>
+	 * (DeploymentHelper::setAsidePackage()). One level below the packages and dot-prefixed, so nothing
+	 * that lists plugins/ or theme/ takes the copy for a package: its classes are the live copy's.
+	 */
+	const REPLACED_DIR = '.replaced';
 
 	/** Where a release's version is written, relative to the site root; the core manifest lists it. */
 	const VERSION_FILE = 'public_html/VERSION';
@@ -818,9 +827,8 @@ class PackageSignature {
 	 * An empty list means the whole tree verified. Only the two code
 	 * directories are walked, so config/, uploads/, backups/ and the other
 	 * mutable folders at a site root are never in question. A file directly
-	 * in plugins/ or theme/ belongs to no package and fails. A set-aside copy
-	 * (<name>.replaced.<time>, install_extension.php --replace) is checked as
-	 * the package it was.
+	 * in plugins/ or theme/ belongs to no package and fails. A replaced copy
+	 * (packageEntries()) is checked as the package it was.
 	 *
 	 * An unsigned STYLE theme is not a failure: it holds nothing that runs
 	 * (ThemeHelper::styleThemeRefusal()), which is why it installs without
@@ -859,11 +867,8 @@ class PackageSignature {
 			if (!is_dir($parent) || is_link($parent)) {
 				continue;
 			}
-			$names = @scandir($parent);
-			foreach (is_array($names) ? $names : array() as $entry) {
-				if ($entry === '.' || $entry === '..') {
-					continue;
-				}
+			foreach (self::packageEntries($parent) as $entry => $name) {
+				$entry = (string)$entry;
 				$path = $parent . '/' . $entry;
 				if (is_link($path) || !is_dir($path)) {
 					if (self::excluded($rel . '/' . $entry)) {
@@ -874,7 +879,6 @@ class PackageSignature {
 							$rel . '/' . $entry . ' is ' . (is_link($path) ? 'a symlink' : 'a file') . ' that belongs to no package'));
 					continue;
 				}
-				$name = preg_match('/^(.+)\.replaced\.[^\/]+$/', $entry, $m) ? $m[1] : $entry;
 				$verdict = self::verify($path, $keys_file, array('name' => $name));
 				if ($verdict->signed()) {
 					continue;
@@ -887,6 +891,34 @@ class PackageSignature {
 			}
 		}
 		return $failures;
+	}
+
+	/**
+	 * Everything in a plugins/ or theme/ folder: its path there => the name of
+	 * the package it is, or was. A replaced copy is REPLACED_DIR/<name>.<time>;
+	 * one named <name>.replaced.<time> beside the packages is read the same
+	 * way. A REPLACED_DIR that cannot be read, or is a link, is an entry of its
+	 * own, so a caller that judges entries judges it.
+	 *
+	 * @return array<string, string>
+	 */
+	public static function packageEntries(string $parent): array {
+		$out = array();
+		foreach (@scandir($parent) ?: array() as $entry) {
+			if ($entry === '.' || $entry === '..') {
+				continue;
+			}
+			$path = $parent . '/' . $entry;
+			$copies = ($entry === self::REPLACED_DIR && !is_link($path) && is_dir($path)) ? @scandir($path) : false;
+			if (!is_array($copies)) {
+				$out[$entry] = preg_match('/^(.+)\.replaced\.[^\/]+$/', $entry, $m) ? $m[1] : $entry;
+				continue;
+			}
+			foreach (array_diff($copies, array('.', '..')) as $copy) {
+				$out[$entry . '/' . $copy] = preg_match('/^(.+)\.[^.]+$/', $copy, $m) ? $m[1] : $copy;
+			}
+		}
+		return $out;
 	}
 
 	/**

@@ -228,7 +228,7 @@ $installer = fr_code('utils/install_extension.php');
 check(strpos($installer, "if (\$kind !== 'sandboxed' && (\$fork_refusal = \$manager->forkRefusal(\$staged_name)) !== '') {") !== false,
 	'the installer asks the rule for an upload that would carry the mark');
 check(fr_before($installer, '$manager->forkRefusal($staged_name)', 'if (is_dir($target)) {')
-	&& fr_before($installer, '$manager->forkRefusal($staged_name)', "\$keep = \$target . '.replaced.'")
+	&& fr_before($installer, '$manager->forkRefusal($staged_name)', '$kept = DeploymentHelper::setAsidePackage(')
 	&& fr_before($installer, '$manager->forkRefusal($staged_name)', 'install_extension_mark_fork($type, $name, $manager, $target, $old_fork_record);'),
 	'before the installed copy is set aside, before anything is placed, whether or not the folder is there');
 $refused = substr($installer, (int)strpos($installer, '$manager->forkRefusal($staged_name)'));

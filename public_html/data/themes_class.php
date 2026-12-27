@@ -141,7 +141,8 @@ class Theme extends SystemBase {    public static $prefix = 'thm';
         $dirs = array_diff(scandir($themes_dir), array('.', '..'));
         foreach ($dirs as $theme_name) {
             $theme_path = $themes_dir . '/' . $theme_name;
-            if (!is_dir($theme_path)) continue;
+            // A dot-prefixed folder holds copies set aside, not a theme.
+            if ($theme_name[0] === '.' || !is_dir($theme_path)) continue;
 
             $theme_data = array(
                 'name' => $theme_name,

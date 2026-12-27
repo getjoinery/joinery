@@ -19,6 +19,7 @@
  *
  * Run: php tests/run.php --only=tests/security/package_replace_test.php
  *
+ * @version 1.3 - the copy is set aside by DeploymentHelper::setAsidePackage(), run in deploy_preserve_fork_test
  * @version 1.2 - the fork's record: read before the old copy moves, never brought by an upload, carried
  *                after the mark (fork_record.md D5)
  * @version 1.1 - declares the installer it reads as covered, so a change to it reruns this
@@ -46,12 +47,11 @@ section('The installer sets a live copy aside only after the verdict and the ack
 
 $verify_at   = strpos($installer, 'install_extension_verify($dir, $tree_rel . $staged_name, true)');
 $refuse_at   = strpos($installer, 'exit(EXIT_UNVERIFIED);');
-$aside_at    = strpos($installer, "\$keep = \$target . '.replaced.' . gmdate('YmdHis');");
-$rename_at   = strpos($installer, '@rename($target, $keep)');
+$aside_at    = strpos($installer, '$kept = DeploymentHelper::setAsidePackage($dest_parent, $staged_name);');
 $copy_at     = strpos($installer, 'install_extension_copy_tree($dir, $target)');
 check($verify_at !== false && $refuse_at !== false && $aside_at !== false && $verify_at < $refuse_at && $refuse_at < $aside_at,
 	'the verdict is reached and an unacknowledged refusal exits before any live directory is moved');
-check($rename_at !== false && $copy_at !== false && $rename_at < $copy_at,
+check($aside_at !== false && $copy_at !== false && $aside_at < $copy_at,
 	'the live copy is set aside, then the verified copy is placed');
 check(strpos($installer, "if (!\$replace) {") !== false && strpos($installer, 'exit(2);') !== false,
 	'without --replace an installed name is refused with exit 2');

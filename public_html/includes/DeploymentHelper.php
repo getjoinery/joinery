@@ -5,6 +5,8 @@
  * Provides validation, rollback, and theme/plugin preservation functionality
  * used by both web-based (upgrade.php) and command-line (build_dev_from_source.sh) deployment systems.
  *
+ * @version 1.32 - setAsidePackage() and pruneReplacedCopies(): a replaced plugin or theme is kept in .replaced/,
+ *                 where nothing that lists the packages meets it, and a deploy carries it (carryReplacedCopies())
  * @version 1.31 - republishes(): a site other sites upgrade from whose publish passes on the release it received
  *                 (specs/republish_checks_packages_first.md D1)
  * @version 1.30 - restoreSelfUpdateFiles() tries the upgrade lock five times within a second: a converger's tick that
@@ -1565,7 +1567,7 @@ class DeploymentHelper {
 
         if (is_dir($live_themes_dir)) {
             foreach (scandir($live_themes_dir) as $theme_name) {
-                if ($theme_name === '.' || $theme_name === '..') continue;
+                if ($theme_name === '.' || $theme_name === '..' || self::isReplacedCopy($theme_name)) continue;
 
                 $live_path = $live_themes_dir . '/' . $theme_name;
                 $stage_path = $stage_themes_dir . '/' . $theme_name;
@@ -1610,7 +1612,7 @@ class DeploymentHelper {
 
         if (is_dir($live_plugins_dir)) {
             foreach (scandir($live_plugins_dir) as $plugin_name) {
-                if ($plugin_name === '.' || $plugin_name === '..') continue;
+                if ($plugin_name === '.' || $plugin_name === '..' || self::isReplacedCopy($plugin_name)) continue;
 
                 $live_path = $live_plugins_dir . '/' . $plugin_name;
                 $stage_path = $stage_plugins_dir . '/' . $plugin_name;
@@ -1645,6 +1647,14 @@ class DeploymentHelper {
             }
         }
 
+        foreach (self::carryReplacedCopies($live_dir, $stage_dir) as $carried => $done) {
+            if (!$done) {
+                $result['errors'][] = "Failed to copy replaced copy: $carried";
+                $result['success'] = false;
+            }
+            if ($verbose) echo ($done ? "  Copied replaced copy: $carried\n" : "  ERROR: Failed to copy replaced copy: $carried\n");
+        }
+
         if ($verbose) {
             echo "Preserved themes/plugins copy complete:\n";
             echo "  Themes: {$result['themes_copied']} copied, {$result['themes_skipped']} skipped\n";
@@ -1652,6 +1662,125 @@ class DeploymentHelper {
         }
 
         return $result;
+    }
+
+    /**
+     * Set the installed copy of a plugin or theme aside before a replacement
+     * goes in its place: <parent>/.replaced/<name>.<UTC time>. In the same
+     * folder as the packages, so it is one rename, and one level below them,
+     * so nothing that lists plugins/ or theme/ takes it for a package. Its
+     * classes, tables and tasks carry the live copy's names, and a list that
+     * held both would load one of them twice.
+     *
+     * @param string $parent The plugins/ or theme/ folder
+     * @param string $name   The package's folder name
+     * @return string Its path under $parent, or '' when it could not be moved
+     */
+    public static function setAsidePackage(string $parent, string $name): string {
+        $kept_dir = $parent . '/' . PackageSignature::REPLACED_DIR;
+        if (!self::makeReplacedDir($kept_dir, $parent)) {
+            return '';
+        }
+        $kept = PackageSignature::REPLACED_DIR . '/' . $name . '.' . gmdate('YmdHis');
+        if (file_exists($parent . '/' . $kept) || !@rename($parent . '/' . $name, $parent . '/' . $kept)) {
+            return '';
+        }
+        return $kept;
+    }
+
+    /**
+     * Keep the newest replaced copy of a package and remove the rest, any
+     * left beside the packages as <name>.replaced.<time> among them: each is
+     * a folder of PHP nothing runs.
+     *
+     * @return string[] What was removed, as paths under $parent
+     */
+    public static function pruneReplacedCopies(string $parent, string $name): array {
+        $removed = array();
+        foreach (array_slice(self::replacedCopies($parent, $name), 0, -1) as $old) {
+            if (PathHelper::deleteTree($old)) {
+                $removed[] = substr($old, strlen($parent) + 1);
+            }
+        }
+        return $removed;
+    }
+
+    /**
+     * Every replaced copy of a package, oldest first; one lying beside the
+     * packages is older than any that is kept where they belong.
+     *
+     * @return string[] Full paths
+     */
+    public static function replacedCopies(string $parent, string $name): array {
+        $beside = glob($parent . '/' . $name . '.replaced.*') ?: array();
+        $kept = self::keptCopies($parent, $name . '.*');
+        sort($beside);
+        sort($kept);
+        return array_merge($beside, $kept);
+    }
+
+    /**
+     * What .replaced/ holds that matches $pattern. A link in its place holds
+     * nothing: root deletes these and copies them to where the web user reads.
+     */
+    private static function keptCopies(string $parent, string $pattern): array {
+        $kept_dir = $parent . '/' . PackageSignature::REPLACED_DIR;
+        return is_link($kept_dir) ? array() : (glob($kept_dir . '/' . $pattern) ?: array());
+    }
+
+    /** Whether an entry of plugins/ or theme/ is a replaced copy, or the folder that holds them. */
+    private static function isReplacedCopy(string $entry): bool {
+        return $entry === PackageSignature::REPLACED_DIR || strpos($entry, '.replaced.') !== false;
+    }
+
+    /** The folder replaced copies are kept in: a real one, the parent's owner's, 755 whatever the umask. */
+    private static function makeReplacedDir(string $kept_dir, string $parent): bool {
+        if (is_link($kept_dir)) {
+            return false;
+        }
+        if (is_dir($kept_dir)) {
+            return true;
+        }
+        if (!@mkdir($kept_dir, 0755)) {
+            return false;
+        }
+        @chmod($kept_dir, 0755);
+        @chown($kept_dir, (int)fileowner($parent));
+        @chgrp($kept_dir, (int)filegroup($parent));
+        return true;
+    }
+
+    /**
+     * Bring every replaced copy into staging: no release holds one, so the
+     * swap would lose it. One that lies beside the packages as
+     * <name>.replaced.<time> goes where setAsidePackage() keeps them.
+     *
+     * @return array<string,bool> plugins|theme/.replaced/<name>.<time> => whether it was copied
+     */
+    private static function carryReplacedCopies(string $live_dir, string $stage_dir): array {
+        $done = array();
+        foreach (array('theme', 'plugins') as $type_dir) {
+            $live = $live_dir . '/' . $type_dir;
+            $stage = $stage_dir . '/' . $type_dir;
+            $copies = array();
+            foreach (glob($live . '/*.replaced.*', GLOB_ONLYDIR) ?: array() as $dir) {
+                $copies[str_replace('.replaced.', '.', basename($dir))] = $dir;
+            }
+            foreach (array_filter(self::keptCopies($live, '*'), 'is_dir') as $dir) {
+                $copies[basename($dir)] = $dir;
+            }
+            foreach ($copies as $name => $dir) {
+                $to = PackageSignature::REPLACED_DIR . '/' . $name;
+                $rc = 1;
+                if (self::makeReplacedDir($stage . '/' . PackageSignature::REPLACED_DIR, $stage)) {
+                    PathHelper::deleteTree($stage . '/' . $to);
+                    $output = array();
+                    exec('cp -r ' . escapeshellarg($dir) . ' ' . escapeshellarg($stage . '/' . $to) . ' 2>&1', $output, $rc);
+                }
+                $done[$type_dir . '/' . $to] = ($rc === 0);
+            }
+        }
+        return $done;
     }
 
     /**

@@ -21,6 +21,7 @@
  *
  * Run: php tests/unit/root_request_test.php
  *
+ * @version 1.14 - removing a plugin takes the copy kept when it was replaced
  * @version 1.13 - seventeen kinds: remove_theme, a deleted theme's files, on the checks a plugin's removal asks and
  *                never the active theme or the applied look; a name ending in a line break is no name
  * @version 1.12 - install_extension.php runs no database half as root, signed package or not
@@ -341,10 +342,29 @@ check(is_dir($rp . '/plugins/goodplug') && is_dir($rp . '/plugins/sysplug') && i
 file_put_contents($rp . '/plugins/goodplug/sub/a.php', '<?php');
 file_put_contents($rp . '/elsewhere/outside/keep.txt', 'keep');
 symlink($rp . '/elsewhere/outside', $rp . '/plugins/goodplug/sub/link');
+@mkdir($rp . '/plugins/.replaced/goodplug.20260101000000', 0700, true);
+@mkdir($rp . '/plugins/.replaced/goodplug_two.20260101000000', 0700, true);
+file_put_contents($rp . '/plugins/.replaced/goodplug.20260101000000/plugin.json', '{}');
+if (function_exists('posix_geteuid') && posix_geteuid() !== 0) { // root removes it whatever its mode
+	chmod($rp . '/plugins/.replaced/goodplug.20260101000000', 0500);
+	$stopped = false;
+	try { PluginRemoval::remove('goodplug', $plugins_dir); } catch (RuntimeException $e) { $stopped = true; }
+	check($stopped && is_dir($rp . '/plugins/goodplug') && !PluginRemoval::already_gone('goodplug', $plugins_dir),
+		'a kept copy that cannot be removed stops the removal with the plugin still there, so the next run does the rest');
+	chmod($rp . '/plugins/.replaced/goodplug.20260101000000', 0700);
+}
 $removed = PluginRemoval::remove('goodplug', $plugins_dir);
+check(!file_exists($rp . '/plugins/.replaced/goodplug.20260101000000') && is_dir($rp . '/plugins/.replaced/goodplug_two.20260101000000'),
+	'the copy kept when the plugin was replaced goes with it, and another plugin\'s stays');
 check(!file_exists($rp . '/plugins/goodplug'), 'remove() deletes the plugin directory');
 check($removed >= 4, 'and counts what it removed', (string)$removed);
 check(is_file($rp . '/elsewhere/outside/keep.txt'), 'a symlink inside the plugin is unlinked, its target untouched');
+@mkdir($rp . '/linked_copies/plugins/goodplug', 0700, true);
+@mkdir($rp . '/linked_copies/outside/goodplug.d', 0700, true);
+symlink($rp . '/linked_copies/outside', $rp . '/linked_copies/plugins/.replaced');
+PluginRemoval::remove('goodplug', $rp . '/linked_copies/plugins');
+check(!file_exists($rp . '/linked_copies/plugins/goodplug') && is_dir($rp . '/linked_copies/outside/goodplug.d'),
+	'a link where the kept copies go is not followed: the plugin is removed, and nothing beyond the link');
 
 @unlink($rp . '/plugins/linked');
 @unlink($rp . '/elsewhere/outside/keep.txt');

@@ -34,12 +34,14 @@
  *
  * `vendor/` is excluded: it is Composer's to vouch for, it is large, and a
  * dependency's own test fixtures routinely contain deliberately-invalid PHP.
- * `cache/` is generated. `tests/` is excluded for the same reason as vendor —
+ * A replaced copy (`plugins/.replaced/`) is a package somebody replaced, broken
+ * or not, and nothing loads it. `cache/` is generated. `tests/` is excluded for the same reason as vendor —
  * the suites are full of same-named helpers by design and are never loaded by
  * the running site.
  *
  * Run: php tests/deploy/syntax_sweep_test.php
  *
+ * @version 1.0.2 - a replaced copy is not swept: one with a parse error rolled back every later upgrade
  * @version 1.0.1 - the compiling child runs with display_errors off and opcache.file_cache empty, and only
  *                  lines naming a listed file are suspects (reviewer2 B3)
  * @version 1.0.0
@@ -58,7 +60,7 @@ section('Every deployable PHP file compiles');
 // Collect
 // ---------------------------------------------------------------------------
 
-$skip_dirs = array('/vendor/', '/cache/', '/tests/', '/node_modules/', '/.git/');
+$skip_dirs = array('/vendor/', '/cache/', '/tests/', '/node_modules/', '/.git/', '/' . PackageSignature::REPLACED_DIR . '/');
 
 $files = array();
 $iterator = new RecursiveIteratorIterator(

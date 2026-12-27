@@ -21,6 +21,7 @@
  *
  * Run: php tests/run.php --only=tests/security/package_signature_test.php
  *
+ * @version 1.8 - a replaced copy in .replaced/ is checked as the package it was
  * @version 1.7 - carriesTrustedListing() and isShipped(): whose package an installed one is
  * @version 1.6 - a plugin's own vendor/ is signed whole, a vendor .gitignore and .git left out, and git ignores
  *   none of it (specs/plugin_own_vendor.md WP1)
@@ -264,8 +265,11 @@ $put($tree . '/public_html/plugins/good', array('plugin.json' => '{"name":"good"
 TreeManifestPublisher::write($tree . '/public_html/plugins/good', $tree, $keys);
 $put($tree . '/public_html/theme/shipped', array('theme.json' => '{"name":"shipped"}', 'index.php' => "<?php\n"));
 TreeManifestPublisher::write($tree . '/public_html/theme/shipped', $tree, $keys);
-// A set-aside copy from a --replace (the old directory, renamed, its manifest
-// still naming plugins/good) is checked as the package it was.
+// A replaced copy (the old directory, renamed, its manifest still naming
+// plugins/good) is checked as the package it was, where one is kept and where
+// one lies beside the plugins.
+mkdir($tree . '/public_html/plugins/.replaced', 0755);
+exec('cp -a ' . escapeshellarg($tree . '/public_html/plugins/good') . ' ' . escapeshellarg($tree . '/public_html/plugins/.replaced/good.20261226224801'));
 exec('cp -a ' . escapeshellarg($tree . '/public_html/plugins/good') . ' ' . escapeshellarg($tree . '/public_html/plugins/good.replaced.20261013T000000Z'));
 // An unsigned style theme: stylesheets only, nothing that runs.
 $put($tree . '/public_html/theme/looks', array('theme.json' => '{"name":"looks","styles":["css/a.css"]}', 'css/a.css' => "body{}\n"));
@@ -288,6 +292,9 @@ $put($tree . '/public_html/plugins/notify', array('manifest.json' => '{"name":"n
 check(SandboxPlugins::isSandboxedDir($tree . '/public_html/plugins/notify'), 'the fixture folder is a sandboxed plugin');
 $put($tree . '/public_html/theme/pagey', array('theme.json' => '{"name":"pagey"}', 'index.php' => "<?php\n"));
 file_put_contents($tree . '/public_html/plugins/loose.php', "<?php\n");
+file_put_contents($tree . '/public_html/plugins/.replaced/loose.php', "<?php\n");
+$put($tree . '/public_html/plugins/.replaced/evil.20261226224801', array('plugin.json' => '{"name":"evil"}'));
+file_put_contents($tree . '/public_html/plugins/.replaced/good.20261226224801/includes/G.php', "<?php class G { /* y */ }\n");
 file_put_contents($tree . '/public_html/plugins/good/includes/G.php', "<?php class G { /* x */ }\n");
 file_put_contents($tree . '/maintenance_scripts/install_tools/extra.sh', "#!/bin/bash\n");
 $f = PackageSignature::verifyTree($tree, $keys_file);
@@ -296,13 +303,23 @@ foreach ($f as $x) { $got[$x['kind'] . ' ' . $x['name']] = $x['verdict']->verdic
 ksort($got);
 check($got === array(
 		'core ' => 'extra_file maintenance_scripts/install_tools/extra.sh',
+		'plugin .replaced/evil.20261226224801' => 'unsigned',
+		'plugin .replaced/good.20261226224801' => 'tampered includes/G.php',
+		'plugin .replaced/loose.php' => 'extra_file',
 		'plugin evil' => 'unsigned',
 		'plugin good' => 'tampered includes/G.php',
 		'plugin loose.php' => 'extra_file',
 		'plugin notify' => 'unsigned',
 		'theme pagey' => 'unsigned',
-	), 'every failure is listed, one per package: an added core file, an unsigned plugin and page theme, an unsigned sandboxed plugin, an edited plugin, a loose file',
+	), 'every failure is listed, one per package: an added core file, an unsigned plugin and page theme, an unsigned sandboxed plugin, an edited plugin, a loose file, and the same three among the replaced copies',
 	json_encode($got));
+
+PathHelper::deleteTree($tree . '/public_html/plugins/.replaced');
+symlink($work, $tree . '/public_html/plugins/.replaced');
+$f = array_values(array_filter(PackageSignature::verifyTree($tree, $keys_file), function ($x) { return $x['name'] === '.replaced'; }));
+check(count($f) === 1 && $f[0]['verdict']->verdict === PackageSignature::EXTRA_FILE, 'a link where replaced copies are kept is a failure, not followed',
+	$f ? $f[0]['verdict']->line() : 'no failure');
+unlink($tree . '/public_html/plugins/.replaced');
 
 // A container recreated from an older image: upgraded code beside the older
 // release's signed manifest. Every file the upgrade changed fails; the answer

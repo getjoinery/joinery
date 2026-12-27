@@ -79,11 +79,8 @@ class PackageSignatureReport {
 			if (!is_dir($parent) || is_link($parent)) {
 				continue;
 			}
-			$entries = @scandir($parent);
-			foreach (is_array($entries) ? $entries : array() as $entry) {
-				if ($entry === '.' || $entry === '..') {
-					continue;
-				}
+			foreach (array_keys(PackageSignature::packageEntries($parent)) as $entry) {
+				$entry = (string)$entry;
 				$path = $parent . '/' . $entry;
 				$is_folder = is_dir($path) && !is_link($path);
 				if (!$is_folder && !isset($failed[$kind][$entry])) {

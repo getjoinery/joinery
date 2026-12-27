@@ -22,6 +22,7 @@
  * Offline: a site root built here, signed with a key made here.
  * Run: php tests/run.php --only=tests/unit/package_signature_report_test.php
  *
+ * @version 1.1 - replaced copies in .replaced/ are counted one by one, by verdict
  * @version 1.0
  */
 require_once(__DIR__ . '/../lib/harness.php');
@@ -60,6 +61,8 @@ $package('plugins', 'registered_only', array('readme.txt' => 'no manifest of its
 $package('plugins', 'alice-tax-2026', array('notes.txt' => 'a folder a person left here'));
 $package('plugins', 'Bobs.Backup', array('plugin.json' => '{"name":"x"}'));
 $package('plugins', 'good.replaced.20261201T000000Z', array('plugin.json' => '{"name":"good"}'));
+$package('plugins', '.replaced/good.20261226224801', array('plugin.json' => '{"name":"good"}'));
+$package('plugins', '.replaced/handmade.20261226224801', array('plugin.json' => '{"name":"handmade"}'));
 file_put_contents("$site/public_html/plugins/stray.php", '<?php // in no package');
 $package('theme', 'look', array('theme.json' => '{"name":"look","styles":["style.css"]}', 'style.css' => 'body{color:#111}'));
 $package('theme', 'pages', array('theme.json' => '{"name":"pages"}', 'views/index.php' => '<?php // a page'));
@@ -106,7 +109,7 @@ check(strpos($json, 'replaced') === false, 'a set-aside copy is counted, not nam
 check(strpos($json, 'stray') === false && strpos($json, 'not_on_disk') === false,
 	'a file in no package is counted, and a registry row with no folder is not reported');
 $unnamed = json_decode(json_encode($report['unnamed']), true);
-check($unnamed === array('plugin' => array('extra_file' => 1, 'unsigned' => 3)),
+check($unnamed === array('plugin' => array('extra_file' => 1, 'unsigned' => 5)),
 	'the count is by kind and verdict', var_export($unnamed, true));
 check(strpos(json_encode(PackageSignatureReport::run($site, $keys_file, array('plugin' => array('alice-tax-2026'), 'theme' => array()))), 'alice-tax-2026') !== false,
 	'the same folder is named once the site registers it');

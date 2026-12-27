@@ -804,8 +804,9 @@ What this rules out in practice:
   An upload whose name is already installed is held in staging and the page
   shows the replace panel: both copies' version, author and file count, and
   Replace or Discard. Replace queues the request with `replace: true`; the
-  installer sets the installed copy aside as `<name>.replaced.<UTC time>`
-  (only the newest kept copy remains) after the verdict and the
+  installer sets the installed copy aside as `plugins/.replaced/<name>.<UTC time>`
+  (`theme/.replaced/` for a theme; only the newest kept copy of a package
+  remains) after the verdict and the
   acknowledgement, never before, so a refused package leaves the live
   directory as it was. The row, its trust, the plugin's tables and data all
   survive; the event log has a `package_replaced` row. Every uploaded package,

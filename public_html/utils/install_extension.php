@@ -65,8 +65,9 @@
  *   php utils/install_extension.php plugin|theme <name> --files-only (the verified files alone, by name)
  *   php utils/install_extension.php plugin|theme <name> --tell-admins (root's child: email the superadmins what is on stdin)
  *
- * --replace sets an installed copy of the same name aside (kept beside it as
- * <name>.replaced.<UTC time>, the newest one only) and puts the verified
+ * --replace sets an installed copy of the same name aside (kept at
+ * .replaced/<name>.<UTC time> in plugins/ or theme/, the newest one only:
+ * DeploymentHelper::setAsidePackage()) and puts the verified
  * package in its place. The root request dispatcher passes it when the
  * operator confirmed the replace panel; it is never implied. The copy is set
  * aside only after the verdict and the acknowledgement, so a refused package
@@ -81,6 +82,8 @@
  * Updates from Joinery is turned on. The by-name form writes no mark: the catalog's
  * copy is ours and keeps receiving upgrades.
  *
+ * @version 1.27 - a replaced copy is kept in .replaced/, out of the list of plugins: beside them it was read as
+ *                 another plugin with the same classes and tables, and the database half refused the new copy
  * @version 1.26 - a staged upload is refused where a local fork may not be made: the site releases come from, and a
  *                 site that passes releases on, for a package their release holds (AbstractExtensionManager::forkRefusal)
  * @version 1.25 - an upload never brings its own fork record (removed from root's copy before it is placed, and
@@ -334,26 +337,6 @@ function install_extension_copy_tree(string $from, string $to): bool {
 		}
 	}
 	return true;
-}
-
-/**
- * Keep the most recent replaced copy and remove the rest.
- *
- * Without this, every re-install leaves another `<name>.replaced.<time>` in
- * plugins/ forever — directories full of PHP that nothing loads but everything
- * scanning the tree has to walk past.
- */
-function install_extension_prune_replaced(string $parent, string $name): void {
-	$kept = glob($parent . '/' . $name . '.replaced.*') ?: array();
-	if (count($kept) <= 1) {
-		return;
-	}
-	sort($kept);
-	array_pop($kept);           // the newest stays
-	foreach ($kept as $old) {
-		PathHelper::deleteTree($old);
-		echo 'removed an older replaced copy: ' . basename($old) . "\n";
-	}
 }
 
 /**
@@ -980,7 +963,7 @@ try {
 			// case, and only Replace reaches here with the flag.
 			if (!$replace) {
 				fwrite(STDERR, "install_extension: $type '$staged_name' is already installed at $target.\n"
-					. "Pass --replace to overwrite it (the current copy is kept beside it), "
+					. "Pass --replace to overwrite it (the current copy is kept), "
 					. "or uninstall it first.\n");
 				PathHelper::deleteTree($work);
 				exit(2);
@@ -1006,15 +989,17 @@ try {
 			// Read before the copy moves aside: an upload with the same signed
 			// list carries this on (install_extension_mark_fork()).
 			$old_fork_record = ForkRecord::of($target, false);
-			$keep = $target . '.replaced.' . gmdate('YmdHis');
-			if (!@rename($target, $keep)) {
+			$kept = DeploymentHelper::setAsidePackage($dest_parent, $staged_name);
+			if ($kept === '') {
 				fwrite(STDERR, "install_extension: could not move the existing $type aside\n");
 				PathHelper::deleteTree($work);
 				exit(1);
 			}
-			echo "existing $type kept at " . basename($keep) . "\n";
-			install_extension_prune_replaced($dest_parent, $staged_name);
-			$replaced = array('old_version' => $old_version, 'kept' => basename($keep));
+			echo "existing $type kept at $kept\n";
+			foreach (DeploymentHelper::pruneReplacedCopies($dest_parent, $staged_name) as $old) {
+				echo "removed an older replaced copy: $old\n";
+			}
+			$replaced = array('old_version' => $old_version, 'kept' => $kept);
 		}
 
 		// Copy, not rename: the working directory and the code tree may be

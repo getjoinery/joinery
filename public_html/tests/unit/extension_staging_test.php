@@ -125,7 +125,7 @@ check(preg_match('/if \(!rename\(\$dir, \$target\)\)/', $installer) !== 1,
 // Replacing an installed extension is a different act from installing one.
 check(strpos($installer, '--replace') !== false,
 	'replacing an installed extension takes --replace');
-check(strpos($installer, 'install_extension_prune_replaced') !== false,
+check(strpos($installer, 'DeploymentHelper::pruneReplacedCopies($dest_parent, $staged_name)') !== false,
 	'and the copies it sets aside do not accumulate forever');
 
 // refreshFromUpstream() does not skip an existing directory, so running it after
