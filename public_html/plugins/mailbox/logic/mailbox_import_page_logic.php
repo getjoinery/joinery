@@ -10,6 +10,7 @@
  * No action happens here. Starting, choosing and undoing all go through the API
  * actions, which the panel calls.
  *
+ * @version 1.2 - ?alias_id counts only for a mailbox the picker offers: the form fills in its address
  * @version 1.1
  */
 
@@ -32,7 +33,11 @@ function mailbox_import_page_logic(array $input): LogicResult {
 	// an explicit ?alias_id, then the mailbox they last imported into, then the
 	// first one they hold. Coming back to this page mid-migration and finding the
 	// picker reset to somebody else's mailbox is how mail lands in the wrong place.
+	// The form fills in the chosen mailbox's address, so only one on offer counts.
 	$alias_id = intval($input['alias_id'] ?? 0);
+	if (!isset($aliases[$alias_id])) {
+		$alias_id = 0;
+	}
 	if ($alias_id <= 0 && $last && $last['alias_id'] > 0 && isset($aliases[$last['alias_id']])) {
 		$alias_id = $last['alias_id'];
 	}

@@ -7030,16 +7030,21 @@ outlives the reversal.
 `/plugins/mailbox/admin/admin_mailbox_import`, with a mailbox picker covering every
 mailbox.
 
-Both render the same panel and call the same logic; the only difference is which
-mailboxes are offered, decided by `MailImportService`. A member must hold a live grant
-on the target mailbox; permission 5+ may target any. The archive is always the caller's
-own file, whatever their level. That check lives in the service, not in a view, so
-calling the API directly cannot bypass it.
+Both render the same panel and call the same logic; which mailboxes are offered is
+decided by `MailImportService`. Mail goes into a mailbox the caller holds a live grant
+on, or into any mailbox for whoever may change one (the level `InboundEmailAlias` is
+written at, 8): imported mail reads like mail that arrived. Staff below that are members
+here. The archive is always the caller's own file, whatever their level. The checks live
+in the service, not in a view, so calling the API directly cannot bypass them.
 
 Everyone who holds the mailbox sees that a run exists, its state and its counts. The
 folders in the archive, the choice of what to bring in, undo and discard belong to the
 person who started the run and to staff at the level that may change it
 (`MailImportService::maySteer()`, 8).
+
+A person who loses the mailbox before choosing what to bring in cannot open the run to
+choose, so the next pass of `RunMailImports` ends it as failed, with that reason, and
+nothing is imported. What was already chosen is imported to the end.
 
 Actions are `mailbox/mail_import_start`, `mail_import_status`, `mail_import_select`,
 `mail_import_undo` and `mail_import_discard` on `/api/v1`, with the browser-session credential. The start action

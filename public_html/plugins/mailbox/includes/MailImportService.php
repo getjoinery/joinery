@@ -3,8 +3,9 @@
  * MailImportService - everything the member page and the admin page both need.
  *
  * The two surfaces differ only in which mailboxes they offer. A member imports
- * into a mailbox they hold a grant on; an operator can import into any of them,
- * because setting a mailbox up for somebody else is operator work. Every other
+ * into a mailbox they hold a grant on; an operator, who may change any mailbox
+ * (the level InboundEmailAlias is written at), can import into any of them,
+ * because setting a mailbox up for somebody else is their work. Every other
  * decision — who may see a run, which files can be picked, what the progress
  * looks like — is identical, and lives here so the two pages cannot drift apart.
  *
@@ -14,6 +15,7 @@
  *
  * See specs/mail_archive_import.md § 10.
  *
+ * @version 2.0 - an operator is whoever may change a mailbox (8), not all staff; starterMayImport()
  * @version 1.9 - text cut to a length is cut between characters, never inside one
  * @version 1.8 - setupStepActive() and setupStepStatus() are gone with the wizard step they served
  * @version 1.7 - authorizeUpload(), uploadRestrictions(), setupStepActive() and setupStepStatus(), named in plugin.json (contracts)
@@ -67,8 +69,9 @@ class MailImportService {
 		return new self(MailboxViewer::fromSession($session));
 	}
 
+	/** Who may change any mailbox may import into any: imported mail reads as mail that arrived. */
 	public function isOperator(): bool {
-		return Access::allows(Access::staffLevel(), (int)$this->viewer->getPermission());
+		return Access::allows(InboundEmailAlias::access_level('write'), (int)$this->viewer->getPermission());
 	}
 
 	/** May this caller import into, and see runs for, this mailbox? */
@@ -436,6 +439,14 @@ class MailImportService {
 	public function maySteer(MailImportRun $run): bool {
 		return $run->access_owner_is($this->viewer->getUserId())
 			|| Access::allows(MailImportRun::access_level('write'), (int)$this->viewer->getPermission());
+	}
+
+	/** May the person who started the run still import into its mailbox? */
+	public static function starterMayImport(MailImportRun $run): bool {
+		$starter = new User(intval($run->get('mir_usr_user_id')), TRUE);
+		return $starter->key
+			&& (new self(MailboxViewer::forUser(intval($starter->key), intval($starter->get('usr_permission')))))
+				->canTarget(intval($run->get('mir_iea_inbound_email_alias_id')));
 	}
 
 	/** What a caller who may not steer a run is told. */

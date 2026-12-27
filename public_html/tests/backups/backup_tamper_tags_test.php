@@ -139,7 +139,10 @@ list($rc) = btt_run('openssl enc -d -aes-256-cbc -pbkdf2 -pass file:' . escapesh
 check($rc === 0 && hash_file('sha256', $work . '/back.bin') === hash_file('sha256', $plain), 'openssl encrypts and decrypts with a tagged key as its passphrase');
 file_put_contents($kf, substr($key, 7));
 list($rc) = btt_run('openssl enc -d -aes-256-cbc -pbkdf2 -pass file:' . escapeshellarg($kf) . ' -in ' . escapeshellarg($enc) . ' -out ' . escapeshellarg($work . '/back2.bin'));
-check($rc !== 0, 'and the same key with the prefix taken off does not decrypt it');
+// By the contents, not by the exit code: a wrong key leaves an ending openssl
+// takes for a valid one about once in 256 tries, and it then exits 0 over garbage.
+check($rc !== 0 || hash_file('sha256', $work . '/back2.bin') !== hash_file('sha256', $plain),
+	'and the same key with the prefix taken off does not decrypt it');
 
 // ─────────────────────────────────────────────────────────────────────────────
 section('One vector, three ways');

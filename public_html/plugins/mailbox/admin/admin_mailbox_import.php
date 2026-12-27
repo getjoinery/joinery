@@ -1,5 +1,5 @@
 <?php
-/** @joinery-admin class=personal */
+/** @joinery-admin class=config */
 /**
  * Inbound Email - Import a mail archive.
  *
@@ -11,6 +11,7 @@
  * the ones the operator personally holds. Everything else — the panel, the
  * actions, the permission checks — is shared with the member page.
  *
+ * @version 1.1 - for who may change any mailbox (8), like the Accounts page it opens from
  * @version 1.0
  */
 

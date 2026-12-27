@@ -25,6 +25,10 @@
  * the filesystem cannot take. See diskHold() — the run holds where it is and
  * resumes by itself, rather than filling the disk and failing mid-message.
  *
+ * Nobody left to choose: a run whose starter lost the mailbox before saying what
+ * to bring in is ended. See endWithoutStarter().
+ *
+ * @version 1.6 - endWithoutStarter(): such a run waited for ever and held its starter's one import at a time
  * @version 1.5 - what a scan left out reaches the run's row, where the page reads it; it stayed in memory
  * @version 1.4 - the files of an archive that are not messages are counted and named on the run (scanNote())
  * @version 1.3
@@ -79,6 +83,8 @@ class RunMailImports implements ScheduledTaskInterface {
 			?: self::DEFAULT_MAX_CONCURRENT;
 		$scanSeconds = $this->positive($config['scan_seconds'] ?? null) ?: self::DEFAULT_SCAN_SECONDS;
 
+		$this->endWithoutStarter();
+
 		// The cap counts runs already UNDERWAY, not runs waiting their turn: a
 		// deployment with two large imports in flight leaves a third queued, and
 		// picks it up as soon as one of the two finishes.
@@ -110,6 +116,29 @@ class RunMailImports implements ScheduledTaskInterface {
 			// it is done. Only a pass that DIES leaves its claim standing, which is
 			// exactly what the stale window is there to recover.
 			$this->release(intval($claimed->key));
+		}
+	}
+
+	/** What the mailbox's other holders read on a run ended by endWithoutStarter(). */
+	const STARTER_GONE = 'The person who started this import no longer has access to this mailbox. Nothing was imported.';
+
+	/**
+	 * End every run still before its choice whose starter may no longer import
+	 * into its mailbox. They cannot open it to choose, so it would wait for ever
+	 * and, one import at a time, keep them from starting another. What was chosen
+	 * while they had the mailbox is imported to the end. A run another pass is
+	 * working on, or somebody at level 8 is choosing from, is left alone
+	 * (MailImportRun::endBeforeChoice()).
+	 */
+	private function endWithoutStarter(): void {
+		foreach (new MultiMailImportRun(array('states' => MailImportRun::BEFORE_CHOICE_STATES, 'deleted' => false)) as $run) {
+			try {
+				if (!MailImportService::starterMayImport($run) && $run->endBeforeChoice(self::STARTER_GONE, self::STALE_CLAIM_SECONDS)) {
+					(new MailArchiveImporter($run))->cleanup();
+				}
+			} catch (Throwable $e) {
+				error_log('RunMailImports: could not check who started run ' . $run->key . ': ' . $e->getMessage());
+			}
 		}
 	}
 

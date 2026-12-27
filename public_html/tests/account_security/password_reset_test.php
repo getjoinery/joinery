@@ -338,6 +338,7 @@ $linked = function (string $tag) {
 	$codes = array(
 		'change'  => Activation::getTempCode($u->key, '30 days', Activation::EMAIL_CHANGE, NULL, 'harness-' . strtolower($tag) . '-' . bin2hex(random_bytes(4)) . '@example.com'),
 		'reset'   => pr_code($u),
+		'recovery' => Activation::getTempCode($u->key, '2 days', Activation::RECOVERY_VERIFY, NULL, 'harness-rec-' . bin2hex(random_bytes(4)) . '@example.com'),
 		'signup'  => Activation::getTempCode($u->key, '30 days', Activation::EMAIL_VERIFY),
 	);
 	harness_defer(function () use ($u) {
@@ -348,11 +349,12 @@ $linked = function (string $tag) {
 $open = function (array $codes): string {
 	return ($codes['change'] && Activation::checkTempCode($codes['change'], Activation::EMAIL_CHANGE) ? 'change ' : '')
 		. (Activation::checkTempCode($codes['reset'], Activation::PASSWORD_RESET) ? 'reset ' : '')
+		. (Activation::checkTempCode($codes['recovery'], Activation::RECOVERY_VERIFY) ? 'recovery ' : '')
 		. (Activation::checkTempCode($codes['signup'], Activation::EMAIL_VERIFY) ? 'signup' : '');
 };
 
 list($u, $codes) = $linked('Edit');
-check($open($codes) === 'change reset signup', 'the three links open', $open($codes));
+check($open($codes) === 'change reset recovery signup', 'the four links open', $open($codes));
 $_SESSION['usr_user_id'] = (int)$u->key;
 $_SESSION['permission'] = 0;
 $_SESSION['loggedin'] = 1;
@@ -363,11 +365,11 @@ $res = $edit(array('usr_old_password' => 'TestPassword_LinksEdit', 'usr_password
 $u = new User($u->key, TRUE);
 check($res->error !== null && stripos((string)$res->error, 'did not match') !== false && $u->check_password('TestPassword_LinksEdit'),
 	'two new passwords that differ change nothing', var_export($res->error, true));
-check($open($codes) === 'change reset signup', 'and end no link', $open($codes));
+check($open($codes) === 'change reset recovery signup', 'and end no link', $open($codes));
 $res = $edit(array('usr_old_password' => 'TestPassword_LinksEdit', 'usr_password' => 'Typed_Passw0rd_A', 'usr_password_again' => 'Typed_Passw0rd_A'));
 $u = new User($u->key, TRUE);
 check($res->error === null && $u->check_password('Typed_Passw0rd_A'), 'two that match change it', var_export($res->error, true));
-check($open($codes) === 'signup', 'and end the open email change and password reset', $open($codes));
+check($open($codes) === 'signup', 'and end the open email change, password reset and recovery address', $open($codes));
 unset($_SESSION['usr_user_id'], $_SESSION['permission'], $_SESSION['loggedin']);
 
 ob_start();
@@ -412,10 +414,10 @@ list($u, $codes) = $linked('Reset');
 $other_reset = pr_code($u);
 $u->set('usr_terms_accepted_time', gmdate('Y-m-d H:i:s'));
 $u->save();
-check($open($codes) === 'change reset signup', 'a save that touches neither leaves them', $open($codes));
+check($open($codes) === 'change reset recovery signup', 'a save that touches neither leaves them', $open($codes));
 $res = harness_call_logic('logic/password_reset_2_logic.php', 'password_reset_2_logic', array(
 	'act_code' => $other_reset, 'usr_password' => 'Reset_Passw0rd', 'usr_password_again' => 'Reset_Passw0rd'), 'POST');
-check($res->error === null && $open($codes) === 'signup', 'a completed reset ends the other reset link and the email change',
+check($res->error === null && $open($codes) === 'signup', 'a completed reset ends the other reset link, the email change and the recovery address asked for',
 	var_export($res->error, true) . ' ' . $open($codes));
 
 list($u, $codes) = $linked('First');
@@ -431,7 +433,7 @@ User::$allow_test_rehash = true;
 $signed_in = $u->check_password('TestPassword_LinksRehash');
 User::$allow_test_rehash = false;
 $u = new User($u->key, TRUE);
-check($signed_in && (string)$u->get('usr_password') !== $before && $open($codes) === 'change reset signup',
+check($signed_in && (string)$u->get('usr_password') !== $before && $open($codes) === 'change reset recovery signup',
 	'the silent rehash at sign-in is no new password: the links still open', $open($codes));
 
 list($u, $codes) = $linked('Asked');
@@ -452,17 +454,17 @@ check($open($codes) === 'signup' && !Activation::checkTempCode($same, Activation
 list($u, $codes) = $linked('Moved');
 $u->set('usr_email', 'harness-moved-' . bin2hex(random_bytes(4)) . '@example.com');
 $u->save();
-check($open($codes) === '', 'an address staff change ends all three: a signup link mailed to the old one would confirm the new', $open($codes));
+check($open($codes) === '', 'an address staff change ends them all: a signup link mailed to the old one would confirm the new', $open($codes));
 
 list($u, $codes) = $linked('Recovery');
 $u->set('usr_recovery_email', 'harness-out-' . bin2hex(random_bytes(4)) . '@example.com');
 $u->save();
-check($open($codes) === 'change signup', 'a new recovery address ends an open reset, and only that', $open($codes));
+check($open($codes) === 'change recovery signup', 'a new recovery address ends an open reset, and only that', $open($codes));
 $codes['reset'] = pr_code($u);
 $u = new User($u->key, TRUE);
 $u->set('usr_recovery_email_verified_time', gmdate('Y-m-d H:i:s'));
 $u->save();
-check($open($codes) === 'change reset signup', 'confirming it ends none', $open($codes));
+check($open($codes) === 'change reset recovery signup', 'confirming it ends none', $open($codes));
 $u = new User($u->key, TRUE);
 $u->set('usr_recovery_email', strtoupper((string)$u->get('usr_recovery_email')));
 $u->save();
@@ -482,7 +484,7 @@ check((new User($u->key, TRUE))->has_verified_recovery_email(), 'a save that say
 $codes['reset'] = pr_code($u);
 $u->set('usr_recovery_email', NULL);
 $u->save();
-check($open($codes) === 'change signup', 'giving it up ends the reset that may have gone there', $open($codes));
+check($open($codes) === 'change recovery signup', 'giving it up ends the reset that may have gone there', $open($codes));
 
 // ---------------------------------------------------------------------------
 section('A reset confirms the address only when its code was mailed there');

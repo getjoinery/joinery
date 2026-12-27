@@ -32,6 +32,7 @@
  * lines go and the move's card tells the whole story, with "Stop managing this
  * site" once the customer wants us gone.
  *
+ * @version 1.36 - sending the confirmation link again is core's (Activation::resendConfirmation())
  * @version 1.35 - a site's plan line reads the line that pays for it now, which a plan change moves
  * @version 1.34 - the password reveal asks for its POST by name, where the action is read
  * @version 1.33 - letting a server or a site go says when its bundle's subscription also pays for something else and goes on
@@ -112,20 +113,7 @@ function profile_sites_logic(array $input): LogicResult {
 
 	// ---- Send the email confirmation link again (walkthrough Q6) -----------
 	if ($action === 'resend_confirmation') {
-		$me = new User($user_id, TRUE);
-		require_once(PathHelper::getIncludePath('includes/RequestLogger.php'));
-		if (!SmHosting::email_unconfirmed($me)) {
-			$text = 'Your email address is already confirmed.';
-			$kind = DisplayMessage::MESSAGE_ANNOUNCEMENT;
-		} elseif (!RequestLogger::check_attempt_limit('resend_confirmation', 3, 900, NULL)) {
-			$text = 'We have sent that link a few times already. Check your spam folder, or try again in a few minutes.';
-			$kind = DisplayMessage::MESSAGE_WARNING;
-		} else {
-			RequestLogger::log('resend_confirmation', 'resend_confirmation', TRUE);
-			Activation::email_activate_send($me, TRUE);
-			$text = 'We sent the link again to ' . htmlspecialchars((string)$me->get('usr_email')) . '.';
-			$kind = DisplayMessage::MESSAGE_ANNOUNCEMENT;
-		}
+		list($text, $kind) = Activation::resendConfirmation(new User($user_id, TRUE));
 		$session->save_message(new DisplayMessage($text, 'Confirm your email', $self_regex, $kind,
 			DisplayMessage::MESSAGE_DISPLAY_IN_PAGE));
 		return LogicResult::redirect($self_url);

@@ -12,6 +12,7 @@
  * the inbox, and the address was chosen from a step-up-gated session
  * (security_logic).
  *
+ * @version 1.2 - an account whose own address is not confirmed yet gets no recovery address
  * @version 1.1 - a button confirms; opening the link changes nothing
  * @version 1.0
  */
@@ -47,6 +48,13 @@ function recovery_verify_logic(array $input): LogicResult {
 	$recovery_email = strtolower(trim((string)$record->act_usr_email));
 	if ($recovery_email === '' || $recovery_email !== strtolower(trim((string)$user->get('usr_recovery_email')))) {
 		$page_vars['message'] = 'This confirmation link no longer matches your current recovery address. Please request a fresh one from your security settings.';
+		return LogicResult::render($page_vars);
+	}
+
+	// The account's own address comes first (User::confirm_email_first()). Whoever
+	// reads this mail may be somebody else, so that address is not named here.
+	if ($user->confirm_email_first() !== null) {
+		$page_vars['message'] = 'Confirm the email address of the account first, then open this link again. Its Security page can send that link again.';
 		return LogicResult::render($page_vars);
 	}
 

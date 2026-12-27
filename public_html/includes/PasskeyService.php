@@ -25,6 +25,7 @@
  * for the same reason. RP ID/origin come from the site's own domain
  * (LibraryFunctions::get_absolute_url()) - no separate setting.
  *
+ * @version 1.25 - an account whose email address is not confirmed yet adds no passkey (User::confirm_email_first())
  * @version 1.24 - a step-up marker names the account whose passkey answered
  * @version 1.23 - passwordless sign-in takes no touch alone for an account that has a password
  * @version 1.22 - password sign-in has a ceremony of its own (getSecondFactorOptions(), verifySecondFactor()) that takes a
@@ -215,6 +216,7 @@ class PasskeyService {
 	// ========================================================================
 
 	public function getRegistrationOptions(User $user): array {
+		$this->_assertMayRegister($user);
 		$existing = new MultiPasskey(['user_id' => $user->key]);
 		$existing->load();
 		$exclude = [];
@@ -273,6 +275,14 @@ class PasskeyService {
 		return json_decode($this->serializer->serialize($options, 'json'), true);
 	}
 
+	/** A passkey signs in on its own and outlives a password reset, so the account's email address is confirmed first. */
+	private function _assertMayRegister(User $user): void {
+		$confirm_first = $user->confirm_email_first();
+		if ($confirm_first !== null) {
+			throw new PasskeyException($confirm_first);
+		}
+	}
+
 	/**
 	 * Returns [Passkey $passkey, ?string $prf_output_b64url]. The PRF output is
 	 * non-null only when registration offered the vault eval input (open unlock
@@ -290,6 +300,7 @@ class PasskeyService {
 			throw new PasskeyException('You must be signed in to add a passkey.');
 		}
 		$user = new User($user_id, TRUE);
+		$this->_assertMayRegister($user);
 
 		$challenge = $this->_consumeChallenge('register:' . $user->key);
 

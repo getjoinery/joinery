@@ -6,6 +6,7 @@
  * by views/setup.php with $page, $page_vars, $viewer, $settings, $next_key in
  * scope.
  *
+ * @version 1.10 - an account whose email address is not confirmed yet is told to confirm it first
  * @version 1.9 - passkey only: the authenticator app and its backup codes are left to the security page
  * @version 1.8 - says so when the site requires its administrators to have a second factor: skipping does not skip it
  * @version 1.7 - its scripts are assets/js/setup/signin_security.js (no inline script)
@@ -37,6 +38,8 @@ $setup_passkey_count = $setup_passkeys->count_all();
 // up, every page but this one and the security page sends them back here.
 // Said up front, because Skip for now does not skip that.
 $setup_factor_required = SessionControl::get_instance()->must_enable_totp_for_admin();
+// A passkey is added once the account's address is confirmed.
+$setup_confirm_email = $viewer->confirm_email_first() !== null;
 ?>
 
 <?php if ($setup_factor_required) { ?>
@@ -50,6 +53,13 @@ $setup_factor_required = SessionControl::get_instance()->must_enable_totp_for_ad
 		<h4>Passkey</h4>
 <?php if ($setup_passkey_count > 0) { ?>
 		<p><span class="badge badge-success">On</span> You have <?php echo (int)$setup_passkey_count; ?> passkey<?php echo $setup_passkey_count === 1 ? '' : 's'; ?>. Add more from your <a href="/profile/security">security page</a>.</p>
+<?php } elseif ($setup_confirm_email) { ?>
+		<p><strong>Confirm your email address first.</strong> Open the link we mailed to
+			<?php echo htmlspecialchars((string)$viewer->get('usr_email')); ?>, then come back here to add a passkey.</p>
+		<?php echo PublicPage::action_button('Send the link again', '/profile/security', array(
+			'hidden' => array('action' => 'resend_confirmation'),
+			'class'  => 'btn btn-secondary',
+		)); ?>
 <?php } else { ?>
 <?php if ($setup_has_password) { ?>
 		<div id="setup-pk-password-row">

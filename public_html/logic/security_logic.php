@@ -58,6 +58,27 @@ function security_logic(array $input): LogicResult{
 	// Actions are buttons (POST): a link is a GET any other site can make the browser follow.
 	$action = LibraryFunctions::isFormSubmission() ? (string)($input['action'] ?? '') : '';
 
+	// An authenticator app and a recovery address outlive a password reset, so
+	// the account's own address is confirmed before either is added.
+	$page_vars['confirm_email_first'] = $user->confirm_email_first();
+	if ($page_vars['confirm_email_first'] !== null
+			&& in_array($action, array('start_enable', 'confirm_enable', 'set_recovery_email'), true)) {
+		unset($_SESSION['totp_setup_secret']);
+		if ($session->is_api_context()) {
+			return LogicResult::error($page_vars['confirm_email_first']);
+		}
+		$session->save_message(new DisplayMessage(htmlspecialchars($page_vars['confirm_email_first']), 'Not added',
+			'/\/profile\/security.*/', DisplayMessage::MESSAGE_WARNING, DisplayMessage::MESSAGE_DISPLAY_IN_PAGE, 'securitybox', TRUE));
+		return LogicResult::redirect('/profile/security');
+	}
+
+	if ($action === 'resend_confirmation') {
+		list($said, $level) = Activation::resendConfirmation($user);
+		$session->save_message(new DisplayMessage($said, 'Confirm your email', '/\/profile\/security.*/',
+			$level, DisplayMessage::MESSAGE_DISPLAY_IN_PAGE, 'securitybox', TRUE));
+		return LogicResult::redirect('/profile/security');
+	}
+
 	if ($action === 'vault_code_check' || $action === 'vault_code_check_client') {
 		// Recovery-code dry run (specs/recovery_readiness.md): checked, never
 		// consumed. Sensitive enough to demand a fresh second factor, and

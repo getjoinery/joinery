@@ -575,7 +575,7 @@
    "class": "keys"
   },
   "/plugins/mailbox/admin/admin_mailbox_import": {
-   "class": "personal"
+   "class": "config"
   },
   "/plugins/mailbox/admin/admin_mailbox_logs": {
    "class": "restricted"

@@ -30,6 +30,7 @@
  *
  * Run: php tests/run.php db --filter=mail_archive_import
  *
+ * @version 1.8 - the runs belong to a person who holds the mailbox: the task ends one whose starter does not
  * @version 1.7 - what a scan left out is kept on the run, and a tar with names in an old encoding is imported
  * @version 1.6 - teardown removes each run's working area before its row
  * @version 1.5 - a batch that died part way leaves no message uncounted (B68)
@@ -57,6 +58,8 @@ class MailArchiveImportTest {
 	private $suffix;
 	private $domain_id;
 	private $alias;
+	/** @var User who holds the mailbox and starts every run */
+	private $holder;
 	private $file_ids = array();
 	private $run_ids = array();
 	private $fixtures;
@@ -119,24 +122,26 @@ class MailArchiveImportTest {
 		$alias->save();
 		$alias->load();
 		$this->alias = $alias;
+		$this->holder = make_user('MaiH' . $this->suffix, 0);
+		InboundEmailMailboxGrant::sync_for_alias(intval($alias->key), array(intval($this->holder->key)));
 
 		$this->out('  fixtures ready (suffix ' . $this->suffix . ')');
 	}
 
-	/** A run over a copy of the named fixture, owned by the system user. */
+	/** A run over a copy of the named fixture, started by the mailbox's holder. */
 	private function makeRun(string $fixture, string $displayName): MailImportRun {
 		$bytes = file_get_contents($fixture[0] === '/' ? $fixture : $this->fixtures . '/' . $fixture);
 		// Tagged exactly as an uploaded archive is in production. Without the tag
 		// the retention path treats it as the user's own file and refuses to
 		// reclaim it — a difference that only shows up if the fixture is honest.
 		$file = File::createFromBytes($bytes, $this->suffix . '-' . $displayName,
-			'application/octet-stream', User::USER_SYSTEM,
+			'application/octet-stream', intval($this->holder->key),
 			array('fil_private' => true, 'fil_source' => MailImportService::FILE_SOURCE));
 		$this->file_ids[] = intval($file->key);
 
 		$run = new MailImportRun(NULL);
 		$run->set('mir_iea_inbound_email_alias_id', intval($this->alias->key));
-		$run->set('mir_usr_user_id', User::USER_SYSTEM);
+		$run->set('mir_usr_user_id', intval($this->holder->key));
 		$run->set('mir_fil_file_id', intval($file->key));
 		$run->set('mir_source_name', $displayName);
 		$run->set('mir_state', MailImportRun::STATE_QUEUED);
@@ -764,7 +769,7 @@ class MailArchiveImportTest {
 			&& intval($run->get('mir_failed')) === intval($counts['failed'] ?? 0) && intval($run->get('mir_failed')) >= 1,
 			'dead batch: the run counts the entry the dead batch decided, and processed reaches total',
 			'run ' . json_encode(array($run->get('mir_processed'), $run->get('mir_total_entries'), $run->get('mir_failed'))) . ' entries ' . json_encode($counts));
-		$service = new MailImportService(MailboxViewer::forUser(User::USER_SYSTEM, Access::staffLevel()));
+		$service = new MailImportService(MailboxViewer::forUser(intval($this->holder->key), 0));
 		check(!isset($service->describe($run)['attention']['unaccounted']),
 			'dead batch: a finished run whose every entry is decided reports nothing unaccounted');
 
@@ -920,7 +925,7 @@ class MailArchiveImportTest {
 		}
 
 		$service = new MailImportService(
-			MailboxViewer::forUser(User::USER_SYSTEM, Access::staffLevel()));
+			MailboxViewer::forUser(intval($this->holder->key), 0));
 
 		check($service->activeRun() === null,
 			'one at a time: with nothing going, the start form is offered');
@@ -1033,6 +1038,9 @@ class MailArchiveImportTest {
 				} catch (\Throwable $e) {}
 				$this->db->exec('DELETE FROM mie_mail_import_entries WHERE mie_mir_mail_import_run_id = ' . intval($rid));
 				$this->db->exec('DELETE FROM mir_mail_import_runs WHERE mir_mail_import_run_id = ' . intval($rid));
+			}
+			if ($this->alias) {
+				InboundEmailMailboxGrant::sync_for_alias(intval($this->alias->key), array());
 			}
 			if ($this->domain_id) {
 				$this->purgeDomain(intval($this->domain_id));

@@ -1022,6 +1022,28 @@ class User extends SystemBase {	public static $prefix = 'usr';
 	}
 
 	/**
+	 * Why this account may not be given another way in yet, in words for the
+	 * person, or null when it may. A passkey, an authenticator app and a
+	 * recovery address all outlive a password reset, so whoever registers with
+	 * somebody else's address must not hold one when that person takes the
+	 * account over: the address is confirmed first. Every door that adds one
+	 * asks here (PasskeyService, security_logic, recovery_verify_logic).
+	 *
+	 * Either flag says the address was proved. Nothing is asked of an account
+	 * with no email, which has nothing to prove, or on a site that cannot send
+	 * mail, which has no way to ask.
+	 */
+	function confirm_email_first(): ?string {
+		$email = trim((string)$this->get('usr_email'));
+		if ($email === '' || $this->get('usr_is_activated') || $this->get('usr_email_is_verified')
+				|| !EmailSender::canSendMail()) {
+			return null;
+		}
+		return 'Confirm your email address first: open the link we mailed to ' . $email
+			. '. Your Security page can send it again.';
+	}
+
+	/**
 	 * True when the account has an active Sealed Vault (any Private
 	 * mailbox). The vault-holder branch of the password-reset authorizers keys
 	 * off this: reset re-issues the session, never the vault, so a vault holder's
@@ -1602,7 +1624,7 @@ class User extends SystemBase {	public static $prefix = 'usr';
 		$dblink = $dbhelper->get_db_link();
 
 		// A new password or address ends the links mailed before it: a change of
-		// address asked for, a password reset. A first password on an account
+		// address or a recovery address asked for, a password reset. A first password on an account
 		// that had none counts; a silent rehash at sign-in is the same password.
 		if ($email_changed || ($this->loaded_profile !== NULL && !$this->suppress_session_key_revocation
 				&& in_array('usr_password', $set_by_caller, true) && $this->get('usr_password') !== NULL

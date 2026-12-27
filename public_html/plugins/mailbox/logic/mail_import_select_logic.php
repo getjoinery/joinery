@@ -13,6 +13,7 @@
  * Everything left out is marked skipped rather than deleted, so the run's final
  * reconciliation can still account for every message the scan found.
  *
+ * @version 1.3 - a run chosen from or ended a moment earlier is refused, not chosen from again
  * @version 1.2 - only who started the run, or staff who may change it (MailImportService::maySteer())
  * @version 1.1 - the selection is written as rule_checked_write(): loadRun() checked the caller holds the mailbox
  * @version 1.0
@@ -37,7 +38,7 @@ function mail_import_select_logic(array $input): LogicResult {
 		return LogicResult::error(MailImportService::NOT_YOURS);
 	}
 	if ((string)$run->get('mir_state') !== MailImportRun::STATE_SCANNED) {
-		return LogicResult::error('That import is not waiting for a choice.');
+		return LogicResult::error(MailArchiveImporter::NOT_WAITING);
 	}
 
 	// One folder per line — the shape the action schema takes, since it coerces
@@ -58,9 +59,13 @@ function mail_import_select_logic(array $input): LogicResult {
 
 	$importer = new MailArchiveImporter($run);
 	// maySteer() above admitted the caller: who started the run, or staff who may change it.
-	$skipped = SystemBase::rule_checked_write(function () use ($importer, $folders, $include_spam, $include_trash) {
-		return $importer->applySelection($folders, $include_spam, $include_trash);
-	});
+	try {
+		$skipped = SystemBase::rule_checked_write(function () use ($importer, $folders, $include_spam, $include_trash) {
+			return $importer->applySelection($folders, $include_spam, $include_trash);
+		});
+	} catch (MailImportRunException $e) {
+		return LogicResult::error($e->getMessage());
+	}
 
 	$run->load();
 	return LogicResult::render(array(

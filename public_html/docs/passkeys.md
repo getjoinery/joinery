@@ -345,8 +345,9 @@ difference is the whole point of passing it:
 
 Ten descriptor-declared actions under `/api/v1/action/*` (see [API](api.md) for the
 full table) plus the free CRUD read `GET /api/v1/Passkeys` for the credential
-list — no bespoke listing endpoint. Enrollment always demands proof beyond the
-session cookie: a second (or later) passkey requires a fresh step-up assertion
+list — no bespoke listing endpoint. Enrollment waits for the account's email
+address to be confirmed ([Account Security](account_security.md#enrollment-is-guarded)),
+and always demands proof beyond the session cookie: a second (or later) passkey requires a fresh step-up assertion
 first, and the very first passkey (nothing to step up with yet) requires the
 account password (`current_password` in the `passkey_register_options` body).
 Accounts with no password (e.g. OAuth-only) have only the session as an anchor

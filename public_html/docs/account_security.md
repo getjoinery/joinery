@@ -484,6 +484,30 @@ times.
 
 ## Enrollment is guarded
 
+**The account's email address is confirmed first.** A passkey, an authenticator
+app and a recovery address outlive a password reset. Whoever registers with
+somebody else's address therefore gets none of them: that person can take the
+account over by a password reset and be alone in it. `User::confirm_email_first()`
+is the one rule, and every door asks it: `PasskeyService` (the options and the
+key's answer), `security_logic` (starting and confirming the app, setting a
+recovery address) and `recovery_verify_logic` (the link mailed to that address).
+The Security page and the setup wizard's sign-in step say so in place of the
+controls, with a button that mails the link again (`Activation::resendConfirmation()`,
+three in 15 minutes). An account whose address was proved is not asked
+(`usr_is_activated` or `usr_email_is_verified`), nor one with no email, nor
+anybody on a site that cannot send mail (`EmailSender::canSendMail()`): there is
+nothing to prove, or no way to ask. Everything else such an account might hold
+ends with its password: browser sessions, remembered devices, app sessions, app
+passwords and the links mailed to change the account. Pinned by
+`tests/account_security/confirm_email_first_test.php`.
+
+The Security page is open to an account that owes a second factor and is not
+confirmed, so the way on is there. Where the mail does not arrive because the
+address is wrong, an administrator corrects it or marks it verified
+(`/admin/admin_user`, Activate User). Pressing "Verify my email" confirms the
+account whoever made it: a person mailed about an account they did not make leaves
+the button alone, or resets its password.
+
 Adding a credential is itself a sensitive action — a session thief must not
 be able to quietly enroll their own key:
 
@@ -687,7 +711,8 @@ account — so even a hostile reset lands the attacker in a re-locked vault.
 `/login?act_code=` (the link the activation email carries) and
 `/profile?act_code=` send the code to `/verify-email`, which shows a "Verify my
 email" button. The button's POST verifies the address and fires
-`account.email_verified` (method `activation`). Mail scanners open the links in
+`account.email_verified` (method `activation`). It also activates an account whose
+address was proved but which is not active. Mail scanners open the links in
 incoming mail, so a link that verified on a page view would verify, and confirm
 whatever verifying confirms, without the person. Pinned by
 `tests/account_security/activation_button_test.php`.
@@ -739,8 +764,8 @@ DNS account recovery), `Activation::renewCode()` puts a new code in the row's
 place: the first link ends, and the new one is good no longer than it was.
 
 **A new password or address ends the links mailed before it.** Every open
-email-change and password-reset code of the account ends when its password or
-its email changes, whoever makes the change (`User::save()` calls
+email-change, password-reset and recovery-address code of the account ends when its
+password or its email changes, whoever makes the change (`User::save()` calls
 `Activation::endAccountLinks()`; the silent rehash at sign-in is not a change).
 Asking for another email change ends the link of the one before. A new email
 also ends a signup link mailed to the old one, which would confirm an address it
@@ -1206,7 +1231,7 @@ not on each later request.
 | Second factor at sign-in | Asked when cadence is `every_login` and the account holds any factor: a TOTP/backup code or a passkey (user verification, or a touch from a key that can give no more, which confirms nothing sensitive) — skipped on a device the user chose to trust (`sf_trusted`) |
 | Read sealed content | Open unlock window |
 | Open the window | Unlocker ceremony (passkey + user verification / recovery code / passphrase); the same touch opens every browser-held vault |
-| Enroll first passkey | Session + password re-entry |
+| Enroll first passkey | Session + password re-entry + a confirmed email address |
 | Enroll additional passkey | Session + recent step-up |
 | Add a vault unlocker | Open window (+ step-up for codes/passphrase); a passphrase only where no passkey can hold a key |
 | Deactivate a passkey for the vault | Session + recent step-up; refused if it breaks the unlocker floor |
@@ -1214,7 +1239,7 @@ not on each later request.
 | Change another user's password or email address, or one's own on the Users pages | The page's level; + recent step-up when the acting admin's account holds a factor |
 | Make or change an API key, give one a new secret, or bring a deleted one back (Admin > API Keys) | Permission 10; + recent step-up when the acting admin's account holds a factor. Deleting a key asks for none |
 | Log in as another user | The page's level; + recent step-up when the acting admin's account holds a factor; refused for a machine account and to an account in its 30 days after a DNS recovery |
-| Set up an authenticator app | Session; + recent step-up when the account holds a passkey; the password and a touch in its place when every factor is a key that can only be touched |
+| Set up an authenticator app | Session + a confirmed email address; + recent step-up when the account holds a passkey; the password and a touch in its place when every factor is a key that can only be touched |
 | Turn off the authenticator app | Session + a current TOTP/backup code; refused for a vault holder with no live passkey; ends all windows; trusted devices re-earn |
 | Test the authenticator app | Session only (`/profile/test-authenticator`, reached from the Actions menu on the Security page). Accepts a 6-digit code, never a backup code; a match consumes the time step exactly as a sign-in does, so a tested code cannot be replayed |
 | Forget trusted devices | Session; rotates the device-trust HMAC key so every skip-second-factor cookie dies — no session ends, factor methods untouched |
@@ -1233,7 +1258,7 @@ not on each later request.
 | Get past a lost second factor through DNS | The same record, held for three days that the account and every top administrator are told of and can stop; removes the authenticator app, never a passkey; `dns_recovery` must allow it |
 | Strip a factor in the 30 days after a DNS recovery | The earlier holder's answer to the recovery's review, from a session in which a passkey older than the recovery was confirmed |
 | Passkey reset on a vault account | Passkey **plus** an independent second factor (TOTP or a different passkey), when one is enrolled |
-| Set / verify an external recovery address | Session + recent step-up; a hosted-domain or over-length address is refused |
+| Set / verify an external recovery address | Session + recent step-up + a confirmed account email address; a hosted-domain or over-length address is refused |
 | Choose a first password | Session + recent step-up when the account holds a factor |
 | Change the account password | Session + recent step-up; ends all windows + alerts |
 | Change the account (login) email | Session + recent step-up, then the link mailed to the new address; a hosted address needs a non-email reset path first |

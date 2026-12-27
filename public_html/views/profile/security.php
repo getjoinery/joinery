@@ -39,7 +39,23 @@
 
                 <?php
                 echo $page->render_messages('securitybox');
+                // The three ways in that outlive a password reset wait for the
+                // account's own address (User::confirm_email_first()).
+                $confirm_email_first = ($page_vars['confirm_email_first'] ?? null) !== null;
                 ?>
+                <?php if ($confirm_email_first): ?>
+                <div class="alert alert-warning" id="confirm-email-first">
+                    <div>
+                        <p><strong>Confirm your email address first.</strong> Open the link we mailed to
+                        <?php echo htmlspecialchars((string)$page_vars['user']->get('usr_email')); ?>. After that you can add a passkey,
+                        an authenticator app or a recovery address. Each of them can open your account, so we first make sure the address is yours.</p>
+                        <?php echo PublicPage::action_button('Send the Link Again', '/profile/security', [
+                            'hidden' => ['action' => 'resend_confirmation'],
+                            'class'  => 'btn btn-secondary',
+                        ]); ?>
+                    </div>
+                </div>
+                <?php endif; ?>
 
                 <?php
                 // One panel, one vocabulary: the account has a second factor (or
@@ -185,7 +201,9 @@
                     <p>Off</p>
                     <p>An authenticator app on your phone generates a 6-digit code that confirms sign-ins as a second-factor method. This protects your account even if your password is compromised.</p>
 
-                    <?php if (($page_vars['app_setup_asks'] ?? null) === 'admin'): ?>
+                    <?php if ($confirm_email_first): ?>
+                    <p class="jy-auth-hint">You can set it up once your email address is confirmed.</p>
+                    <?php elseif (($page_vars['app_setup_asks'] ?? null) === 'admin'): ?>
                     <p><?php echo htmlspecialchars(Passkey::TOUCH_ONLY_WORDS . ' ' . Passkey::TOUCH_ONLY_ADMIN); ?></p>
                     <?php elseif (($page_vars['app_setup_asks'] ?? null) === 'key'): ?>
                     <p>To set it up, enter your password and then touch your key.</p>
@@ -225,7 +243,9 @@
                     <?php else: ?>
                         <p>An out-of-band address that also receives your password reset links — the way back in if your login email is a mailbox you could be locked out of. Anyone who controls this inbox can start a reset of your account session, so pick one only you reach.</p>
                     <?php endif; ?>
-                    <?php
+                    <?php if ($confirm_email_first): ?>
+                        <p class="jy-auth-hint">You can add one once your email address is confirmed.</p>
+                    <?php else:
                     $recovery_formwriter = $page->getFormWriter('recovery_form', ['action' => '/profile/security', 'method' => 'POST', 'data-stepup' => 'set_recovery_email']);
                     $recovery_formwriter->begin_form();
                     $recovery_formwriter->hiddeninput('action', '', ['value' => 'set_recovery_email']);
@@ -238,7 +258,7 @@
                     ]);
                     $recovery_formwriter->submitbutton('btn_recovery', !empty($page_vars['recovery_email']) ? 'Resend / Change' : 'Add Recovery Address', ['class' => 'btn btn-primary']);
                     $recovery_formwriter->end_form();
-                    ?>
+                    endif; ?>
                 <?php endif; ?>
             </div>
 
@@ -278,7 +298,10 @@
                     </div>
                 </div>
 
-                <button type="button" class="btn btn-primary jy-mt-2" id="passkey-add-btn">Add a Passkey</button>
+                <button type="button" class="btn btn-primary jy-mt-2<?php echo $confirm_email_first ? ' d-none' : ''; ?>" id="passkey-add-btn">Add a Passkey</button>
+                <?php if ($confirm_email_first): ?>
+                <p class="jy-auth-hint">You can add one once your email address is confirmed.</p>
+                <?php endif; ?>
                 <p class="jy-auth-hint jy-mt-2 d-none" id="passkey-flow-hint"></p>
             </div>
 

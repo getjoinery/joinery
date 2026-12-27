@@ -27,6 +27,7 @@
  *
  * See specs/mail_archive_import.md.
  *
+ * @version 1.5 - lockForChoice() and endBeforeChoice(): a run is chosen from or ended, never both
  * @version 1.4 - workDir(): a run unpacks into the site's own private folder
  * @version 1.3 - a filter that carries a value binds it (SqlCondition); no value is joined into a condition
  * @version 1.2 - recount() replaces addCounts(): counters are recounted from the entries' states,
@@ -233,6 +234,37 @@ class MailImportRun extends SystemBase {
 		}
 	}
 
+	/**
+	 * Hold the run's row for the rest of the open transaction, and say whether
+	 * it can still be chosen from: false once somebody chose, or it is over.
+	 */
+	function lockForChoice(): bool {
+		$stmt = DbConnector::get_instance()->get_db_link()->prepare(
+			'SELECT mir_state FROM mir_mail_import_runs WHERE mir_mail_import_run_id = ? AND mir_delete_time IS NULL FOR UPDATE');
+		$stmt->execute(array(intval($this->key)));
+		return in_array((string)$stmt->fetchColumn(), self::BEFORE_CHOICE_STATES, true);
+	}
+
+	/**
+	 * End the run as failed, unless somebody has chosen from it, is choosing (its
+	 * row is locked), or a pass of the task is working on it (a claim younger than
+	 * $claim_seconds). One statement, so none of these can begin in between.
+	 * Returns whether it ended the run.
+	 */
+	function endBeforeChoice(string $reason, int $claim_seconds): bool {
+		$in = "'" . implode("','", self::BEFORE_CHOICE_STATES) . "'";
+		$now = gmdate('Y-m-d H:i:s');
+		$stmt = DbConnector::get_instance()->get_db_link()->prepare(
+			"UPDATE mir_mail_import_runs SET mir_state = ?, mir_error = ?, mir_finish_time = ?, mir_update_time = ?
+			 WHERE mir_mail_import_run_id = (
+				SELECT mir_mail_import_run_id FROM mir_mail_import_runs
+				WHERE mir_mail_import_run_id = ? AND mir_state IN ($in) AND mir_delete_time IS NULL
+				  AND (mir_claim_time IS NULL OR mir_claim_time < now() - make_interval(secs => ?))
+				FOR UPDATE SKIP LOCKED)");
+		$stmt->execute(array(self::STATE_FAILED, $reason, $now, $now, intval($this->key), $claim_seconds));
+		return $stmt->rowCount() === 1;
+	}
+
 	/** True while the task still has work to do on this run. */
 	function isActive(): bool {
 		return in_array((string)$this->get('mir_state'), self::ACTIVE_STATES, true);
@@ -293,6 +325,9 @@ class MailImportRun extends SystemBase {
 	 */
 	const UNFINISHED_STATES = array(
 		self::STATE_QUEUED, self::STATE_SCANNING, self::STATE_SCANNED, self::STATE_IMPORTING);
+
+	/** The states before anybody has said what to bring in. */
+	const BEFORE_CHOICE_STATES = array(self::STATE_QUEUED, self::STATE_SCANNING, self::STATE_SCANNED);
 
 	/** True when the run has finished, however it finished. */
 	function isFinished(): bool {

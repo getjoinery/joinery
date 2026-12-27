@@ -29,6 +29,7 @@
  *
  * See specs/mail_archive_import.md.
  *
+ * @version 1.15 - applySelection() is one transaction, and refuses a run that is no longer waiting
  * @version 1.14 - the working area is the run's own (MailImportRun::workDir())
  * @version 1.13 - a scan passes on what it left out of the archive (left_out, left_out_names)
  * @version 1.12 - the run's counters are recounted from the entries after each batch (B68)
@@ -350,19 +351,31 @@ class MailArchiveImporter {
 	 * selected is marked skipped in one statement, so it is accounted for rather
 	 * than merely absent — and the reconciliation at the end can tell the
 	 * difference.
+	 *
+	 * One transaction with the run's row locked: a choice is made whole or not at
+	 * all, and only once. Throws MailImportRunException when the run was chosen
+	 * from, or ended, meanwhile.
 	 */
 	public function applySelection(array $folders, bool $includeSpam, bool $includeTrash): int {
-		$sel = $this->run->selection();
-		$sel['folders'] = array_values($folders);
-		$sel['include_spam'] = $includeSpam;
-		$sel['include_trash'] = $includeTrash;
-		$this->run->writeColumns(array('mir_selection' => json_encode($sel)));
+		return DbConnector::transaction(function () use ($folders, $includeSpam, $includeTrash) {
+			if (!$this->run->lockForChoice()) {
+				throw new MailImportRunException(self::NOT_WAITING);
+			}
+			$sel = $this->run->selection();
+			$sel['folders'] = array_values($folders);
+			$sel['include_spam'] = $includeSpam;
+			$sel['include_trash'] = $includeTrash;
+			$this->run->writeColumns(array('mir_selection' => json_encode($sel)));
 
-		$skipped = MailImportEntry::applySelection(intval($this->run->key), $folders, $includeSpam, $includeTrash);
-		MailImportRun::recount(intval($this->run->key));
-		$this->run->moveTo(MailImportRun::STATE_IMPORTING);
-		return $skipped;
+			$skipped = MailImportEntry::applySelection(intval($this->run->key), $folders, $includeSpam, $includeTrash);
+			MailImportRun::recount(intval($this->run->key));
+			$this->run->moveTo(MailImportRun::STATE_IMPORTING);
+			return $skipped;
+		});
 	}
+
+	/** What a caller is told who chooses from a run that is not waiting for it. */
+	const NOT_WAITING = 'That import is not waiting for a choice.';
 
 	// ------------------------------------------------------------------ import
 

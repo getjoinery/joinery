@@ -133,7 +133,9 @@ class Activation {
 		// need be signed in, so it is written past the model's write check.
 		// The page-view guard stays armed: every caller is a POST, and a GET
 		// that reached here would be refused, not verify silently.
-		if (!$user->get('usr_email_is_verified')) {
+		// An account proved long ago but not activated is activated by it too:
+		// left as it was, sign-in would mail it another link for ever.
+		if (!$user->get('usr_email_is_verified') || !$user->get('usr_is_activated')) {
 			SystemBase::rule_checked_write(function () use ($user, $method, $source_user_id) {
 				$user->email_verify_user(TRUE, TRUE, $method, $source_user_id);
 			});
@@ -320,13 +322,15 @@ class Activation {
 
 	/**
 	 * End every open link that hands over the account: an email change asked
-	 * for, and a password reset. A new password or a new address is what a
+	 * for, a password reset, and a recovery address asked for, which would get
+	 * every later reset link. A new password or a new address is what a
 	 * person does to shut somebody else out, so a link mailed before it does
 	 * not outlive it. User::save() calls this for both, whoever makes the change.
 	 */
 	static function endAccountLinks($usr_user_id): void {
 		self::deleteUserCodes($usr_user_id, self::EMAIL_CHANGE);
 		self::deleteUserCodes($usr_user_id, self::PASSWORD_RESET);
+		self::deleteUserCodes($usr_user_id, self::RECOVERY_VERIFY);
 	}
 
 	// act_delete_time IS NULL is part of what makes a code valid, not an extra the
@@ -386,6 +390,27 @@ class Activation {
 			]
 		);
 		return $success;
+	}
+
+	/**
+	 * A signed-in member's "Send the link again": the confirmation email once
+	 * more, to the account's own address, three times in 15 minutes for one
+	 * network. Returns what the page says: array(HTML text, DisplayMessage level).
+	 */
+	static function resendConfirmation(User $user): array {
+		if (!$user->get('usr_email') || $user->get('usr_is_activated')) {
+			return array('Your email address is already confirmed.', DisplayMessage::MESSAGE_ANNOUNCEMENT);
+		}
+		if (!RequestLogger::check_attempt_limit('resend_confirmation', 3, 900, NULL)) {
+			return array('We have sent that link a few times already. Check your spam folder, or try again in a few minutes.',
+				DisplayMessage::MESSAGE_WARNING);
+		}
+		RequestLogger::log('resend_confirmation', 'resend_confirmation', TRUE);
+		if (!self::email_activate_send($user, TRUE)) {
+			return array('The link could not be sent. Try again in a few minutes.', DisplayMessage::MESSAGE_ERROR);
+		}
+		return array('We sent the link again to ' . htmlspecialchars((string)$user->get('usr_email')) . '.',
+			DisplayMessage::MESSAGE_ANNOUNCEMENT);
 	}
 
 	/**
