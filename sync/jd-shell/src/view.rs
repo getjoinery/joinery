@@ -232,6 +232,47 @@ fn unlinked(setup: Option<&Value>) -> Presentation {
     }
 }
 
+/// Whether the tray opens the setup by itself.
+///
+/// An icon in the corner of the screen is all a tray shows, and Windows tucks a
+/// new one out of sight, so a computer that is not linked yet would start to
+/// all appearances doing nothing. The tray therefore opens the setup once per
+/// start, at the first answer it gets from the daemon, when that answer says
+/// the computer is not linked. That covers the installer's last page, a first
+/// open of the app, each login until the setup is finished, and starting a
+/// daemon that was not running. Once per start and never later, because a
+/// person who closes the setup has chosen to, and a daemon that was linked
+/// when the tray started has the settings page to show its own unlinking.
+/// The copy a tray starts after an update replaced its program file is not a
+/// start in this sense: nobody asked for anything, so it opens nothing.
+#[derive(Debug, Default)]
+pub struct SetupPrompt {
+    answered: bool,
+}
+
+impl SetupPrompt {
+    /// `replacing`: this copy was started by the one it replaces (`--replacing`).
+    pub fn new(replacing: bool) -> SetupPrompt {
+        SetupPrompt { answered: replacing }
+    }
+
+    /// Called with every answer, `None` when the daemon did not answer; true
+    /// when the setup should be opened now.
+    pub fn after(&mut self, status: Option<&Value>) -> bool {
+        let Some(status) = status else {
+            return false;
+        };
+        if std::mem::replace(&mut self.answered, true) {
+            return false;
+        }
+        let stage = status
+            .get("setup")
+            .and_then(|s| s.get("stage"))
+            .and_then(Value::as_str);
+        status.get("linked").and_then(Value::as_bool) == Some(false) && stage != Some("unlinking")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -418,6 +459,53 @@ mod tests {
         })));
         assert!(!ids(&p).contains(&"setup"));
         assert!(ids(&p).contains(&"settings"));
+    }
+
+    #[test]
+    fn a_tray_that_finds_its_computer_not_linked_opens_the_setup_once() {
+        // The daemon the tray started is not up yet, then answers.
+        let mut prompt = SetupPrompt::default();
+        assert!(!prompt.after(None));
+        assert!(!prompt.after(None));
+        let unlinked = json!({ "linked": false, "setup": { "stage": "instance" } });
+        assert!(prompt.after(Some(&unlinked)), "the first answer opens the setup");
+        // Closing the setup is a choice: the next answers leave it closed, and
+        // a daemon that stops and comes back does not open it again either.
+        assert!(!prompt.after(Some(&unlinked)));
+        assert!(!prompt.after(None));
+        assert!(!prompt.after(Some(&unlinked)));
+    }
+
+    #[test]
+    fn a_tray_that_finds_its_computer_linked_never_opens_the_setup() {
+        // Linked at the first answer: an unlink later is the settings page's,
+        // which is already open when it happens.
+        let mut prompt = SetupPrompt::default();
+        assert!(!prompt.after(Some(&json!({
+            "indicator": "green", "summary": "Up to date", "paused": false, "issues": []
+        }))));
+        assert!(!prompt.after(Some(&json!({ "linked": false, "setup": { "stage": "instance" } }))));
+
+        let mut prompt = SetupPrompt::default();
+        assert!(!prompt.after(Some(&json!({ "linked": true, "indicator": "green" }))));
+    }
+
+    #[test]
+    fn a_tray_that_replaced_itself_after_an_update_does_not_open_the_setup_again() {
+        // The copy before it already opened the setup, or the person closed
+        // it; an update is nobody asking.
+        let unlinked = json!({ "linked": false, "setup": { "stage": "instance" } });
+        let mut replacing = SetupPrompt::new(true);
+        assert!(!replacing.after(Some(&unlinked)));
+        assert!(!replacing.after(Some(&unlinked)));
+        // Any other start is a start.
+        assert!(SetupPrompt::new(false).after(Some(&unlinked)));
+    }
+
+    #[test]
+    fn a_tray_started_during_an_unlink_does_not_open_the_setup() {
+        let mut prompt = SetupPrompt::default();
+        assert!(!prompt.after(Some(&json!({ "linked": false, "setup": { "stage": "unlinking" } }))));
     }
 
     #[test]

@@ -424,10 +424,11 @@ fn cmd_daemon() -> Result<(), String> {
     // as it always was: carrying on would point a client that had been syncing
     // one folder at whatever a default says, and the first pass would read that
     // as everything having been deleted. Only "no config at all" means setup.
-    match Config::load(&paths.config_file()) {
-        Ok(_) | Err(ConfigError::NotLinked) => {}
+    let linked = match Config::load(&paths.config_file()) {
+        Ok(_) => true,
+        Err(ConfigError::NotLinked) => false,
         Err(e) => return Err(e.to_string()),
-    }
+    };
 
     let shared = Arc::new(Shared::new());
     let update = jd_daemon::update::start(&paths, &shared, &start);
@@ -441,6 +442,11 @@ fn cmd_daemon() -> Result<(), String> {
             .with_pages(jd_daemon::settings::PAGES),
     );
     let port = server.port();
+    // Before the first answer goes out: until the setup is up, a status with no
+    // setup in it reads as a linked computer starting, and the tray asks once.
+    if !linked {
+        shared.show_setup(jd_daemon::setup::View::fresh(None), &paths);
+    }
 
     // The control thread holds no database handle at all, so a hung tray or
     // twenty CLI calls at once can slow nothing down and corrupt nothing.
@@ -482,6 +488,9 @@ fn run_daemon(paths: &Paths, shared: &Arc<Shared>, port: u16) -> Result<(), Stri
             }
             Err(e) => return Err(e.to_string()),
         };
+        // A setup shown before this found a config is over: left up, the status
+        // would go on saying "not linked" over a computer that is syncing.
+        shared.leave_setup();
         match sync(paths, shared, config.clone(), port)? {
             Exit::Stopped => return Ok(()),
             Exit::Unlinked => {

@@ -1879,9 +1879,10 @@ copy of the program it was run from, for the user who ran it:
   close button stops sync. So where the tray is installed beside the daemon,
   the `Run` value starts the tray with `--start-daemon`: a windowed program,
   which starts the daemon with no console window unless one is already
-  running, then shows its icon. A daemon started any way that gives it a
-  console of its own (double-clicked, or a `Run` value naming it directly)
-  lets go of that console as it starts; one it shares with a terminal is kept.
+  running, then shows its icon. The Start menu entry starts it the same way.
+  A daemon started any way that gives it a console of its own (double-clicked,
+  or a `Run` value naming it directly) lets go of that console as it starts;
+  one it shares with a terminal is kept.
 - **Linux** — the unit, plus the `default.target.wants` link `systemctl --user
   enable` would make: systemd reads `WantedBy=` only when a unit is enabled, so
   a unit file on its own never starts. Where the tray is installed beside the
@@ -2155,6 +2156,30 @@ line that follows the setup's stage ("Waiting for approval — code ABCD-EFGH"),
 **Set up Joinery Drive…**, and Quit. **Settings…** and the issues item open the
 settings page with a fresh ticket (`jd_platform::control::settings_url`), the
 issues item scrolled to the issues list.
+
+An icon is all a tray shows, and Windows puts a new one out of sight, so the
+tray also opens the setup by itself: once per start, at the first answer it
+gets from the daemon, when that answer says the computer is not linked
+(`view::SetupPrompt`). That is the installer's last page, a first open of the
+app, each login until the setup is finished, and **Start syncing** on a daemon
+that was not running. A setup the person closes stays closed until the next
+start. The copy a tray starts after an update replaced its program file is no
+such start, and opens nothing. The daemon's first answer is already the true
+one: it reads its config before it opens the control channel, and on a
+computer that is not linked it shows the setup before the channel serves
+anything, so no answer reads as a linked computer still starting.
+
+One tray runs per person. A second start, such as the Start menu entry chosen
+while the icon sits in the corner, opens the settings page (the setup, while
+the computer is not linked) and exits, leaving the icon to the copy that is
+running. The copies agree through an operating-system lock in the `tray`
+folder of the state folder, the same kind the daemon holds
+(`jd_platform::instance`). A tray whose program file was replaced starts its
+new copy with `--replacing`, and that copy waits for the old one to let go;
+one that still finds a tray running exits without opening anything.
+Started with `--start-daemon`, as the Start menu entry and the `Run` value
+are, a second start whose daemon is not running starts it and opens the page
+once it answers.
 
 ### The settings page
 

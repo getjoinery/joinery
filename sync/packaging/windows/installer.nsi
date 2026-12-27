@@ -234,7 +234,9 @@ Section "Install"
   File "${BINDIR}\${TRAY_EXE}"
   WriteUninstaller "$INSTDIR\uninstall.exe"
 
-  CreateShortcut "$SMPROGRAMS\${APP_NAME}.lnk" "$INSTDIR\${TRAY_EXE}" "" "$INSTDIR\${TRAY_EXE}" 0 SW_SHOWNORMAL "" "${APP_NAME}"
+  ; Opened from the Start menu, Joinery Drive starts syncing as it does at
+  ; logon; a second start, with the icon already running, opens its settings.
+  CreateShortcut "$SMPROGRAMS\${APP_NAME}.lnk" "$INSTDIR\${TRAY_EXE}" "--start-daemon" "$INSTDIR\${TRAY_EXE}" 0 SW_SHOWNORMAL "" "${APP_NAME}"
 
   ; Start at logon: the daemon's own switch, which with the tray installed
   ; beside it registers the tray to start and bring the daemon up.

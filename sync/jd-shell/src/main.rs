@@ -24,16 +24,29 @@
 mod view;
 
 use std::path::PathBuf;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::Value;
-use view::{present, Presentation};
+use view::{present, Presentation, SetupPrompt};
 
 /// How often to ask the daemon how it is doing.
 ///
 /// A tray that polls faster than a person can notice is spending a laptop's
 /// battery to redraw an identical icon.
 const REFRESH: Duration = Duration::from_secs(2);
+
+/// The folder in the state folder that holds the tray's own one-copy lock,
+/// apart from the daemon's (`jd_platform::instance`).
+const TRAY_LOCK_DIR: &str = "tray";
+
+/// Given to the copy a tray starts when its program file was replaced: that
+/// copy waits for this one to let go of the lock, where any other second
+/// start gives way at once.
+const REPLACING_FLAG: &str = "--replacing";
+
+/// How long a second start waits for a daemon it started to answer before it
+/// opens the settings page: the daemon's own wait for its lock, and a little.
+const DAEMON_COMES_UP: Duration = Duration::from_secs(15);
 
 fn main() {
     // Answered before any tray exists, so an installer or a person checking
@@ -42,18 +55,43 @@ fn main() {
         println!("joinery-drive-tray {}", env!("CARGO_PKG_VERSION"));
         return;
     }
+    let start_daemon_too = std::env::args().any(|a| a == jd_platform::autostart::START_DAEMON_FLAG);
+
+    // One tray per person. A second start, such as the Start menu entry
+    // chosen while the icon sits out of sight in the corner, is somebody
+    // asking to see Joinery Drive: it opens the settings page (the setup,
+    // while the computer is not linked) and leaves the icon to the copy that
+    // is running. Its own folder, so the daemon's lock is never the one taken.
+    let tray_dir = jd_platform::Paths::discover().state.join(TRAY_LOCK_DIR);
+    let _ = std::fs::create_dir_all(&tray_dir);
+    let replacing = std::env::args().any(|a| a == REPLACING_FLAG);
+    let wait = if replacing {
+        jd_platform::instance::WAIT
+    } else {
+        Duration::ZERO
+    };
+    let _one = match jd_platform::instance::take(&tray_dir, wait) {
+        jd_platform::instance::Taken::Held(guard) => Some(guard),
+        // Where locks do not hold, a second icon is the lesser harm.
+        jd_platform::instance::Taken::Unguarded(_) => None,
+        jd_platform::instance::Taken::AlreadyRunning { .. } => {
+            if !replacing {
+                come_forward(start_daemon_too);
+            }
+            return;
+        }
+    };
 
     // Started at Windows logon (the `Run` value autostart.rs writes), the tray
     // is also what brings sync up: a windowed program starting the daemon with
     // no console window, which the daemon started directly would have had.
-    if std::env::args().any(|a| a == jd_platform::autostart::START_DAEMON_FLAG)
-        && fetch_status().is_none()
-    {
+    if start_daemon_too && fetch_status().is_none() {
         start_daemon();
     }
 
     let mut tray = platform::Tray::new();
     let mut last: Option<Presentation> = None;
+    let mut setup_prompt = SetupPrompt::new(replacing);
     // An update, or a package manager, replaces this program's file while it
     // runs; this is how the tray notices and becomes the new copy.
     let mut me = jd_platform::install::ExeWatch::current();
@@ -62,7 +100,9 @@ fn main() {
         // A new copy that will not start leaves this one drawing, and the next
         // file put there is tried in its turn.
         if let Some(w) = me.as_mut() {
-            let started = w.replacement(|p| jd_platform::install::spawn_detached(p, &[]).map(drop));
+            let started = w.replacement(|p| {
+                jd_platform::install::spawn_detached(p, &[REPLACING_FLAG]).map(drop)
+            });
             if let Some(Ok(())) = started {
                 return;
             }
@@ -76,6 +116,9 @@ fn main() {
         if last.as_ref() != Some(&presentation) {
             tray.draw(&presentation);
             last = Some(presentation.clone());
+        }
+        if setup_prompt.after(status.as_ref()) {
+            open_settings(None);
         }
 
         for clicked in tray.clicks() {
@@ -113,6 +156,27 @@ fn act(id: &str, presentation: &Presentation) -> bool {
         _ => {}
     }
     true
+}
+
+/// What a second start does in place of drawing a second icon: open the
+/// settings page. The page is the daemon's, so a start that was asked to bring
+/// the daemon up (`--start-daemon`, as the Start menu entry is) does that
+/// first and waits for it to answer.
+fn come_forward(start_daemon_too: bool) {
+    if fetch_status().is_none() {
+        if !start_daemon_too {
+            return;
+        }
+        start_daemon();
+        let deadline = Instant::now() + DAEMON_COMES_UP;
+        while fetch_status().is_none() {
+            if Instant::now() >= deadline {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(250));
+        }
+    }
+    open_settings(None);
 }
 
 fn open_settings(section: Option<&str>) {
