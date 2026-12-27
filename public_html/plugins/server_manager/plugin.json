@@ -1,6 +1,9 @@
 {
   "name": "Server Manager",
-  "version": "1.0.120",
+  "version": "1.0.121",
+  "security_fixes": {
+    "1.0.121": "Connecting a site sends a one-time code in the page address, not the site's key, which web servers log."
+  },
   "description": "Remote server management for Joinery instances",
   "author": "Joinery",
   "license": "PolyForm-Noncommercial-1.0.0",

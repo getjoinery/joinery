@@ -6,6 +6,7 @@
  * button (a POST) and a Cancel that sends the visitor back to the site with
  * nothing minted. The key never appears on this page.
  *
+ * @version 1.4 - the site's proof hash goes with the form
  * @version 1.3 - Cancel is a submit button posting decision=decline (no inline handler)
  * @version 1.2 - the linking site's origin is allowed in form-action for this render, so Approve's
  *                redirect to it is not blocked by the content security policy
@@ -25,8 +26,8 @@ $page_vars = process_logic(services_authorize_logic(array_merge($_GET, $_POST, $
 extract($page_vars);
 
 $page = new PublicPage();
-// Approve answers with a redirect to the site's return address, carrying its
-// key; form-action governs that hop, so the site's origin is allowed for this
+// Approve answers with a redirect to the site's return address, carrying a
+// one-time code; form-action governs that hop, so the site's origin is allowed for this
 // render. Only once the logic has accepted the address (same host, https).
 if ($problem === '') {
 	$return_parts = parse_url((string)$return);
@@ -71,6 +72,7 @@ $page->public_header(array(
 			$fw->hiddeninput('site', '', array('value' => $host));
 			$fw->hiddeninput('return', '', array('value' => $return));
 			$fw->hiddeninput('state', '', array('value' => $state));
+			$fw->hiddeninput('challenge', '', array('value' => $challenge));
 			$fw->hiddeninput('decision', '', array('value' => 'approve'));
 			?>
 			<div class="sms-actions">

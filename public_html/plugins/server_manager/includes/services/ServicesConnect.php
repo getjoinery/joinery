@@ -5,10 +5,13 @@
  *
  * Nobody types a key. The site sends its owner's browser to the authorise
  * page here carrying its hostname, its return address and a single-use
- * state; the owner signs in (or up) and approves *link this site*; this
- * mints an API key against their account and the key goes back in the
- * redirect, once. From then on the key IS the site: every service row the
- * site holds is keyed by it.
+ * state; the owner signs in (or up) and approves *link this site*; a
+ * one-time code goes back in the redirect (issueCode()), and the site trades
+ * it here, server to server, for an API key minted against the account
+ * (redeemCode()). A page address is logged, so the key stays out of it; the
+ * code is good once, for the site it was issued to, with the proof only the
+ * session that pressed Connect holds. From then on the key IS the site: every
+ * service row the site holds is keyed by it.
  *
  * One active key per site per account. A re-connect (the same host under the
  * same account) mints a new key, moves the site's rows to it and deactivates
@@ -22,12 +25,13 @@
  * the site's services is cancelled to the end of its paid period first
  * (SiteRemoval::cancel_bundle): a cancel the payment provider refuses stops
  * nothing, so nobody goes on paying for services that were taken away. Then the
- * key is deactivated — from that moment the site can do nothing over it — and
- * every service the site holds is released through the same path the reconcile
- * uses. A provider refusal on one release is surfaced after the others have
+ * key is deactivated, and any code not yet traded for one is ended. From that
+ * moment the site can do nothing, and every service it holds is released
+ * through the same path the reconcile uses. A provider refusal on one release is surfaced after the others have
  * run; it never leaves the key live. A site someone was tricked into approving keeps
  * a key only until its owner finds this page.
  *
+ * @version 1.6 - the redirect carries a one-time code; the site collects its key with it (issueCode, redeemCode)
  * @version 1.5 - a site's key reaches the actions a site calls and nothing else (KEY_ACTIONS)
  * @version 1.4 - disconnect cancels the subscription that pays for the site's services, first: it went on charging
  * @version 1.3 - sitesFor names each site's row_id, the row a purchase for the site names
@@ -56,6 +60,41 @@ class ServicesConnect {
 		'support_desk/desk_ask', 'support_desk/desk_cancel', 'support_desk/desk_close', 'support_desk/desk_escalate',
 		'support_desk/desk_feedback', 'support_desk/desk_poll', 'support_desk/desk_threads',
 	);
+
+	/**
+	 * The one-time code an approval sends back in the address. Activation keeps
+	 * it as every mailed code: a digest, for a while, good once, ended by a new
+	 * password. The digest is of the code with the site and the proof's hash
+	 * ($challenge), so the code alone opens nothing.
+	 */
+	public static function issueCode(int $user_id, string $host, string $challenge): string {
+		$code = bin2hex(random_bytes(32));
+		Activation::putCode($user_id, Activation::stored(self::bound($code, $challenge, $host)),
+			OAuth2State::LIFETIME_SECONDS . ' seconds', Activation::SITE_CONNECT);
+		return $code;
+	}
+
+	/**
+	 * The site's half: the code, the proof and its own host, for its key.
+	 * Nobody is signed in; the code says whose approval it was, and the account
+	 * is read as it stands now.
+	 *
+	 * @return array{public_key:string, secret_key:string, key_id:int}
+	 */
+	public static function redeemCode(string $code, string $proof, string $host): array {
+		$bound = self::bound($code, hash('sha256', $proof), JoineryServices::cleanHost($host));
+		$user_id = (int)Activation::getIdFromTempCode($bound, Activation::SITE_CONNECT);
+		$user = $user_id > 0 ? new User($user_id, TRUE) : null;
+		if ($user === null || !$user->key || $user->get('usr_delete_time') || !$user->actions_allowed()
+				|| !Activation::deleteTempCode($bound)) {
+			throw new ServicesConnectException('That connection code has expired or was already used. Press Connect again.');
+		}
+		return SystemBase::rule_checked_write(function () use ($user_id, $host) { return self::mintKey($user_id, $host); });
+	}
+
+	private static function bound(string $code, string $challenge, string $host): string {
+		return $code . '.' . $challenge . '.' . $host;
+	}
 
 	/**
 	 * Mint the site's key against the account, retiring the earlier one for
@@ -150,6 +189,8 @@ class ServicesConnect {
 		foreach (array_keys($keys) as $key_id) {
 			self::deactivateKey($key_id, $user_id);
 		}
+		// A code still waiting would connect the site again.
+		Activation::deleteUserCodes($user_id, Activation::SITE_CONNECT);
 		$failed = null;
 		foreach ($rows as $row) {
 			try {
@@ -269,12 +310,9 @@ class ServicesConnect {
 			|| preg_match('/^(127\.|10\.|192\.168\.)/', $host) === 1;
 	}
 
-	/** The redirect that hands the site its key, once. */
-	public static function returnUrl(string $return, string $public_key, string $secret_key, string $state): string {
-		$glue = strpos($return, '?') === false ? '?' : '&';
-		return $return . $glue . http_build_query(array(
-			'public_key' => $public_key, 'secret_key' => $secret_key, 'state' => $state,
-		));
+	/** The site's return address with the answer on it. */
+	public static function returnUrl(string $return, array $answer): string {
+		return $return . (strpos($return, '?') === false ? '?' : '&') . http_build_query($answer);
 	}
 
 	private static function deactivateKey(int $key_id, int $user_id): void {

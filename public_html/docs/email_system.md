@@ -500,7 +500,7 @@ SMTP user cut to that slice. `JoineryServicesProvider` is the SMTP provider with
 sending domain answered by the operator: choosing it on the setup wizard's
 Email step shows the **Connect your getjoinery account** button on an
 unlinked site (`ServicesClient::connectUrl()` → the operator's authorise page →
-`/services_connected` seals the pair into `services_api_public_key` /
+`/services_connected` trades the one-time code it carries for the key pair and seals it into `services_api_public_key` /
 `services_api_secret_key`), and Save on a linked site is the enrol
 (`createSendingDomain()` → `services_enroll`). An entitled answer carries the
 send values, written through `HostedMailSettingsMap` — the same list a Managed

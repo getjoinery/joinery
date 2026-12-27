@@ -1,21 +1,24 @@
 <?php
 /**
- * services_connected_logic — where the operator sends this site's key back
+ * services_connected_logic — where the operator sends the owner back
  * (/services_connected; specs/services_phase2_platform.md §4).
  *
  * The return is a top-level GET on this site's own origin (SameSite=Lax
  * means the session cookie — and so the state — is only there on one). The
  * state the Connect button minted is consumed; a redirect that lands twice,
- * or with a spent state, is refused and the owner told to connect again. On
- * success the key pair is sealed into the services settings, the account is
- * read from the operator, and the owner lands back on the wizard step they
- * left. The secret exists on this site only in that one URL and its sealed
- * setting.
+ * or with a spent state, is refused and the owner told to connect again. The
+ * address carries a one-time code, which this site trades for its key pair in
+ * a call of its own to the operator; the code is worth nothing without the
+ * proof in this session, so a log of the address opens nothing. On success the
+ * pair is sealed into the services settings, the account is read from the
+ * operator, and the owner lands back on the wizard step they left. The secret
+ * exists on this site only in its sealed setting.
  *
  * Permission 10: only the site's owner links it. A signed-out landing (the
  * session expired on the way) is sent to sign in and back here — the state
  * is still in the session it belongs to, or is not, and validate() decides.
  *
+ * @version 1.1 - a one-time code in the address, not the key
  * @version 1.0
  */
 function services_connected_logic(array $input): LogicResult {
@@ -24,7 +27,7 @@ function services_connected_logic(array $input): LogicResult {
 	$session = SessionControl::get_instance();
 	if (!$session->get_user_id()) {
 		$session->set_return('/services_connected?' . http_build_query(array_intersect_key($input,
-			array_flip(array('public_key', 'secret_key', 'state', 'error')))));
+			array_flip(array('code', 'state', 'error')))));
 		return LogicResult::redirect('/login');
 	}
 	if (!Access::decide(10, $session)) {

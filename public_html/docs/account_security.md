@@ -764,8 +764,9 @@ DNS account recovery), `Activation::renewCode()` puts a new code in the row's
 place: the first link ends, and the new one is good no longer than it was.
 
 **A new password or address ends the links mailed before it.** Every open
-email-change, password-reset and recovery-address code of the account ends when its
-password or its email changes, whoever makes the change (`User::save()` calls
+email-change, password-reset and recovery-address code of the account, and the code
+a site being connected to it collects its key with, ends when its password or its
+email changes, whoever makes the change (`User::save()` calls
 `Activation::endAccountLinks()`; the silent rehash at sign-in is not a change).
 Asking for another email change ends the link of the one before. A new email
 also ends a signup link mailed to the old one, which would confirm an address it

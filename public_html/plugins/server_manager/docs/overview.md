@@ -1982,17 +1982,24 @@ buys email and backups from the store that built the site.
 **The account link.** Nobody types a key. The site's setup wizard (Email or
 Backups step) can show a button that starts the link (only on a site already linked, or
 where `ServicesClient::offered()`); it mints a
-single-use state bound to the owner's browser session and sends them to
-`/services/authorize?site=&return=&state=` here. Signed out, they go through
+single-use state and a proof, both kept in the owner's browser session, and sends them to
+`/services/authorize?site=&return=&state=&challenge=` here (`challenge` is the proof's sha256). Signed out, they go through
 the platform's sign-in (sign-up beside it) and come back; signed in, the page
 names the site and the account and takes one click. Approval is a POST that
+redirects to the site's own return address with a one-time code and the state
+(`ServicesConnect::issueCode`), and the site's server collects its key with the
+code and the proof: `POST /api/v1/action/server_manager/services_redeem` (code,
+proof, host), sessionless (`ServicesConnect::redeemCode`). A page address is
+written to web server logs, so the key stays out of it. The code is an `Activation`
+code (`SITE_CONNECT`): kept as a digest, good once, for ten minutes, for that
+site and that proof, and ended by a new password or a Disconnect. Collecting it
 mints an `ApiKey` for the site (`ServicesConnect::mintKey`: machine, read +
 write, no delete, named *Joinery services* — `apk_name` is varchar(32), so the
 host is recorded on the tenant rows, not the key; its scope is
 `ServicesConnect::KEY_ACTIONS`, the actions a site calls for its services and
-for Help, so it reaches nothing else of the account's) and redirects to the site's
-own return address with the pair and the state, once. The return must be on
-the site's host over https. One active key per site per account: a
+for Help, so it reaches nothing else of the account's). The return must be on
+the site's host over https. A site on a release without the code sends no
+`challenge` and is answered with the pair on the return address. One active key per site per account: a
 re-connect mints a new key, moves the site's rows to it and deactivates the
 earlier one. Connecting is the site's first contact: one `ServiceTenant` row
 per service is created at `unpaid`.

@@ -16,6 +16,7 @@
  * sender domain; storeConnection() seals the pair; the daily poll writes the
  * banner settings from status().
  *
+ * @version 1.8 - the Connect return carries a one-time code, and the site collects its key with it from the operator
  * @version 1.7 - status() says where this site's own backups stand (backupWord()); stillPayingLine(): what an owner who
  *                stopped using a service is told while its subscription goes on
  * @version 1.6 - status() tells the operator this site's backup schedule while it has backup storage there, so a weekly
@@ -140,16 +141,20 @@ class ServicesClient extends ServiceClient {
 		if ($operator === '') {
 			throw new ServiceClientException('No services URL is set on this site.');
 		}
-		$state = OAuth2State::issue('getjoinery', 'services_connect', array(), array('step' => $step), self::returnUrl());
+		// The proof stays in this session; the operator is shown its hash, and
+		// hands the key only to who brings the proof with the code.
+		$proof = bin2hex(random_bytes(32));
+		$state = OAuth2State::issue('getjoinery', 'services_connect', array(), array('step' => $step, 'proof' => $proof), self::returnUrl());
 		return $operator . '/services/authorize?' . http_build_query(array(
-			'site' => self::host(), 'return' => self::returnUrl(), 'state' => $state,
+			'site' => self::host(), 'return' => self::returnUrl(), 'state' => $state, 'challenge' => hash('sha256', $proof),
 		));
 	}
 
 	/**
 	 * The landing: the state is consumed (a redirect that lands twice, or
-	 * with a spent state, is refused), the pair is sealed, the account is
-	 * read from the operator. Answers where to send the owner next and what
+	 * with a spent state, is refused), the one-time code is traded for the key
+	 * pair at the operator, the pair is sealed, the account is read from the
+	 * operator. Answers where to send the owner next and what
 	 * to tell them.
 	 *
 	 * @return array{ok:bool, message:string, step:string}
@@ -164,8 +169,18 @@ class ServicesClient extends ServiceClient {
 		if ((string)($query['error'] ?? '') !== '') {
 			return array('ok' => false, 'step' => $step, 'message' => 'The link was not approved on getjoinery. Nothing changed here.');
 		}
-		$public_key = trim((string)($query['public_key'] ?? ''));
-		$secret_key = trim((string)($query['secret_key'] ?? ''));
+		$code = trim((string)($query['code'] ?? ''));
+		if ($code === '') {
+			return array('ok' => false, 'step' => $step, 'message' => 'getjoinery sent no connection code back. Nothing changed here. Try again later.');
+		}
+		try {
+			$pair = (new self())->send('services_redeem', array('code' => $code,
+				'proof' => (string)($flow['payload']['proof'] ?? ''), 'host' => self::host()), array());
+		} catch (ServiceClientException $e) {
+			return array('ok' => false, 'step' => $step, 'message' => $e->getMessage());
+		}
+		$public_key = trim((string)($pair['public_key'] ?? ''));
+		$secret_key = trim((string)($pair['secret_key'] ?? ''));
 		if (!preg_match('/^public_[a-z0-9]{8,64}$/i', $public_key) || !preg_match('/^secret_[a-z0-9]{8,64}$/i', $secret_key)) {
 			return array('ok' => false, 'step' => $step, 'message' => 'The key that came back is not in the shape getjoinery mints. Press Connect again.');
 		}

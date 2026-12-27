@@ -68,12 +68,15 @@ $receiver->load();
 harness_register_row('sgr_signal_receivers', 'sgr_signal_receiver_id', (int)$receiver->key);
 SignalDeliveryQueue::reset_cache();
 
-$queued = function (int $after) use ($db, $receiver): array {
+// This account's own: another suite on the same database fires them too.
+$queued = function (int $after, User $user) use ($db, $receiver): array {
 	$q = $db->prepare("SELECT sgd_payload FROM sgd_signal_deliveries
 		WHERE sgd_sgr_signal_receiver_id = ? AND sgd_signal = 'account.email_verified' AND sgd_signal_delivery_id > ?
 		ORDER BY sgd_signal_delivery_id");
 	$q->execute(array((int)$receiver->key, $after));
-	return array_map(function ($p) { return json_decode((string)$p, true); }, $q->fetchAll(PDO::FETCH_COLUMN));
+	return array_values(array_filter(
+		array_map(function ($p) { return json_decode((string)$p, true); }, $q->fetchAll(PDO::FETCH_COLUMN)),
+		function ($p) use ($user) { return (int)($p['user_id'] ?? 0) === (int)$user->key; }));
 };
 $mark = function () use ($db): int {
 	return (int)$db->query('SELECT COALESCE(MAX(sgd_signal_delivery_id), 0) FROM sgd_signal_deliveries')->fetchColumn();
@@ -129,7 +132,7 @@ $res = harness_call_logic('logic/verify_email_logic.php', 'verify_email_logic', 
 check(($res->data['state'] ?? '') === 'confirm', 'a GET shows the Verify button', var_export($res->data['state'] ?? null, true));
 check(!$is_verified($u1), 'the address is still unverified');
 check(Activation::checkTempCode($c1, Activation::EMAIL_VERIFY), 'the code is still usable');
-check($queued($m) === array(), 'nothing fired');
+check($queued($m, $u1) === array(), 'nothing fired');
 
 section('Another site cannot press the button');
 foreach (array('no token' => array(), 'a token this session never issued' => array('_csrf_token' => str_repeat('ab', 32))) as $what => $token) {
@@ -146,11 +149,11 @@ check($is_verified($u1), 'the POST verifies the address');
 check($res->redirect === '/profile' && (int)($_SESSION['usr_user_id'] ?? 0) === (int)$u1->key,
 	'and a link mailed a moment ago signs them in, where a sign-in lands', var_export($res->redirect, true));
 check(!Activation::checkTempCode($c1, Activation::EMAIL_VERIFY), 'the sign-in spent the code');
-$got = $queued($m);
+$got = $queued($m, $u1);
 check(count($got) === 1 && ($got[0]['user_id'] ?? 0) === (int)$u1->key && ($got[0]['method'] ?? '') === 'activation'
 	&& ($got[0]['email'] ?? '') === $u1->get('usr_email'), 'account.email_verified fired once, method activation', json_encode($got));
 $press($c1);
-check(count($queued($m)) === 1, 'pressing it again fires nothing more');
+check(count($queued($m, $u1)) === 1, 'pressing it again fires nothing more');
 
 list($u7, $c7) = $unverified('ActBtnHome');
 $_SESSION = array();
@@ -248,7 +251,7 @@ check(Activation::ActivateUser($c2, NULL, 'password_reset') === FALSE, 'a signup
 $c2 = Activation::getTempCode($u2->key, '24 hours', Activation::PASSWORD_RESET, NULL, $u2->get('usr_email'));
 $m = $mark();
 $user = Activation::ActivateUser($c2, NULL, 'password_reset');
-$got = $queued($m);
+$got = $queued($m, $u2);
 check($user && $is_verified($u2) && count($got) === 1 && ($got[0]['method'] ?? '') === 'password_reset',
 	'method password_reset', json_encode($got));
 
@@ -283,7 +286,7 @@ $new_email = harness_fixture_email('ActBtnChangeNew');
 $code3 = Activation::getTempCode($u3->key, '30 days', Activation::EMAIL_CHANGE, NULL, $new_email);
 $m = $mark();
 $changed = Activation::ChangeEmailUser($code3);
-$got = $queued($m);
+$got = $queued($m, $u3);
 check($changed && count($got) === 1 && ($got[0]['method'] ?? '') === 'email_change' && ($got[0]['email'] ?? '') === strtolower($new_email),
 	'method email_change, with the new address', json_encode($got));
 

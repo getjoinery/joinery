@@ -11,9 +11,12 @@
  *
  *   - The authorise page: a signed-out visitor is sent to sign in and back;
  *     a link that names no site, a return off the site's host or not https,
- *     or a missing state is refused; approval is a POST that mints the key
- *     and redirects to the return with the pair and the state; Cancel
- *     redirects with an error and mints nothing.
+ *     or a missing state is refused; approval is a POST that redirects to the
+ *     return with a one-time code and the state; Cancel redirects with an
+ *     error and mints nothing.
+ *   - The code gets the key once, for the site it was issued to, with the
+ *     proof, while it is young, the account is in good standing and its
+ *     password unchanged, and no Disconnect came between. A site that sends no proof hash gets the pair.
  *   - One active key per site per account: a second connect deactivates the
  *     first key and moves the site's rows to the new one; both services get
  *     an unpaid row on first contact.
@@ -29,6 +32,7 @@
  *
  * Run: php tests/run.php --only=plugins/server_manager/tests/services_connect_test.php
  *
+ * @version 1.4 - the one-time code
  * @version 1.3 - the key's scope
  * @version 1.2 - Disconnect cancels the paying subscription, first
  * @version 1.1 - Disconnect cuts the key first
@@ -92,8 +96,8 @@ check(ServicesConnect::cleanReturn('http://' . $host . '/services_connected', $h
 check(ServicesConnect::cleanReturn('http://localhost/services_connected', 'localhost') === 'http://localhost/services_connected', 'http is fine on a developer\'s own box');
 check(ServicesConnect::cleanReturn('https://user:pw@' . $host . '/x', $host) === '', 'credentials in the URL are refused');
 check(ServicesConnect::cleanReturn('https://' . $host . '/x#frag', $host) === '', 'a fragment is refused');
-check(ServicesConnect::returnUrl('https://' . $host . '/services_connected?step=mail', 'public_a', 'secret_b', 'st')
-	=== 'https://' . $host . '/services_connected?step=mail&public_key=public_a&secret_key=secret_b&state=st', 'the key rides the redirect once');
+check(ServicesConnect::returnUrl('https://' . $host . '/services_connected?step=mail', array('code' => 'a', 'state' => 'st'))
+	=== 'https://' . $host . '/services_connected?step=mail&code=a&state=st', 'the answer goes on the return address');
 
 // ── mintKey ─────────────────────────────────────────────────────────────────
 section('mintKey: one active key per site per account, rows on first contact');
@@ -324,10 +328,86 @@ $token = function (): array {
 	preg_match('/name="([^"]*csrf[^"]*)" value="([^"]+)"/i', $form_html, $m);
 	return array($m[1] ?? 'csrf_token' => $m[2] ?? '');
 };
+
+// A site on this release sends the hash of its proof, and gets a code.
+$authorize = function (array $input, string $method) {
+	return harness_call_logic('plugins/server_manager/logic/services_authorize_logic.php', 'services_authorize_logic', $input, $method);
+};
+$_SERVER['REMOTE_ADDR'] = '198.18.' . random_int(0, 255) . '.' . random_int(1, 254);   // its own network: the attempt limit counts this run only
+harness_defer(function () use ($db) {
+	$db->prepare('DELETE FROM rql_request_logs WHERE rql_ip_address = ?')->execute(array($_SERVER['REMOTE_ADDR']));
+});
+$redeem = function (string $code, string $proof, string $at): array {
+	$res = harness_call_logic('plugins/server_manager/logic/services_redeem_logic.php', 'services_redeem_logic',
+		array('code' => $code, 'proof' => $proof, 'host' => $at), 'POST');
+	return $res->error === null ? (array)$res->data : array('error' => $res->error);
+};
+$host3 = 'code-' . substr(md5(uniqid('', true)), 0, 6) . '.example.com';
+$proof = bin2hex(random_bytes(32));
+$ask = array('site' => $host3, 'return' => 'https://' . $host3 . '/services_connected', 'state' => 'abc125', 'challenge' => hash('sha256', $proof));
+$approve = function (array $over = array()) use ($authorize, $ask, $token): string {
+	parse_str((string)parse_url((string)$authorize($over + $ask + array('decision' => 'approve') + $token(), 'POST')->redirect, PHP_URL_QUERY), $got);
+	return (string)($got['code'] ?? '');
+};
+check($authorize(array('challenge' => 'nope') + $ask, 'GET')->data['problem'] !== '', 'a proof hash of another shape is refused');
+$page = $authorize($ask, 'GET')->data;
+check($page['problem'] === '' && $page['challenge'] === $ask['challenge'], 'the page keeps the proof hash for the form');
+$_SESSION = array();
+check(strpos(urldecode(urldecode((string)$authorize($ask, 'GET')->redirect)), 'challenge=' . $ask['challenge']) !== false, 'and through a sign-in');
+$_SESSION = array('loggedin' => 1, 'usr_user_id' => (int)$owner->key, 'permission' => 0);
+
+$before = $keys_of($owner->key);
+$to = (string)$authorize($ask + array('decision' => 'approve') + $token(), 'POST')->redirect;
+parse_str((string)parse_url($to, PHP_URL_QUERY), $back);
+check(strpos($to, $ask['return'] . '?') === 0 && array_keys($back) === array('code', 'state') && $back['state'] === 'abc125'
+	&& strpos($to, 'secret_') === false, 'approval sends back a code and the state, no key', preg_replace('/code=\w+/', 'code=…', $to));
+check($keys_of($owner->key) === $before && !ServiceTenant::forHost($owner->key, $host3), 'and mints nothing yet');
+$q = $db->prepare('SELECT count(*) FROM act_activation_codes WHERE act_usr_user_id = ? AND act_code = ?');
+$q->execute(array($owner->key, $back['code']));
+check((int)$q->fetchColumn() === 0, 'the code is not kept as it is');
+
+$_SESSION = array();   // the site's own server asks, nobody is signed in
+$code = $back['code'];
+$no = $redeem($code, bin2hex(random_bytes(32)), $host3);
+check(isset($no['error']), 'the code from the log, without the proof, gets nothing', json_encode($no));
+check($redeem($code, $proof, 'other-' . $host3) === $no, 'nor for another site, in the same words');
+check($redeem($code, $ask['challenge'], $host3) === $no, 'nor with the hash, which was in the address');
+$pair = $redeem($code, $proof, $host3);
+$track_rows($owner->key);
+$got = ServiceTenant::forHost($owner->key, $host3);
+$got_id = $got ? (int)$got[0]->get('svt_apk_api_key_id') : 0;
+harness_register_key_id($got_id);
+check(array_keys($pair) === array('public_key', 'secret_key') && count($got) === 2
+	&& (string)(new ApiKey($got_id, TRUE))->get('apk_public_key') === $pair['public_key'], 'with it, the site gets the key its rows hold');
+check($redeem($code, $proof, $host3) === $no && $keys_of($owner->key)[$got_id] === true, 'the code is good once, and the key stays');
+
+$_SESSION = array('loggedin' => 1, 'usr_user_id' => (int)$owner->key, 'permission' => 0);
+$old = $approve();
+$db->prepare("UPDATE act_activation_codes SET act_expires_time = now() - interval '1 second' WHERE act_usr_user_id = ? AND act_purpose = ? AND act_delete_time IS NULL")
+	->execute(array($owner->key, Activation::SITE_CONNECT));
+check($old !== '' && $redeem($old, $proof, $host3) === $no, 'a code past its time gets nothing');
+$ended = $approve();
+$changed = new User($owner->key, TRUE);
+$changed->set('usr_password', User::GeneratePassword('Connect_Passw0rd'));
+$changed->save();
+check($ended !== '' && $redeem($ended, $proof, $host3) === $no, 'nor one from before a new password');
+$shut = $approve();
+$db->prepare('UPDATE usr_users SET usr_is_disabled = true WHERE usr_user_id = ?')->execute(array($owner->key));
+$refused = $redeem($shut, $proof, $host3);
+$db->prepare('UPDATE usr_users SET usr_is_disabled = false WHERE usr_user_id = ?')->execute(array($owner->key));
+check($shut !== '' && $refused === $no, 'nor one of an account that was shut');
+check($keys_of($owner->key)[$got_id] === true, 'none of these touched the site\'s key');
+$held = $approve();
+ServicesConnect::disconnect($owner->key, $host3);
+check($held !== '' && $redeem($held, $proof, $host3) === $no && $keys_of($owner->key)[$got_id] === false,
+	'Disconnect ends a code still waiting: the site does not connect itself again');
+$db->prepare('DELETE FROM act_activation_codes WHERE act_usr_user_id = ?')->execute(array($owner->key));
+
+// A site from before the code sends no hash, and reads the pair.
 $csrf = $token();
 $res = harness_call_logic('plugins/server_manager/logic/services_authorize_logic.php', 'services_authorize_logic',
 	array('site' => $host2, 'return' => $return, 'state' => 'abc123', 'decision' => 'approve') + $csrf, 'POST');
-check($res->redirect !== null && strpos((string)$res->redirect, $return . '?') === 0, 'approval redirects to the return', (string)$res->redirect);
+check($res->redirect !== null && strpos((string)$res->redirect, $return . '?') === 0, 'an older site: approval redirects to the return');
 parse_str((string)parse_url((string)$res->redirect, PHP_URL_QUERY), $back);
 check(preg_match('/^public_/', (string)($back['public_key'] ?? '')) && preg_match('/^secret_/', (string)($back['secret_key'] ?? ''))
 	&& ($back['state'] ?? '') === 'abc123', 'the redirect carries the pair and the state');

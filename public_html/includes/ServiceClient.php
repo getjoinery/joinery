@@ -15,6 +15,7 @@
  * secret key. The secret is read through SecretBox::open(), so a value the
  * reconciler has sealed and a plaintext one both work.
  *
+ * @version 1.5 - send(): a call with the headers given, for a client that has no key yet
  * @version 1.4 - a secret goes to an https address only (mayCarrySecret)
  * @version 1.3 - a call that reaches nothing throws ServiceUnreachableException, a ServiceClientException
  * @version 1.2 - authHeaders(): the key pair as headers, for a caller with its own HTTP client
@@ -133,12 +134,20 @@ class ServiceClient {
 		if (!$this->configured()) {
 			throw new ServiceClientException($this->notConfiguredMessage());
 		}
+		return $this->send($action, $payload, $this->authHeaders());
+	}
+
+	/**
+	 * call()'s request with the identity headers given (name => value): none
+	 * for a client that is collecting its key.
+	 */
+	protected function send(string $action, array $payload, array $identity): array {
 		if (!self::mayCarrySecret($this->serviceUrl())) {
 			throw new ServiceClientException($this->label() . ' was not called: its address must begin with https://, because the call carries a key.');
 		}
 		$url = $this->serviceUrl() . '/api/v1/action/' . $this->segment . '/' . rawurlencode($action);
 		$headers = array('Content-Type: application/json');
-		foreach ($this->authHeaders() as $name => $value) {
+		foreach ($identity as $name => $value) {
 			$headers[] = $name . ': ' . $value;
 		}
 		$response = $this->transport($url, $headers, (string)json_encode($payload));

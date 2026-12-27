@@ -8,6 +8,7 @@
  * logic refused the landing outright (wrong origin, not the owner, not a
  * navigation).
  *
+ * @version 1.1 - its address carries a one-time code: no analytics, no Referer, no cached copy
  * @version 1.0 - specs/services_phase2_platform.md §4
  */
 	require_once(PathHelper::getIncludePath('includes/LibraryFunctions.php'));
@@ -21,6 +22,7 @@
 		'is_valid_page' => true,
 		'title'         => 'Connection problem',
 		'header_only'   => true,
+		'credential_in_address' => true,
 	]);
 ?>
 

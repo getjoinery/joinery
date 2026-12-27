@@ -4,7 +4,7 @@
  * tier: db
  * env: any
  * needs: []
- * covers: [public_html/includes/PublicPageBase.php, public_html/views/share.php, public_html/plugins/bookings/views/booking_manage.php, public_html/plugins/mailbox/views/forward_confirm.php, public_html/plugins/email_lists/views/confirm.php, public_html/views/password-reset-2.php, public_html/views/verify-email.php, public_html/views/email_change.php, public_html/views/recovery-verify.php, public_html/views/app_bridge.php, public_html/views/profile/contact_preferences.php, public_html/views/profile/devices_link.php, public_html/plugins/sign/views/d.php, public_html/plugins/joinery_calls/views/call.php, public_html/views/password-reset-dns.php, public_html/views/password-reset-dns-check.php, public_html/views/password-reset-dns-cancel.php, public_html/plugins/bookings/views/book.php, public_html/views/oauth_callback.php, public_html/plugins/joinery_sso/views/callback.php, public_html/plugins/email_lists/views/unsubscribe.php]
+ * covers: [public_html/includes/PublicPageBase.php, public_html/views/share.php, public_html/plugins/bookings/views/booking_manage.php, public_html/plugins/mailbox/views/forward_confirm.php, public_html/plugins/email_lists/views/confirm.php, public_html/views/password-reset-2.php, public_html/views/verify-email.php, public_html/views/email_change.php, public_html/views/recovery-verify.php, public_html/views/app_bridge.php, public_html/views/profile/contact_preferences.php, public_html/views/profile/devices_link.php, public_html/plugins/sign/views/d.php, public_html/plugins/joinery_calls/views/call.php, public_html/views/password-reset-dns.php, public_html/views/password-reset-dns-check.php, public_html/views/password-reset-dns-cancel.php, public_html/plugins/bookings/views/book.php, public_html/views/oauth_callback.php, public_html/plugins/joinery_sso/views/callback.php, public_html/plugins/email_lists/views/unsubscribe.php, public_html/views/services_connected.php]
  */
 /**
  * A page whose address carries a credential sends that address nowhere.
@@ -23,6 +23,7 @@
  *
  * Run: php tests/run.php db --filter=credential_in_address
  *
+ * @version 1.6 - the return from Connect
  * @version 1.5 - the page cache keeps no copy of one, and an update takes out the copies it held
  * @version 1.4 - none of core's can be forwarded (Url::brings_a_secret())
  * @version 1.3 - the booking confirmation, the two sign-in callbacks and the unsubscribe page
@@ -84,6 +85,7 @@ try {
 		'plugins/bookings/views/booking_manage.php' => '/booking/manage?token=',
 		'plugins/bookings/views/book.php'           => '/book/{slug}?confirmed=',
 		'views/oauth_callback.php'                  => '/oauth_callback?code=',
+		'views/services_connected.php'              => '/services_connected?code=',
 		'plugins/joinery_sso/views/callback.php'    => '/joinery_sso/callback?code=',
 		'plugins/email_lists/views/unsubscribe.php' => 'campaign unsubscribe link',
 		'plugins/mailbox/views/forward_confirm.php' => 'mail forward confirm ?t=',

@@ -23,6 +23,8 @@ class Activation {
 	const DNS_RECOVERY_CANCEL = 7;
 	/** A password reset: only /password-reset-2 takes it. It confirms the account's address only when that is the address it carries. */
 	const PASSWORD_RESET = 8;
+	/** A site being connected to this account collects its key with it (server_manager's ServicesConnect). */
+	const SITE_CONNECT = 9;
 
 	/** Minutes after an activation link is mailed during which pressing its button also signs the person in. */
 	const SIGN_IN_MINUTES = 60;
@@ -31,9 +33,10 @@ class Activation {
 	 * What act_code holds for a mailed code: its sha256. The code itself is only
 	 * in the mail, so a read of the table, or of a backup of it, opens no
 	 * account. Letters count the same in either case. (A DNS recovery's code is a
-	 * digest already: putCode().)
+	 * digest already: putCode().) A caller of putCode() whose code is looked up
+	 * here gives this.
 	 */
-	private static function stored($act_code): string {
+	static function stored($act_code): string {
 		return hash('sha256', strtolower((string)$act_code));
 	}
 
@@ -301,11 +304,13 @@ class Activation {
 		return (int)$statement->fetchColumn();
 	}
 
-	static function deleteTempCode($act_code){
+	/** Spend a code. True for the one caller that ended it: two at once cannot both have it. */
+	static function deleteTempCode($act_code): bool {
 		$statement = DbConnector::GetPreparedStatement(
 			"UPDATE act_activation_codes SET act_delete_time = now() WHERE act_code = :act_code AND act_delete_time IS NULL");
 		$statement->bindValue(':act_code', self::stored($act_code), PDO::PARAM_STR);
 		$statement->execute();
+		return $statement->rowCount() === 1;
 	}
 
 	// Revoke every outstanding code of a given purpose for a user — used when a
@@ -322,15 +327,16 @@ class Activation {
 
 	/**
 	 * End every open link that hands over the account: an email change asked
-	 * for, a password reset, and a recovery address asked for, which would get
-	 * every later reset link. A new password or a new address is what a
-	 * person does to shut somebody else out, so a link mailed before it does
-	 * not outlive it. User::save() calls this for both, whoever makes the change.
+	 * for, a password reset, a recovery address asked for, which would get
+	 * every later reset link, and a site's key not collected yet. A new
+	 * password or a new address is what a person does to shut somebody else
+	 * out, so a link mailed before it does not outlive it. User::save() calls this for both, whoever makes the change.
 	 */
 	static function endAccountLinks($usr_user_id): void {
 		self::deleteUserCodes($usr_user_id, self::EMAIL_CHANGE);
 		self::deleteUserCodes($usr_user_id, self::PASSWORD_RESET);
 		self::deleteUserCodes($usr_user_id, self::RECOVERY_VERIFY);
+		self::deleteUserCodes($usr_user_id, self::SITE_CONNECT);
 	}
 
 	// act_delete_time IS NULL is part of what makes a code valid, not an extra the

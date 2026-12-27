@@ -11,8 +11,9 @@
  *
  *   - The Connect flow: the button mints a single-use state and builds the
  *     operator's authorise URL; the landing refuses a spent or foreign state,
- *     a declined approval and a malformed key, and on success seals the pair
- *     and reads the account from the operator.
+ *     a declined approval, an address with no code (a key in it is not read)
+ *     and a malformed key; it trades the code and its session's proof for the
+ *     pair, seals it and reads the account from the operator.
  *   - The getjoinery email provider: "register" is the enrol call; not
  *     entitled says the operator's sentence and writes nothing; entitled
  *     writes the nine send settings through HostedMailSettingsMap and keeps
@@ -27,6 +28,7 @@
  *
  * Run: php tests/run.php --only=tests/services/services_site_test.php
  *
+ * @version 1.8 - the one-time code
  * @version 1.7 - a site that stops using a service is told the subscription goes on and where to cancel it
  * @version 1.6 - backup storage and no recovery key: the banner says backups are off, and the status call says why
  * @version 1.5 - the status call says the backup schedule of a site with backup storage there
@@ -159,31 +161,50 @@ check(($q['site'] ?? '') === $site_host && ($q['return'] ?? '') === 'https://' .
 	'it carries the site and its own return address', json_encode($q));
 check(strlen((string)($q['state'] ?? '')) === 64, 'and a 64-character state', (string)($q['state'] ?? ''));
 $state = (string)$q['state'];
+$proof = (string)($_SESSION[OAuth2State::SESSION_KEY][$state]['payload']['proof'] ?? '');
+check(strlen($proof) === 64 && ($q['challenge'] ?? '') === hash('sha256', $proof) && strpos($url, $proof) === false,
+	'and the hash of a proof that stays in the session');
 
 section('connect: the landing refuses what it should');
-$r = ServicesClient::finishConnect(array('state' => 'not-a-state', 'public_key' => 'public_abc12345', 'secret_key' => 'secret_abc12345'));
+$gives = function (array $data, int $http = 200) use ($op) { svc_operator_answer($op, 'services_redeem', $data, $http); };
+$gives(array('status' => 'success', 'data' => array('public_key' => 'nope', 'secret_key' => 'secret_abc12345')));
+$r = ServicesClient::finishConnect(array('state' => 'not-a-state', 'code' => 'c1'));
 check(!$r['ok'] && strpos($r['message'], 'expired or was already used') !== false, 'an unknown state is refused');
 $r = ServicesClient::finishConnect(array('state' => $state, 'error' => 'declined'));
 check(!$r['ok'] && strpos($r['message'], 'not approved') !== false && $r['step'] === 'mail_send', 'a declined approval is refused, and the state is spent');
-$r = ServicesClient::finishConnect(array('state' => $state, 'public_key' => 'public_abc12345', 'secret_key' => 'secret_abc12345'));
+$r = ServicesClient::finishConnect(array('state' => $state, 'code' => 'c1'));
 check(!$r['ok'], 'the same state does not land twice');
+check(svc_operator_requests($op) === array(), 'and the operator was asked nothing');
 $state2 = (string)parse_url(ServicesClient::connectUrl('backups'), PHP_URL_QUERY);
 parse_str($state2, $q2);
-$r = ServicesClient::finishConnect(array('state' => $q2['state'], 'public_key' => 'nope', 'secret_key' => 'secret_abc12345'));
+$r = ServicesClient::finishConnect(array('state' => $q2['state'], 'code' => 'c1'));
 check(!$r['ok'] && strpos($r['message'], 'shape') !== false && $r['step'] === 'backups', 'a malformed key is refused; the step it came from is kept');
+parse_str((string)parse_url(ServicesClient::connectUrl('backups'), PHP_URL_QUERY), $q2);
+$r = ServicesClient::finishConnect(array('state' => $q2['state'], 'public_key' => 'public_abc12345', 'secret_key' => 'secret_abc12345'));
+check(!$r['ok'] && strpos($r['message'], 'no connection code') !== false, 'a key in the address is not read', $r['message']);
+$gives(array('error' => 'That connection code has expired or was already used. Press Connect again.'), 400);
+parse_str((string)parse_url(ServicesClient::connectUrl('backups'), PHP_URL_QUERY), $q2);
+$r = ServicesClient::finishConnect(array('state' => $q2['state'], 'code' => 'c1'));
+check(!$r['ok'] && strpos($r['message'], 'already used') !== false && $r['step'] === 'backups', 'the operator\'s refusal is what the owner reads', $r['message']);
 check(!ServicesClient::connected(), 'nothing was stored by any refusal');
+svc_operator_requests($op);
 
 section('connect: a good landing seals the pair and reads the account');
 svc_operator_answer($op, 'services_status', array('status' => 'success', 'data' => array(
 	'connected' => true, 'account' => 'owner@example.com', 'manage_url' => 'https://op.example/profile/server_manager/services', 'services' => array())));
 $state3 = (string)parse_url(ServicesClient::connectUrl('mail_send'), PHP_URL_QUERY);
 parse_str($state3, $q3);
-$r = ServicesClient::finishConnect(array('state' => $q3['state'], 'public_key' => 'public_sitekey123', 'secret_key' => 'secret_sitekey123'));
+$gives(array('status' => 'success', 'data' => array('public_key' => 'public_sitekey123', 'secret_key' => 'secret_sitekey123')));
+$r = ServicesClient::finishConnect(array('state' => $q3['state'], 'code' => 'c3'));
 check($r['ok'] && strpos($r['message'], 'owner@example.com') !== false, 'the landing succeeds and names the account', $r['message']);
 check(ServicesClient::connected() && ServicesClient::account() === 'owner@example.com', 'the site is connected');
 $stored = (string)get_setting_raw('services_api_secret_key');
 check($stored !== 'secret_sitekey123' && (SecretBox::looksEncrypted($stored) || $stored === ''), 'the secret is sealed at rest', substr($stored, 0, 12));
 $reqs = svc_operator_requests($op);
+$traded = array_shift($reqs);
+check($traded['action'] === 'services_redeem' && $traded['body']['code'] === 'c3' && $traded['body']['host'] === $site_host
+	&& hash('sha256', $traded['body']['proof']) === $q3['challenge'] && $traded['public_key'] . $traded['secret_key'] === '',
+	'the site traded the code and its proof for the pair, with no key of its own', json_encode($traded));
 check(count($reqs) === 1 && $reqs[0]['action'] === 'services_status' && $reqs[0]['public_key'] === 'public_sitekey123'
 	&& $reqs[0]['secret_key'] === 'secret_sitekey123' && ($reqs[0]['body']['host'] ?? '') === $site_host,
 	'the status call went over the new key pair with the host', json_encode($reqs));
@@ -210,9 +231,15 @@ $_SERVER['HTTP_SEC_FETCH_DEST'] = 'document';
 $state4 = (string)parse_url(ServicesClient::connectUrl('mail_send'), PHP_URL_QUERY);
 parse_str($state4, $q4);
 $res = harness_call_logic('logic/services_connected_logic.php', 'services_connected_logic',
-	array('state' => $q4['state'], 'public_key' => 'public_sitekey124', 'secret_key' => 'secret_sitekey124'), 'GET');
+	array('state' => $q4['state'], 'code' => 'c4'), 'GET');
 check($res->redirect === '/setup?step=mail_send' && !empty($_SESSION['setup_services_connect_result']['ok']),
 	'the landing redirects to the wizard step with its message', (string)$res->redirect);
+$signed_in = $_SESSION;
+$_SESSION = array();
+$res = harness_call_logic('logic/services_connected_logic.php', 'services_connected_logic', array('state' => 'st', 'code' => 'c5', 'secret_key' => 'x'), 'GET');
+check((string)$res->redirect === '/login' && SessionControl::get_instance()->get_return() === '/services_connected?state=st&code=c5',
+	'signed out: the code waits for the sign-in', (string)SessionControl::get_instance()->get_return());
+$_SESSION = $signed_in;
 $_SERVER['HTTP_HOST'] = 'other.example.com';
 $res = harness_call_logic('logic/services_connected_logic.php', 'services_connected_logic', array('state' => 'x'), 'GET');
 check(strpos((string)($res->data['error'] ?? ''), 'not addressed to this site') !== false, 'a landing on another host is refused');
