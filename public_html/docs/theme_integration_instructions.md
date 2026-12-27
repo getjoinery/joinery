@@ -493,6 +493,8 @@ Your theme's `BeginPage`/`EndPage` should use your CSS framework's container cla
 
 **Fallback:** `PublicPageBase` provides a basic default container (`max-width: 1140px; margin: 0 auto; padding: 2rem 1rem`) so pages are never completely unstyled, but themes should always override with framework-appropriate markup.
 
+**The sign-in page is not a theme's to replace.** `views/login.php` carries the passkey button, the buttons for signing in at another site and the warning on an unprotected connection; a theme's own copy misses the next one added. A theme styles it through its brand tokens and the `.jy-ui` kit, supplies the logo with `get_logo()`, and says where someone without an account goes by overriding `sign_up_link()` in its `PublicPage` (`/register` while the site takes sign-ups, else no link; ScrollDaddy answers `/pricing`). `tests/account_security/plain_http_password_test.php` fails on a theme that ships `views/login.php`.
+
 **App surfaces:** Views that are applications rather than documents (mailbox, calendar, drive) pass `'app' => true` in the `BeginPage()` options. In the core kit this renders a full-bleed page that fills the viewport below the header — no max-width column, a compact title bar (`.jy-app-bar`) instead of the large page heading, and a flex column so the view's main component can stretch to the fold. An optional `'header_action'` option accepts HTML (e.g. an actions dropdown) rendered on the right side of the title bar. Member-area pages always render through the core kit (the member-area app chrome pin), so themes do not need to implement this mode.
 
 ### Step 6: Extract and Create Homepage Template

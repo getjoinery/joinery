@@ -25,10 +25,13 @@
  *    its first link); an account that cannot reset its password by email is
  *    not linked; the link is on the home site's random name for the account,
  *    never its row number;
- *  - the sign-in page is offered one button per accepted site.
+ *  - the sign-in page is offered one button per accepted site, drawn above
+ *    the site's own form;
+ *  - an account made for an arriving person is not taken to the set-up wizard.
  *
  * Run: php tests/run.php db --filter=joinery_sso
  *
+ * @version 1.2 - the button's place on the sign-in page; a new arrival and the set-up wizard
  * @version 1.1 - an address of its own for each run, whose failures it removes; where an arrival with no page to go to lands
  * @version 1.0
  */
@@ -136,6 +139,20 @@ check(JoinerySso::findSite(SsoSite::ROLE_VOUCH, $home_address) === null, 'a site
 $labels = array_column((array)JoinerySsoSiteLinks::signInOptions(), 'url', 'label');
 check(($labels['Sign in with home-' . $suffix . '.example'] ?? '') === '/joinery_sso/start?site=' . (int)$accept->key,
 	'the sign-in page is offered a button for an accepted site', json_encode($labels));
+
+$login_page = (function (): string {
+	sso_fresh_browser();
+	$_SERVER['REQUEST_URI'] = '/login';
+	$_POST = $_GET = $_REQUEST = array();
+	$params = array();
+	ob_start();
+	include(PathHelper::getIncludePath('views/login.php'));
+	return (string)ob_get_clean();
+})();
+$button_at = strpos($login_page, 'href="/joinery_sso/start?site=' . (int)$accept->key . '"');
+$form_at   = strpos($login_page, 'name="password"');
+check($button_at !== false && $form_at !== false && $button_at < $form_at && substr_count($login_page, '/joinery_sso/start?site=' . (int)$accept->key . '"') === 1,
+	'and draws it once, above the form for this site\'s own passwords', var_export($button_at, true) . ' / ' . var_export($form_at, true));
 
 // ------------------------------------------------------------ the home site
 
@@ -290,6 +307,8 @@ check($arrived && $arrived->get('usr_is_activated') && $arrived->get('usr_email_
 	&& $arrived->get('usr_first_name') === 'Ada' && JoinerySso::homeOf($arrived) === $home_address,
 	'the account is a member, its email confirmed, its name the home site\'s, its home recorded');
 check($arrived && JoinerySso::vouchRefusal($arrived) !== null, 'and this site does not vouch for it onward');
+check($arrived && SetupSteps::leftWizard($arrived) && !SetupSteps::unseenSteps($arrived, 0),
+	'and it is not taken to the set-up wizard, which asks for a password it does not have');
 
 $res = sso_callback_logic($stolen, $answer(array('account' => $new_account, 'email' => $new_email)));
 check(!$res->redirect && !empty($res->data['refusal']), 'the same ticket a second time is refused');
@@ -323,11 +342,14 @@ harness_set_setting_mem('joinery_sso_create_accounts', '1');
 
 $local = make_user('SsoLocal' . $suffix);
 $local->set('usr_is_activated', true);
+$local->set('usr_setup_dismissed_time', null);   // make_user() leaves the wizard for every fixture
+$local->set('usr_setup_reviewed_time', null);
 $local->save();
 $trip = $start();
 $res = sso_callback_logic($trip, $answer(array('account' => $name_of(2), 'email' => $local->get('usr_email'))));
 check($res->redirect && (int)($_SESSION['usr_user_id'] ?? 0) === (int)$local->key && JoinerySso::homeOf($local) === $home_address,
 	'an existing member with the same confirmed email is linked and signed in');
+check(!SetupSteps::leftWizard(new User($local->key, TRUE)), 'and where they stand in the set-up wizard is left as it was');
 
 $trip = $start();
 $res = sso_callback_logic($trip, $answer(array('account' => $name_of(3), 'email' => $unconfirmed->get('usr_email'))));

@@ -4,13 +4,14 @@
  * tier: db
  * env: any
  * needs: []
- * covers: [includes/PlainHttpPassword.php, data/users_class.php, includes/SessionControl.php, logic/change_password_required_logic.php, views/login.php]
+ * covers: [includes/PlainHttpPassword.php, data/users_class.php, includes/SessionControl.php, logic/change_password_required_logic.php, views/login.php, theme/**]
  */
 /**
  * Signing in before HTTPS (specs/plain_http_sign_in.md): a password that
  * crosses plain http marks the account, the first sign-in over HTTPS asks for
  * a new one, and the change ends what crossed in the clear.
  *
+ * @version 1.4 - no theme ships its own sign-in page
  * @version 1.3 - a flagged account lands on a page it may open after choosing its password
  * @version 1.2 - a reset link refuses the password that crossed (reviewer2 B2)
  * @version 1.1 - the clean-up closes the vault window the old session id held (reviewer2 B1)
@@ -227,5 +228,7 @@ section('The sign-in page says it on every plain-http request from outside');
 $login = (string)file_get_contents(PathHelper::getIncludePath('views/login.php'));
 check(strpos($login, 'PlainHttpPassword::exposing_request()') !== false
 	&& strpos($login, "you'll be asked to choose a new one") !== false, 'login.php shows the notice from exposing_request()');
+$copies = glob(PathHelper::getIncludePath('theme') . '/*/views/login.php') ?: array();
+check($copies === array(), 'and no theme replaces that page with a copy of its own, which would miss it', implode(', ', $copies));
 
 harness_finish();

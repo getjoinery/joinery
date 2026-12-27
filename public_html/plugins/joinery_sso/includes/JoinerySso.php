@@ -31,6 +31,7 @@
  * Every write this plugin makes with nobody signed in, or on a page view, is
  * made in this file (tests/unit/core_api_mechanical_test.php lists it).
  *
+ * @version 1.1 - an account made for an arriving person is not taken to the set-up wizard, which asked for a password it does not have
  * @version 1.0
  */
 
@@ -412,6 +413,13 @@ class JoinerySso {
 				'send_emails'    => false,
 			));
 			$user->email_verify_user(TRUE, TRUE, 'single_sign_on');
+			// The set-up wizard opens with this site's own passkeys and asks for
+			// a password here first: this account has none, and signs in at its
+			// home. It counts as left; a site step still shows if the account is
+			// ever made an admin.
+			$user->set('usr_setup_dismissed_time', gmdate('Y-m-d H:i:s'));
+			SetupSteps::recordSeen($user, 0);
+			$user->save();
 		}
 
 		if ($plan['first']) {
@@ -515,7 +523,7 @@ class JoinerySso {
 			return 'Your account here signs in through ' . self::hostOf($home) . ', so that is the site to sign in from.';
 		}
 		if (!$user->get('usr_email') || !$user->get('usr_is_activated')) {
-			return 'Confirm your email address on this site first: the other site only takes a confirmed address.';
+			return 'Confirm your email address on this site first: open the link in the email sent to you, then start again from the other site. It only takes a confirmed address.';
 		}
 		return null;
 	}

@@ -543,7 +543,7 @@ abstract class PublicPageBase {
 			'permission_level' => $session->get_permission(),
 			'avatar_url' => null,
 			'login_link' => '/login',
-			'register_link' => $settings->get_setting('register_active', false, true) ? '/register' : null,
+			'register_link' => $this->sign_up_link(),
 			'items' => []
 		];
 
@@ -1870,6 +1870,16 @@ abstract class PublicPageBase {
 			echo '<img src="' . htmlspecialchars($settings->get_setting('logo_link'), ENT_QUOTES, 'UTF-8') . '" alt="' . htmlspecialchars($settings->get_setting('site_name'), ENT_QUOTES, 'UTF-8') . '" class="logo-img">';
 		}
 		echo '<span class="logo-text">' . htmlspecialchars($settings->get_setting('site_name'), ENT_QUOTES, 'UTF-8') . '</span>';
+	}
+
+	/**
+	 * Where someone without an account is sent to get one: the sign-up form, or
+	 * null while the site takes no sign-ups. The sign-in page, the welcome page
+	 * and the header read it. Override in a theme's PublicPage where people
+	 * start somewhere else, such as a page of plans.
+	 */
+	public function sign_up_link(): ?string {
+		return Globalvars::get_instance()->get_setting('register_active', false, true) ? '/register' : null;
 	}
 
 	/**

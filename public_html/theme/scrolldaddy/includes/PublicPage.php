@@ -5,6 +5,7 @@
  * themes style the markup but do not own the list
  * (docs/plugin_developer_guide.md § Plugin Menus).
  *
+ * @version 1.2.8 - sign_up_link(): someone new starts at the plans, from the platform's own sign-in page
  * @version 1.2.7 - the cart links read the link the cart's plugin supplies ($menu_data['cart']['link'])
  * @version 1.2.6 -the newsletter form and link come from the newsletter_signup link a plugin offers (SiteLinkRegistry)
  * @version 1.2.5 - the footer newsletter form and link show only with the email_lists plugin active
@@ -25,6 +26,11 @@ class PublicPage extends PublicPageBase {
 			'table' => 'table',
 			'header' => 'table-header'
 		];
+	}
+
+	/** Someone new picks a plan first; the account is made on the way through. */
+	public function sign_up_link(): ?string {
+		return '/pricing';
 	}
 
 	public static function OutputGenericPublicPage($title, $header, $body, $options=array()) {

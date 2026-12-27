@@ -1,12 +1,12 @@
 # Joinery Single Sign-On
 
-One account signs a person in on several Joinery sites. A site shows a button on its sign-in page, **Sign in with other.site**; the person signs in at that site the way they always do, agrees once, and is back, signed in.
+One account signs a person in on several Joinery sites. A site shows a button at the top of its sign-in page, **Sign in with other.site**; the person signs in at that site the way they always do, agrees once, and is back, signed in.
 
 No site is the master, and logins are never copied between sites:
 
 - **Every account has one home**: the site where its password, passkeys and second factor live.
 - **A site vouches** for the accounts whose home it is, to the sites on its *signs its people in to* list.
-- **A site accepts** people from the sites on its *accepts people from* list. Each gets a button on the sign-in page.
+- **A site accepts** people from the sites on its *accepts people from* list. Each gets a button on the sign-in page, above the form for people with a password on that site.
 - Two sites may list each other. A site may be on both lists.
 
 Only identity travels: a random name the home site gives the account, its name, its email and whether the email is confirmed. Each site keeps its own permission levels, sessions and vault.
@@ -21,6 +21,8 @@ Admin → Single Sign-On (`/plugins/joinery_sso/admin/admin_sso_sites`, class `c
 An address is `https://host` (or `https://host:port`) and nothing else. Neither site holds a password, key or token for the other. Both must be on https.
 
 The setting **Make an account for a new arrival** (`joinery_sso_create_accounts`, on) decides whether someone with no account on the arriving site gets one.
+
+To make the home site the only place to sign up, turn off *Registration active* on the arriving site (Settings). People still arrive and still get an account; the arriving site's own sign-up page and its link are gone, so nobody ends up with a second login. Accounts already there keep signing in.
 
 ## The rules
 
@@ -41,7 +43,7 @@ In this order (`JoinerySso::localAccountFor()`):
 1. **Seen before:** the link (home site address, the home site's random name for the account) names the local account. A changed email on either side does not break it. The name is made the first time the home site sends the account anywhere (`SsoIdentity`) and is never its row number, so a home site rebuilt at the same address, or restored from an old backup, cannot hand a link to a different person: its people are matched again by confirmed email, as new arrivals.
 2. **Email not confirmed at home:** refused.
 3. **A local account has that email:** linked when it is live, confirmed here, below staff level, allows a password reset by email, and is not already linked to another home. Refused otherwise.
-4. **No local account:** one is made (when the setting allows): a member, email recorded as verified (`email_verify_user()`, method `single_sign_on`), no welcome or activation mail, and a password nobody knows. Forgot Password sets one.
+4. **No local account:** one is made (when the setting allows): a member, email recorded as verified (`email_verify_user()`, method `single_sign_on`), no welcome or activation mail, and a password nobody knows. Forgot Password sets one. The set-up wizard counts as left: it opens with this site's own passkeys and asks for a password first, and this person signs in at their home site. `/setup` stays open to them.
 
 On every arrival the name and confirmed email are copied from the home site. An email another local account already has is left alone. A changed email is saved and then recorded as verified, which fires `account.email_verified` with method `single_sign_on`, and the address the account had is told, as for every email change.
 

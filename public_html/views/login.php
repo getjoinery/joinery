@@ -44,6 +44,19 @@
         <?php
         echo $page->render_messages('loginbox');
 
+        // Signing in at another site comes before this site's own form: where it
+        // is offered, most people hold no password here, and the form drawn first
+        // gets the other site's password typed into it.
+        $sign_in_options = SiteLinkRegistry::links('sign_in_option');
+        foreach ($sign_in_options as $sign_in_option): ?>
+        <div class="jy-sign-in-option">
+            <a class="btn btn-primary jy-w-full" href="<?php echo htmlspecialchars((string)$sign_in_option['url'], ENT_QUOTES, 'UTF-8'); ?>"><?php echo htmlspecialchars((string)$sign_in_option['label'], ENT_QUOTES, 'UTF-8'); ?></a>
+        </div>
+        <?php endforeach;
+        if ($sign_in_options): ?>
+        <p class="jy-sign-in-or">Or use a password you have on this site</p>
+        <?php endif;
+
         $formwriter = $page->getFormWriter('login_form', ['action' => '/login', 'method' => 'POST']);
         $formwriter->begin_form();
 
@@ -64,7 +77,7 @@
         ?>
 
         <div class="jy-form-actions">
-            <?php $formwriter->submitbutton('login-form-submit', 'Login', ['class' => 'btn btn-primary']); ?>
+            <?php $formwriter->submitbutton('login-form-submit', 'Login', ['class' => $sign_in_options ? 'btn btn-secondary jy-w-full' : 'btn btn-primary']); ?>
         </div>
         <div class="auth-links">
             <a href="<?php echo $forgot_link; ?>">Forgot Password?</a>
@@ -78,16 +91,10 @@
         </div>
         <?php endif; ?>
 
-        <?php foreach (SiteLinkRegistry::links('sign_in_option') as $sign_in_option): ?>
-        <div class="jy-sign-in-option">
-            <a class="btn btn-secondary jy-w-full" href="<?php echo htmlspecialchars((string)$sign_in_option['url'], ENT_QUOTES, 'UTF-8'); ?>"><?php echo htmlspecialchars((string)$sign_in_option['label'], ENT_QUOTES, 'UTF-8'); ?></a>
-        </div>
-        <?php endforeach; ?>
-
-        <?php if ($settings->get_setting('register_active')): ?>
+        <?php $sign_up_link = $page->sign_up_link(); if ($sign_up_link !== null): ?>
         <div class="auth-footer-text">
             Don't have an account yet?
-            <a href="/register<?php if (isset($_GET['m'])) { echo '?m=' . htmlspecialchars($_GET['m']); } ?>">Register for an Account</a>
+            <a href="<?php echo htmlspecialchars($sign_up_link, ENT_QUOTES, 'UTF-8'); if ($sign_up_link === '/register' && isset($_GET['m'])) { echo '?m=' . htmlspecialchars($_GET['m']); } ?>">Register for an Account</a>
         </div>
         <?php endif; ?>
 

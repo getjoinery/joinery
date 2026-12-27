@@ -32,11 +32,12 @@
  *                        that starts a call and returns its link as 'url'.
  *                        Offered only while this member may start one.
  *   - sign_in_option:    other ways to sign in, drawn as buttons on the
- *                        sign-in page under the form (any number). 'url' is
+ *                        sign-in page above the form (any number). 'url' is
  *                        a page on this site that starts that sign-in.
  *
  * Any link may also carry 'action', an API action name, which is passed on.
  *
+ * @version 1.5.1 - a sign_in_option is drawn above the sign-in form
  * @version 1.5.0 - the sign_in_option role
  * @version 1.4.0 - a plugin's offers are declared in plugin.json (contracts.site_link); offer() is for core and tests
  * @version 1.3.0 - the call role; a link may carry 'action'

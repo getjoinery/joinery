@@ -6,6 +6,7 @@
  * private, and the way in. Registration is offered only where the site takes
  * sign-ups. A theme that ships its own views/index.php renders instead.
  *
+ * @version 2.1 - the sign-up link is the theme's to say (PublicPage::sign_up_link())
  * @version 2.0 - a plain front door for a private site, in place of the install notice and feature list
  */
 require_once(PathHelper::getThemeFilePath('PublicPage.php', 'includes'));
@@ -37,9 +38,9 @@ $page->public_header([
                 <a href="/profile" class="btn btn-primary">Go to your account</a>
             <?php else: ?>
                 <a href="/login" class="btn btn-primary">Sign in</a>
-                <?php if ($settings->get_setting('register_active')): ?>
+                <?php $sign_up_link = $page->sign_up_link(); if ($sign_up_link !== null): ?>
                 <div class="auth-footer-text">
-                    Don't have an account yet? <a href="/register">Register for an Account</a>
+                    Don't have an account yet? <a href="<?php echo htmlspecialchars($sign_up_link, ENT_QUOTES, 'UTF-8'); ?>">Register for an Account</a>
                 </div>
                 <?php endif; ?>
             <?php endif; ?>
