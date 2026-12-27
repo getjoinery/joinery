@@ -110,7 +110,8 @@ foreach (AiHostProfiles::all() as $p) {
 	if (is_int($w['min_total_gb'] ?? null) && is_int($w['min_memory_gb'] ?? null) && is_int($w['min_gpu_memory_gb'] ?? null)
 			&& $w['min_total_gb'] < $w['min_memory_gb'] + $w['min_gpu_memory_gb']) $wbad[] = "$k: windows.min_total_gb is below its two parts";
 	if (!in_array($w['gpu'] ?? null, array('nvidia'), true)) $wbad[] = "$k: windows.gpu names no maker measured (nvidia)";
-	$extra = array_diff(array_keys($w), array('min_total_gb', 'min_memory_gb', 'min_gpu_memory_gb', 'gpu'));
+	$extra = array_diff(array_keys($w), array('min_total_gb', 'min_memory_gb', 'min_gpu_memory_gb', 'gpu', 'no_card_min_memory_gb'));
+	if (array_key_exists('no_card_min_memory_gb', $w) && (!is_int($w['no_card_min_memory_gb']) || $w['no_card_min_memory_gb'] <= (int)($w['min_memory_gb'] ?? 0))) $wbad[] = "$k: windows.no_card_min_memory_gb is no whole number of GB above min_memory_gb";
 	if ($extra) $wbad[] = "$k: windows has unknown keys " . implode(', ', $extra);
 }
 check($with_windows > 0 && !$wbad, 'every windows block is whole', implode('; ', $wbad));
@@ -121,8 +122,8 @@ check(($q35['windows'] ?? null) === array('min_total_gb' => 48, 'min_memory_gb' 
 $by = array_column(AiHostProfiles::all(), null, 'key');
 check(isset($by['qwen35-9b']) && !isset($by['qwen35-9b']['windows']) && ($by['qwen35-9b-pc']['windows'] ?? null) === array('min_total_gb' => 24, 'min_memory_gb' => 16, 'min_gpu_memory_gb' => 8, 'gpu' => 'nvidia')
 	&& !isset($by['qwen35-9b-pc']['min_memory_gb']), 'the 9B has a build for Macs and one for PCs, which asks for an NVIDIA card with 8 GB and 16 GB of main memory');
-check(($by['gemma4-e2b']['windows'] ?? null) === array('min_total_gb' => 12, 'min_memory_gb' => 8, 'min_gpu_memory_gb' => 4, 'gpu' => 'nvidia'),
-	'Gemma E2B asks a PC for an NVIDIA card with 4 GB and 8 GB of main memory', json_encode($by['gemma4-e2b']['windows'] ?? null));
+check(($by['gemma4-e2b']['windows'] ?? null) === array('min_total_gb' => 12, 'min_memory_gb' => 8, 'min_gpu_memory_gb' => 4, 'gpu' => 'nvidia', 'no_card_min_memory_gb' => 16),
+	'Gemma E2B asks a PC for an NVIDIA card with 4 GB and 8 GB of main memory, or 16 GB with no card', json_encode($by['gemma4-e2b']['windows'] ?? null));
 check(strpos((string)$raw['_comment'], 'windows') !== false && strpos((string)$raw['_comment'], 'T1000') !== false
 	&& strpos((string)$raw['_comment'], 'not measurements') !== false, 'the file says the windows numbers are defaults and what was measured');
 
@@ -143,11 +144,10 @@ foreach (array('qwen3.5:9b-q4km' => array(array(8, 16), array(8, 32), array(24, 
 	}
 }
 $cases = array(
-	array('4 GB card, 4 GB',   4,  4,    $card,               'This PC needs 8 GB of main memory or more (it has 4), and 12 GB of graphics and main memory together (it has 8).'),
-	array('a 2 GB card',       64, 2,    'NVIDIA T400',       'This PC needs an NVIDIA graphics card with 4 GB or more (its card has 2 GB).'),
-	array('no card',           64, null, null,                'This PC needs an NVIDIA graphics card with 4 GB or more.'),
-	array('a card of another maker', 64, 16, 'AMD Radeon RX 7800', 'This PC needs an NVIDIA graphics card with 4 GB or more.'),
-	array('no card, 8 GB',     8,  null, null,                'This PC needs an NVIDIA graphics card with 4 GB or more, and 12 GB of graphics and main memory together (it has 8).'),
+	array('4 GB card, 4 GB',   4,  4,    $card,               'This PC needs 8 GB of main memory or more (it has 4).'),
+	array('a 2 GB card, 8 GB', 8,  2,    'NVIDIA T400',       'This PC needs 16 GB of main memory or more (it has 8), or an NVIDIA graphics card with 4 GB or more (its card has 2 GB).'),
+	array('no card, 8 GB',     8,  null, null,                'This PC needs 16 GB of main memory or more (it has 8), or an NVIDIA graphics card with 4 GB or more.'),
+	array('a card of another maker, 12 GB', 12, 16, 'AMD Radeon RX 7800', 'This PC needs 16 GB of main memory or more (it has 12), or an NVIDIA graphics card with 4 GB or more.'),
 );
 foreach ($cases as list($label, $mem, $gpu_gb, $gpu, $want)) {
 	$said = AiHostProfiles::shortfall('windows', $mem, $gpu_gb, $gpu);
@@ -155,7 +155,16 @@ foreach ($cases as list($label, $mem, $gpu_gb, $gpu, $want)) {
 		"$label takes nothing and is told so", (string)$said);
 }
 check(AiHostProfiles::forComputer('Windows', 64, 8, $card) !== null, 'the platform is read without regard to case');
-check(AiHostProfiles::forComputer('windows', 128, null, null) === null, 'a PC with no card is below the minimum however much memory it has');
+foreach (array(array('no card, 16 GB', 16, null, null), array('no card, 128 GB', 128, null, null), array('a 2 GB card, 16 GB', 16, 2, 'NVIDIA T400'),
+	array('a card of another maker, 32 GB', 32, 16, 'AMD Radeon RX 7800')) as list($label, $mem, $gpu_gb, $gpu)) {
+	$p = AiHostProfiles::forComputer('windows', $mem, $gpu_gb, $gpu);
+	check(($p['key'] ?? '') === 'gemma4-e2b' && AiHostProfiles::shortfall('windows', $mem, $gpu_gb, $gpu) === null, "$label takes Gemma E2B on its processor", json_encode($p['key'] ?? null));
+}
+AiHostProfiles::setDataForTests(array('profiles' => array(array('key' => 'card-only', 'model' => 'm', 'windows' => array('min_total_gb' => 48, 'min_memory_gb' => 16, 'min_gpu_memory_gb' => 6, 'gpu' => 'nvidia')))));
+check(AiHostProfiles::forComputer('windows', 128, null, null) === null
+	&& AiHostProfiles::shortfall('windows', 32, null, null) === 'This PC needs an NVIDIA graphics card with 6 GB or more, and 48 GB of graphics and main memory together (it has 32).',
+	'a profile that does not say it runs without a card needs the card however much memory there is', (string)AiHostProfiles::shortfall('windows', 32, null, null));
+check(AiHostProfiles::requirement('windows') === 'Requires an NVIDIA graphics card with at least 6 GB of VRAM, and 42 GB of system RAM.', 'and so does its requirement', (string)AiHostProfiles::requirement('windows'));
 
 AiHostProfiles::setDataForTests(array('profiles' => array(array('key' => 'mac-only', 'min_memory_gb' => 16, 'model' => 'm'))));
 check(AiHostProfiles::forComputer('windows', 128, 24, $card) === null
@@ -171,7 +180,7 @@ AiHostProfiles::setDataForTests(null);
 $takes = (int)(AiHostProfiles::installers()['macos']['min_memory_gb'] ?? 0);
 $mac_line = $takes >= 16 ? 'Requires Apple silicon and at least ' . $takes . ' GB of memory.' : 'Requires Apple silicon and at least 8 GB of memory. To check mail for phishing it needs 16 GB.';
 check($takes > 0, 'the Mac installer says the least memory it takes');
-check(AiHostProfiles::requirement('windows') === 'Requires an NVIDIA graphics card with at least 4 GB of VRAM, and 8 GB of system RAM. To check mail for phishing it needs 8 GB of VRAM and 16 GB of RAM.'
+check(AiHostProfiles::requirement('windows') === 'Requires at least 16 GB of system RAM, or an NVIDIA graphics card with at least 4 GB of VRAM, and 8 GB of system RAM. To check mail for phishing it needs an NVIDIA card with 8 GB of VRAM and 16 GB of RAM.'
 	&& AiHostProfiles::requirement('macos') === $mac_line, 'the requirement lines read from the profiles, a Mac\'s never below what the installer takes',
 	AiHostProfiles::requirement('windows') . ' ' . AiHostProfiles::requirement('macos'));
 check(AiHostProfiles::forComputer('windows', 8, 4, $card)['key'] === 'gemma4-e2b' && AiHostProfiles::forComputer('windows', 16, 8, $card)['key'] === 'qwen35-9b-pc',
@@ -217,7 +226,7 @@ foreach (array('in full' => AiHostProfiles::downloadHtml(), 'in the setup wizard
 		if (strpos($html, '>' . $pin['sha256'] . '<') === false) $missing[] = "$platform hash";
 		if (strpos($html, '>' . htmlspecialchars($command) . '<') === false) $missing[] = "$platform command";
 	}
-	check(substr_count($html, 'Requires an NVIDIA') === 1 && substr_count($html, 'Requires Apple') === 1, "what each computer needs is said once $where");
+	check(substr_count($html, 'Requires at least 16 GB of system RAM, or an NVIDIA') === 1 && substr_count($html, 'Requires Apple') === 1, "what each computer needs is said once $where");
 	check(!$missing, "each installer's SHA-256 and the command to compare it are shown $where", implode(', ', $missing));
 }
 

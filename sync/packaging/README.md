@@ -213,8 +213,8 @@ same variables as the Drive client (`MACOS_SIGN_IDENTITY`,
 
 ## Joinery Local AI (Windows)
 
-`windows-localai/build.ps1` builds the same app for a Windows PC with an NVIDIA
-graphics card, and its installer, `JoineryLocalAI-<v>-windows-x64-setup.exe`
+`windows-localai/build.ps1` builds the same app for a Windows PC,
+and its installer, `JoineryLocalAI-<v>-windows-x64-setup.exe`
 (about 1 MB), x64 only. The installer carries only the app: the app downloads
 Ollama's Windows build itself (1.7 GB, pinned by version, size and SHA-256 in
 `sync/jla/src/dist.rs`). The

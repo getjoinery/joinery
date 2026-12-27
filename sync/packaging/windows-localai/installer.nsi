@@ -68,15 +68,15 @@ VIAddVersionKey "LegalCopyright" "${PUBLISHER}"
 !insertmacro MUI_LANGUAGE "English"
 
 Function .onInit
-  ; An NVIDIA card is never in a Windows on ARM PC, so the app has nothing to
-  ; run there. /TESTONARM lets the development VM (Windows on ARM, running
+  ; The Ollama the app runs is an x64 build, which a Windows on ARM PC would
+  ; only emulate. /TESTONARM lets the development VM (Windows on ARM, running
   ; x64 programs through emulation) install it.
   ${If} ${IsNativeARM64}
     ${GetParameters} $0
     ClearErrors
     ${GetOptions} $0 "/TESTONARM" $1
     ${If} ${Errors}
-      MessageBox MB_ICONSTOP "${APP_NAME} needs a PC with an x64 processor and an NVIDIA graphics card. This PC has an ARM processor." /SD IDOK
+      MessageBox MB_ICONSTOP "${APP_NAME} needs a PC with an x64 processor. This PC has an ARM processor." /SD IDOK
       Abort
     ${EndIf}
   ${EndIf}

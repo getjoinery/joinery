@@ -982,8 +982,8 @@ pub(crate) mod tests {
                 let whole = path == "/someone/helper/resolve/0123456789012345678901234567890123456789/config.json";
                 if whole { (200, "the helper".into()) } else { (404, String::new()) }
             });
-            // Free at this moment; the stand-in takes it.
-            let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+            // The stand-in takes it only when it starts, so none another test can be handed.
+            let port = crate::others::tests::free_port();
             let splash = Splash::build(root.canonicalize().unwrap(), None, &dir, &dir.join("models"), true, port, &format!("http://127.0.0.1:{hub}"), plans);
             let ollama = format!("http://127.0.0.1:{ollama}");
             let runners = Runners { ollama: Arc::new(Ollama::external(&ollama, dir.join("models"))), splash: Some(Arc::new(splash)) };
@@ -1228,7 +1228,7 @@ pub(crate) mod tests {
         assert!(rig.splash().owed().is_none() && !home.join("splash-9.9.7").exists(), "it is there before its helper, and the older one gone");
         assert_eq!(rig.splash().helper_bytes(&known), 10);
         assert_eq!(rig.splash().note().unwrap(), "Answering with Splash 9.9.8.");
-        assert_eq!(rig.ask("known"), "splash");
+        assert_eq!(rig.ask("known"), "splash", "{}", rig.splash().health.lock().unwrap().last);
         // Removed by hand while it rests: Ollama answers, and it is fetched again.
         rig.splash().stop();
         fs::remove_dir_all(home.join("splash-9.9.8")).unwrap();

@@ -963,7 +963,7 @@ entry into a `measured` one.
 
 A site can run its AI on a computer its admin owns without anyone typing an
 address, a model name or a key. The admin installs the **Joinery Local AI** app
-on a Mac with Apple silicon or a Windows PC with an NVIDIA graphics card; the
+on a Mac with Apple silicon or a Windows PC with 16 GB of memory or an NVIDIA graphics card; the
 app downloads its own Ollama and a model sized for that computer, pairs with the site,
 and answers the site's requests. The site cannot reach the computer, so
 the computer asks for work.
@@ -1099,7 +1099,7 @@ one it meets:
 
 | Model | Mac (Apple silicon) | Windows PC (NVIDIA card) |
 |---|---|---|
-| Gemma 4 E2B | 8 GB | 4 GB card, 8 GB of main memory |
+| Gemma 4 E2B | 8 GB | 4 GB card, 8 GB of main memory; or 16 GB of main memory and no such card |
 | Qwen3.5 9B | 16 GB | 8 GB card, 16 GB of main memory |
 | Qwen4 35B | 32 GB | 6 GB card, 16 GB of main memory, 48 GB together |
 
@@ -1117,13 +1117,15 @@ fits on the card and the rest in main memory, so what one lacks the other can
 make up), `min_memory_gb` the main memory Windows needs beside the model,
 `min_gpu_memory_gb` the card's own memory, and `gpu` the maker its name must
 contain. The app reports the main memory installed, not the part Windows has left
-after built-in graphics take theirs. A PC with no graphics card is below every
-profile. These numbers are sensible defaults, each at least 75% likely to run, not measurements; the
+after built-in graphics take theirs. `no_card_min_memory_gb`, where a block has it, is the
+main memory with which a PC runs the model on its processor alone, whatever card it has or
+lacks. Only Gemma E2B has it (16): on a 2015 desktop processor (Core i5-6500T) it writes 8 to
+10 tokens a second and summarizes a mail in 6 to 8 seconds. A block without it needs the card. These numbers are sensible defaults, each at least 75% likely to run, not measurements; the
 file's `_comment` says which setup was measured. A computer below every profile
 is shown as needing attention, and both its row and the poll's answer
 (`shortfall`) carry the sentence `AiHostProfiles::shortfall()` writes for what
-it lacks ("This PC needs an NVIDIA graphics card with 4 GB or more (its card has
-2 GB)."), which the app shows.
+it lacks ("This PC needs 16 GB of main memory or more (it has 8), or an NVIDIA graphics
+card with 4 GB or more (its card has 2 GB)."), which the app shows.
 
 A profile's `cannot` says in a few words what its model is not good enough for.
 Gemma E2B is graded `standard` (`ai_model_reference.json`), so it summarizes mail,

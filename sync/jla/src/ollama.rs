@@ -791,7 +791,7 @@ mod tests {
     /// being asked to end (what the shell ignores stays so through exec).
     #[cfg(unix)]
     fn left_behind(tag: &str, stuck: bool) -> (Ollama, Vec<(String, String)>, Child) {
-        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let port = crate::others::tests::free_port();
         let dir = std::env::temp_dir().join(format!("jla left {tag} {}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let exe = dir.join("ollama");

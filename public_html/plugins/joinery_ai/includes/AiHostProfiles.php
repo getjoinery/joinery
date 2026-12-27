@@ -13,6 +13,7 @@
  * The Joinery Local AI app has the same rules and a copy of the file, for a
  * computer no site gives a profile (sync/jla/src/profiles.rs): change both.
  *
+ * @version 1.8.0 - a PC with no graphics card, by its main memory alone (no_card_min_memory_gb)
  * @version 1.7.0 - the file's order ranks the profiles; cannot() and what a larger computer adds in requirement()
  * @version 1.6.0 - requirement() is one sentence per platform, said once under its download button
  * @version 1.5.1 - the app downloads its model without being paired
@@ -104,8 +105,9 @@ class AiHostProfiles {
 
 	/**
 	 * What this computer lacks for the smallest profile it could take, as a
-	 * whole sentence for the person ("This PC needs an NVIDIA graphics card
-	 * with 6 GB or more."), or null when a profile fits.
+	 * whole sentence for the person ("This PC needs 16 GB of main memory or
+	 * more (it has 8), or an NVIDIA graphics card with 4 GB or more."), or null
+	 * when a profile fits.
 	 */
 	public static function shortfall(string $platform, int $memory_gb, ?int $gpu_memory_gb, ?string $gpu): ?string {
 		if (self::forComputer($platform, $memory_gb, $gpu_memory_gb, $gpu) !== null) {
@@ -116,7 +118,9 @@ class AiHostProfiles {
 			if ($w === null) {
 				return 'No model this site offers runs on a Windows PC yet.';
 			}
-			return 'This PC needs ' . implode(', and ', self::windowsLacks($w, $memory_gb, $gpu_memory_gb, $gpu)) . '.';
+			$bare = self::cardFits($w, $gpu_memory_gb, $gpu) ? 0 : (int)($w['no_card_min_memory_gb'] ?? 0);
+			return 'This PC needs ' . ($bare > 0 ? $bare . ' GB of main memory or more (it has ' . $memory_gb . '), or ' : '')
+				. implode(', and ', self::windowsLacks($w, $memory_gb, $gpu_memory_gb, $gpu)) . '.';
 		}
 		$least = self::smallestMemory();
 		if ($least === null) {
@@ -154,20 +158,36 @@ class AiHostProfiles {
 		return strtolower(trim($platform)) === 'windows';
 	}
 
+	/** Is the PC's graphics card of the maker one windows block names? */
+	private static function cardIsOfMaker(array $w, ?string $gpu): bool {
+		$maker = trim((string)($w['gpu'] ?? ''));
+		return $maker === '' || ($gpu !== null && stripos($gpu, $maker) !== false);
+	}
+
+	/** Has the PC the graphics card one windows block asks for? */
+	private static function cardFits(array $w, ?int $gpu_memory_gb, ?string $gpu): bool {
+		return (int)$gpu_memory_gb > 0 && self::cardIsOfMaker($w, $gpu) && (int)$gpu_memory_gb >= (int)($w['min_gpu_memory_gb'] ?? 0);
+	}
+
 	/**
 	 * What a PC lacks for one windows block, one phrase each (empty when it
 	 * meets it). A PC with no graphics card, or one not of the maker the
-	 * block names, lacks the card.
+	 * block names, lacks the card; one with the main memory the block asks of a
+	 * PC without a card (no_card_min_memory_gb) lacks nothing.
 	 *
 	 * @return string[]
 	 */
 	private static function windowsLacks(array $w, int $memory_gb, ?int $gpu_memory_gb, ?string $gpu): array {
 		$lacks = array();
-		$card = (int)($gpu_memory_gb ?? 0);
+		$bare = (int)($w['no_card_min_memory_gb'] ?? 0);
+		if ($bare > 0 && $memory_gb >= $bare) {
+			return $lacks;
+		}
+		$card = max(0, (int)$gpu_memory_gb);
 		$maker = strtolower(trim((string)($w['gpu'] ?? '')));
 		$min_card = (int)($w['min_gpu_memory_gb'] ?? 0);
-		$maker_ok = $maker === '' || ($gpu !== null && stripos($gpu, $maker) !== false);
-		if ($card <= 0 || !$maker_ok || $card < $min_card) {
+		$maker_ok = self::cardIsOfMaker($w, $gpu);
+		if (!self::cardFits($w, $gpu_memory_gb, $gpu)) {
 			$lacks[] = ($maker === 'nvidia' ? 'an NVIDIA graphics card' : ($maker === '' ? 'a graphics card' : 'a ' . $maker . ' graphics card'))
 				. ' with ' . $min_card . ' GB or more' . ($card > 0 && $maker_ok ? ' (its card has ' . $card . ' GB)' : '');
 		}
@@ -175,9 +195,10 @@ class AiHostProfiles {
 		if ($memory_gb < $min_mem) {
 			$lacks[] = $min_mem . ' GB of main memory or more (it has ' . $memory_gb . ')';
 		}
+		// Said only when having the two above would still not be enough.
 		$min_total = (int)($w['min_total_gb'] ?? 0);
-		if ($memory_gb + max(0, $card) < $min_total) {
-			$lacks[] = $min_total . ' GB of graphics and main memory together (it has ' . ($memory_gb + max(0, $card)) . ')';
+		if (max($memory_gb, $min_mem) + max($card, $min_card) < $min_total) {
+			$lacks[] = $min_total . ' GB of graphics and main memory together (it has ' . ($memory_gb + $card) . ')';
 		}
 		return $lacks;
 	}
@@ -199,8 +220,10 @@ class AiHostProfiles {
 			// Main memory that meets the block with the smallest card it takes.
 			$ram = function (array $w) { return max((int)($w['min_memory_gb'] ?? 0), (int)($w['min_total_gb'] ?? 0) - (int)($w['min_gpu_memory_gb'] ?? 0)); };
 			$whole = $cannot !== '' ? self::smallestWindows(true) : null;
-			return 'Requires an NVIDIA graphics card with at least ' . (int)($least['min_gpu_memory_gb'] ?? 0) . ' GB of VRAM, and ' . $ram($least) . ' GB of system RAM.'
-				. ($whole !== null ? ' To ' . $cannot . ' it needs ' . (int)($whole['min_gpu_memory_gb'] ?? 0) . ' GB of VRAM and ' . $ram($whole) . ' GB of RAM.' : '');
+			$bare = (int)($least['no_card_min_memory_gb'] ?? 0);
+			return 'Requires ' . ($bare > 0 ? 'at least ' . $bare . ' GB of system RAM, or ' : '')
+				. 'an NVIDIA graphics card with at least ' . (int)($least['min_gpu_memory_gb'] ?? 0) . ' GB of VRAM, and ' . $ram($least) . ' GB of system RAM.'
+				. ($whole !== null ? ' To ' . $cannot . ' it needs an NVIDIA card with ' . (int)($whole['min_gpu_memory_gb'] ?? 0) . ' GB of VRAM and ' . $ram($whole) . ' GB of RAM.' : '');
 		}
 		$least = self::smallestMemory();
 		if ($least === null) return null;

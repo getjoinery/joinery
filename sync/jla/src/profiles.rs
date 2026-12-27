@@ -80,7 +80,11 @@ impl Computer {
         if self.windows() {
             let smallest = all.iter().map(|p| &p["windows"]).filter(|w| w.is_object()).min_by_key(|w| gb(w, "min_total_gb"));
             return match smallest {
-                Some(w) => format!("This PC needs {}.", self.lacks(w).join(", and ")),
+                Some(w) => {
+                    let bare = gb(w, "no_card_min_memory_gb");
+                    let or = if bare > 0 && !self.card_fits(w) { format!("{bare} GB of main memory or more (it has {}), or ", self.memory_gb) } else { String::new() };
+                    format!("This PC needs {or}{}.", self.lacks(w).join(", and "))
+                }
                 None => "No model runs on a Windows PC yet.".into(),
             };
         }
@@ -89,30 +93,47 @@ impl Computer {
         format!("{this} needs {least} GB of memory or more (it has {}).", self.memory_gb)
     }
 
+    /// Is the PC's graphics card of the maker one `windows` block names?
+    fn card_is_of_maker(&self, w: &Value) -> bool {
+        let maker = w["gpu"].as_str().unwrap_or_default().trim().to_lowercase();
+        maker.is_empty() || self.gpu.as_ref().is_some_and(|name| name.to_lowercase().contains(&maker))
+    }
+
+    /// Has the PC the graphics card one `windows` block asks for?
+    fn card_fits(&self, w: &Value) -> bool {
+        let card = self.gpu_memory_gb.unwrap_or(0);
+        card > 0 && self.card_is_of_maker(w) && card >= gb(w, "min_gpu_memory_gb")
+    }
+
     /// What a PC lacks for one `windows` block, a phrase each. A card that is
-    /// not of the maker the block names is no card.
+    /// not of the maker the block names is no card. A PC with the main memory
+    /// the block asks of one without a card lacks nothing.
     fn lacks(&self, w: &Value) -> Vec<String> {
         let mut out = Vec::new();
+        let bare = gb(w, "no_card_min_memory_gb");
+        if bare > 0 && self.memory_gb >= bare {
+            return out;
+        }
         let card = self.gpu_memory_gb.unwrap_or(0);
         let maker = w["gpu"].as_str().unwrap_or_default().trim().to_lowercase();
-        let fits = maker.is_empty() || self.gpu.as_ref().is_some_and(|name| name.to_lowercase().contains(&maker));
-        let least = gb(w, "min_gpu_memory_gb");
-        if card == 0 || !fits || card < least {
+        let least_card = gb(w, "min_gpu_memory_gb");
+        if !self.card_fits(w) {
             let kind = match maker.as_str() {
                 "nvidia" => "an NVIDIA graphics card".to_string(),
                 "" => "a graphics card".to_string(),
                 other => format!("a {other} graphics card"),
             };
-            let has = if card > 0 && fits { format!(" (its card has {card} GB)") } else { String::new() };
-            out.push(format!("{kind} with {least} GB or more{has}"));
+            let has = if card > 0 && self.card_is_of_maker(w) { format!(" (its card has {card} GB)") } else { String::new() };
+            out.push(format!("{kind} with {least_card} GB or more{has}"));
         }
-        let least = gb(w, "min_memory_gb");
-        if self.memory_gb < least {
-            out.push(format!("{least} GB of main memory or more (it has {})", self.memory_gb));
+        let least_main = gb(w, "min_memory_gb");
+        if self.memory_gb < least_main {
+            out.push(format!("{least_main} GB of main memory or more (it has {})", self.memory_gb));
         }
-        let (least, both) = (gb(w, "min_total_gb"), self.memory_gb + card);
-        if both < least {
-            out.push(format!("{least} GB of graphics and main memory together (it has {both})"));
+        // Said only when having the two above would still not be enough.
+        let least = gb(w, "min_total_gb");
+        if self.memory_gb.max(least_main) + card.max(least_card) < least {
+            out.push(format!("{least} GB of graphics and main memory together (it has {})", self.memory_gb + card));
         }
         out
     }
@@ -171,13 +192,18 @@ mod tests {
             assert_eq!(model(&pc(memory, nvidia(card))), "gemma4:e2b-it-qat", "{memory} and {card}");
         }
         for (c, said) in [
-            (pc(4, nvidia(4)), "This PC needs 8 GB of main memory or more (it has 4), and 12 GB of graphics and main memory together (it has 8)."),
-            (pc(64, nvidia(2)), "This PC needs an NVIDIA graphics card with 4 GB or more (its card has 2 GB)."),
-            (pc(64, None), "This PC needs an NVIDIA graphics card with 4 GB or more."),
-            (pc(64, Some((16, "AMD Radeon RX 7800"))), "This PC needs an NVIDIA graphics card with 4 GB or more."),
+            (pc(4, nvidia(4)), "This PC needs 8 GB of main memory or more (it has 4)."),
+            (pc(8, nvidia(2)), "This PC needs 16 GB of main memory or more (it has 8), or an NVIDIA graphics card with 4 GB or more (its card has 2 GB)."),
+            (pc(8, None), "This PC needs 16 GB of main memory or more (it has 8), or an NVIDIA graphics card with 4 GB or more."),
+            (pc(12, Some((16, "AMD Radeon RX 7800"))), "This PC needs 16 GB of main memory or more (it has 12), or an NVIDIA graphics card with 4 GB or more."),
         ] {
             assert_eq!(pick(&c).unwrap_err(), said);
         }
+        for c in [pc(16, None), pc(128, None), pc(16, nvidia(2)), pc(32, Some((16, "AMD Radeon RX 7800")))] {
+            assert_eq!(model(&c), "gemma4:e2b-it-qat", "main memory alone: {c:?}");
+        }
+        let card_only = json!({"profiles": [{"key": "k", "model": "m", "windows": {"min_total_gb": 48, "min_memory_gb": 16, "min_gpu_memory_gb": 6, "gpu": "nvidia"}}]});
+        assert_eq!(pick_from(&card_only, &pc(32, None)).unwrap_err(), "This PC needs an NVIDIA graphics card with 6 GB or more, and 48 GB of graphics and main memory together (it has 32).");
         assert!(optional(&pc(64, nvidia(8))).is_empty(), "Muse was not measured on a PC");
         let macs_only = json!({"profiles": [{"key": "k", "min_memory_gb": 16, "model": "m"}]});
         assert_eq!(pick_from(&macs_only, &pc(128, nvidia(24))).unwrap_err(), "No model runs on a Windows PC yet.");

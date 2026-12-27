@@ -5,8 +5,8 @@ Build the Joinery Local AI installer for Windows (x64). Runs on Windows.
       -> <target>\packaging\windows-localai\JoineryLocalAI-<version>-windows-x64-setup.exe
          and local_ai_app_windows.json beside it
 
-x64 only: the app runs Ollama on an NVIDIA graphics card, and no Windows on ARM
-PC has one (specs/joinery_local_ai_windows.md). It builds on an ARM64 PC too,
+x64 only: the Ollama the app runs is an x64 build, which a Windows on ARM PC
+would only emulate (specs/joinery_local_ai_windows.md). It builds on an ARM64 PC too,
 through Visual Studio's x64 tools.
 
 The installer carries only the app (about 10 MB). The app downloads its pinned

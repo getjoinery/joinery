@@ -153,11 +153,15 @@ $pc['memory_gb'] = 32;
 $r = api_request('POST', '/api/v1/action/joinery_ai/ai_host_poll', $H, array('report' => $pc));
 check(($r['json']['data']['profile']['model'] ?? '') === 'qwen3.5:9b-q4km' && ($r['json']['data']['shortfall'] ?? '') === '',
 	'one with 32 GB is handed the 9B', json_encode($r['json']['data']['profile']['key'] ?? null));
-$pc['gpu'] = 'NVIDIA T400'; $pc['gpu_memory_gb'] = 2;
+$pc['gpu'] = 'NVIDIA T400'; $pc['gpu_memory_gb'] = 2; $pc['memory_gb'] = 8;
 $r = api_request('POST', '/api/v1/action/joinery_ai/ai_host_poll', $H, array('report' => $pc));
 check(array_key_exists('profile', $r['json']['data'] ?? array()) && $r['json']['data']['profile'] === null
-	&& ($r['json']['data']['shortfall'] ?? '') === 'This PC needs an NVIDIA graphics card with 4 GB or more (its card has 2 GB).',
-	'one whose card is too small is handed none and told why', json_encode($r['json']['data']['shortfall'] ?? null));
+	&& ($r['json']['data']['shortfall'] ?? '') === 'This PC needs 16 GB of main memory or more (it has 8), or an NVIDIA graphics card with 4 GB or more (its card has 2 GB).',
+	'one with a small card and 8 GB is handed none and told why', json_encode($r['json']['data']['shortfall'] ?? null));
+$pc['memory_gb'] = 16; $pc['gpu'] = null; $pc['gpu_memory_gb'] = null;
+$r = api_request('POST', '/api/v1/action/joinery_ai/ai_host_poll', $H, array('report' => $pc));
+check(($r['json']['data']['profile']['key'] ?? '') === 'gemma4-e2b' && ($r['json']['data']['shortfall'] ?? '') === '',
+	'one with no card and 16 GB is handed Gemma E2B', json_encode($r['json']['data']['profile']['key'] ?? null));
 
 $ready = $report;
 $ready['state'] = 'ready';
