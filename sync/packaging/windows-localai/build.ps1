@@ -10,7 +10,7 @@ PC has one (specs/joinery_local_ai_windows.md). It builds on an ARM64 PC too,
 through Visual Studio's x64 tools.
 
 The installer carries only the app (about 10 MB). The app downloads its pinned
-Ollama (sync/jla/src/ollama_dist.rs) and the model itself. The installer is
+Ollama (sync/jla/src/dist.rs) and the model itself. The installer is
 NSIS with `RequestExecutionLevel user`: no administrator and no UAC prompt
 (installer.nsi).
 
@@ -28,8 +28,8 @@ Signing runs only when a certificate is configured, as for Joinery Drive
   SIGNTOOL                    signtool.exe, if not the newest Windows SDK one
 
 What sites link to is local_ai_app_windows.json: copy it to
-public_html/plugins/joinery_ai/ and commit it, and the installer to
-static_files/local_ai/ on the publishing site.
+public_html/plugins/joinery_ai/ and commit it, and upload the installer on the
+publishing site's Files page (sync/packaging/README.md).
 #>
 param(
     [string]$OutDir,
@@ -64,8 +64,8 @@ if ($Version -notmatch '^\d+\.\d+\.\d+(-(alpha|beta|rc)\.\d+)?$') {
 $VersionNumeric = $Version -replace '-.*$', ''
 
 # The Ollama the app downloads, as the app pins it.
-$dist = Get-Content -Raw (Join-Path $Sync 'jla\src\ollama_dist.rs')
-if ($dist -notmatch 'pub const PINNED: Dist = Dist \{\s*version: "([0-9.]+)"') { throw 'no Ollama pin found in ollama_dist.rs' }
+$dist = Get-Content -Raw (Join-Path $Sync 'jla\src\dist.rs')
+if ($dist -notmatch 'pub static OLLAMA_WINDOWS: Dist = Dist \{[^}]*?\sversion: "([0-9.]+)"') { throw 'no Ollama pin found in dist.rs' }
 $OllamaVersion = $Matches[1]
 Write-Host "=== Joinery Local AI $Version for Windows x64 (Ollama $OllamaVersion) ==="
 
@@ -151,4 +151,4 @@ Write-Host 'built:'
 Write-Host "  $setup"
 Write-Host $json
 Write-Host 'then: copy local_ai_app_windows.json to public_html/plugins/joinery_ai/ and commit it;'
-Write-Host "      put $name in static_files/local_ai/ on the publishing site."
+Write-Host "      upload $name on the publishing site's Files page, with its address as from (sync/packaging/README.md)."

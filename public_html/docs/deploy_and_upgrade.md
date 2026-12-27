@@ -528,6 +528,14 @@ named file is missing or differs (`LocalAiAppPublisher`), since every site's
 download button would lead nowhere. A republishing site fetches it from its
 upstream and keeps it only when the SHA-256 matches. Sites link to it through
 `/utils/local_ai_app`, which serves a local copy or sends the browser upstream.
+
+The app downloads the programs that run a model, Ollama and Splash, from their
+publishers. The JSON lists those files under `engines`, and the publish serves a
+copy of each from the same folder under the same rules (330 MB in all, fetched
+once for each version). The app asks getjoinery.com for that copy when the
+publisher does not give the pinned file, and checks either against the SHA-256
+built into it.
+
 Every installer published stays in `static_files/local_ai/`: a site on an
 older release asks for the installer its own code names, so do not tidy old ones away.
 

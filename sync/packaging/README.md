@@ -175,10 +175,12 @@ metadata, which is where Linux package managers check.
 programs and sites (`sync/jla`, plugins/joinery_ai/docs/overview.md) and its installer,
 `JoineryLocalAI-<v>-macos-arm64.pkg`, Apple silicon only. The app has its own
 version, `version` in `sync/jla/Cargo.toml`, apart from the workspace version
-above. The app carries Ollama's standalone build and Splash, the program that
-answers instead of it on an M1 or M2 Mac, each pinned by version and SHA-256
-in the script. Splash's helper models and settings are in `sync/jla/src/splash.rs`
-and belong to that one version of it: measure again before changing it. The installer refuses an Intel Mac and one below the smallest
+above. The installer carries only the app (about 2 MB). The app downloads Ollama's
+standalone build itself, and Splash, the program that answers instead of it on an
+M1 or M2 Mac, when the Mac's model can use it; each is pinned by version, size and
+SHA-256 in `sync/jla/src/dist.rs`. Splash's helper models and settings are in
+`sync/jla/src/splash.rs` and belong to that one version of it: measure again before
+changing it. The installer refuses an Intel Mac and one below the smallest
 profile's memory, sets the graphics memory limit at boot and starts the app at
 login; `uninstall.sh` (also inside the app) undoes all of it. The app is an
 ordinary one, with a Dock icon and a window (`sync/jla/src/window.rs`) beside its
@@ -190,13 +192,17 @@ ssh macmini 'cd <dir> && bash packaging/macos-localai/build.sh'
 ```
 
 Beside the `.pkg` it writes `local_ai_app.json`: the file name, version, size
-and SHA-256 sites link to. A release of the installer is:
+and SHA-256 sites link to, and under `engines` the same for Ollama and Splash,
+with their publishers' addresses. The publish fetches those two as well and
+serves them as the spare copies the app falls back on. A release of the installer is:
 
 1. Copy `local_ai_app.json` to `public_html/plugins/joinery_ai/` and commit it.
-2. Put the `.pkg` at an https address and add that address to the committed file
-   as `from`. The publishing site fetches it from there when it publishes and
-   keeps it only when its SHA-256 is the committed one. Without `from`, copy the
-   `.pkg` into `static_files/local_ai/` on the publishing site.
+2. Upload the `.pkg` on the publishing site's own Files page
+   (`https://build.getjoinery.com/admin/admin_file_upload`, 32 MB at most) and add
+   the address it answers to the committed file as `from`. The publishing site
+   fetches it from there when it publishes and keeps it only when its SHA-256 is
+   the committed one. Any https address works as `from`. Once published, the
+   installer is served from `static_files/local_ai/` and the upload can be deleted.
 3. Publish. The publish refuses when the `.pkg` the committed file names is not
    there with that SHA-256 and cannot be fetched (`LocalAiAppPublisher`).
 
@@ -211,7 +217,7 @@ same variables as the Drive client (`MACOS_SIGN_IDENTITY`,
 graphics card, and its installer, `JoineryLocalAI-<v>-windows-x64-setup.exe`
 (about 1 MB), x64 only. The installer carries only the app: the app downloads
 Ollama's Windows build itself (1.7 GB, pinned by version, size and SHA-256 in
-`sync/jla/src/ollama_dist.rs`). The
+`sync/jla/src/dist.rs`). The
 installer is per-user (NSIS, no administrator), starts the app at logon
 (`HKCU\...\Run`, value `JoineryLocalAI`, with `--at-login`), and its uninstaller leaves the site
 and deletes the app, `%LOCALAPPDATA%\Joinery Local AI` (Ollama and the model)

@@ -13,6 +13,7 @@
  * upstream and keeps it only when the SHA-256 matches. A small stand-in file
  * plays the .pkg.
  *
+ * @version 1.3 - a pin's `engines`: copies of the programs the app downloads
  * @version 1.2 - a pin's `from`: the publishing site fetches what it does not have
  * @version 1.1 - a Windows pin file beside the Mac's
  * @version 1.0
@@ -114,6 +115,34 @@ check($r['status'] === LocalAiAppPublisher::STATUS_FETCHED && trim((string)@file
 	&& file_get_contents($down . '/' . LocalAiAppPublisher::STATIC_SUBDIR . '/' . $name) === $bytes,
 	'the right one is fetched from upstream\'s static_files/local_ai and served', $r['message'] . ' ' . $asked);
 
+section('Copies of the programs the app downloads are served beside the installer');
+$engine = array('version' => '1.2.3', 'file' => 'ollama-darwin-1.2.3.tgz', 'size' => 100, 'sha256' => hash('sha256', 'an ollama'), 'from' => 'https://github.example/ollama-darwin.tgz');
+$pin_engines = function ($at, $engines) use ($name, $bytes) {
+	file_put_contents($at . '/' . LocalAiAppPublisher::PIN_FILE, json_encode(array('version' => '0.1.0', 'file' => $name, 'size' => 100, 'sha256' => hash('sha256', $bytes), 'engines' => $engines)));
+};
+$copy = $site . '/' . LocalAiAppPublisher::STATIC_SUBDIR . '/' . $engine['file'];
+$pin_engines($site, array($engine));
+$r = LocalAiAppPublisher::publish($site, null, $gives('another ollama'));
+check($r['status'] === LocalAiAppPublisher::STATUS_FAILED && !is_file($copy) && strpos($r['message'], $name . ' already served') !== false,
+	'a copy that is not the named file refuses the publish, though the installer is there', $r['message']);
+$r = LocalAiAppPublisher::publish($site, null, $gives('an ollama'));
+check($r['status'] === LocalAiAppPublisher::STATUS_FETCHED && @file_get_contents($copy) === 'an ollama' && end($asked_from) === $engine['from'] && $r['files'] === array($name, $engine['file']),
+	'the named one is fetched from its publisher', $r['message']);
+$r = LocalAiAppPublisher::publish($site, null, $opts);
+check($r['status'] === LocalAiAppPublisher::STATUS_SKIPPED, 'and then left alone', $r['message']);
+$pin_engines($down, array($engine));
+$r = LocalAiAppPublisher::publish($down, null, array('republish' => true, 'upstream' => 'https://up.example') + $gives('an ollama'));
+check($r['status'] === LocalAiAppPublisher::STATUS_FETCHED && end($asked_from) === 'https://up.example/static_files/local_ai/' . $engine['file'],
+	'a republishing site takes it from its upstream', $r['message'] . ' ' . end($asked_from));
+$not_whole = array();
+foreach (array(array('file' => '../ollama-1.tgz'), array('file' => "ollama-1.tgz\n"), array('file' => 'python-3.tgz'), array('from' => ''), array('from' => 'http://github.example/x'), array('sha256' => 'x'), array('size' => 0)) as $change) {
+	$pin_engines($site, array($change + $engine));
+	$not_whole[] = LocalAiAppPublisher::readPin($site . '/' . LocalAiAppPublisher::PIN_FILE);
+}
+$pin_engines($site, 'x');
+$not_whole[] = LocalAiAppPublisher::readPin($site . '/' . LocalAiAppPublisher::PIN_FILE);
+check(!array_filter($not_whole), 'one with another name, no https address, no SHA-256 or no size makes the pin not whole', json_encode($not_whole));
+
 section('A Windows pin is checked beside the Mac\'s');
 $wname = 'JoineryLocalAI-0.2.0-windows-x64-setup.exe';
 $wbytes = 'stand-in setup ' . microtime(true);
@@ -149,6 +178,15 @@ check(strpos($dl, 'LocalAiAppPublisher::INSTALLER_PATTERN') !== false && strpos(
 $real = PathHelper::getBasePath() . 'plugins/joinery_ai/local_ai_app.json';
 check(!file_exists($real) || LocalAiAppPublisher::readPin($real) !== null, 'the committed local_ai_app.json, if any, is whole');
 $core = file_exists($real) ? LocalAiAppPublisher::readPin($real) : null;
+// The app's source is in the project, not on a site; it runs ahead of the pin until its installer is built.
+$app = PathHelper::getSiteRoot() . '/sync/jla/';
+if ($core !== null && preg_match('/^version = "([^"]+)"/m', (string)@file_get_contents($app . 'Cargo.toml'), $m) && $m[1] === $core['version']) {
+	$pins = (string)file_get_contents($app . 'src/dist.rs');
+	$other = array_filter($core['engines'], function ($e) use ($pins) {
+		return strpos($pins, 'sha256: "' . $e['sha256'] . '"') === false || strpos($pins, '/static_files/local_ai/' . $e['file'] . '"') === false || strpos($pins, 'url: "' . $e['from'] . '"') === false;
+	});
+	check($core['engines'] && !$other, 'the copies it lists are the files the app of that version asks for', json_encode($other));
+}
 $plugin = AiHostProfiles::installers()['macos'] ?? null;
 check(($core === null && $plugin === null) || ($core !== null && $plugin !== null && $core['file'] === $plugin['file'] && $core['sha256'] === $plugin['sha256']),
 	'the plugin reads the same installer core serves');

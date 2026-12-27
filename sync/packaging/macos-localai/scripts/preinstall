@@ -5,9 +5,10 @@ for uid in $(ps -axo uid=,comm= | awk '/joinery-local-ai$/ {print $1}' | sort -u
 	launchctl bootout "gui/$uid/$LABEL" 2>/dev/null || true
 done
 pkill -x joinery-local-ai 2>/dev/null || true
-# Its Ollama and its Splash too. One left running would keep the port from the
-# new one, and the model's memory.
-RUNNERS="Joinery Local AI.app/Contents/Resources/(ollama|splash)/"
+# Its Ollama and its Splash too, in the person's app folder or, before 0.2.11,
+# inside the app. One left running would keep the port from the new one, and
+# the model's memory.
+RUNNERS="Joinery Local AI(\.app/Contents/Resources/(ollama|splash)|/(ollama|splash)-[^/]+)/"
 pkill -f "$RUNNERS" 2>/dev/null || true
 # Wait up to $1 half-seconds for all to be gone.
 gone() {

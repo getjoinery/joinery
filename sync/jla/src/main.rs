@@ -23,10 +23,9 @@
 //! while it is, its menu does them.
 //!
 //! `JLA_OLLAMA_URL` points it at an Ollama something else runs (development);
-//! otherwise it runs its own: the one inside the app bundle on a Mac, the
-//! pinned copy it downloads on Windows (`JLA_OLLAMA` overrides either). On an M1
-//! or M2 Mac the Splash inside the bundle answers where it can (`JLA_SPLASH`
-//! names another folder for it).
+//! otherwise it runs its own, the pinned copy it downloads (`JLA_OLLAMA` names
+//! another). On an M1 or M2 Mac Splash, downloaded the same way, answers where
+//! it can (`JLA_SPLASH` names another folder for it).
 
 // A tray program: no console window of its own on Windows. `--headless` output
 // is read through a pipe.
@@ -136,7 +135,7 @@ fn main() {
 
     let ollama = match std::env::var("JLA_OLLAMA_URL") {
         Ok(url) => Ollama::external(&url, Store::models_in(&dir)),
-        Err(_) => match jla::bundled_ollama() {
+        Err(_) => match jla::own_ollama() {
             Some(exe) => {
                 let ollama = Ollama::managed(exe, Store::models_in(&dir), Some(dir.join("ollama.log")));
                 // This is the only copy of the app, so one running now was left behind.
@@ -144,7 +143,7 @@ fn main() {
                 ollama
             }
             None => {
-                eprintln!("Joinery Local AI's Ollama is missing from the app. Reinstall the app.");
+                eprintln!("Joinery Local AI has no Ollama for this kind of computer.");
                 std::process::exit(1);
             }
         },

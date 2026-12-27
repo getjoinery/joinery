@@ -5,7 +5,7 @@
 //!
 //! - `site`: the site's API (pairing, check-ins, the job calls)
 //! - `ollama`: the app's own Ollama child and the calls made to it
-//! - `ollama_dist`: on Windows, downloading and unpacking that Ollama
+//! - `dist`: downloading, checking and unpacking that Ollama, and Splash
 //! - `model`: getting the profile's model into it (Ollama pull, or pinned
 //!   Hugging Face files into its blob folder)
 //! - `splash`: on an M1 or M2 Mac, the faster program that answers instead of
@@ -21,11 +21,11 @@
 
 pub mod agent;
 pub mod direct;
+pub mod dist;
 pub mod face;
 pub mod host;
 pub mod model;
 pub mod ollama;
-pub mod ollama_dist;
 pub mod others;
 pub mod profiles;
 pub mod relay;
@@ -61,20 +61,13 @@ pub(crate) fn keep_log_short(path: &Path) {
     let _ = cut();
 }
 
-/// The Ollama binary the app runs: on a Mac the one inside the app bundle
-/// (`Contents/Resources/ollama/ollama`); on Windows the pinned copy the app
-/// downloads into its folder (which may not be there yet); or `JLA_OLLAMA`
-/// when set.
-pub fn bundled_ollama() -> Option<PathBuf> {
+/// The Ollama the app runs: the pinned copy it downloads into its folder (which
+/// may not be there yet), or `JLA_OLLAMA` when set.
+pub fn own_ollama() -> Option<PathBuf> {
     if let Ok(p) = std::env::var("JLA_OLLAMA") {
         return Some(PathBuf::from(p));
     }
-    if let Some(d) = ollama_dist::for_this_platform() {
-        return Some(ollama_dist::exe(&store::Store::default_dir(), d));
-    }
-    let exe = std::env::current_exe().ok()?;
-    let candidate = exe.parent()?.parent()?.join("Resources/ollama/ollama");
-    candidate.exists().then_some(candidate)
+    dist::ollama().map(|d| dist::exe(&store::Store::default_dir(), d))
 }
 
 #[cfg(test)]

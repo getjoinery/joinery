@@ -964,7 +964,7 @@ entry into a `measured` one.
 A site can run its AI on a computer its admin owns without anyone typing an
 address, a model name or a key. The admin installs the **Joinery Local AI** app
 on a Mac with Apple silicon or a Windows PC with an NVIDIA graphics card; the
-app downloads a model sized for that computer, runs its own Ollama, pairs with the site,
+app downloads its own Ollama and a model sized for that computer, pairs with the site,
 and answers the site's requests. The site cannot reach the computer, so
 the computer asks for work.
 
@@ -1042,6 +1042,16 @@ from upstream and keeps it only when the SHA-256 matches. An installer built
 unsigned says so (`"signed": false`) and the page tells the admin how to open
 it: on a Mac, *Open Anyway* in Privacy & Security; on Windows, *More info*, then
 *Run anyway*.
+
+**What the app downloads to run a model.** The installers carry only the app (about
+2 MB). On its first start the app downloads Ollama (190 MB on a Mac, 1.7 GB on Windows),
+and later Splash (140 MB) on a Mac whose model can use it. Version, address, size and
+SHA-256 of each are compiled in (`sync/jla/src/dist.rs`), so a file that differs in any
+way is deleted and never started, whoever sent it. On a Mac the app falls back on
+getjoinery.com's copy of the same file when the publisher does not give it; the Mac's
+pin file names both under `engines`, which is how the publishing sites come to have them.
+They are unpacked into the app's folder (`ollama-<version>`, `splash-<version>`), and an
+older version is removed once the new one is there.
 
 **Pairing.** The app opens a device-link ceremony for the app purpose
 `ai_host` (declared in `plugin.json` `appAccess`, with `linkPage`
@@ -1167,7 +1177,7 @@ be told not to think.
 
 **Checking a download.** Under each download button, *Check the download* shows
 the installer's SHA-256 from its pin file and the command that gives the
-downloaded file's own, to compare.
+downloaded file's own, to compare. What the app itself downloads it checks by itself.
 
 **The address.** Any program that lets its user add an AI of their own can use the
 computer's AI directly, without a site (`sync/jla/src/others.rs`). The app gives one
@@ -1227,14 +1237,14 @@ than one request. An answer may take an hour, and ten minutes without a word fro
 model; one asked for in one piece has ten minutes, so long ones are asked for as a
 stream.
 
-**Splash, on M1 and M2 Macs.** The Mac app carries a second program that runs a
+**Splash, on M1 and M2 Macs.** The Mac app has a second program that runs a
 model, Splash, beside Ollama. On a Mac with an M1 or M2 chip of any kind and macOS
 26.4 or later it answers for the models it was measured with, Qwen4 35B and Muse
 Glimmer 1.5, about twice as fast as Ollama from the same model files. The app
 chooses by itself; no site sends it anything about Splash. Which files, helper
 models and settings go together is compiled in (`PLANS` in `sync/jla/src/splash.rs`)
-and belongs to the one version of Splash the installer carries
-(`sync/packaging/macos-localai/build.sh`); a model is recognised by the SHA-256 of
+and belongs to the one version of Splash the app downloads
+(`sync/jla/src/dist.rs`); a model is recognised by the SHA-256 of
 its first file, so its name does not matter.
 
 - *Ollama stays.* It keeps the models and answers everything Splash does not: other
@@ -1246,7 +1256,8 @@ its first file, so its name does not matter.
   before ends that way; Qwen4 reads a full window in under a minute and a half.
 - *The helper.* Splash needs a small model of its own beside each large one (0.8 GB
   for Qwen4, 1.8 GB for Muse), from Hugging Face, pinned by revision and SHA-256. It
-  downloads in the background once the Mac is ready, while Ollama answers.
+  downloads in the background, after Splash itself, once the Mac is ready and while
+  Ollama answers. A Mac with no model Splash knows downloads neither.
 - *Memory.* One of the two holds a model at a time: Ollama is told to unload before
   Splash starts, and Splash is stopped before Ollama answers. Splash runs one model,
   so a request for the other one restarts it (13 to 40 seconds).
@@ -1264,7 +1275,7 @@ update. It stops the running copy and its Ollama and Splash, replaces the progra
 it again. The paired sites, the answers about extra models, the downloaded models
 and the sign-ins are kept outside the program (`config.json` and `models/` in the
 app's folder, and the system credential store) and the installer does not touch
-them. On Windows the app then fetches the Ollama its version names, when that
+them. The app then fetches the Ollama and the Splash its version names, when they
 changed. The Mac installer always writes to `/Applications`. A Mac keeps a
 sign-in for the signed program that stored it, so an app without a Developer ID
 signature is a different program to the keychain after each update, and macOS may

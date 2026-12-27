@@ -1,12 +1,28 @@
 {
-  "version": "0.2.10",
-  "file": "JoineryLocalAI-0.2.10-macos-arm64.pkg",
-  "size": 333206404,
-  "sha256": "3d39d73e3c5f241dc87449c57a258e86b0ab5cdcb5f979c7d8d0c941ea441700",
+  "version": "0.2.11",
+  "file": "JoineryLocalAI-0.2.11-macos-arm64.pkg",
+  "size": 2033358,
+  "sha256": "60d7814c2b89666401266bcf15e63aa47eacd87b8b4df82566828bd9710eeb27",
   "ollama_version": "0.40.21",
   "splash_version": "1.9.1-m1",
   "min_macos": "13.0",
-  "min_memory_gb": 16,
+  "min_memory_gb": 8,
   "signed": false,
-  "from": "https://dev.getjoinery.com/static_files/local_ai/JoineryLocalAI-0.2.10-macos-arm64.pkg"
+  "from": "https://build.getjoinery.com/uploads/JoineryLocalAI-0-2-11-macos-arm64_pkg_cn2ahz8y.bin",
+  "engines": [
+    {
+      "version": "0.40.21",
+      "file": "ollama-darwin-0.40.21.tgz",
+      "size": 191122583,
+      "sha256": "f6eb3742fafa6ed9bfe337ddcb8047a4fc369bb75f4eb4097761624e19c012ac",
+      "from": "https://github.com/ollama/ollama/releases/download/v0.40.21/ollama-darwin.tgz"
+    },
+    {
+      "version": "1.9.1-m1",
+      "file": "splash-1.9.1-m1.tgz",
+      "size": 137211306,
+      "sha256": "9d12028bcb455cd5c3fda364be2c904c10576499db23e9bd368026b5da3b1289",
+      "from": "https://github.com/paperniuk/splash/releases/download/1.9.1-m1/splash-1.9.1-m1-arm64-macos26.tar.gz"
+    }
+  ]
 }

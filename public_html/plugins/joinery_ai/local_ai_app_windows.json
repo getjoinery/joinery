@@ -1,9 +1,9 @@
 {
-  "version": "0.2.10",
-  "file": "JoineryLocalAI-0.2.10-windows-x64-setup.exe",
-  "size": 1501762,
-  "sha256": "66f4efa41528e7e6c60d170722f312040df0dccc9e4aaab59c6d0b2177856d4a",
+  "version": "0.2.11",
+  "file": "JoineryLocalAI-0.2.11-windows-x64-setup.exe",
+  "size": 1506983,
+  "sha256": "3e1673ab7134916c1041bac43ce624ec3041b053c91a49e6e96026ef668fd950",
   "ollama_version": "0.40.21",
   "signed": false,
-  "from": "https://dev.getjoinery.com/static_files/local_ai/JoineryLocalAI-0.2.10-windows-x64-setup.exe"
+  "from": "https://build.getjoinery.com/uploads/JoineryLocalAI-0-2-11-windows-x64-setup_exe_29attnnw.bin"
 }

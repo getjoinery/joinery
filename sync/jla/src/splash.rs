@@ -15,6 +15,9 @@
 //! wants them under their own names; only the helper is downloaded, from
 //! Hugging Face, pinned like every other model file.
 //!
+//! **Splash itself** is downloaded too (`dist::SPLASH`), and only for a model
+//! here that has a plan: most Macs never fetch it.
+//!
 //! **One model in memory.** Two do not fit. Ollama is told to unload before
 //! Splash starts, and Splash is stopped before Ollama answers. Splash runs one
 //! model, so a request for the other one it knows restarts it.
@@ -28,6 +31,7 @@
 //! a Splash the person installed.
 
 use crate::direct::Reply;
+use crate::dist::{self, Dist};
 use crate::host;
 use crate::model::{download_pinned, ensure_disk, Progress};
 use crate::ollama::{truncate, ChatClient, ModelParts, Ollama, OllamaError, OllamaResult};
@@ -135,16 +139,6 @@ pub fn fits(chip: Option<&str>, macos: Option<(u32, u32)>) -> Option<bool> {
     (1..=2).contains(&generation).then(|| macos.is_some_and(|v| v >= MIN_MACOS))
 }
 
-/// The Splash inside the app (`Contents/Resources/splash`), or at `JLA_SPLASH`.
-fn bundled() -> Option<PathBuf> {
-    let root = match std::env::var_os("JLA_SPLASH") {
-        Some(p) => PathBuf::from(p),
-        None => std::env::current_exe().ok()?.parent()?.parent()?.join("Resources/splash"),
-    };
-    // Its programs show the real path in the list of processes.
-    root.join("install/launcher.py").exists().then(|| root.canonicalize().ok()).flatten()
-}
-
 struct Running {
     child: Child,
     plan: &'static str,
@@ -165,7 +159,10 @@ enum Fetch {
 }
 
 pub struct Splash {
+    /// The folder it is unpacked in.
     root: PathBuf,
+    /// The pinned copy the app downloads to `root`; None for one named by `JLA_SPLASH`.
+    pin: Option<&'static Dist>,
     version: String,
     /// False on an M1 or M2 whose macOS is too old: it then only says so.
     able: bool,
@@ -256,21 +253,32 @@ impl Runners {
 }
 
 impl Splash {
-    /// The app's Splash, on an M1 or M2 Mac whose app holds one. `dir` is the
-    /// app's folder, `models_dir` its Ollama's.
+    /// The app's Splash, on an M1 or M2 Mac: the pinned copy it downloads when
+    /// a model needs it, or the one at `JLA_SPLASH`. `dir` is the app's folder,
+    /// `models_dir` its Ollama's.
     pub fn for_this_computer(dir: &Path, models_dir: &Path) -> Option<Splash> {
         let able = fits(host::chip().as_deref(), host::macos_version())?;
-        Some(Splash::build(bundled()?, dir, models_dir, able, PORT, "https://huggingface.co", &PLANS))
+        // Its programs show the real path in the list of processes.
+        let (root, pin) = match std::env::var_os("JLA_SPLASH") {
+            Some(p) => (PathBuf::from(p).canonicalize().ok()?, None),
+            None => (dist::folder(&dir.canonicalize().ok()?, &dist::SPLASH), Some(&dist::SPLASH)),
+        };
+        Some(Splash::build(root, pin, dir, models_dir, able, PORT, "https://huggingface.co", &PLANS))
     }
 
-    fn build(root: PathBuf, dir: &Path, models_dir: &Path, able: bool, port: u16, hub: &str, plans: &'static [Plan]) -> Splash {
-        let version = fs::read(root.join("release.json"))
-            .ok()
-            .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
-            .and_then(|v| v["version"].as_str().map(str::to_string))
-            .unwrap_or_default();
+    #[allow(clippy::too_many_arguments)]
+    fn build(root: PathBuf, pin: Option<&'static Dist>, dir: &Path, models_dir: &Path, able: bool, port: u16, hub: &str, plans: &'static [Plan]) -> Splash {
+        let version = match pin {
+            Some(d) => d.version.to_string(),
+            None => fs::read(root.join("release.json"))
+                .ok()
+                .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+                .and_then(|v| v["version"].as_str().map(str::to_string))
+                .unwrap_or_default(),
+        };
         Splash {
             root,
+            pin,
             version,
             able,
             dir: dir.join("splash"),
@@ -312,16 +320,26 @@ impl Splash {
         self.plans.iter().find(|p| p.files[0].1.eq_ignore_ascii_case(first_file))
     }
 
-    /// What the helper adds to the download of a model a site describes; 0 for
-    /// one Splash has no plan for.
+    /// What the helper, and Splash itself while it is not here, add to the
+    /// download of a model a site describes; 0 for one Splash has no plan for.
     pub fn helper_bytes(&self, profile: &Value) -> u64 {
         let plan = profile["source"]["files"]
             .as_array()
             .and_then(|files| files.iter().find_map(|f| self.plan_with(f["sha256"].as_str()?)));
         match plan {
-            Some(p) if self.able => p.helper.files.iter().map(|f| f.size).sum(),
+            Some(p) if self.able => self.owed().map_or(0, |d| d.size) + p.helper.files.iter().map(|f| f.size).sum::<u64>(),
             _ => 0,
         }
+    }
+
+    /// The Splash still to download; None once it is unpacked.
+    fn owed(&self) -> Option<&'static Dist> {
+        self.pin.filter(|d| !self.root.join(d.program).exists())
+    }
+
+    /// Is everything there to answer with this plan?
+    fn ready(&self, plan: &Plan) -> bool {
+        self.owed().is_none() && self.helper_ready(plan)
     }
 
     fn helper_dir(&self, plan: &Plan) -> PathBuf {
@@ -334,12 +352,12 @@ impl Splash {
         plan.helper.files.iter().all(|f| fs::metadata(dir.join(f.name)).is_ok_and(|m| m.len() == f.size))
     }
 
-    /// Fetch the helpers the models here need, one at a time, on a thread of
-    /// its own. Called every half minute; `models` starts with the computer's own.
+    /// Fetch Splash and the helpers the models here need, one at a time, on a
+    /// thread of its own. Called every half minute; `models` starts with the computer's own.
     pub fn tend(self: &Arc<Self>, ollama: &Ollama, models: &[String]) {
         let plans: Vec<Option<&'static Plan>> = models.iter().map(|m| self.plan_for(ollama, m).map(|(p, _)| p)).collect();
         *self.own.lock().unwrap() = plans.first().copied().flatten();
-        let Some(plan) = plans.into_iter().flatten().find(|p| self.able && !self.helper_ready(p)) else { return };
+        let Some(plan) = plans.into_iter().flatten().find(|p| self.able && !self.ready(p)) else { return };
         {
             let mut fetch = self.fetch.lock().unwrap();
             match &*fetch {
@@ -351,7 +369,7 @@ impl Splash {
         }
         let me = self.clone();
         std::thread::spawn(move || {
-            let ended = match me.fetch_helper(plan) {
+            let ended = match me.fetch(plan) {
                 Ok(()) => Fetch::Idle,
                 Err(e) => Fetch::Failed(e.0, Instant::now()),
             };
@@ -359,13 +377,26 @@ impl Splash {
         });
     }
 
-    fn fetch_helper(&self, plan: &Plan) -> OllamaResult<()> {
+    fn fetch(&self, plan: &Plan) -> OllamaResult<()> {
+        let mut before = 0;
+        if let (Some(d), Some(home)) = (self.owed(), self.root.parent()) {
+            let total = d.size + plan.helper.files.iter().map(|f| f.size).sum::<u64>();
+            dist::ensure(home, d, |p| {
+                *self.fetch.lock().unwrap() = Fetch::Running(Progress { total, ..p });
+            })?;
+            dist::remove_others(home, d);
+            before = d.size;
+        }
+        self.fetch_helper(plan, before)
+    }
+
+    /// `before`: what was downloaded already, as part of the same wait.
+    fn fetch_helper(&self, plan: &Plan, mut before: u64) -> OllamaResult<()> {
         let dir = self.helper_dir(plan);
         fs::create_dir_all(&dir).map_err(|e| OllamaError(format!("making the helper's folder: {e}")))?;
         let missing = |f: &&HelperFile| !fs::metadata(dir.join(f.name)).is_ok_and(|m| m.len() == f.size);
         ensure_disk(&dir, plan.helper.files.iter().filter(missing).map(|f| f.size).sum())?;
-        let total = plan.helper.files.iter().map(|f| f.size).sum();
-        let mut before = 0;
+        let total = before + plan.helper.files.iter().map(|f| f.size).sum::<u64>();
         for f in plan.helper.files {
             let target = dir.join(f.name);
             if missing(&f) {
@@ -397,7 +428,7 @@ impl Splash {
         if !self.able {
             return Some(format!("Answering with Ollama. With macOS {}.{} or later this Mac answers about twice as fast.", MIN_MACOS.0, MIN_MACOS.1));
         }
-        if !self.helper_ready(plan) {
+        if !self.ready(plan) {
             return Some(match &*self.fetch.lock().unwrap() {
                 Fetch::Failed(why, _) => format!("Answering with Ollama: the helper for faster answers could not be downloaded ({}).", truncate(why, 120)),
                 Fetch::Running(p) => format!("Answering with Ollama while the helper for faster answers downloads ({}%).", p.percent()),
@@ -434,7 +465,7 @@ impl Splash {
         if self.ended_by_itself() {
             self.went_wrong("it stopped by itself");
         }
-        let plan = if self.resting() { None } else { self.plan_for(ollama, model).filter(|(p, _)| self.helper_ready(p)) };
+        let plan = if self.resting() { None } else { self.plan_for(ollama, model).filter(|(p, _)| self.ready(p)) };
         let Some((plan, parts)) = plan else {
             self.stop();
             return None;
@@ -515,7 +546,7 @@ impl Splash {
                 cmd.env(name, v);
             }
         }
-        // The app's files are not this user's to write to, so no compiled Python beside them.
+        // No compiled Python beside its files: the folder stays as it was unpacked.
         cmd.env("HOME", &home).env("HF_HOME", home.join("hf")).env("HF_HUB_OFFLINE", "1").env("PYTHONDONTWRITEBYTECODE", "1");
         // Splash ends by itself once this process is gone, however that came.
         cmd.env("SPLASH_APP_PID", std::process::id().to_string());
@@ -953,7 +984,7 @@ pub(crate) mod tests {
             });
             // Free at this moment; the stand-in takes it.
             let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
-            let splash = Splash::build(root.canonicalize().unwrap(), &dir, &dir.join("models"), true, port, &format!("http://127.0.0.1:{hub}"), plans);
+            let splash = Splash::build(root.canonicalize().unwrap(), None, &dir, &dir.join("models"), true, port, &format!("http://127.0.0.1:{hub}"), plans);
             let ollama = format!("http://127.0.0.1:{ollama}");
             let runners = Runners { ollama: Arc::new(Ollama::external(&ollama, dir.join("models"))), splash: Some(Arc::new(splash)) };
             Rig { dir, ollama, runners, asked }
@@ -966,7 +997,7 @@ pub(crate) mod tests {
         /// The same Splash once more, not started, on a Mac it can run on or not.
         pub(crate) fn another(&self, able: bool) -> Splash {
             let s = self.splash();
-            Splash::build(s.root.clone(), &self.dir, &self.dir.join("models"), able, s.port, &s.hub, s.plans)
+            Splash::build(s.root.clone(), s.pin, &self.dir, &self.dir.join("models"), able, s.port, &s.hub, s.plans)
         }
 
         pub(crate) fn with_helper(self) -> Rig {
@@ -1164,6 +1195,48 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn splash_is_downloaded_only_for_a_model_it_knows_and_answers_once_it_is_here() {
+        let mut rig = Rig::new("fetch");
+        // The stand-in Splash, packed as the real one is, in a folder of its own.
+        let (made, home) = (rig.dir.join("Splash App"), rig.dir.join("home of it"));
+        let tgz = rig.dir.join("splash.tgz");
+        assert!(std::process::Command::new("tar").arg("-czf").arg(&tgz).arg("-C").arg(&rig.dir).arg("Splash App").status().unwrap().success());
+        let body = fs::read(&tgz).unwrap();
+        fs::remove_dir_all(&made).unwrap();
+        let leak = |s: String| -> &'static str { Box::leak(s.into_boxed_str()) };
+        let pin: &'static Dist = Box::leak(Box::new(Dist {
+            version: "9.9.8",
+            file: "splash-9.9.8.tgz",
+            url: leak(crate::model::tests::serve(body.clone())),
+            spare: None,
+            size: body.len() as u64,
+            sha256: leak(sha_of(&body)),
+            unpacked: 1000,
+            ..dist::SPLASH.clone()
+        }));
+        fs::create_dir_all(home.join("splash-9.9.7")).unwrap();
+        let old = rig.splash().clone();
+        let root = dist::folder(&home.canonicalize().unwrap(), pin);
+        rig.runners.splash = Some(Arc::new(Splash::build(root, Some(pin), &rig.dir, &rig.dir.join("models"), true, old.port, &old.hub, old.plans)));
+
+        let known = json!({"source": {"files": [{"sha256": sha_of(b"the model")}]}});
+        assert_eq!(rig.splash().helper_bytes(&known), 10 + pin.size, "the page counts it while it is not here");
+        rig.splash().tend(&rig.runners.ollama, &["another".into()]);
+        assert!(matches!(*rig.splash().fetch.lock().unwrap(), Fetch::Idle), "a model it has no plan for fetches nothing");
+
+        let rig = rig.with_helper();
+        assert!(rig.splash().owed().is_none() && !home.join("splash-9.9.7").exists(), "it is there before its helper, and the older one gone");
+        assert_eq!(rig.splash().helper_bytes(&known), 10);
+        assert_eq!(rig.splash().note().unwrap(), "Answering with Splash 9.9.8.");
+        assert_eq!(rig.ask("known"), "splash");
+        // Removed by hand while it rests: Ollama answers, and it is fetched again.
+        rig.splash().stop();
+        fs::remove_dir_all(home.join("splash-9.9.8")).unwrap();
+        assert_eq!(rig.ask("known"), "ollama");
+        assert_eq!(rig.splash().failures(), 0);
+    }
+
+    #[test]
     fn a_time_to_keep_a_model_that_splash_cannot_read_is_left_out() {
         let rig = Rig::new("keep");
         for (value, want) in [("1h", Some("1h")), ("90s", Some("90s")), ("-1", None), ("1h30m", None), ("h", None), ("", None)] {
@@ -1178,9 +1251,9 @@ pub(crate) mod tests {
     #[ignore = "downloads 2.5 GB from Hugging Face"]
     fn the_real_helpers_download_and_match_their_pins() {
         let dir = std::env::temp_dir().join(format!("jla-real-helpers-{}", std::process::id()));
-        let s = Splash::build(dir.clone(), &dir, &dir, true, 1, "https://huggingface.co", &PLANS);
+        let s = Splash::build(dir.clone(), None, &dir, &dir, true, 1, "https://huggingface.co", &PLANS);
         for p in &PLANS {
-            s.fetch_helper(p).unwrap_or_else(|e| panic!("{}: {e}", p.key));
+            s.fetch_helper(p, 0).unwrap_or_else(|e| panic!("{}: {e}", p.key));
             assert!(s.helper_ready(p));
         }
         let _ = fs::remove_dir_all(&dir);

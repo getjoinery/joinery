@@ -52,10 +52,10 @@
 //! not come back (macOS asks on the screen whether the app may, after every
 //! update of it) is said to wait for that (`while_it_waits`).
 
+use crate::dist;
 use crate::host;
 use crate::model::{self, Progress};
 use crate::ollama::Ollama;
-use crate::ollama_dist;
 use crate::others::{self, Asked};
 use crate::profiles::{self, Computer};
 use crate::relay::{self, Outcome};
@@ -712,10 +712,8 @@ impl Agent {
         }
         if !self.old_ollamas_removed {
             self.old_ollamas_removed = true;
-            if let Some(folder) = self.ollama.exe().and_then(|e| e.parent()) {
-                if ollama_dist::for_this_platform().is_some() {
-                    ollama_dist::remove_others(self.store.dir(), folder);
-                }
+            if let Some(d) = dist::ollama().filter(|_| self.ollama.exe().is_some()) {
+                dist::remove_others(self.store.dir(), d);
             }
         }
         if matches!(prep, Prep::Done(m) if *m == model) {
@@ -929,8 +927,8 @@ impl Agent {
         if exe.exists() {
             return None;
         }
-        let Some(dist) = ollama_dist::for_this_platform() else {
-            return Some(State::Problem("Joinery Local AI's Ollama is missing from the app. Reinstall the app.".into()));
+        let Some(d) = dist::ollama() else {
+            return Some(State::Problem("Joinery Local AI has no Ollama for this kind of computer.".into()));
         };
         let current = self.dist.lock().unwrap().clone();
         match current {
@@ -944,11 +942,11 @@ impl Agent {
         let dir = self.store.dir().to_path_buf();
         std::thread::spawn(move || {
             let progress_to = state.clone();
-            let result = ollama_dist::ensure(&dir, dist, |p| {
+            let result = dist::ensure(&dir, d, |p| {
                 *progress_to.lock().unwrap() = Prep::Running(p);
             });
             *state.lock().unwrap() = match result {
-                Ok(_) => Prep::Done(dist.version.to_string()),
+                Ok(_) => Prep::Done(d.version.to_string()),
                 Err(e) => Prep::Failed(e.0, Instant::now()),
             };
         });

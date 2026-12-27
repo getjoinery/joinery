@@ -3,15 +3,11 @@
 #
 #   bash sync/packaging/macos-localai/build.sh   -> sync/target/packaging/macos-localai/
 #
-# Apple silicon only (arm64). The app carries its own Ollama: the standalone
-# build Ollama publishes (ollama-darwin.tgz, MIT), pinned below by version and
-# SHA-256, unpacked into Contents/Resources/ollama. The app runs it on
-# 127.0.0.1:11439 with its own models folder (sync/jla/src/ollama.rs).
-#
-# It carries Splash too, pinned the same way and unpacked into
-# Contents/Resources/splash: the program that answers instead of Ollama on an M1
-# or M2 Mac with macOS 26.4 or later (sync/jla/src/splash.rs, whose settings were
-# measured with this version: change the two together). Other Macs never start it.
+# Apple silicon only (arm64). The installer carries only the app. The app
+# downloads the programs that run a model itself, Ollama and (for an M1 or M2
+# Mac whose model it helps) Splash, each pinned by version, size and SHA-256 in
+# sync/jla/src/dist.rs. This build names those files in local_ai_app.json too,
+# so the publishing site keeps the spare copies the app falls back on.
 #
 # The .pkg asks for the administrator password once, because it does what a
 # dragged-in app cannot: a boot-time service raising the graphics memory limit,
@@ -47,13 +43,23 @@ MIN_MACOS="13.0"
 MIN_MEMORY_GB=8
 TARGET=aarch64-apple-darwin
 
-OLLAMA_VERSION="0.40.21"
-OLLAMA_URL="https://github.com/ollama/ollama/releases/download/v$OLLAMA_VERSION/ollama-darwin.tgz"
-OLLAMA_SHA256="f6eb3742fafa6ed9bfe337ddcb8047a4fc369bb75f4eb4097761624e19c012ac"
-
-SPLASH_VERSION="1.9.1-m1"
-SPLASH_URL="https://github.com/paperniuk/splash/releases/download/$SPLASH_VERSION/splash-$SPLASH_VERSION-arm64-macos26.tar.gz"
-SPLASH_SHA256="9d12028bcb455cd5c3fda364be2c904c10576499db23e9bd368026b5da3b1289"
+# The programs the app downloads on a Mac, as it pins them: their versions, and
+# the list for local_ai_app.json.
+ENGINES="$(python3 - "$JD_SYNC_DIR/jla/src/dist.rs" <<'PY'
+import json, re, sys
+source = open(sys.argv[1]).read()
+out = []
+for name in ("OLLAMA_MACOS", "SPLASH"):
+    block = re.search(r"pub static %s: Dist = Dist \{\n(.*?)\n\};" % name, source, re.S).group(1)
+    text = lambda field: re.search(r'^    %s: "([^"]+)",$' % field, block, re.M).group(1)
+    size = int(re.search(r"^    size: ([0-9_]+),$", block, re.M).group(1).replace("_", ""))
+    out.append({"version": text("version"), "file": text("file"), "size": size, "sha256": text("sha256"), "from": text("url")})
+print(json.dumps(out))
+PY
+)"
+engine_version() { python3 -c 'import json, sys; print(json.loads(sys.argv[1])[int(sys.argv[2])]["version"])' "$ENGINES" "$1"; }
+OLLAMA_VERSION="$(engine_version 0)"
+SPLASH_VERSION="$(engine_version 1)"
 
 TARGET_DIR="${CARGO_TARGET_DIR:-$JD_SYNC_DIR/target}"
 OUT="${OUT_DIR:-$TARGET_DIR/packaging/macos-localai}"
@@ -61,7 +67,6 @@ STAGE="$OUT/stage"
 ROOT="$STAGE/root"
 APP="$ROOT/Applications/$APP_NAME.app"
 PKG="$OUT/JoineryLocalAI-$JD_VERSION-macos-arm64.pkg"
-CACHE="$OUT/cache"
 
 if [ -n "${MACOS_NOTARY_PROFILE:-}" ] && [ -z "${MACOS_INSTALLER_IDENTITY:-}" ]; then
 	echo "error: notarization needs a signed installer; set MACOS_INSTALLER_IDENTITY too" >&2
@@ -76,37 +81,9 @@ fi
 MACOSX_DEPLOYMENT_TARGET="$MIN_MACOS" cargo build --release --locked \
 	--manifest-path "$JD_SYNC_DIR/Cargo.toml" --target-dir "$TARGET_DIR" --target "$TARGET" -p jla
 
-# Have the file at $1 be the download from $2 with the SHA-256 $3, or stop.
-pinned() {
-	local file="$1" url="$2" want="$3" got
-	if [ ! -f "$file" ] || [ "$(shasum -a 256 "$file" | cut -d' ' -f1)" != "$want" ]; then
-		curl -fsSL -o "$file.part" "$url"
-		mv "$file.part" "$file"
-	fi
-	got="$(shasum -a 256 "$file" | cut -d' ' -f1)"
-	if [ "$got" != "$want" ]; then
-		echo "error: $(basename "$file") is $got, not the pinned $want" >&2
-		rm -f "$file"
-		exit 1
-	fi
-}
-echo "--- Ollama $OLLAMA_VERSION and Splash $SPLASH_VERSION ---"
-mkdir -p "$CACHE"
-TGZ="$CACHE/ollama-darwin-$OLLAMA_VERSION.tgz"
-pinned "$TGZ" "$OLLAMA_URL" "$OLLAMA_SHA256"
-SPLASH_TGZ="$CACHE/splash-$SPLASH_VERSION.tgz"
-pinned "$SPLASH_TGZ" "$SPLASH_URL" "$SPLASH_SHA256"
-
 rm -rf "$STAGE"
-mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources/ollama" "$APP/Contents/Resources/splash"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$TARGET_DIR/$TARGET/release/joinery-local-ai" "$APP/Contents/MacOS/joinery-local-ai"
-tar xzf "$TGZ" -C "$APP/Contents/Resources/ollama"
-test -x "$APP/Contents/Resources/ollama/ollama"
-tar xzf "$SPLASH_TGZ" -C "$APP/Contents/Resources/splash" --strip-components 1
-# What the app starts, the version it reports, and the notices its licences ask for.
-for f in python/bin/python3 install/launcher.py engine/splash release.json LICENSE THIRD_PARTY_NOTICES; do
-	test -e "$APP/Contents/Resources/splash/$f" || { echo "error: Splash's download holds no $f" >&2; exit 1; }
-done
 cp "$HERE/uninstall.sh" "$APP/Contents/Resources/uninstall.sh"
 chmod 755 "$APP/Contents/MacOS/joinery-local-ai" "$APP/Contents/Resources/uninstall.sh"
 
@@ -140,13 +117,6 @@ if [ -n "${MACOS_SIGN_IDENTITY:-}" ]; then
 else
 	sign=(codesign --force --sign -)
 fi
-# Inside out. Ollama's own files carry Ollama's signature, Splash's none; under a
-# Developer ID they are signed again as ours, so the bundle's hardened runtime
-# admits them.
-if [ -n "${MACOS_SIGN_IDENTITY:-}" ]; then
-	find "$APP/Contents/Resources/ollama" "$APP/Contents/Resources/splash" -type f \( -perm -u+x -o -name '*.dylib' -o -name '*.so' \) -print0 |
-		xargs -0 -n1 "${sign[@]}"
-fi
 "${sign[@]}" "$APP"
 codesign --verify --strict --verbose=1 "$APP"
 
@@ -179,23 +149,21 @@ fi
 (cd "$OUT" && shasum -a 256 "$(basename "$PKG")" >SHA256SUMS)
 
 # What sites link to: committed as public_html/plugins/joinery_ai/local_ai_app.json.
-# The .pkg goes into the publishing site's static_files/local_ai/ (LocalAiAppPublisher);
+# The .pkg is uploaded on the publishing site's Files page (LocalAiAppPublisher fetches it);
 # the next publish checks it is there before it ships the pin.
-pkg_sha="$(shasum -a 256 "$PKG" | cut -d' ' -f1)"
-pkg_size="$(stat -f %z "$PKG")"
-cat >"$OUT/local_ai_app.json" <<JSON
-{
-  "version": "$JD_VERSION",
-  "file": "$(basename "$PKG")",
-  "size": $pkg_size,
-  "sha256": "$pkg_sha",
-  "ollama_version": "$OLLAMA_VERSION",
-  "splash_version": "$SPLASH_VERSION",
-  "min_macos": "$MIN_MACOS",
-  "min_memory_gb": $MIN_MEMORY_GB,
-  "signed": $([ -n "${MACOS_INSTALLER_IDENTITY:-}" ] && echo true || echo false)
-}
-JSON
+PKG_SHA="$(shasum -a 256 "$PKG" | cut -d' ' -f1)" PKG_SIZE="$(stat -f %z "$PKG")" PKG_FILE="$(basename "$PKG")" \
+VERSION="$JD_VERSION" MIN_MACOS="$MIN_MACOS" MIN_MEMORY_GB="$MIN_MEMORY_GB" ENGINES="$ENGINES" \
+SIGNED="${MACOS_INSTALLER_IDENTITY:+yes}" python3 - >"$OUT/local_ai_app.json" <<'PY'
+import json, os
+e = os.environ
+engines = json.loads(e["ENGINES"])
+print(json.dumps({
+    "version": e["VERSION"], "file": e["PKG_FILE"], "size": int(e["PKG_SIZE"]), "sha256": e["PKG_SHA"],
+    "ollama_version": engines[0]["version"], "splash_version": engines[1]["version"],
+    "min_macos": e["MIN_MACOS"], "min_memory_gb": int(e["MIN_MEMORY_GB"]), "signed": bool(e["SIGNED"]),
+    "engines": engines,
+}, indent=2))
+PY
 echo "built: $PKG"
 echo "then: copy $OUT/local_ai_app.json to public_html/plugins/joinery_ai/ and commit it;"
-echo "      copy $(basename "$PKG") into static_files/local_ai/ on the publishing site; publish."
+echo "      upload $(basename "$PKG") on the publishing site's Files page, with its address as from (sync/packaging/README.md); publish."

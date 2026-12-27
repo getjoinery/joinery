@@ -8,8 +8,8 @@
 # it is paired with (each site is told, and the passwords go from the
 # keychain). Then this removes the login
 # item, the graphics memory service (and puts back the limit there before), the
-# app, and the person's app folder with its downloaded models unless
-# --keep-models.
+# app, and the person's app folder. --keep-models keeps that folder with its
+# models, less the programs that ran them.
 set -u
 LABEL="com.getjoinery.localai"
 GPU_LABEL="com.getjoinery.localai.gpu-limit"
@@ -31,7 +31,7 @@ for uid in $(ps -axo uid=,comm= | awk '/joinery-local-ai$/ {print $1}' | sort -u
 	launchctl bootout "gui/$uid/$LABEL" 2>/dev/null || true
 done
 pkill -x joinery-local-ai 2>/dev/null || true
-RUNNERS="Joinery Local AI.app/Contents/Resources/(ollama|splash)/"
+RUNNERS="Joinery Local AI(\.app/Contents/Resources/(ollama|splash)|/(ollama|splash)-[^/]+)/"
 pkill -f "$RUNNERS" 2>/dev/null || true
 
 # Leave every site. The app is stopped, so this run is the only copy and is
@@ -75,11 +75,18 @@ rm -rf "$STATE_DIR"
 rm -rf "/Applications/Joinery Local AI.app"
 pkgutil --forget com.getjoinery.localai >/dev/null 2>&1 || true
 
-if [ "$KEEP" -eq 0 ] && [ -n "$WHO" ]; then
+if [ -n "$WHO" ]; then
 	home=$(dscl . -read "/Users/$WHO" NFSHomeDirectory 2>/dev/null | awk '{print $2}')
-	if [ -n "$home" ] && [ -d "$home/Library/Application Support/Joinery Local AI" ]; then
-		rm -rf "$home/Library/Application Support/Joinery Local AI"
+	folder="$home/Library/Application Support/Joinery Local AI"
+	if [ -n "$home" ] && [ -d "$folder" ]; then
+		if [ "$KEEP" -eq 1 ]; then
+			rm -rf "$folder"/ollama-* "$folder"/splash-*
+		else
+			rm -rf "$folder"
+		fi
 	fi
+fi
+if [ "$KEEP" -eq 0 ] && [ -n "$WHO" ]; then
 	sudo -H -u "$WHO" security delete-generic-password -s com.joinery.localai >/dev/null 2>&1 || true
 fi
 echo "Joinery Local AI is removed."

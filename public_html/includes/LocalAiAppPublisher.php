@@ -20,9 +20,14 @@
  * installer stays there: a site on an older release asks for the one its own
  * code names.
  *
+ * The app downloads the programs that run a model (Ollama, Splash) from their
+ * publishers. The Mac's pin also lists those files under `engines`, and the
+ * same folder serves a copy of each, which the app falls back on. They are held
+ * to the same rules as the installer; their `from` is the publisher's address.
+ *
  * Behaviour contract, over every pin file that exists:
  * - No pin file in the tree: STATUS_ABSENT.
- * - Each installer a pin names is in static_files/local_ai/ with its SHA-256:
+ * - Each file a pin names is in static_files/local_ai/ with its SHA-256:
  *   STATUS_SKIPPED.
  * - One is not, and its pin has a `from`: it is fetched from there and served
  *   only when its SHA-256 is the pin's: STATUS_FETCHED. The committed hash is
@@ -32,13 +37,14 @@
  *   download button that leads nowhere.
  *
  * A site that republishes the release it received (getjoinery.com) fetches each
- * installer the received pin files name from its upstream (the upgrade_source
+ * file the received pin files name from its upstream (the upgrade_source
  * setting), keeps it only when the SHA-256 matches, and serves it from its own
  * static_files/local_ai/ (STATUS_FETCHED when any was fetched). A received
  * file it cannot serve is STATUS_FAILED, for the same reason.
  *
  * publish() never throws; it reports a status and the caller decides.
  *
+ * @version 1.4 - a pin's `engines`: copies of the programs the app downloads
  * @version 1.3 - writes in static_files/ as the web user, whose folder it is (WebFolder)
  * @version 1.2 - a pin's `from`: the publishing site fetches an installer it does not have
  * @version 1.1 - one pin file per platform (PIN_FILES); INSTALLER_PATTERN takes the Windows setup .exe
@@ -57,6 +63,9 @@ class LocalAiAppPublisher {
 	/** An installer's file name: the Mac .pkg or the Windows setup .exe. */
 	const INSTALLER_PATTERN = '/^JoineryLocalAI-\d+\.\d+\.\d+(-[a-z]+\.\d+)?-(macos-arm64\.pkg|windows-x64-setup\.exe)$/';
 
+	/** The file name of a copy of a program the app downloads. */
+	const ENGINE_PATTERN = '/^(ollama|splash)-[a-z0-9][a-z0-9.-]*\.(tgz|zip)$/D';
+
 	/** Forwards utils/local_ai_app.php makes before it stops looking upstream. */
 	const MAX_HOPS = 4;
 
@@ -71,7 +80,7 @@ class LocalAiAppPublisher {
 		$results = array();
 		foreach (self::PIN_FILES as $pin_file) {
 			if (file_exists($root . '/' . $pin_file)) {
-				$results[] = self::publishOne($root, $pin_file, $say, $opts);
+				array_push($results, ...self::publishPin($root, $pin_file, $say, $opts));
 			}
 		}
 		if (!$results) {
@@ -87,21 +96,31 @@ class LocalAiAppPublisher {
 			'file' => $files[0] ?? null, 'files' => $files);
 	}
 
+	/** Publish the installer one pin file names, then the copies it lists. One result for each. */
+	private static function publishPin($root, $pin_file, callable $say, array $opts) {
+		$pin = self::readPin($root . '/' . $pin_file);
+		if ($pin === null) {
+			$msg = 'Joinery Local AI: FAILED - ' . $pin_file . ' is not whole (file, size and sha256 are needed, and from too for each of its engines)';
+			$say($msg);
+			return array(array('status' => self::STATUS_FAILED, 'message' => $msg, 'file' => null));
+		}
+		$results = array();
+		foreach (array_merge(array($pin), $pin['engines']) as $named) {
+			$results[] = self::publishOne($root, $pin_file, $named, $say, $opts);
+		}
+		return $results;
+	}
+
 	/**
-	 * Check the installer one pin file names; when it is not served yet, fetch
-	 * it: a republishing site from its upstream, a publishing one from the
-	 * pin's `from`.
+	 * Check one file a pin names; when it is not served yet, fetch it: a
+	 * republishing site from its upstream, a publishing one from its `from`.
 	 */
-	private static function publishOne($root, $pin_file, callable $say, array $opts) {
+	private static function publishOne($root, $pin_file, array $pin, callable $say, array $opts) {
 		$result = function ($status, $message, $file = null) {
 			return array('status' => $status, 'message' => $message, 'file' => $file);
 		};
 		$static_dir = $root . '/' . self::STATIC_SUBDIR;
 		try {
-			$pin = self::readPin($root . '/' . $pin_file);
-			if ($pin === null) {
-				throw new Exception($pin_file . ' is not whole (file, size and sha256 are needed)');
-			}
 			$file = $pin['file'];
 			if (self::fileHas($static_dir . '/' . $file, $pin['sha256'])) {
 				$msg = 'Joinery Local AI: ' . $file . ' already served - unchanged';
@@ -143,13 +162,32 @@ class LocalAiAppPublisher {
 	/**
 	 * What a pin file (local_ai_app.json, local_ai_app_windows.json) records,
 	 * or null when it is not whole. `from` is '' when the pin gives none; one
-	 * that is not an https address makes the pin not whole.
+	 * that is not an https address makes the pin not whole, and so does an entry
+	 * of `engines` that is not whole or gives none.
 	 *
-	 * @return array{version:string, file:string, size:int, sha256:string, from:string}|null
+	 * @return array{version:string, file:string, size:int, sha256:string, from:string, engines:array}|null
 	 */
 	public static function readPin($path) {
 		$v = json_decode((string)@file_get_contents($path), true);
-		if (!is_array($v) || !preg_match(self::INSTALLER_PATTERN, (string)($v['file'] ?? ''))
+		$pin = self::readEntry($v, self::INSTALLER_PATTERN);
+		$engines = is_array($v) ? ($v['engines'] ?? array()) : null;
+		if ($pin === null || !is_array($engines)) {
+			return null;
+		}
+		$pin['engines'] = array();
+		foreach ($engines as $e) {
+			$e = self::readEntry($e, self::ENGINE_PATTERN);
+			if ($e === null || $e['from'] === '') {
+				return null;
+			}
+			$pin['engines'][] = $e;
+		}
+		return $pin;
+	}
+
+	/** One named file of a pin, or null when it is not whole. */
+	private static function readEntry($v, $pattern) {
+		if (!is_array($v) || !preg_match($pattern, (string)($v['file'] ?? ''))
 			|| !preg_match('/^[0-9a-f]{64}$/', (string)($v['sha256'] ?? '')) || (int)($v['size'] ?? 0) <= 0
 			|| (isset($v['from']) && (!is_string($v['from']) || !preg_match('#^https://[^/\s]+/\S+\z#', $v['from'])))) {
 			return null;
@@ -169,7 +207,7 @@ class LocalAiAppPublisher {
 			try {
 				$fill($tmp);
 				if (!self::fileHas($tmp, $sha)) {
-					throw new Exception($from . ' is not the installer ' . $pin_file . ' names (its SHA-256 differs)');
+					throw new Exception($from . ' is not the ' . $file . ' ' . $pin_file . ' names (its SHA-256 differs)');
 				}
 				if (!chmod($tmp, 0644) || !rename($tmp, $dir . '/' . $file)) {
 					throw new Exception('cannot serve ' . $file . ' from ' . $dir);
