@@ -173,7 +173,9 @@ complete, shows its receipt, empties the cart, and signs in the account the
 completion made for a guest (the record's `made_user_id`). A paid session it
 cannot complete (no open record, made for someone else, a line that no longer
 loads) is kept as a paid order with no lines and emailed to the operator with
-the reason.
+the reason. A test-mode session with no order and no checkout record here was
+started by another site on the same Stripe account (each keeps a test
+endpoint, and each gets every test event), so it is logged and makes nothing.
 
 A payment that was taken but cannot be completed as recorded (billing as an
 account the buyer was not signed in to when they paid, a coupon gone invalid,

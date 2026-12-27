@@ -35,6 +35,7 @@
  *
  * Run: php plugins/store/tests/stripe_webhook_test.php [base_url] [origin_ip]
  *
+ * @version 1.3.2 - another site's test-mode session makes nothing here; an unmatched live one is still kept; the replay case's session is this site's (a record made for someone else)
  * @version 1.3.1 - the customer it makes at Stripe's test side is removed
  * @version 1.3.0 - signs with the test-mode webhook secret where the site has no live one: a test-mode-only
  *   site (dev) skipped every HTTP case
@@ -247,8 +248,10 @@ harness_call_logic_ok('plugins/store/admin/logic/admin_product_edit_logic.php', 
 $widget = new Product($widget_id, TRUE);
 
 $sess_a = 'cs_test_sw_' . $run_id . '_a';
-harness_defer(function () use ($sess_a) {
-	DbConnector::get_instance()->get_db_link()->prepare('DELETE FROM gpr_gateway_payment_records WHERE gpr_ref = ?')->execute(array($sess_a));
+// The replay case's session (below) has a record too, so it is this site's.
+$sess_c = 'cs_test_sw_' . $run_id . '_c';
+harness_defer(function () use ($sess_a, $sess_c) {
+	DbConnector::get_instance()->get_db_link()->prepare('DELETE FROM gpr_gateway_payment_records WHERE gpr_ref IN (?, ?)')->execute(array($sess_a, $sess_c));
 });
 $_SESSION['usr_user_id'] = (int)$subscriber->key;
 $_SESSION['permission'] = 0;
@@ -261,7 +264,10 @@ $cart->add_item($widget, array('product_version' => $widget->get_product_version
 $cart->determine_billing_user(array('billing_first_name' => 'Sw', 'billing_last_name' => 'Buyer',
 	'billing_email' => $subscriber->get('usr_email')), false);
 // The checkout's own POST makes this write inside rule_checked_write() (cart_charge_logic.php); so does the test.
-SystemBase::rule_checked_write(function () use ($cart, $sess_a) { $cart->record_payment($sess_a, 'stripe_checkout'); });
+SystemBase::rule_checked_write(function () use ($cart, $sess_a, $sess_c) {
+	$cart->record_payment($sess_a, 'stripe_checkout');
+	$cart->record_payment($sess_c, 'stripe_checkout');
+});
 $cart->clear_cart();
 $_SESSION = array();
 GatewayPaymentRecord::$session_id_stand_in = null;
@@ -320,13 +326,14 @@ check($r['status'] === 400, 'webhook with no signature header is rejected (400)'
 
 // --- a replayed event id is suppressed ------------------------------------
 
-$sess_c = 'cs_test_sw_' . $run_id . '_c';
+// Its record was made for the subscriber and the session names the admin, so
+// it cannot be completed and is kept as a paid order with no lines.
 $payload_c = sw_event('evt_sw_' . $run_id . '_dup', 'checkout.session.completed', array(
 	'id'                  => $sess_c,
 	'object'              => 'checkout.session',
 	'amount_total'        => 1500,
 	'currency'            => 'usd',
-	'client_reference_id' => (string)$subscriber->key,
+	'client_reference_id' => (string)$admin->key,
 	'payment_intent'      => 'pi_swdup_' . $run_id,
 	'subscription'        => null,
 ));
@@ -344,6 +351,51 @@ check(WebhookLog::isDuplicate('evt_sw_' . $run_id . '_dup'), 'processed event id
 $r2 = sw_post($payload_c, $header_c); // byte-identical replay
 check($r2['status'] === 200, 'replayed event returns 200 (suppressed, not an error)', 'status ' . $r2['status']);
 check(count(sw_order_ids_for_session($sess_c)) === 1, 'the replay created no second order', 'orders: ' . count(sw_order_ids_for_session($sess_c)));
+
+// --- another site's test-mode session makes nothing here -------------------
+// Sites that share one Stripe account each get every test event. A test-mode
+// session with no order and no record here was started elsewhere; a live one
+// with neither is still kept, so a real payment is never dropped.
+
+$sess_e = 'cs_test_sw_' . $run_id . '_elsewhere';
+$payload_e = sw_event('evt_sw_' . $run_id . '_elsewhere', 'checkout.session.completed', array(
+	'id'                  => $sess_e,
+	'object'              => 'checkout.session',
+	'livemode'            => false,
+	'amount_total'        => 500,
+	'currency'            => 'usd',
+	'client_reference_id' => null,
+	'payment_intent'      => 'pi_swe_' . $run_id,
+	'subscription'        => null,
+));
+$r = sw_post($payload_e, sw_sign_header($payload_e, $endpoint_secret));
+foreach (sw_order_ids_for_session($sess_e) as $oid) {
+	harness_register_row('ord_orders', 'ord_order_id', $oid);
+}
+check($r['status'] === 200, 'another site\'s test-mode session is accepted (200)', 'status ' . $r['status']);
+check(count(sw_order_ids_for_session($sess_e)) === 0, 'another site\'s test-mode session makes no order here',
+	'orders: ' . count(sw_order_ids_for_session($sess_e)));
+check(WebhookLog::isDuplicate('evt_sw_' . $run_id . '_elsewhere'), 'it is recorded as handled, so Stripe does not send it again');
+
+$sess_f = 'cs_live_sw_' . $run_id . '_unmatched';
+$payload_f = sw_event('evt_sw_' . $run_id . '_live_unmatched', 'checkout.session.completed', array(
+	'id'                  => $sess_f,
+	'object'              => 'checkout.session',
+	'livemode'            => true,
+	'amount_total'        => 500,
+	'currency'            => 'usd',
+	'client_reference_id' => null,
+	'payment_intent'      => 'pi_swf_' . $run_id,
+	'subscription'        => null,
+));
+$r = sw_post($payload_f, sw_sign_header($payload_f, $endpoint_secret));
+foreach (sw_order_ids_for_session($sess_f) as $oid) {
+	harness_register_row('ord_orders', 'ord_order_id', $oid);
+}
+check($r['status'] === 200, 'an unmatched live session is accepted (200)', 'status ' . $r['status']);
+$kept_f = Order::GetByStripeSession($sess_f);
+check($kept_f && $kept_f->key && strpos((string)$kept_f->get('ord_error'), 'Paid at Stripe Checkout') === 0,
+	'an unmatched live session is kept as a paid order for the operator', $kept_f ? (string)$kept_f->get('ord_error') : 'no order');
 
 // --- a session the buyer's return already completed gets no second order ---
 

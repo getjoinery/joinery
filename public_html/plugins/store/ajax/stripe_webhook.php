@@ -103,6 +103,16 @@ try {
                     return;
                 }
 
+                // A test-mode session this site never started (no order and
+                // no checkout record of any age here) is another site's:
+                // sites that share one Stripe account each have a test
+                // endpoint, and each gets every test event. A live one still
+                // goes on, so no real payment is ever dropped.
+                if (!$order && empty($sessionobject->livemode) && !GatewayPaymentRecord::GetByRef((string)$sessionobject->id)) {
+                    error_log("Stripe webhook: test-mode Checkout session {$sessionobject->id} was not started here; not this site's");
+                    return;
+                }
+
                 // A paid session it could not complete (no open checkout
                 // record, made for someone else, a line that no longer loads):
                 // its payment is kept as an order with no lines, and the
