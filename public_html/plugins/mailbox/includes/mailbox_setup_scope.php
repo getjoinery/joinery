@@ -14,6 +14,8 @@
  * expected to cache (see the reader's setup_status action); this file always
  * answers live.
  *
+ * @version 1.10 - a mailbox forwards only when a destination is off this site; a forward-only mailbox with
+ *   nothing outside gets no Forwarding and no Sending group
  * @version 1.9 - takes no relay URL: the relay card links to the Server tab itself
  * @version 1.8 - the signing program's row is host.checker (rspamd)
  * @version 1.7 - a mailbox needs the relay when its domain has the Seal at the
@@ -48,7 +50,7 @@ require_once(PathHelper::getIncludePath('plugins/mailbox/data/inbound_imap_accou
  *
  * @param int $alias_id The mailbox (alias) to check.
  * @return array|null Null when the alias does not resolve. Otherwise:
- *   address, domain, mode, forwards (bool), arrival ('imap'|'webhook'|'postfix'),
+ *   address, domain, mode, forwards (bool: a destination is off this site), arrival ('imap'|'webhook'|'postfix'),
  *   imap (InboundImapAccount|null), receiving (rows), forwarding (rows).
  */
 function mailbox_setup_scoped_rows(int $alias_id): ?array {
@@ -68,7 +70,16 @@ function mailbox_setup_scoped_rows(int $alias_id): ?array {
 
 	$is_imap  = (bool)$domain->get('ied_is_imap_source');
 	$mode     = $alias->get('iea_delivery_mode') ?: InboundEmailAlias::MODE_FORWARD;
-	$forwards = in_array($mode, array(InboundEmailAlias::MODE_FORWARD,
+	// A mailbox forwards only when a destination is off this site: a forward
+	// to a mailbox here is delivered here and sends nothing
+	// (specs/mailbox_forward_here.md).
+	$forwards = $alias->mode_forwards() && $alias->outside_destinations();
+	// The Sending group is for a mailbox that keeps mail, whose replies and new
+	// mail leave through the outbound stack. A forward-only mailbox with nothing
+	// outside keeps nothing and sends nothing, so it gets neither group; without
+	// this, its Sending group's DKIM and machine-sender cards would send the
+	// owner off to add DNS records for a mailbox that sends no mail.
+	$keeps    = in_array($mode, array(InboundEmailAlias::MODE_STORE,
 		InboundEmailAlias::MODE_FORWARD_AND_STORE), true);
 	$address      = strtolower($alias->get('iea_alias') . '@' . $domain->get('ied_domain'));
 	$focus_domain = strtolower((string)$domain->get('ied_domain'));
@@ -117,7 +128,7 @@ function mailbox_setup_scoped_rows(int $alias_id): ?array {
 		foreach ($all as $r) {
 			if ($forwards && _setup_is_forwarding_row($r)) {
 				$forwarding_rows[] = $r;
-			} elseif (!$forwards && _setup_is_sending_row($r)) {
+			} elseif (!$forwards && $keeps && _setup_is_sending_row($r)) {
 				$forwarding_rows[] = $r;
 			} elseif (_setup_is_receiving_row($r, $focus_domain, $needs_relay)) {
 				$receiving_rows[] = $r;

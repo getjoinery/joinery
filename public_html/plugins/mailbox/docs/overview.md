@@ -82,8 +82,11 @@ scope to that mailbox and split into two groups:
   resolves, and an **end-to-end** proof — send a real message and watch it land
   in the logs. For an **IMAP-source** mailbox there is no MX/host stack, so this
   group instead reports the feed's connection state and last fetch.
-- **Forwarding** (only when the mailbox forwards): the outbound relay, SRS, and
-  DKIM signing — the checks that matter when mail is forwarded back out.
+- **Forwarding** (only when the mailbox forwards to an address off this site):
+  the outbound relay, SRS, and DKIM signing — the checks that matter when mail
+  is forwarded back out. A mailbox that forwards only to mailboxes on this site
+  sends nothing, so it has no Forwarding group; it has a **Sending** group only
+  if it keeps mail too.
 
 Copy-ready DNS records and exact fix commands appear inline on any failing
 check, along with one-click actions to enable the plugin or register a domain.
@@ -903,7 +906,7 @@ live on the **Server** tab.
 | `mailbox_enabled` | `0` | Master switch |
 | `mailbox_mail_hostname` | (empty) | FQDN of this mail server — MX target, HELO, PTR (set on the Server tab) |
 | `mailbox_public_ip` | (empty) | Optional public-IP override; empty = autodetect |
-| `mailbox_srs_enabled` | `0` | SRS envelope rewriting for forwarded mail; the Server tab asks for it only once something forwards (a forwarding mailbox, a forwarding catch-all, or a filter with Forward to) |
+| `mailbox_srs_enabled` | `0` | SRS envelope rewriting for forwarded mail; the Server tab asks for it only once something forwards off this site (a mailbox or catch-all forwarding to an address that is not a mailbox here, or a filter with Forward to) |
 | `mailbox_srs_secret` | (empty) | Signs the rewritten addresses. While it is empty, or cannot be opened, SRS is off whatever the switch says (`SRSRewriter::ready()`) |
 | `mailbox_forwarding_max_destinations` | `10` | Max destinations per alias |
 | `mailbox_forwarding_rate_limit_per_alias` | `50` | Per-alias limit per window |
@@ -1149,8 +1152,28 @@ counts against its sending allowance. An entry the pull routed is marked on its
 log lines (`iel_relay_spool_id`), so a re-pull after a lost ack forwards
 nothing twice.
 
+**A destination that is a mailbox on this site is delivered here.** When a
+mailbox's destination, or a domain's catch-all address, is a live mailbox on
+this site (`InboundEmailAlias::is_here()`: its domain is one this site
+receives for, never a connected Gmail or Outlook mailbox, and an enabled
+mailbox answers it), the message is routed again for that address, as if it
+had been sent to it (`InboundEmailRouter::deliverHere()`). It is never asked to
+confirm, never rewritten and never relayed, and that mailbox's own mode,
+level, filters, spam rules and contacts judge it, so a message judged spam
+lands in its Spam view. It comes before the forward-side gates and does not
+count toward the forwarding rate limits: the forwarding mailbox's log line is
+`stored`, "delivered here to ...". The addresses a message is passing through
+are kept while it is delivered, so a mailbox never delivers to itself, a loop
+(a to b to a) ends with a `rejected` "Forward loop guard" line, and a chain (a
+to b to c) arrives. Each mailbox that took it is marked, so a retry delivers
+only to the rest. Only the remaining outside destinations take the forward
+path below. An address on one of this site's domains that no mailbox answers
+(a typo, say) is forwarded as any outside address is. A filter's Forward to is
+the exception: it relays even to a mailbox here.
+
 **A destination must confirm.** Nothing is forwarded to an address until the
-person at it agrees. A new destination — a mailbox's, the catch-all address, or
+person at it agrees, unless it is a mailbox on this site, which is never asked
+(`ForwardConfirmation::may_receive()`). A new destination — a mailbox's, the catch-all address, or
 a filter's "Forward to" — receives one message naming the address whose mail
 would be forwarded, with a link to `/mailbox/forward-confirm` (a name page, so no area word moves it), a page that confirms
 only when its button is pressed (a mail scanner following the link confirms
@@ -1270,7 +1293,9 @@ configured (so a healthy API key reads PASS even with empty `smtp_*`); on the
 SMTP fallback path it connects to the SMTP host and closes. Only forwarded mail
 takes this route (a mailbox that forwards, a catch-all forward, a filter's
 Forward to action), so while nothing forwards the row is INFO and nothing is
-probed. It has nothing to do with the ingest relay described under
+probed. A mailbox or catch-all that forwards only to mailboxes on this site
+does not count (`InboundEmailHealth::forwardingCounts()`), and neither does it
+for the SRS row. It has nothing to do with the ingest relay described under
 [The receive-mode choice](#the-receive-mode-choice-relay-or-direct).
 
 ## Knowing a mailbox is unfinished
@@ -1390,13 +1415,13 @@ echo $?   # 0 = success, 67 = unknown alias, 75 = temp failure
 
 Each alias has a **delivery mode** (`iea_delivery_mode`):
 
-- **`forward`** (default) — relay to one or more destination addresses; no copy is kept locally. Each destination receives forwards only once the person at it confirms (see **Forwarding relay**), and a mailbox at Fortress or under Seal at the relay cannot forward at all.
+- **`forward`** (default) — relay to one or more destination addresses; no copy is kept locally. Each destination receives forwards only once the person at it confirms, or at once when it is a mailbox on this site, which is delivered here (see **Forwarding relay**), and a mailbox at Fortress or under Seal at the relay cannot forward at all.
 - **`store`** — persist the message to `iem_inbound_email_messages` for inspection in the admin Mailbox tab. Nothing is relayed. Destinations are not required.
 - **`forward_and_store`** — relay AND keep a faithful copy of the original message.
 
 Each domain also has a **catch-all mode** (`ied_catch_all_mode`):
 
-- **`forward`** — send unmatched recipients to `ied_catch_all_address`, once the person at it confirms. With no catch-all address, `ied_reject_unmatched` decides: on, they are refused during the SMTP conversation (see **Unknown recipients are refused during the SMTP conversation**); off, they are accepted and dropped.
+- **`forward`** — send unmatched recipients to `ied_catch_all_address`, once the person at it confirms, or at once when it is a mailbox on this site, which is delivered here. With no catch-all address, `ied_reject_unmatched` decides: on, they are refused during the SMTP conversation (see **Unknown recipients are refused during the SMTP conversation**); off, they are accepted and dropped.
 - **`store`** — persist every unmatched recipient on the domain to the local mailbox. This is the equivalent of a Mailgun wildcard `forward()` route. `ied_reject_unmatched` is ignored when catch-all mode is `store`.
 
 A domain is created with catch-all mode `store` by every path that creates one: the Domains page's form, the setup wizard, the Setup tab's add-domain fix and `mailbox_provision_domain()`.
@@ -1406,14 +1431,14 @@ A domain is created with catch-all mode `store` by every path that creates one: 
 | Word | When |
 |---|---|
 | `store` | catch-all mode is `store`; or a catch-all address is set on a domain that may not forward (`forwarding_offered()` is false) |
-| `forward` | a catch-all address is set and has confirmed |
-| `forward_unconfirmed` | a catch-all address is set and has not confirmed: the mail is accepted, logged `unconfirmed` and sent nowhere |
+| `forward` | a catch-all address is set and has confirmed, or is a mailbox on this site |
+| `forward_unconfirmed` | a catch-all address is set, is not a mailbox on this site and has not confirmed: the mail is accepted, logged `unconfirmed` and sent nowhere |
 | `refuse` | no catch-all address, `ied_reject_unmatched` on |
 | `drop` | no catch-all address, `ied_reject_unmatched` off |
 
 The method only reads. An address that was never asked to confirm is asked when mail arrives for it (`ForwardConfirmation::partition()`), not when the word is read.
 
-**The server's own mail.** Mail a scheduled job or a system notice sends to `root` is addressed to `root@` Postfix's `myorigin`, which on a site whose mail hostname is its mail domain is the site's own domain. The Setup tab's **This server's own mail** row (`domain.own_mail`, recommended, on that one domain, where the site has its own mail server) says whether that mail has anywhere to go. It passes when a `root` mailbox keeps the mail or forwards to an address that has confirmed, or, with no `root` mailbox, when `unmatched_policy()` is `store` or `forward`. Otherwise it warns, saying whether the mail is refused, thrown away, or accepted and sent nowhere, with the page that fixes it.
+**The server's own mail.** Mail a scheduled job or a system notice sends to `root` is addressed to `root@` Postfix's `myorigin`, which on a site whose mail hostname is its mail domain is the site's own domain. The Setup tab's **This server's own mail** row (`domain.own_mail`, recommended, on that one domain, where the site has its own mail server) says whether that mail has anywhere to go. It passes when a `root` mailbox keeps the mail or forwards to an address that has confirmed or is a mailbox on this site, or, with no `root` mailbox, when `unmatched_policy()` is `store` or `forward`. Otherwise it warns, saying whether the mail is refused, thrown away, or accepted and sent nowhere, with the page that fixes it.
 
 ## Local Mailbox
 

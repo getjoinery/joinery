@@ -17,6 +17,12 @@
  * waits on a send. Each request is throttled per destination, and a
  * destination is never asked again unless an operator presses Resend.
  *
+ * A destination that is a mailbox on this site (InboundEmailAlias::is_here())
+ * is never asked: it may receive at once (may_receive()). Delivering to it
+ * gives nobody anything new, since anyone can already send it mail
+ * (specs/mailbox_forward_here.md).
+ *
+ * @version 1.4 - may_receive(): a mailbox on this site needs no confirmation; partition(), status() and request() ask it
  * @version 1.3 - confirm() saves for the person the token was mailed to, who has no account here
  * @version 1.2 - the page is the name page /mailbox/forward-confirm (PAGE_PATH)
  * @version 1.1 - the queued request goes on the outbox through EmailSender::queue(), about its destination
@@ -53,12 +59,11 @@ class ForwardConfirmation {
 			if ($dest === '') {
 				continue;
 			}
-			$row = InboundForwardDestination::find($domain_id, $alias_id, $dest);
-			if ($row && $row->is_confirmed()) {
+			if (self::may_receive($domain_id, $alias_id, $dest)) {
 				$out['confirmed'][] = $dest;
 				continue;
 			}
-			if (!$row) {
+			if (!InboundForwardDestination::find($domain_id, $alias_id, $dest)) {
 				self::request($domain_id, $alias_id, $dest, true);
 			}
 			$out['unconfirmed'][] = $dest;
@@ -66,8 +71,25 @@ class ForwardConfirmation {
 		return $out;
 	}
 
+	/**
+	 * Whether forwards may go to one destination now: it has confirmed, or it
+	 * is a mailbox on this site, which is never asked. The one test every
+	 * reader of "confirmed" asks: partition(), status(), request(),
+	 * InboundEmailDomain::unmatched_policy() and the Setup tab's own-mail row.
+	 */
+	static function may_receive(int $domain_id, ?int $alias_id, string $destination): bool {
+		if (InboundEmailAlias::is_here($destination)) {
+			return true;
+		}
+		$row = InboundForwardDestination::find($domain_id, $alias_id, $destination);
+		return $row !== null && $row->is_confirmed();
+	}
+
 	/** The confirmation state of one destination: 'confirmed', 'pending' (asked), or null when never asked. */
 	static function status(int $domain_id, ?int $alias_id, string $destination): ?string {
+		if (self::may_receive($domain_id, $alias_id, $destination)) {
+			return InboundForwardDestination::STATUS_CONFIRMED;
+		}
 		$row = InboundForwardDestination::find($domain_id, $alias_id, $destination);
 		if (!$row) {
 			return null;
@@ -105,7 +127,7 @@ class ForwardConfirmation {
 
 	/**
 	 * Send (or re-send) the confirmation request for one destination. A
-	 * confirmed destination is left alone; a request inside the resend interval
+	 * destination that may receive (may_receive()) is left alone; a request inside the resend interval
 	 * is not repeated. Never throws: a failed send is logged and reported.
 	 */
 	static function request(int $domain_id, ?int $alias_id, string $destination, bool $queue = false): string {
@@ -114,10 +136,10 @@ class ForwardConfirmation {
 			return self::OUTCOME_FAILED;
 		}
 		try {
-			$row = InboundForwardDestination::find($domain_id, $alias_id, $destination);
-			if ($row && $row->is_confirmed()) {
+			if (self::may_receive($domain_id, $alias_id, $destination)) {
 				return self::OUTCOME_CONFIRMED;
 			}
+			$row = InboundForwardDestination::find($domain_id, $alias_id, $destination);
 			if ($row && $row->get('ifd_request_sent_time')
 					&& (time() - strtotime($row->get('ifd_request_sent_time') . ' UTC')) < InboundForwardDestination::RESEND_INTERVAL_SECONDS) {
 				return self::OUTCOME_THROTTLED;

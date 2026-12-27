@@ -1,7 +1,7 @@
 {
     "name": "Mailbox",
     "description": "Self-hosted email: receiving, forwarding, local mailboxes, webmail reader, IMAP sync, DKIM/SRS",
-    "version": "1.0.50",
+    "version": "1.0.51",
     "security_fixes": {
         "1.0.50": "Staff below level 8 import old mail only into a mailbox they hold, and the import page no longer shows another mailbox's address.",
         "1.0.49": "An admin who opens a mailbox already in use to somebody new, or forwards its mail, confirms it first, and its holders see who did it."

@@ -33,6 +33,7 @@
  * not in front, and the checklist walks the mail back here. Topology is
  * deployment-level; security level is per-domain.
  *
+ * @version 2.01 - a forward to a mailbox on this site is not forwarding (no SRS row) and needs no confirmation (own-mail row)
  * @version 2.00 - SMTP2GO is among the providers an SPF record of a protected domain may not name
  * @version 1.99 - the sealed-at-rest row passes with the messages their owner keeps at an older level, and says how many; one
  *                that stayed at Private after a failed move is named as sealed there, not as unencrypted
@@ -3032,7 +3033,8 @@ class InboundEmailSetupCheck {
 	 * the domain that mail is addressed to, on a site with its own mail server.
 	 *
 	 * It passes when a root mailbox keeps the mail or forwards to an address
-	 * that has confirmed, or, with no root mailbox, when the domain keeps or
+	 * that has confirmed or is a mailbox on this site
+	 * (ForwardConfirmation::may_receive()), or, with no root mailbox, when the domain keeps or
 	 * forwards mail for addresses nobody created
 	 * (InboundEmailDomain::unmatched_policy()). Otherwise the mail is refused,
 	 * thrown away or accepted and sent nowhere, and the row says which. Reads
@@ -3066,8 +3068,7 @@ class InboundEmailSetupCheck {
 			}
 			foreach ($root->get_destinations_array() as $dest) {
 				$dest = strtolower(trim((string)$dest));
-				$known = $dest === '' ? null : InboundForwardDestination::find(intval($model->key), intval($root->key), $dest);
-				if ($known && $known->is_confirmed()) {
+				if ($dest !== '' && ForwardConfirmation::may_receive(intval($model->key), intval($root->key), $dest)) {
 					return $row(self::PASS, 'is forwarded by the root mailbox.');
 				}
 			}
@@ -5251,29 +5252,15 @@ class InboundEmailSetupCheck {
 	}
 
 	/**
-	 * What forwards mail on to another address: mailboxes set to forward, a
-	 * domain's catch-all set to forward, and filters with a Forward to action.
-	 * Each entry is a short phrase ('2 mailboxes'); empty when nothing does.
-	 * Counted only where it is switched on and not deleted.
+	 * What forwards mail off this site, as short phrases ('2 mailboxes'):
+	 * InboundEmailHealth::forwardingCounts(), where a forward to a mailbox on
+	 * this site does not count. Empty when nothing does.
 	 */
 	private function forwardingInUse(): array {
 		$found = array();
 		try {
-			$db = DbConnector::get_instance()->get_db_link();
-			$counts = array(
-				'mailbox' => "SELECT count(*) FROM iea_inbound_email_aliases
-					WHERE iea_delete_time IS NULL AND iea_is_enabled = true
-					AND iea_delivery_mode IN ('forward', 'forward_and_store')
-					AND coalesce(trim(iea_destinations), '') <> ''",
-				'catch-all' => "SELECT count(*) FROM ied_inbound_email_domains
-					WHERE ied_delete_time IS NULL AND ied_is_enabled = true
-					AND ied_catch_all_mode = 'forward' AND coalesce(trim(ied_catch_all_address), '') <> ''",
-				'filter' => "SELECT count(*) FROM ief_inbound_email_filters
-					WHERE ief_delete_time IS NULL AND ief_is_enabled = true
-					AND coalesce(trim(ief_action_forward_to), '') <> ''",
-			);
-			foreach ($counts as $noun => $sql) {
-				$n = (int)$db->query($sql)->fetchColumn();
+			require_once(PathHelper::getIncludePath('plugins/mailbox/includes/InboundEmailHealth.php'));
+			foreach (InboundEmailHealth::forwardingCounts() as $noun => $n) {
 				if ($n > 0) {
 					$found[] = $n . ' ' . $noun . ($n === 1 ? '' : ($noun === 'mailbox' ? 'es' : 's'));
 				}

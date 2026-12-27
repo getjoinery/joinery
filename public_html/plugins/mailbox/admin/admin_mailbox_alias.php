@@ -3,6 +3,7 @@
 /**
  * Inbound Email - Create/Edit Alias
  *
+ * @version 1.15 - the mode's help text says a mailbox on this site is delivered here, unasked
  * @version 1.14 - the confirmation for a mailbox already in use, and who was given it in the last 90 days
  * @version 1.13 - any user can be given access: a user search beside the list of staff and current holders
  * @version 1.12 - store-only where the mailbox's level does not offer forwarding; each
@@ -145,7 +146,8 @@ $formwriter->dropinput('iea_delivery_mode', 'Delivery Mode', [
 	'helptext' => $forwarding_offered
 		? 'Store mode keeps messages in the local mailbox (visible on the Mailbox tab) '
 			. 'and does not forward. Forward mode requires at least one destination. '
-			. 'Nothing is forwarded to an address until the person at it confirms.'
+			. 'Nothing is forwarded to an address until the person at it confirms, unless it is a mailbox '
+			. 'on this site, which is delivered here at once.'
 		: 'This mailbox keeps its mail here and cannot forward: its mail is sealed to a key this server '
 			. 'does not hold (Fortress, or Seal at the relay), and a forward would hand the receiving '
 			. 'provider a readable copy.',

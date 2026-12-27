@@ -83,6 +83,7 @@
  * dedup return adopts from the raw in hand, storeDirectMessage's from the
  * delivered parts. See AttachmentByteCustody.
  *
+ * @version 1.72 - a forward or catch-all to a mailbox on this site is delivered here, as mail sent to it (deliverHere())
  * @version 1.71 - an SRS bounce notice is sent only for a delivery report, in fixed words, and only while SRS has its secret
  * @version 1.70 - a raw copy is written, or destroyed, together with what its row says of it (RawMessageStore::holding(), B565);
  *                one is whole only when its closing line is one, with no part after it, and one shorter than the message was
@@ -311,6 +312,16 @@ class InboundEmailRouter {
 	/** @var int[] routing-log ids written since the last takeLoggedIds() */
 	private $logged_ids = array();
 
+	/**
+	 * @var string[] the addresses the message being routed is passing through,
+	 * innermost last, while deliverHere() hands it to mailboxes on this site
+	 */
+	private $route = array();
+
+	// The note a log line carries when a forward's every mailbox on this site
+	// already had the message on this route.
+	const HERE_LOOP = 'Forward loop guard: already delivered on this route';
+
 	function __construct() {
 		$this->settings = Globalvars::get_instance();
 	}
@@ -357,6 +368,50 @@ class InboundEmailRouter {
 			return 75;
 		}
 		return in_array(0, $codes, true) ? 0 : 67;
+	}
+
+	/**
+	 * Deliver a message here to destinations the caller found to be mailboxes
+	 * on this site (InboundEmailAlias::is_here()), as if it had been sent to
+	 * each: it is
+	 * routed again for that address, by that mailbox's own mode, level,
+	 * filters, spam rules and contacts, with the verdicts it arrived with
+	 * (specs/mailbox_forward_here.md).
+	 *
+	 * The arriving address goes on $route first, and a destination already on
+	 * it is left out, so a mailbox never delivers to itself, a loop ends, and a
+	 * chain (a to b to c) still arrives. processDelivery() marks each address
+	 * that took the message under one id for the message, so a retry delivers
+	 * only to the ones that did not.
+	 *
+	 * @param string   $envelope_recipient the address the message is passing through
+	 * @param string[] $destinations       destinations that are mailboxes here. Not asked again: one
+	 *                                     switched off since then answers 67, and the retry forwards it
+	 *                                     as an outside address
+	 * @return array{0:int,1:string[]} 75 when it must be tried again later, else 0;
+	 *         and the addresses it was delivered to (empty when every one was already on the route)
+	 */
+	private function deliverHere(string $raw_email, string $envelope_recipient, array $destinations, $provider_auth, $provider_spam): array {
+		$this->route[] = strtolower($envelope_recipient);
+		try {
+			$here = array();
+			foreach ($destinations as $dest) {
+				$dest = strtolower(trim((string)$dest));
+				if ($dest !== '' && !in_array($dest, $this->route, true) && !in_array($dest, $here, true)) {
+					$here[] = $dest;
+				}
+			}
+			if (!$here) {
+				return array(0, array());
+			}
+			$code = $this->processDelivery($raw_email, $here, $provider_auth, $provider_spam,
+				'here:' . hash('sha256', $raw_email));
+			// A 67 comes only when a mailbox was switched off since is_here()
+			// answered: the retry then takes the ordinary forward path.
+			return array($code === 0 ? 0 : 75, $here);
+		} finally {
+			array_pop($this->route);
+		}
 	}
 
 	/**
@@ -471,6 +526,25 @@ class InboundEmailRouter {
 
 				case InboundEmailDomain::UNMATCHED_FORWARD:
 				case InboundEmailDomain::UNMATCHED_FORWARD_UNCONFIRMED:
+					// A catch-all address that is a mailbox on this site is
+					// delivered here, as mail sent to it, before any spam gate:
+					// that mailbox's own rules judge it.
+					$catch_all = strtolower(trim((string)$domain->get('ied_catch_all_address')));
+					if (InboundEmailAlias::is_here($catch_all)) {
+						list($here_code, $delivered) = $this->deliverHere($raw_email, $envelope_recipient,
+							array($catch_all), $provider_auth, $provider_spam);
+						if ($here_code !== 0) {
+							return 75;
+						}
+						if ($delivered) {
+							$this->logTransaction($parsed, null, InboundEmailLog::STATUS_STORED, $envelope_recipient,
+								'delivered here to ' . implode(', ', $delivered), null, $domain->key);
+						} else {
+							$this->logTransaction($parsed, null, InboundEmailLog::STATUS_REJECTED, $envelope_recipient,
+								null, self::HERE_LOOP, $domain->key);
+						}
+						return 0;
+					}
 					// forwardToCatchAll() makes its own confirmation split: it asks an
 					// address that was never asked, and logs the mail unconfirmed.
 					return $this->forwardToCatchAll($parsed, $raw_email, $envelope_recipient, $domain,
@@ -512,11 +586,54 @@ class InboundEmailRouter {
 			$store_note = self::FORWARD_NOT_OFFERED;
 		}
 
+		// 4a. Destinations that are mailboxes on this site are delivered here, as
+		// mail sent to them (specs/mailbox_forward_here.md): no confirmation, no
+		// rewriting, no relay, and none of the forward-side gates below. It
+		// comes before the spam gate, so a message judged spam reaches the
+		// target's Spam view instead of being held and kept nowhere, and before
+		// the arrival record, so a retry does not count the sender twice. Only
+		// what is left, the outside destinations, takes the forward path.
+		$outside = array();
+		$here_only = null; // when nothing is forwarded outside: the addresses delivered to here
+		if ($forwards) {
+			$outside = $alias->outside_destinations();
+			if (count($outside) < count($alias->get_destinations_array())) {
+				list($here_code, $delivered) = $this->deliverHere($raw_email, $envelope_recipient,
+					array_diff($alias->get_destinations_array(), $outside), $provider_auth, $provider_spam);
+				if ($here_code !== 0) {
+					// Each address here that took it is marked, so the retry
+					// delivers only to the ones that did not.
+					return 75;
+				}
+				if (!$outside) {
+					$forwards = false;
+					$here_only = $delivered;
+					if ($stores && $delivered) {
+						$store_note = 'delivered here to ' . implode(', ', $delivered);
+					}
+				}
+			}
+		}
+
 		// A mailbox that only forwards stores no row, so its sender record counts
 		// the arrival here; otherwise every message to it would read as a first
 		// contact, a token whose weight the corpus learned from stored mail.
 		if (!$stores) {
 			SpamSenderRecords::recordArrival(intval($alias->key), (string)$content_spam['decision']['fingerprint']);
+		}
+
+		// A forward-only mailbox whose every destination is a mailbox here keeps
+		// nothing itself: its row says where the message went. Not 'forwarded',
+		// which the forwarding rate limits count.
+		if ($here_only !== null && !$stores) {
+			if ($here_only) {
+				$this->logTransaction($parsed, $alias, InboundEmailLog::STATUS_STORED, $envelope_recipient,
+					'delivered here to ' . implode(', ', $here_only), null, $domain->key);
+			} else {
+				$this->logTransaction($parsed, $alias, InboundEmailLog::STATUS_REJECTED, $envelope_recipient,
+					null, self::HERE_LOOP, $domain->key);
+			}
+			return 0;
 		}
 
 		// Pure-store mode skips forwarding-side gates (rate limit, From-header check)
@@ -614,7 +731,7 @@ class InboundEmailRouter {
 		// specs/relay_receive_only_forwarding.md). The rest are logged and skipped;
 		// a destination never asked is asked now.
 		require_once(PathHelper::getIncludePath('plugins/mailbox/includes/ForwardConfirmation.php'));
-		$split = ForwardConfirmation::partition(intval($domain->key), intval($alias->key), $alias->get_destinations_array());
+		$split = ForwardConfirmation::partition(intval($domain->key), intval($alias->key), $outside);
 		if ($split['unconfirmed']) {
 			$this->logTransaction($parsed, $alias, InboundEmailLog::STATUS_UNCONFIRMED, $envelope_recipient,
 				implode(',', $split['unconfirmed']), null, $domain->key, $stored_id);

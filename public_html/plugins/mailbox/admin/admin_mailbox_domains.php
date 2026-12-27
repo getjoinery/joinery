@@ -13,6 +13,7 @@
  * in place and resolves into the completed facts. A lowering lands on its
  * mirror (specs/mailbox_lowering_unseal.md), which unseals them back.
  *
+ * @version 4.17 - the catch-all help text says a mailbox on this site is delivered here, unasked
  * @version 4.16 - the Fortress receipt lists the messages that could not move, each with a button to keep it as it is
  * @version 4.15 - the AI switch starts on for a new domain and shows on Fortress
  * @version 4.14 - its Setup links come from InboundEmailDomain::send_protection_setup_url()
@@ -384,7 +385,7 @@ if ($show_form) {
 
 	$formwriter->textinput('ied_catch_all_address', 'Catch-All Address', [
 		'helptext' => 'Mail to an address this domain does not have is forwarded here, once the person at it '
-			. 'confirms; until then it is not forwarded. At Fortress, or with Seal at the relay, nothing is '
+			. 'confirms (a mailbox on this site is delivered to at once, unasked); until then it is not forwarded. At Fortress, or with Seal at the relay, nothing is '
 			. 'forwarded: that mail is kept here instead.',
 	]);
 

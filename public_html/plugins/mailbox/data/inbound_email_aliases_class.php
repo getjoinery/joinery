@@ -18,6 +18,7 @@
  * decision asks the alias; domain identity (DKIM, protected identity, DNS shape,
  * relay export) keeps asking the domain.
  *
+ * @version 2.4 - is_here() and outside_destinations(): a destination that is a mailbox on this site is delivered here
  * @version 2.3 - save() writes down each address the mailbox's mail is newly forwarded to, and its own
  *   address once mail to it no longer reaches the mailbox (MailboxAccessChanges)
  * @version 2.2.1 - an address is judged among live mailboxes only, and what is refused is said to the person
@@ -557,6 +558,47 @@ class InboundEmailAlias extends SystemBase {
 
 		list($alias) = self::resolveRecipient(intval($domain->key), $local_part);
 		return $alias ?: false;
+	}
+
+	/**
+	 * True when an address is a live mailbox on this site: its domain is one
+	 * this site receives mail for (is_authoritative(), so never a connected
+	 * Gmail or Outlook mailbox's anchor) and resolveRecipient() finds an enabled
+	 * mailbox for it. A forward to such an address is delivered here, as mail
+	 * sent to it, with no confirmation and no relay
+	 * (specs/mailbox_forward_here.md). Anything else, a typo or an address on
+	 * one of this site's domains that no mailbox answers, is forwarded as any
+	 * outside address is.
+	 */
+	static function is_here(string $address): bool {
+		$parts = explode('@', strtolower(trim($address)), 2);
+		if (count($parts) !== 2 || $parts[0] === '' || $parts[1] === '') {
+			return false;
+		}
+		require_once(PathHelper::getIncludePath('plugins/mailbox/data/inbound_email_domains_class.php'));
+		$domain = InboundEmailDomain::GetByDomain($parts[1]);
+		if (!$domain || !$domain->is_authoritative()) {
+			return false;
+		}
+		list($alias) = self::resolveRecipient(intval($domain->key), $parts[0]);
+		return $alias !== null;
+	}
+
+	/**
+	 * This mailbox's destinations that are not a mailbox here (is_here()): the
+	 * ones that are really forwarded, and so the ones that make the mailbox
+	 * count as forwarding.
+	 *
+	 * @return string[]
+	 */
+	function outside_destinations(): array {
+		$outside = array();
+		foreach ($this->get_destinations_array() as $dest) {
+			if (!self::is_here($dest)) {
+				$outside[] = $dest;
+			}
+		}
+		return $outside;
 	}
 }
 

@@ -20,6 +20,7 @@
  * checkRelayReachable is a pinned ping; the two provider
  * checks are no-ops. The check list always matches the chosen path.
  *
+ * @version 1.36 - forwardingCounts(): a forward to a mailbox on this site is not forwarding, so it takes no sending route
  * @version 1.35 - local mail that came back after an uninstall: the check names the two buttons for it
  * @version 1.34 - with no relay enabled, whether the mail still goes to one follows the DNS (mailStillGoesToGoneRelay())
  * @version 1.33 - a failed relay read fails the check instead of reading as no relay
@@ -264,27 +265,52 @@ class InboundEmailHealth {
     const RELAY_TIMEOUT = 5;
 
     /**
-     * Whether anything on this server forwards mail, and so takes the sending
-     * route: an enabled mailbox that forwards, an enabled domain whose
-     * catch-all forwards to an address, or an enabled filter with a Forward
-     * to action. Mail the site writes itself (receipts, notifications) leaves
-     * through EmailSender and never takes this route.
+     * What forwards mail off this site, by kind: enabled mailboxes on enabled
+     * domains with a destination that is not a mailbox here
+     * (InboundEmailAlias::outside_destinations()), enabled domains whose
+     * catch-all forwards to an address that is not one, and enabled filters
+     * with a Forward to action, which relay even to a mailbox here. A forward
+     * to a mailbox on this site is delivered here and takes no sending route
+     * (specs/mailbox_forward_here.md). The Setup tab's SRS row and its
+     * Sending route row both read this.
+     *
+     * @return array{mailbox:int, catch-all:int, filter:int}
      */
-    public static function forwardingInUse(): bool {
+    public static function forwardingCounts(): array {
         $db = DbConnector::get_instance()->get_db_link();
-        $sql = "SELECT
-            EXISTS (SELECT 1 FROM iea_inbound_email_aliases a
+        $counts = array('mailbox' => 0, 'catch-all' => 0, 'filter' => 0);
+        $alias_ids = $db->query("SELECT a.iea_inbound_email_alias_id FROM iea_inbound_email_aliases a
                 JOIN ied_inbound_email_domains d ON d.ied_inbound_email_domain_id = a.iea_ied_inbound_email_domain_id
                 WHERE a.iea_delete_time IS NULL AND a.iea_is_enabled
                   AND d.ied_delete_time IS NULL AND d.ied_is_enabled
-                  AND a.iea_delivery_mode IN ('forward', 'forward_and_store'))
-            OR EXISTS (SELECT 1 FROM ied_inbound_email_domains d
+                  AND a.iea_delivery_mode IN ('forward', 'forward_and_store')")->fetchAll(PDO::FETCH_COLUMN);
+        foreach ($alias_ids as $alias_id) {
+            if ((new InboundEmailAlias((int)$alias_id, TRUE))->outside_destinations()) {
+                $counts['mailbox']++;
+            }
+        }
+        $catch_alls = $db->query("SELECT d.ied_catch_all_address FROM ied_inbound_email_domains d
                 WHERE d.ied_delete_time IS NULL AND d.ied_is_enabled
-                  AND d.ied_catch_all_mode = 'forward' AND COALESCE(TRIM(d.ied_catch_all_address), '') <> '')
-            OR EXISTS (SELECT 1 FROM ief_inbound_email_filters f
+                  AND d.ied_catch_all_mode = 'forward' AND COALESCE(TRIM(d.ied_catch_all_address), '') <> ''")->fetchAll(PDO::FETCH_COLUMN);
+        foreach ($catch_alls as $address) {
+            if (!InboundEmailAlias::is_here((string)$address)) {
+                $counts['catch-all']++;
+            }
+        }
+        $counts['filter'] = (int)$db->query("SELECT count(*) FROM ief_inbound_email_filters f
                 WHERE f.ief_delete_time IS NULL AND f.ief_is_enabled
-                  AND COALESCE(TRIM(f.ief_action_forward_to), '') <> '')";
-        return (bool)$db->query($sql)->fetchColumn();
+                  AND COALESCE(TRIM(f.ief_action_forward_to), '') <> ''")->fetchColumn();
+        return $counts;
+    }
+
+    /**
+     * Whether anything on this server forwards mail off this site, and so
+     * takes the sending route (forwardingCounts()). Mail the site writes itself
+     * (receipts, notifications) leaves through EmailSender and never takes
+     * this route.
+     */
+    public static function forwardingInUse(): bool {
+        return array_sum(self::forwardingCounts()) > 0;
     }
 
     /**

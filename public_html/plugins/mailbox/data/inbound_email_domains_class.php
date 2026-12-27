@@ -43,6 +43,7 @@
  * Either one hardens its holders (userHasHardenedDomain): short unlock-window
  * caps.
  *
+ * @version 1.24 - unmatched_policy(): a catch-all address that is a mailbox on this site is forward, never unconfirmed
  * @version 1.23 - save() writes down, on each mailbox, that a renamed or switched-off domain stops its mail
  *   (MailboxAccessChanges)
  * @version 1.22 - a domain is judged on every save of a live row, so one is not restored beside a newer row of its name
@@ -646,6 +647,7 @@ class InboundEmailDomain extends SystemBase {
 	 *                       stores, or it has a forwarding address the domain
 	 *                       may not forward to (forwarding_offered() is false)
 	 *   forward             sent on to the catch-all address, which has confirmed
+	 *                       or is a mailbox on this site (delivered here)
 	 *   forward_unconfirmed accepted and sent nowhere: the address has not confirmed
 	 *   refuse              no catch-all address, Reject Unmatched on
 	 *   drop                no catch-all address, Reject Unmatched off
@@ -663,8 +665,8 @@ class InboundEmailDomain extends SystemBase {
 			if (!$this->forwarding_offered()) {
 				return self::UNMATCHED_STORE;
 			}
-			$row = $this->key ? InboundForwardDestination::find(intval($this->key), null, $address) : null;
-			return ($row && $row->is_confirmed()) ? self::UNMATCHED_FORWARD : self::UNMATCHED_FORWARD_UNCONFIRMED;
+			return ($this->key && ForwardConfirmation::may_receive(intval($this->key), null, $address))
+				? self::UNMATCHED_FORWARD : self::UNMATCHED_FORWARD_UNCONFIRMED;
 		}
 		return $this->get('ied_reject_unmatched') ? self::UNMATCHED_REFUSE : self::UNMATCHED_DROP;
 	}

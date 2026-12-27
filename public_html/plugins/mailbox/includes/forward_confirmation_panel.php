@@ -6,6 +6,7 @@
  * (specs/relay_receive_only_forwarding.md, rule 4). Rendered OUTSIDE the
  * editor's form, since each Resend is a form of its own.
  *
+ * @version 1.1 - a destination that is a mailbox on this site reads On this site
  * @version 1.0
  */
 
@@ -28,7 +29,9 @@ function mailbox_forward_confirmation_panel(int $domain_id, ?int $alias_id, arra
 		. 'one message asking them to.</p><table class="table"><tbody>';
 	foreach ($destinations as $dest) {
 		$status = ForwardConfirmation::status($domain_id, $alias_id, $dest);
-		if ($status === InboundForwardDestination::STATUS_CONFIRMED) {
+		if (InboundEmailAlias::is_here($dest)) {
+			$label = 'On this site: delivered here, no confirmation needed';
+		} elseif ($status === InboundForwardDestination::STATUS_CONFIRMED) {
 			$label = 'Confirmed';
 		} elseif ($status === InboundForwardDestination::STATUS_PENDING) {
 			$label = 'Waiting for confirmation — nothing is forwarded yet';
