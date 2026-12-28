@@ -1057,7 +1057,12 @@ require_once(PathHelper::getIncludePath('includes/LogicResult.php'));
 		return _checkout_error('An account already uses ' . $billing_user->get('usr_email')
 			. '. Log in to check out with it.');
 	}
-	// Before any account is made: a free order says for how many people it is.
+	// Before any account is made: for how many people the order is, or makes
+	// an account that no payment has been taken for yet.
+	$unpaid = ($return === null && $card_resume === null && $charge_total > 0);
+	if($unpaid && ($too_many = $cart->unpaid_account_refusal()) !== null){
+		return _checkout_error($too_many);
+	}
 	if($return === null && $card_resume === null && !($charge_total > 0)){
 		// Only a proven address is the buyer's own: a guest's checkout signs them
 		// in as whatever address they typed.
@@ -1077,12 +1082,18 @@ require_once(PathHelper::getIncludePath('includes/LogicResult.php'));
 		if($buyer_has_password){
 			$user_data['password'] = $_POST['password'];
 		}
+		if($unpaid && ($too_many = ShoppingCart::unpaid_accounts_refusal(1)) !== null){
+			return _checkout_error($too_many);
+		}
 		// Without mail: that goes when the order has gone through
 		// (_cart_charge_account_mail()).
 		$billing_user = User::CreateCompleteNew($user_data, false, $in_buyers_session, false);
 		$made_billing_user = true;
 		if(!$billing_user){
 			return $refuse("We couldn't create your account. Please check your information and try again.");
+		}
+		if($unpaid){
+			ShoppingCart::count_unpaid_account($billing_user);
 		}
 		// Implicit consent was shown under the Continue button on the cart billing form.
 		$billing_user->set('usr_terms_accepted_time', gmdate('Y-m-d H:i:s'));
@@ -1138,6 +1149,9 @@ require_once(PathHelper::getIncludePath('includes/LogicResult.php'));
 				$resolved_users[$key] = $existing_user;
 			}
 			else {
+				if($unpaid && ($too_many = ShoppingCart::unpaid_accounts_refusal(1)) !== null){
+					return _checkout_error($too_many);
+				}
 				try {
 					$user_data = array(
 						'usr_first_name' => $data['full_name_first'],
@@ -1145,6 +1159,9 @@ require_once(PathHelper::getIncludePath('includes/LogicResult.php'));
 						'usr_email' => $data['email'],
 					);
 					$resolved_users[$key] = User::CreateCompleteNew($user_data, false, false, false);
+					if($unpaid){
+						ShoppingCart::count_unpaid_account($resolved_users[$key]);
+					}
 				}
 				catch (Exception $e) {
 					error_log("Pre-charge user resolution failed for cart line {$key} ({$data['email']}): " . $e->getMessage());
@@ -1493,6 +1510,7 @@ require_once(PathHelper::getIncludePath('includes/LogicResult.php'));
 		// Before the receipts, the accounts this checkout made: the buyer's, and
 		// that of each person a line is for. Here and not earlier, because a mail
 		// server that does not answer must not keep a paid order from its lines.
+		ShoppingCart::accounts_paid_for(array_merge(array($billing_user), $resolved_users));
 		_cart_charge_account_mail($billing_user, true, $buyer_has_password);
 		foreach ($resolved_users as $line_user) {
 			_cart_charge_account_mail($line_user);

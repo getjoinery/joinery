@@ -46,6 +46,9 @@ require_once(__DIR__ . '/../../../tests/lib/harness.php');
 require_once(__DIR__ . '/../../../tests/lib/logic.php');
 harness_boot();
 harness_test_mode();
+// A network of its own for each run: it tries wrong coupon codes, and the cart
+// counts those of one network, in rows that outlive a run.
+$_SERVER['REMOTE_ADDR'] = '2001:db8:' . bin2hex(random_bytes(2)) . ':' . bin2hex(random_bytes(2)) . '::1';
 set_time_limit(600);
 
 require_once(PathHelper::getIncludePath('includes/LibraryFunctions.php'));
@@ -246,6 +249,14 @@ function pt_preclean() {
 function pt_max_order_id() {
 	$db = DbConnector::get_instance()->get_db_link();
 	return (int)$db->query('SELECT COALESCE(MAX(ord_order_id), 0) FROM ord_orders')->fetchColumn();
+}
+
+/** The newest order after $watermark of the buyer with this address, or 0: a suite running beside this one makes orders too. */
+function pt_order_of(string $email, int $watermark): int {
+	$buyer = User::GetByEmail($email);
+	$q = DbConnector::get_instance()->get_db_link()->prepare('SELECT COALESCE(MAX(ord_order_id), 0) FROM ord_orders WHERE ord_order_id > ? AND ord_usr_user_id = ?');
+	$q->execute(array($watermark, $buyer ? (int)$buyer->key : 0));
+	return (int)$q->fetchColumn();
 }
 
 // ===========================================================================
@@ -508,11 +519,8 @@ if ($checkout_type !== 'stripe_regular') {
 		'redirect = ' . var_export($charge_redirect, true));
 
 	// Locate the order by id watermark, never by wall-clock proximity.
-	$db = DbConnector::get_instance()->get_db_link();
-	$q = $db->prepare('SELECT ord_order_id FROM ord_orders WHERE ord_order_id > ? ORDER BY ord_order_id DESC LIMIT 1');
-	$q->execute(array($watermark));
-	$new_order_id = $q->fetchColumn();
-	check($new_order_id !== false && $new_order_id !== null,
+	$new_order_id = pt_order_of('products_test_' . $run_id . '@example.com', $watermark);
+	check($new_order_id > 0,
 		'the charge creates exactly one identifiable new order',
 		'watermark ' . $watermark);
 
@@ -612,10 +620,7 @@ if ($checkout_type !== 'stripe_regular') {
 	}
 	check($charge_error === null, 'the subscription checkout completes', (string)$charge_error);
 
-	$db = DbConnector::get_instance()->get_db_link();
-	$q = $db->prepare('SELECT ord_order_id FROM ord_orders WHERE ord_order_id > ? ORDER BY ord_order_id DESC LIMIT 1');
-	$q->execute(array($watermark));
-	$sub_order_id = $q->fetchColumn();
+	$sub_order_id = pt_order_of('products_test_sub_' . $run_id . '@example.com', $watermark);
 	if ($sub_order_id) {
 		$sub_order = new Order((int)$sub_order_id, TRUE);
 		harness_register_row('ord_orders', 'ord_order_id', $sub_order->key);

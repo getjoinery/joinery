@@ -24,6 +24,9 @@
  *    ordering for themselves is never held up; an address a guest typed and is
  *    signed in as counts each time. An order over it makes no account and mails
  *    nobody; one that is paid for is not counted.
+ *  - Cards that are declined leave the accounts made for them, so those count
+ *    against the network: fifty in an hour. Once an order is paid for, also
+ *    after the bank or with another card, the accounts it needed count no more.
  *  - They go out once the order's lines are written, and also when writing
  *    them failed: the account is made and paid for all the same.
  *
@@ -163,8 +166,16 @@ harness_defer(function () use ($run) {
 });
 $said = $pays($banked, $stripe);
 check(!$said[0] && $said[2] === array(), 'a buyer sent to their bank is mailed nothing yet', $text($said));
+/** How many unpaid accounts are counted, of these addresses. */
+$counted = function (string ...$emails): int {
+	$n = 0;
+	foreach ($emails as $e) { $n += count(new MultiRequestLog(array('feature' => 'unpaid_account', 'was_success' => false, 'rql_key' => 'account:' . User::GetByEmail($e)->key))); }
+	return $n;
+};
+check($counted($banked, $with) === 2, 'the two accounts made for them count as not paid for');
 $said = $pays($banked, $stripe, array('card_payment_confirm' => '1'));
 check($said[0] && ($said[2][$banked] ?? null) === $both && ($said[2][$with] ?? null) === array('activation_content'), 'and all of it when they come back', $text($said));
+check($counted($banked, $with) === 0 && $counted($buyer, $friend) === 0, 'and count no more, as those of the buyer whose second card paid');
 
 section('An order for nothing');
 $taker = $address('taker');
@@ -236,6 +247,62 @@ for ($i = 1; $i < 21; $i++) {
 	ShoppingCart::current()->items[] = array_replace(array_values(ShoppingCart::current()->items)[0], array(2 => array('email' => 'harness-many-' . $i . '@example.com')));
 }
 check(ShoppingCart::current()->free_order_refusal('') !== null && $so_far() === 1, 'nor does one order reach twenty-one at once');
+
+section('Accounts made without paying are only so many from one network');
+$net = '203.0.113.53';
+$clear = function () use ($net) {
+	DbConnector::get_instance()->get_db_link()->prepare("DELETE FROM rql_request_logs WHERE rql_feature = 'unpaid_account' AND rql_ip_network IN (?, '203.0.113.51', '203.0.113.52')")->execute(array($net));
+};
+$clear();
+harness_defer($clear);
+$_SERVER['REMOTE_ADDR'] = $net;
+$unpaid = function (): int { return RequestLogger::attempt_limit_state('unpaid_account', 50, 3600, false)['count']; };
+$tries = $address('tries');
+$pal = $address('pal');
+$guest($shirt, $tries, $pal);
+$said = $pays($tries, eb_stripe(), array());
+check(!$said[0] && User::GetByEmail($pal) && $unpaid() === 2, 'a checkout that is not paid for counts the two accounts it made', $unpaid() . ' ' . $text($said));
+$said = $pays($tries, eb_stripe(), array());
+check(!$said[0] && $unpaid() === 2, 'a second try makes none, and counts none', $unpaid() . ' ' . $text($said));
+$said = $pays($tries, eb_stripe());
+check($said[0] && $unpaid() === 0, 'once it is paid for, neither counts', $unpaid() . ' ' . $text($said));
+$held = $address('held');
+$guest($shirt, $held);
+$pays($held, eb_stripe(), array());
+$here = DbConnector::get_instance()->get_db_link();
+$beside = new PDO('pgsql:dbname=' . $here->query('SELECT current_database()')->fetchColumn() . ';user=postgres', null, null, array(PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION));
+$beside->beginTransaction();
+$beside->prepare('SELECT 1 FROM rql_request_logs WHERE rql_key = ? FOR UPDATE')->execute(array('account:' . User::GetByEmail($held)->key));
+$here->exec("SET lock_timeout = '200ms'");
+$said = $pays($held, eb_stripe());
+$here->exec('SET lock_timeout = 0');
+$beside->rollBack();
+check($said[0] && ($said[2][$held] ?? null) === $both && $unpaid() === 1, 'a count that cannot be cleared stays, and keeps nothing from the buyer who paid', $unpaid() . ' ' . $text($said));
+RequestLogger::log('unpaid_account', 'made', false, array('key' => 'account:harness'));
+$guest($shirt, $address('mida'), $address('midb'));
+for ($i = 0; $i < 47; $i++) { RequestLogger::log('unpaid_account', 'made', false, array('key' => 'account:harness')); }
+check(ShoppingCart::current()->unpaid_account_refusal() !== null && ShoppingCart::unpaid_accounts_refusal(1) === null && ShoppingCart::unpaid_accounts_refusal(0) === null,
+	'at forty-nine: not two more, but one, and none needs no room');
+RequestLogger::log('unpaid_account', 'made', false, array('key' => 'account:harness'));
+check(strpos((string)ShoppingCart::unpaid_accounts_refusal(1), 'waiting to be paid for') !== false, 'at fifty: not one, and it does not ask for fewer people');
+$here->prepare("DELETE FROM rql_request_logs WHERE rql_feature = 'unpaid_account' AND rql_ip_network = ?")->execute(array($net));
+for ($i = 0; $i < 49; $i++) { RequestLogger::log('unpaid_account', 'made', false, array('key' => 'account:harness')); }
+$late = $address('late');
+$mate = $address('latemate');
+$guest($shirt, $late, $mate);
+$said = $pays($late, eb_stripe());
+check(!$said[0] && strpos($said[1], '50 new people in 60 minutes') !== false && !User::GetByEmail($late) && !User::GetByEmail($mate) && $unpaid() === 49,
+	'at forty-nine, an order for two new people is refused before any account is made, and says why', $unpaid() . ' ' . $text($said));
+$guest($shirt, $late);
+$said = $pays($late, eb_stripe(), array());
+check((bool)User::GetByEmail($late) && $unpaid() === 50, 'one more makes the fiftieth', $unpaid() . ' ' . $text($said));
+$said = $pays($late, eb_stripe());
+check($said[0] && $unpaid() === 49, 'who can still pay, and then counts no more', $unpaid() . ' ' . $text($said));
+RequestLogger::log('unpaid_account', 'made', false, array('key' => 'account:harness'));
+$_SESSION = array('loggedin' => 1, 'usr_user_id' => (int)User::GetByEmail($late)->key, 'permission' => 0, 'test_mode' => true, 'send_emails' => false);
+$fill($shirt, $late, $pal);
+$said = $pays($late, eb_stripe());
+check($said[0] && $unpaid() === 50, 'at fifty, somebody who has an account still buys, for a friend who has one too', $text($said));
 if ($from === null) { unset($_SERVER['REMOTE_ADDR']); } else { $_SERVER['REMOTE_ADDR'] = $from; }
 
 section('Somebody known already');

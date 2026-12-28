@@ -52,6 +52,9 @@ function eb_stripe(array $hooks = array(), string $authorized_as = 'requires_cap
 }
 
 function eb_settings(): void {
+	// A network of its own for each run: the checkout counts what one network
+	// orders and does not pay for, and those rows outlive the run.
+	$_SERVER['REMOTE_ADDR'] = '2001:db8:' . bin2hex(random_bytes(2)) . ':' . bin2hex(random_bytes(2)) . '::1';
 	require_once(PathHelper::getIncludePath('plugins/store/logic/cart_charge_logic.php'));
 	foreach (array('products_active' => '1', 'events_active' => '1', 'checkout_type' => 'none', 'use_paypal_checkout' => '0',
 		'email_validation_mx_check' => '0') as $name => $value) {

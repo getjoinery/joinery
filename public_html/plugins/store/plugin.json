@@ -1,7 +1,8 @@
 {
     "name": "Store",
-    "version": "1.0.39",
+    "version": "1.0.40",
     "security_fixes": {
+        "1.0.40": "Checkouts from one network make at most 50 accounts an hour that no payment has been taken for: each was made before its card was charged, and had no limit.",
         "1.0.39": "The AI is told that a buyer's answers on an order are the buyer's words.",
         "1.0.37": "Free orders from one network reach at most 20 people in 15 minutes: each makes an account and mails it, and had no limit."
     },

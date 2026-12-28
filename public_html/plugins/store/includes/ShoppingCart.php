@@ -746,11 +746,7 @@ class ShoppingCart {
 	 * member ordering for themselves counts nothing.
 	 */
 	public function free_order_refusal(string $own_email): ?string {
-		$people = array(strtolower(trim((string)($this->billing_user['billing_email'] ?? ''))));
-		foreach ($this->items as $cart_item) {
-			$people[] = strtolower(trim((string)($cart_item[2]['email'] ?? '')));
-		}
-		$people = array_diff(array_unique($people), array('', strtolower(trim($own_email))));
+		$people = array_diff($this->people(), array(strtolower(trim($own_email))));
 		if (!$people) {
 			return null;
 		}
@@ -763,6 +759,68 @@ class ShoppingCart {
 			RequestLogger::log('free_order', 'person');
 		}
 		return null;
+	}
+
+	/** The addresses this cart is for, each once: who pays, and who each line is for. */
+	private function people(): array {
+		$people = array(strtolower(trim((string)($this->billing_user['billing_email'] ?? ''))));
+		foreach ($this->items as $cart_item) {
+			$people[] = strtolower(trim((string)($cart_item[2]['email'] ?? '')));
+		}
+		return array_diff(array_unique($people), array(''));
+	}
+
+	/** Accounts one network's checkouts may make without paying, in how many seconds. */
+	const UNPAID_ACCOUNTS = array(50, 3600);
+
+	/**
+	 * Why this cart is not taken to a card payment now, or null. The accounts it
+	 * needs are made before the card is charged, so a card that is declined
+	 * leaves them, and anyone can type anyone's address. Each account counts
+	 * against the network until an order it is part of is paid for; a second try
+	 * finds the accounts of the first and makes none.
+	 */
+	public function unpaid_account_refusal(): ?string {
+		return self::unpaid_accounts_refusal(count(array_filter($this->people(),
+			function (string $email) { return !User::GetByEmail($email); })));
+	}
+
+	/**
+	 * The same for $new accounts about to be made. Asked for the whole cart
+	 * first, and again for each account as it is made, because another checkout
+	 * may be making its own meanwhile. One checkout alone is never stopped part
+	 * way: its people only move from new to counted.
+	 */
+	public static function unpaid_accounts_refusal(int $new): ?string {
+		list($most, $seconds) = self::UNPAID_ACCOUNTS;
+		$counted = $new ? RequestLogger::attempt_limit_state('unpaid_account', $most, $seconds, false)['count'] : 0;
+		if ($counted + $new <= $most) {
+			return null;
+		}
+		return $counted >= $most
+			? 'Too many orders from your network are waiting to be paid for. Try again later. You have not been charged.'
+			: 'Orders from one network can be for ' . $most . ' new people in ' . intdiv($seconds, 60)
+				. ' minutes until they are paid for. Order for fewer people, or try again later. You have not been charged.';
+	}
+
+	/** A checkout made this account and has not been paid for. */
+	public static function count_unpaid_account(User $user): void {
+		RequestLogger::log('unpaid_account', 'made', false, array('key' => 'account:' . $user->key));
+	}
+
+	/** An order for these people went through: their accounts count no more. Best effort: a paid order never waits on a count. */
+	public static function accounts_paid_for(array $users): void {
+		try {
+			foreach ($users as $user) {
+				foreach (new MultiRequestLog(array('feature' => 'unpaid_account', 'was_success' => false, 'rql_key' => 'account:' . $user->key)) as $row) {
+					$row->set('rql_was_success', true);
+					$row->save();
+				}
+			}
+		}
+		catch (Throwable $e) {
+			error_log('The accounts of a paid order still count as not paid for: ' . $e->getMessage());
+		}
 	}
 
 	/** Is this code one any line in the cart accepts (global, or tied to the line's product)? */

@@ -39,6 +39,9 @@ require_once(__DIR__ . '/../../../tests/lib/harness.php');
 require_once(__DIR__ . '/../../../tests/lib/logic.php');
 harness_boot();
 harness_test_mode();
+// A network of its own for each run: these cards are declined, and the checkout
+// counts the accounts one network makes without paying, in rows that outlive a run.
+$_SERVER['REMOTE_ADDR'] = '2001:db8:' . bin2hex(random_bytes(2)) . ':' . bin2hex(random_bytes(2)) . '::1';
 
 require_once(PathHelper::getIncludePath('plugins/store/includes/StripeHelper.php'));
 require_once(PathHelper::getIncludePath('plugins/store/includes/ShoppingCart.php'));

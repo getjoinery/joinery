@@ -78,6 +78,12 @@ meets it. An address nobody has proven counts even when its account is signed in
 because a guest's checkout signs them in as the address they typed. The check comes
 before any account is made. An order with something to pay is not counted.
 
+**So do accounts nobody has paid for.** The accounts an order needs are made before
+the card is charged, so a declined card leaves them. Checkouts from one network may
+make 50 in an hour (`ShoppingCart::UNPAID_ACCOUNTS`); one over it is refused before
+any account is made. Once an order goes through, the accounts it needed count no
+more, and a second try with another card finds those of the first and makes none.
+
 ### The card form (`stripe_regular`)
 
 The card is entered on the checkout page itself. Stripe.js turns it into a
