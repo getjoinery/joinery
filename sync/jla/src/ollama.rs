@@ -21,12 +21,21 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::ffi::OsString;
 use std::io::Read;
+#[cfg(unix)]
+use std::path::Path;
 use std::path::PathBuf;
 use std::process::{Child, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 pub const PORT: u16 = 11439;
+/// How long Ollama gets to start. The first start of a new copy is slow on
+/// Windows, which looks through its large files as they are first used: over a
+/// minute on a 2015 PC.
+const START_LIMIT: Duration = Duration::from_secs(180);
+/// How long an Ollama just updated gets for its first answer: it reads the
+/// whole model from the disk first.
+const TRY_LIMIT: Duration = Duration::from_secs(300);
 /// How long Ollama gets to let go of its models before Splash starts.
 const UNLOAD_LIMIT: Duration = Duration::from_secs(30);
 
@@ -43,6 +52,26 @@ pub type OllamaResult<T> = Result<T, OllamaError>;
 
 fn err<E: std::fmt::Display>(what: &str) -> impl FnOnce(E) -> OllamaError + '_ {
     move |e| OllamaError(format!("{what}: {e}"))
+}
+
+/// Ask the program at `base` something with a known answer: a wrong one means
+/// it does not work with this model on this computer.
+pub(crate) fn ask_known(agent: &ureq::Agent, base: &str, model: &str, limit: Duration) -> OllamaResult<()> {
+    let question = json!({
+        "model": model,
+        "messages": [{"role": "user", "content": "What is 17 times 3? Answer with the number alone."}],
+        "temperature": 0,
+        "max_tokens": 600,
+        "reasoning_effort": "none",
+    });
+    let silent = |e: &dyn std::fmt::Display| OllamaError(format!("it did not answer a test question: {e}"));
+    let answer = agent.post(&format!("{base}/v1/chat/completions")).timeout(limit).send_json(question).map_err(|e| silent(&e))?;
+    let answer: Value = answer.into_json().map_err(|e| silent(&e))?;
+    let said = answer["choices"][0]["message"]["content"].as_str().unwrap_or_default();
+    if said.contains("51") {
+        return Ok(());
+    }
+    Err(OllamaError(format!("it got a test question wrong: {}", truncate(said.trim(), 60))))
 }
 
 /// Facts about one model, as the site's catalog wants them.
@@ -91,7 +120,8 @@ fn parts_of(shown: &Value) -> ModelParts {
 
 pub struct Ollama {
     base: String,
-    exe: Option<PathBuf>,
+    /// Changed only by an update, between two requests.
+    exe: Mutex<Option<PathBuf>>,
     models_dir: PathBuf,
     log: Option<PathBuf>,
     child: Mutex<Option<Running>>,
@@ -151,6 +181,18 @@ pub fn child_env(inherited: Vec<(OsString, OsString)>, profile: &[(String, Strin
     out
 }
 
+/// Is the program running from `running` the app's Ollama at `exe`, or another
+/// version of it beside that (`ollama-<version>/ollama` in the same folder)?
+#[cfg(unix)]
+fn same_program(running: &Path, exe: &Path) -> bool {
+    let place = |p: &Path| {
+        let copy = p.parent()?;
+        copy.file_name()?.to_string_lossy().starts_with("ollama-").then_some(())?;
+        Some((copy.parent()?.to_path_buf(), p.file_name()?.to_owned()))
+    };
+    running == exe || (place(running).is_some() && place(running) == place(exe))
+}
+
 impl Ollama {
     /// An Ollama this app runs from `exe`, keeping models under `models_dir`.
     pub fn managed(exe: PathBuf, models_dir: PathBuf, log: Option<PathBuf>) -> Ollama {
@@ -162,10 +204,10 @@ impl Ollama {
         Ollama::build(base.trim_end_matches('/').to_string(), None, models_dir, None)
     }
 
-    fn build(base: String, exe: Option<PathBuf>, models_dir: PathBuf, log: Option<PathBuf>) -> Ollama {
+    pub(crate) fn build(base: String, exe: Option<PathBuf>, models_dir: PathBuf, log: Option<PathBuf>) -> Ollama {
         Ollama {
             base,
-            exe,
+            exe: Mutex::new(exe),
             models_dir,
             log,
             child: Mutex::new(None),
@@ -186,7 +228,7 @@ impl Ollama {
         if let Some(log) = &self.log {
             crate::keep_log_short(log);
         }
-        let Some(exe) = &self.exe else {
+        let Some(exe) = self.exe() else {
             return self.wait_up(Duration::from_secs(5));
         };
         let mut guard = self.child.lock().unwrap();
@@ -205,11 +247,11 @@ impl Ollama {
             return Err(OllamaError(format!("Ollama is missing ({})", exe.display())));
         }
         std::fs::create_dir_all(&self.models_dir).map_err(err("making the models folder"))?;
-        let mut cmd = crate::host::command(exe);
+        let mut cmd = crate::host::command(&exe);
         cmd.arg("serve");
         cmd.env_clear();
         cmd.envs(child_env(std::env::vars_os().collect(), env, cfg!(windows)));
-        cmd.env("OLLAMA_HOST", format!("127.0.0.1:{PORT}"));
+        cmd.env("OLLAMA_HOST", self.base.trim_start_matches("http://"));
         cmd.env("OLLAMA_MODELS", &self.models_dir);
         cmd.stdin(Stdio::null());
         match &self.log {
@@ -229,7 +271,7 @@ impl Ollama {
         let start = Instant::now();
         while self.version().is_some() {
             if start.elapsed() > Duration::from_secs(3) {
-                return Err(OllamaError(format!("another program already answers on port {PORT}")));
+                return Err(OllamaError(format!("another program already answers at {}", self.base)));
             }
             std::thread::sleep(Duration::from_millis(300));
         }
@@ -240,7 +282,7 @@ impl Ollama {
         let tree: Tree = ();
         *guard = Some(Running { child, env: env.to_vec(), _tree: tree });
         drop(guard);
-        self.wait_started(Duration::from_secs(60))
+        self.wait_started(START_LIMIT)
     }
 
     /// End this app's own Ollama when an earlier run of the app left it
@@ -276,11 +318,11 @@ impl Ollama {
     /// Ollama file and not the child this run started.
     #[cfg(unix)]
     fn leftover(&self) -> Option<String> {
-        let serve = format!("{} serve", self.exe.as_ref()?.display());
+        let exe = self.exe()?;
         let port = self.base.rsplit(':').next()?;
         lines_of("lsof", &["-nP", "-t", &format!("-iTCP:{port}"), "-sTCP:LISTEN"])
             .into_iter()
-            .find(|pid| lines_of("ps", &["-ww", "-o", "args=", "-p", pid]).first().map(|a| a.trim() == serve).unwrap_or(false))
+            .find(|pid| lines_of("ps", &["-ww", "-o", "args=", "-p", pid]).first().and_then(|a| a.trim().strip_suffix(" serve").map(|p| same_program(Path::new(p), &exe))).unwrap_or(false))
     }
 
     /// Wait until the Ollama just started answers, and is the one answering.
@@ -291,7 +333,7 @@ impl Ollama {
             let ended = self.child.lock().unwrap().as_mut().map(|r| r.child.try_wait().ok().flatten().is_some()).unwrap_or(true);
             if ended {
                 self.stop();
-                return Err(OllamaError(format!("it stopped as it started (is another program using port {PORT}?)")));
+                return Err(OllamaError(format!("it stopped as it started (is another program using {}?)", self.base)));
             }
             if up {
                 return Ok(());
@@ -309,9 +351,38 @@ impl Ollama {
         }
     }
 
+    #[cfg(all(test, unix))]
+    pub(crate) fn pid(&self) -> Option<u32> {
+        self.child.lock().unwrap().as_ref().map(|r| r.child.id())
+    }
+
     /// The program this app runs, when it runs one.
-    pub fn exe(&self) -> Option<&PathBuf> {
-        self.exe.as_ref()
+    pub fn exe(&self) -> Option<PathBuf> {
+        self.exe.lock().unwrap().clone()
+    }
+
+    /// Run this one from now on. It starts with the next `ensure_running`.
+    pub fn turn_to(&self, exe: PathBuf) {
+        self.stop();
+        *self.exe.lock().unwrap() = Some(exe);
+    }
+
+    /// Start the copy at `exe` once on a port of its own, away from the one in
+    /// use and its models: `dir` is made for it and removed again. None when no
+    /// port is free.
+    pub fn beside(exe: PathBuf, dir: PathBuf) -> Option<Ollama> {
+        let port = std::net::TcpListener::bind("127.0.0.1:0").and_then(|l| l.local_addr()).ok()?.port();
+        Some(Ollama::build(format!("http://127.0.0.1:{port}"), Some(exe), dir, None))
+    }
+
+    /// Start it, see that it is `version`, and have `model` answer a question.
+    pub fn try_out(&self, env: &[(String, String)], version: &str, model: Option<&str>) -> OllamaResult<()> {
+        self.ensure_running(env)?;
+        let is = self.version().unwrap_or_default();
+        if is != version {
+            return Err(OllamaError(format!("it says it is version {is}")));
+        }
+        model.map_or(Ok(()), |m| ask_known(&self.agent, &self.base, m, TRY_LIMIT))
     }
 
     /// What a job needs to send a chat from another thread.
@@ -834,20 +905,34 @@ mod tests {
 
     /// Not a test of its own: a copy of this test program, run as
     /// `ollama serve`, comes here (`serve` is then the name of the test to
-    /// run) and answers as an Ollama on the port it is given.
+    /// run) and answers as an Ollama at the address it is given.
     #[cfg(unix)]
     #[test]
     fn serve() {
         use std::io::{BufRead, BufReader, Write};
-        let Ok(port) = std::env::var("OLLAMA_STAND_IN_PORT") else { return };
-        let listener = std::net::TcpListener::bind(format!("127.0.0.1:{port}")).unwrap();
+        if !std::env::args().skip(1).eq(["serve"]) {
+            return;
+        }
+        let listener = std::net::TcpListener::bind(std::env::var("OLLAMA_HOST").unwrap()).unwrap();
         for stream in listener.incoming().flatten() {
             let mut reader = BufReader::new(stream.try_clone().unwrap());
-            let mut line = String::new();
+            let (mut line, mut length) = (String::new(), 0);
             while reader.read_line(&mut line).unwrap_or(0) > 0 && line != "\r\n" {
+                if let Some(n) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                    length = n.trim().parse().unwrap_or(0);
+                }
                 line.clear();
             }
-            let body = format!(r#"{{"version":"pid-{}"}}"#, std::process::id());
+            // Read whole, or closing the connection breaks it off (macOS).
+            let _ = std::io::copy(&mut reader.take(length), &mut std::io::sink());
+            // A version and an answer it was told to give, or else who it is.
+            let told = |name: &str, or: String| std::env::var(name).unwrap_or(or);
+            let body = json!({
+                "version": told("OLLAMA_STAND_IN_VERSION", format!("pid-{}", std::process::id())),
+                "capabilities": ["tools"], "model_info": {}, "models": [],
+                "choices": [{"message": {"content": told("OLLAMA_STAND_IN_SAYS", "51".into())}}],
+            });
+            let body = body.to_string();
             let _ = write!(&stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}", body.len());
         }
     }
@@ -856,27 +941,28 @@ mod tests {
     /// port it uses, and one left running from before. `stuck`: it ignores
     /// being asked to end (what the shell ignores stays so through exec).
     #[cfg(unix)]
-    fn left_behind(tag: &str, stuck: bool) -> (Ollama, Vec<(String, String)>, Child) {
+    fn left_behind(tag: &str, stuck: bool) -> (Ollama, Child) {
         let port = crate::others::tests::free_port();
         let dir = std::env::temp_dir().join(format!("jla left {tag} {}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let exe = dir.join("ollama");
-        std::fs::copy(std::env::current_exe().unwrap(), &exe).unwrap();
-        let env = vec![("OLLAMA_STAND_IN_PORT".to_string(), port.to_string())];
+        // A link, not a copy: a program still open for writing in another test's child cannot be started.
+        std::os::unix::fs::symlink(std::env::current_exe().unwrap(), &exe).unwrap();
         let o = Ollama::build(format!("http://127.0.0.1:{port}"), Some(exe.clone()), dir.join("models"), None);
         let old = std::process::Command::new("/bin/sh")
             .args(["-c", if stuck { "trap '' TERM; exec \"$0\" serve" } else { "exec \"$0\" serve" }])
             .arg(&exe)
-            .envs(env.clone()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+            .env("OLLAMA_HOST", format!("127.0.0.1:{port}")).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
         o.wait_up(Duration::from_secs(20)).unwrap();
         assert_eq!(o.version(), Some(format!("pid-{}", old.id())));
-        (o, env, old)
+        (o, old)
     }
 
     #[cfg(unix)]
     #[test]
     fn the_apps_own_ollama_left_from_before_is_ended_and_a_new_one_started() {
-        let (o, env, mut old) = left_behind("polite", false);
+        let (o, mut old) = left_behind("polite", false);
+        let env = [];
         // Reaped as it ends, as it would be by the system.
         let reaper = std::thread::spawn(move || old.wait().unwrap());
         o.ensure_running(&env).unwrap();
@@ -892,8 +978,24 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn another_version_beside_it_is_the_apps_own_and_nothing_else_is() {
+        let exe = Path::new("/u/Joinery Local AI/ollama-0.40.21/ollama");
+        for (running, own) in [
+            ("/u/Joinery Local AI/ollama-0.40.21/ollama", true),
+            ("/u/Joinery Local AI/ollama-0.40.26/ollama", true),
+            ("/u/Joinery Local AI/ollama-0.40.26/other", false),
+            ("/u/Joinery Local AI/splash-1.0/ollama", false),
+            ("/v/ollama-0.40.26/ollama", false),
+            ("ollama", false),
+        ] {
+            assert_eq!(same_program(Path::new(running), exe), own, "{running}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn one_left_behind_that_does_not_end_when_asked_is_forced_to() {
-        let (o, _, mut old) = left_behind("stuck", true);
+        let (o, mut old) = left_behind("stuck", true);
         let start = Instant::now();
         o.end_leftover();
         let ended = old.wait().unwrap();

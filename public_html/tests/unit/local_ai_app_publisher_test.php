@@ -5,6 +5,7 @@
  * parallel: true
  * env: any
  * needs: []
+ * covers: [public_html/includes/LocalAiAppPublisher.php, sync/jla/src/update.rs, maintenance_scripts/install_tools/release_keys/**]
  */
 /**
  * The Joinery Local AI installer beside the release (LocalAiAppPublisher):
@@ -13,6 +14,11 @@
  * upstream and keeps it only when the SHA-256 matches. A small stand-in file
  * plays the .pkg.
  *
+ * An installed app is told what the newest installer is with the release's
+ * signed listing, and only where that listing covers the pin and the installer
+ * is served (proof()).
+ *
+ * @version 1.4 - proof()
  * @version 1.3 - a pin's `engines`: copies of the programs the app downloads
  * @version 1.2 - a pin's `from`: the publishing site fetches what it does not have
  * @version 1.1 - a Windows pin file beside the Mac's
@@ -38,6 +44,50 @@ $opts = array();
 section('Nothing to serve without local_ai_app.json');
 $r = LocalAiAppPublisher::publish($site, null, $opts);
 check($r['status'] === LocalAiAppPublisher::STATUS_ABSENT, 'no pin: absent', $r['message']);
+
+section('What an installed app is told');
+$keys = sodium_crypto_sign_keypair();
+$told = $work . '/told';
+$listed = function (array $files) use ($told, $keys) {
+	$list = '';
+	foreach ($files as $path => $sha) $list .= $sha . '  ' . $path . "\n";
+	$plugin = $told . '/public_html/plugins/joinery_ai/';
+	file_put_contents($plugin . 'RELEASE_MANIFEST', $list);
+	file_put_contents($plugin . 'RELEASE_MANIFEST.sig', base64_encode(sodium_crypto_sign_detached($list, sodium_crypto_sign_secretkey($keys))) . "\n");
+	return $list;
+};
+@mkdir($told . '/public_html/plugins/joinery_ai', 0755, true);
+@mkdir($told . '/' . LocalAiAppPublisher::STATIC_SUBDIR, 0755, true);
+foreach (array('macos' => 'macos-arm64.pkg', 'windows' => 'windows-x64-setup.exe') as $platform => $ending) {
+	$file = 'JoineryLocalAI-0.1.0-' . $ending;
+	$pin_file = LocalAiAppPublisher::PIN_FILES[$platform];
+	$text = json_encode(array('version' => '0.1.0', 'file' => $file, 'size' => 9, 'sha256' => str_repeat('a', 64)), JSON_PRETTY_PRINT) . "\n";
+	file_put_contents($told . '/' . $pin_file, $text);
+	check(LocalAiAppPublisher::proof($told, $platform) === null, "$platform: nothing where the tree carries no signed listing of it");
+	$list = $listed(array('public_html/plugins/joinery_ai/x.php' => str_repeat('b', 64), $pin_file => hash('sha256', $text)));
+	check(LocalAiAppPublisher::proof($told, $platform) === null, "$platform: nor while the installer is not served here");
+	file_put_contents($told . '/' . LocalAiAppPublisher::STATIC_SUBDIR . '/' . $file, 'x');
+	$proof = LocalAiAppPublisher::proof($told, $platform);
+	check($proof !== null && $proof['list'] === $list && $proof['pin'] === $text
+		&& sodium_crypto_sign_verify_detached(hex2bin($proof['signature']), $proof['list'], sodium_crypto_sign_publickey($keys)),
+		"$platform: the listing, a signature that holds for it, and the pin byte for byte");
+	file_put_contents($told . '/' . $pin_file, $text . ' ');
+	check(LocalAiAppPublisher::proof($told, $platform) === null, "$platform: nothing once the pin file was changed");
+}
+check(LocalAiAppPublisher::proof($told, 'linux') === null, 'nor for a computer there is no app for');
+$repo = dirname(rtrim(PathHelper::getBasePath(), '/'));
+if (is_file($repo . '/sync/jla/src/update.rs')) {
+	preg_match('/RELEASE_KEYS: &\[\[u8; 32\]\] = &\[(.*?)\];\n/s', (string)file_get_contents($repo . '/sync/jla/src/update.rs'), $m);
+	preg_match_all('/0x([0-9a-f]{2})/', $m[1] ?? '', $hex);
+	$carried = array_map(function ($key) { return base64_encode((string)hex2bin(implode('', $key))); }, array_chunk($hex[1], 32));
+	$signs = array();
+	foreach (glob($repo . '/maintenance_scripts/install_tools/release_keys/release/*.pub') as $f) {
+		if (preg_match('#^[A-Za-z0-9+/]{43}=$#m', (string)file_get_contents($f), $m)) $signs[] = $m[0];
+	}
+	sort($carried);
+	sort($signs);
+	check($signs && $carried === $signs, 'the app carries the keys releases are signed with (RELEASE_KEYS in sync/jla/src/update.rs)', json_encode(array($carried, $signs)));
+}
 
 section('A named installer that is nowhere refuses the publish');
 $pin($name, hash('sha256', $bytes));

@@ -23,7 +23,7 @@
 //! while it is, its menu does them.
 //!
 //! `JLA_OLLAMA_URL` points it at an Ollama something else runs (development);
-//! otherwise it runs its own, the pinned copy it downloads (`JLA_OLLAMA` names
+//! otherwise it runs its own, the copy it downloads (`JLA_OLLAMA` names
 //! another). On an M1 or M2 Mac Splash, downloaded the same way, answers where
 //! it can (`JLA_SPLASH` names another folder for it).
 
@@ -32,7 +32,7 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 use jla::agent::{Agent, Command, Status};
-use jla::face::describe;
+use jla::face::{describe, updates_line};
 use jla::ollama::Ollama;
 use jla::others::{self, Others};
 use jla::splash::Splash;
@@ -192,12 +192,14 @@ fn main() {
         }
         std::thread::spawn(move || {
             use std::io::Write;
-            let mut last = [String::new(), String::new()];
+            let mut last = [String::new(), String::new(), String::new()];
             loop {
-                let lines = [describe(&status.lock().unwrap()), others.line().unwrap_or_default()];
-                for (line, last) in lines.into_iter().zip(&mut last).filter(|(line, last)| line != *last) {
+                let snapshot = status.lock().unwrap().clone();
+                let lines = [describe(&snapshot), others.line().unwrap_or_default(), updates_line(&snapshot).unwrap_or_default()];
+                let nothing = ["", "No other program is let in", "No update is on offer"];
+                for ((line, last), nothing) in lines.into_iter().zip(&mut last).zip(nothing).filter(|((line, last), _)| line != *last) {
                     if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&log) {
-                        let _ = writeln!(f, "{} {}", unix_now(), if line.is_empty() { "No other program is let in" } else { &line });
+                        let _ = writeln!(f, "{} {}", unix_now(), if line.is_empty() { nothing } else { &line });
                     }
                     *last = line;
                 }
@@ -267,6 +269,8 @@ mod menu {
         state: State,
         line: String,
         details: String,
+        /// A newer version is on offer.
+        update: bool,
         items: Vec<Item>,
     }
 
@@ -305,6 +309,7 @@ mod menu {
                     state: snapshot.state.clone(),
                     line: face::describe(&snapshot),
                     details: face::details(&snapshot),
+                    update: face::offers_update(&snapshot),
                     items: face::items(&snapshot, others.address().as_ref(), os::COMPUTER),
                 };
                 if shown.as_ref() != Some(&now) {
@@ -378,6 +383,12 @@ mod menu {
                             if os::confirm(&format!("Stop other programs from using this AI?\n\nThe address stops working for good: allow them again and you get a new one.{sites}"), "Stop") {
                                 tell_if_failed(others.switch_off());
                             }
+                        }
+                        Act::Update(what, version) => {
+                            let _ = commands.send(Command::Update(what, version));
+                        }
+                        Act::PutOff(what) => {
+                            let _ = commands.send(Command::PutOff(what));
                         }
                         Act::Remove => {
                             if os::confirm(os::REMOVE_QUESTION, "Remove") {
@@ -582,6 +593,7 @@ mod menu {
             }
             let line = &now.line;
             let sign = match now.state {
+                State::Ready if now.update => "↑",
                 State::Ready => "",
                 State::Working => "•",
                 State::Problem(_) | State::TooSmall(_) => "!",
@@ -774,7 +786,8 @@ mod menu {
             if app.window.is_out() {
                 draw(app, now);
             }
-            let line = &now.line;
+            // The icon has no room for a sign, so an update is said in words.
+            let line = &if now.update { format!("Update ready. {}", now.line) } else { now.line.clone() };
             let image = match now.state {
                 State::Ready | State::Working => picture(include_bytes!(concat!(env!("OUT_DIR"), "/ready.rgba")), 32),
                 State::Preparing { .. } => picture(include_bytes!(concat!(env!("OUT_DIR"), "/busy.rgba")), 32),

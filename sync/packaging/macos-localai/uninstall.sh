@@ -71,6 +71,7 @@ previous=$(cat "$STATE_DIR/previous-gpu-limit" 2>/dev/null || echo 0)
 case "$previous" in ''|*[!0-9]*) previous=0 ;; esac
 /usr/sbin/sysctl "iogpu.wired_limit_mb=$previous" >/dev/null 2>&1 || true
 rm -rf "$STATE_DIR"
+rm -f "/Library/Logs/Joinery Local AI update.log"
 
 rm -rf "/Applications/Joinery Local AI.app"
 pkgutil --forget com.getjoinery.localai >/dev/null 2>&1 || true
@@ -80,7 +81,7 @@ if [ -n "$WHO" ]; then
 	folder="$home/Library/Application Support/Joinery Local AI"
 	if [ -n "$home" ] && [ -d "$folder" ]; then
 		if [ "$KEEP" -eq 1 ]; then
-			rm -rf "$folder"/ollama-* "$folder"/splash-*
+			rm -rf "$folder"/ollama-* "$folder"/splash-* "$folder"/JoineryLocalAI-*
 		else
 			rm -rf "$folder"
 		fi

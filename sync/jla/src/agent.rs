@@ -34,6 +34,12 @@
 //! says which of the two answers; each request is given to one of them as it is
 //! sent (`Runners`).
 //!
+//! **Updates.** Newer versions of the app and of Ollama are looked for once a
+//! day and offered (`update`); a site may press Update for Ollama too
+//! (`do_update`), for a version offered here. What was fetched is put to use
+//! between two requests: the new Ollama is tried, and the old one comes back
+//! when it does not work (`step_updates`).
+//!
 //! **Whose work.** Sites are asked for work in turn, starting after the one
 //! last served, one at a time, and the first job handed over is done on this
 //! thread. Only a check-in sent while the app holds no job asks for one, and
@@ -62,6 +68,7 @@ use crate::relay::{self, Outcome};
 use crate::site::{LinkPoll, LinkStart, Site, SiteError};
 use crate::splash::{Runners, Splash};
 use crate::store::{self, Followed, Password, SavedSite, Store};
+use crate::update::{self, Offer, Updates, What};
 use serde_json::{json, Value};
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -128,6 +135,10 @@ pub struct Status {
     pub models: Vec<String>,
     /// How many tokens one of them takes in at once, when the settings say.
     pub window: Option<u64>,
+    /// Newer versions, less what the person put off.
+    pub updates: Vec<Offer>,
+    /// There may be a newer app that this one cannot check.
+    pub app_unchecked: bool,
 }
 
 pub enum Command {
@@ -142,6 +153,10 @@ pub enum Command {
     DeclineExtra(String),
     /// Remove it, after the person confirmed that.
     RemoveExtra(String),
+    /// Update to this version, which was on offer.
+    Update(What, String),
+    /// Not now.
+    PutOff(What),
     /// Answer what a program on another computer asked.
     Answer(Asked),
     Quit,
@@ -244,8 +259,9 @@ pub struct Agent {
     looked: Option<Looked>,
     /// Downloading this app's Ollama (Windows).
     dist: Arc<Mutex<Prep>>,
-    /// The old copies are removed once the pinned one runs.
+    /// The old copies are removed once the one in use runs.
     old_ollamas_removed: bool,
+    updates: Updates,
     /// The graphics card, read once: (name, memory in GB).
     gpu: (Option<String>, Option<u64>),
     #[cfg(test)]
@@ -288,7 +304,7 @@ pub const WAITS_FOR_SIGN_INS: &str = if cfg!(target_os = "macos") {
 /// The status before anything is known.
 pub fn first_status() -> Arc<Mutex<Status>> {
     let state = State::Preparing { percent: 0, detail: "Starting".into() };
-    Arc::new(Mutex::new(Status { state, sites: Vec::new(), model: None, runner: None, extras: Vec::new(), models: Vec::new(), window: None }))
+    Arc::new(Mutex::new(Status { state, sites: Vec::new(), model: None, runner: None, extras: Vec::new(), models: Vec::new(), window: None, updates: Vec::new(), app_unchecked: false }))
 }
 
 /// Do `read`, which uses the credential store, and say in `status` that the
@@ -315,6 +331,10 @@ impl Agent {
         let gpu = (host::gpu_name(), host::gpu_memory_gb());
         let computer =
             Computer { platform: host::platform().into(), memory_gb: host::memory_gb().unwrap_or(0), gpu_memory_gb: gpu.1, gpu: gpu.0.clone() };
+        // Not when another Ollama was named (`JLA_OLLAMA`).
+        let own = dist::ollama_to_run(store.dir(), store.ollama().as_deref()).filter(|d| ollama.exe() == Some(dist::exe(store.dir(), d)));
+        let updates = Updates::new(store.dir(), own, update::installed());
+        update::remove_installers(store.dir());
         let own_pick = profiles::pick(&computer).map(|(profile, env)| Followed { site: OWN_PICK.into(), profile, env: env_of(&env) });
         let mut agent = Agent {
             status,
@@ -341,6 +361,7 @@ impl Agent {
             looked: None,
             dist: Arc::new(Mutex::new(Prep::Idle)),
             old_ollamas_removed: false,
+            updates,
             gpu,
             #[cfg(test)]
             free_for_tests: None,
@@ -478,6 +499,7 @@ impl Agent {
         if let Some(s) = &self.splash {
             s.stop_for_good();
         }
+        self.updates.stop();
         self.ollama.stop();
     }
 
@@ -495,6 +517,10 @@ impl Agent {
             Command::InstallExtra(model) => self.install_extra(&model),
             Command::DeclineExtra(model) => self.decline_extra(&model),
             Command::RemoveExtra(model) => self.remove_extra(&model),
+            Command::Update(what, version) => {
+                self.updates.start(what, &version);
+            }
+            Command::PutOff(what) => self.updates.put_off(&self.store, what),
             Command::Answer(_) | Command::Quit => {}
         }
     }
@@ -509,6 +535,7 @@ impl Agent {
             self.slot_tried = Instant::now();
         }
         let prep = self.prep.lock().unwrap().clone();
+        self.step_updates(&prep);
         let Looked { state, ready_model, report, .. } = self.look(&prep);
 
         // Sites in turn, starting after the one last served.
@@ -644,6 +671,10 @@ impl Agent {
                 self.store.set_name(&p.saved.id, Some(name));
             }
         }
+        // An admin pressed Update there. Only what is on offer here is started.
+        if let Some(version) = data["do_update"].as_str() {
+            self.updates.start(What::Ollama, version);
+        }
         p.optional = data["optional_models"].as_array().cloned().unwrap_or_default();
         if data["profile"].is_object() {
             p.offer = Some((data["profile"].clone(), env_of(&data["ollama_env"])));
@@ -710,11 +741,8 @@ impl Agent {
         if let Err(e) = self.ollama.ensure_running(&self.env) {
             return (State::Problem(format!("Ollama would not start: {e}")), None);
         }
-        if !self.old_ollamas_removed {
-            self.old_ollamas_removed = true;
-            if let Some(d) = dist::ollama().filter(|_| self.ollama.exe().is_some()) {
-                dist::remove_others(self.store.dir(), d);
-            }
+        if !self.old_ollamas_removed && !self.updates.changing_ollama() {
+            self.old_ollamas_removed = self.updates.ollama().is_none_or(|d| dist::remove_others(self.store.dir(), d));
         }
         if matches!(prep, Prep::Done(m) if *m == model) {
             return (State::Ready, Some(model));
@@ -922,7 +950,7 @@ impl Agent {
     /// While this app's Ollama is not there yet: download it (on its own
     /// thread) and say how far it got. None once it is there, or when the
     /// app runs no Ollama of its own.
-    fn ollama_download(&self) -> Option<State> {
+    fn ollama_download(&mut self) -> Option<State> {
         let exe = self.ollama.exe()?;
         if exe.exists() {
             return None;
@@ -930,6 +958,12 @@ impl Agent {
         let Some(d) = dist::ollama() else {
             return Some(State::Problem("Joinery Local AI has no Ollama for this kind of computer.".into()));
         };
+        // The one it was updated to is gone: the pinned one again.
+        if self.updates.ollama().is_some_and(|u| u.version != d.version) {
+            self.ollama.turn_to(dist::exe(self.store.dir(), d));
+            self.updates.uses_ollama(d);
+            return self.ollama_download();
+        }
         let current = self.dist.lock().unwrap().clone();
         match current {
             Prep::Running(p) => return Some(State::Preparing { percent: p.percent(), detail: p.detail }),
@@ -951,6 +985,63 @@ impl Agent {
             };
         });
         Some(State::Preparing { percent: 0, detail: "Downloading Ollama".into() })
+    }
+
+    /// Look for newer versions, and put to use what was fetched. Called between
+    /// two requests, so nothing is being answered.
+    fn step_updates(&mut self, prep: &Prep) {
+        self.updates.tend(self.store.ollama_refused());
+        self.updates.install_waiting_app();
+        // Ollama downloads the models: not while it does.
+        let running = |p: &Prep| matches!(p, Prep::Running(_));
+        let loading = running(prep) || running(&self.extra_prep.lock().unwrap().1) || running(&self.dist.lock().unwrap());
+        if let Some(new) = self.updates.waiting_ollama().filter(|_| !loading) {
+            self.change_ollama(new, prep);
+        }
+        // Whether it did not start beside the old one or did not work in its place.
+        if let Some(v) = self.updates.undone_ollama().filter(|v| self.store.ollama_refused().as_ref() != Some(v)) {
+            self.store.refuse_ollama(&v);
+            self.old_ollamas_removed = false;
+        }
+        self.show_updates();
+    }
+
+    fn show_updates(&self) {
+        let updates = self.updates.shown(&self.store);
+        let mut s = self.status.lock().unwrap();
+        s.updates = updates;
+        s.app_unchecked = self.updates.other_key();
+    }
+
+    /// Turn to the new Ollama, and back when it does not work here.
+    fn change_ollama(&mut self, new: &'static dist::Dist, prep: &Prep) {
+        let Some(before) = self.ollama.exe() else { return };
+        self.updates.trying_ollama();
+        self.show_updates();
+        // Splash would keep the memory the question needs. It starts again with the next request.
+        if let Some(s) = &self.splash {
+            s.stop();
+        }
+        let (dir, env, own) = (self.store.dir().to_path_buf(), self.env.clone(), self.ready.clone());
+        let ollama = self.ollama.clone();
+        let tried = self.while_busy(None, prep, own.as_deref(), |_| {
+            ollama.turn_to(dist::exe(&dir, new));
+            let tried = ollama.try_out(&env, new.version, own.as_deref());
+            if tried.is_err() {
+                ollama.turn_to(before);
+                // `prepare` says so when even that one does not start.
+                let _ = ollama.ensure_running(&env);
+            }
+            tried
+        });
+        if tried.is_ok() {
+            self.store.set_ollama(new.version);
+        }
+        self.updates.tried_ollama(new, tried);
+        // `prepare` removes the one that is not in use.
+        self.old_ollamas_removed = false;
+        self.looked = None;
+        self.extras_read = None;
     }
 
     fn start_prep(&self, profile: Value, current: &Prep) {
@@ -1177,6 +1268,7 @@ impl Agent {
         json!({
             "app_version": env!("CARGO_PKG_VERSION"),
             "ollama_version": self.ollama.version(),
+            "updates": self.updates.report(),
             "chip": host::chip(),
             "memory_gb": host::memory_gb(),
             "gpu": self.gpu.0,
@@ -1578,6 +1670,149 @@ mod tests {
             agent.sites[0].program = Instant::now().checked_sub(Duration::from_secs(ago));
             assert_eq!(agent.sites[0].poll_every(), every, "{ago} s after a request");
         }
+    }
+
+    /// An agent that runs its own Ollama, a stand-in of version 0.40.21, and is
+    /// offered 0.40.26, whose program is the shell script `new`. In it, SELF is
+    /// what a working one runs.
+    #[cfg(unix)]
+    fn agent_with_a_newer_ollama(tag: &str, new: &str, sites: &[&Stand]) -> Agent {
+        use std::os::unix::fs::PermissionsExt;
+        let port = crate::others::tests::free_port();
+        let stand_in = pretend_ollama(Duration::ZERO);
+        let (mut agent, _) = agent_for(tag, sites, &stand_in);
+        let dir = agent.store.dir().to_path_buf();
+        let own = format!("exec '{}' serve", std::env::current_exe().unwrap().display());
+        let script = |at: &std::path::Path, body: &str| {
+            std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+            std::fs::write(at, format!("#!/bin/sh\n{}\n", body.replace("SELF", &own))).unwrap();
+            std::fs::set_permissions(at, std::fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        let old: &'static dist::Dist = &dist::OLLAMA_MACOS;
+        script(&dist::exe(&dir, old), "export OLLAMA_STAND_IN_VERSION=0.40.21; SELF");
+        let making = dir.join("making");
+        script(&making.join("ollama"), new);
+        let made = dir.join("made.tgz");
+        assert!(std::process::Command::new("tar").arg("-czf").arg(&made).arg("-C").arg(&making).arg("ollama").status().unwrap().success());
+        let body = std::fs::read(&made).unwrap();
+        let release = update::Release {
+            version: "0.40.26".into(),
+            file: "ollama-darwin.tgz".into(),
+            size: body.len() as u64,
+            sha256: crate::model::tests::sha_of(&body),
+            url: crate::model::tests::serve(body),
+        };
+        agent.ollama = Arc::new(Ollama::build(format!("http://127.0.0.1:{port}"), Some(dist::exe(&dir, old)), dir.join("models"), None));
+        agent.updates.uses_ollama(old);
+        agent.updates.ways.ollama = Arc::new(move || Ok(release.clone()));
+        agent.updates.ways.signed = Arc::new(|_| Ok(()));
+        agent.own_pick = Ok(Followed { ..followed(OWN_PICK, OWN) });
+        agent.updates.look_now();
+        agent
+    }
+
+    #[cfg(unix)]
+    fn until(agent: &mut Agent, what: &str, is: impl Fn(&Agent) -> bool) {
+        let start = Instant::now();
+        while !is(agent) {
+            assert!(start.elapsed() < Duration::from_secs(30), "{what}: {:?}", agent.status.lock().unwrap());
+            agent.step();
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    #[cfg(unix)]
+    fn offer(agent: &Agent) -> Option<update::OfferState> {
+        agent.status.lock().unwrap().updates.first().map(|o| o.state.clone())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_newer_ollama_takes_over_once_nothing_else_is_under_way() {
+        let mut agent = agent_with_a_newer_ollama("newer", "export OLLAMA_STAND_IN_VERSION=0.40.26; SELF", &[]);
+        until(&mut agent, "offered", |a| offer(a) == Some(update::OfferState::Offered) && shown(a) == State::Ready);
+        assert_eq!(agent.ollama.version().as_deref(), Some("0.40.21"));
+        assert_eq!(agent.report(&Prep::Idle, None, false)["updates"], json!([{"name": "ollama", "version": "0.40.26", "state": "offered"}]));
+
+        // A model is being downloaded through the old one: it waits.
+        *agent.extra_prep.lock().unwrap() = ("other".into(), Prep::Running(Progress { done: 0, total: 0, detail: String::new() }));
+        agent.command(Command::Update(What::Ollama, "0.40.26".into()));
+        until(&mut agent, "waiting", |a| offer(a) == Some(update::OfferState::Waiting));
+        // Nor does tidying up the old copies take it away.
+        agent.old_ollamas_removed = false;
+        steps(&mut agent, 3);
+        assert!(agent.store.dir().join("ollama-0.40.26/ollama").exists(), "it is still there");
+        assert_eq!((offer(&agent), agent.ollama.version().as_deref()), (Some(update::OfferState::Waiting), Some("0.40.21")));
+        *agent.extra_prep.lock().unwrap() = (String::new(), Prep::Idle);
+
+        agent.step();
+        assert_eq!((offer(&agent), agent.ollama.version().as_deref()), (None, Some("0.40.26")));
+        steps(&mut agent, 1);
+        let dir = agent.store.dir().to_path_buf();
+        assert_eq!(store::kept_ollama(&dir).as_deref(), Some("0.40.26"), "the next start runs it");
+        assert!(!dir.join("ollama-0.40.21").exists() && dir.join("ollama-0.40.26").exists(), "the old one is gone");
+        steps(&mut agent, 2);
+        assert_eq!(shown(&agent), State::Ready);
+        // Asked again, there is nothing newer.
+        agent.updates.look_now();
+        steps(&mut agent, 3);
+        assert_eq!(offer(&agent), None);
+        agent.ollama.stop();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_old_ollama_comes_back_when_the_new_one_does_not_work() {
+        for (tag, new, why, beside) in [
+            // Seen beside the old one, which goes on; the last two only once it is in its place.
+            ("ends", "exit 3", "stopped as it started", true),
+            ("lies", "export OLLAMA_STAND_IN_VERSION=0.40.25; SELF", "version 0.40.25", true),
+            ("later", "case $OLLAMA_MODELS in */models) exit 3;; esac; export OLLAMA_STAND_IN_VERSION=0.40.26; SELF", "stopped as it started", false),
+            ("wrong", "export OLLAMA_STAND_IN_VERSION=0.40.26 OLLAMA_STAND_IN_SAYS=apple; SELF", "test question wrong", false),
+        ] {
+            let mut agent = agent_with_a_newer_ollama(tag, new, &[]);
+            until(&mut agent, "offered", |a| offer(a) == Some(update::OfferState::Offered) && shown(a) == State::Ready);
+            let old = agent.ollama.pid();
+            agent.command(Command::Update(What::Ollama, "0.40.26".into()));
+            until(&mut agent, "undone", |a| matches!(offer(a), Some(update::OfferState::Undone(e)) if e.contains(why)));
+            assert_eq!(agent.ollama.version().as_deref(), Some("0.40.21"), "{tag}");
+            assert_eq!(agent.ollama.pid() == old, beside, "{tag}: did the old one go on?");
+            steps(&mut agent, 1);
+            assert_eq!(shown(&agent), State::Ready, "{tag}");
+            let dir = agent.store.dir().to_path_buf();
+            assert_eq!((store::kept_ollama(&dir), agent.store.ollama_refused().as_deref()), (None, Some("0.40.26")), "{tag}");
+            assert!(dir.join("ollama-0.40.21").exists() && !dir.join("ollama-0.40.26").exists(), "{tag}");
+            assert!(!agent.updates.start(What::Ollama, "0.40.26"), "{tag}: not tried again");
+            agent.updates.look_now();
+            until(&mut agent, "not offered again", |a| offer(a).is_none());
+            agent.ollama.stop();
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_site_can_press_update_for_what_is_on_offer_and_for_nothing_else() {
+        let wanted = Arc::new(Mutex::new("0.40.27".to_string()));
+        let asks = wanted.clone();
+        let site = stand(move |path, _| {
+            let data = if path.ends_with("/ai_host_poll") { json!({"shortfall": "none", "do_update": *asks.lock().unwrap()}) } else { json!({}) };
+            (200, json!({"data": data}).to_string())
+        });
+        let mut agent = agent_with_a_newer_ollama("asked", "export OLLAMA_STAND_IN_VERSION=0.40.26; SELF", &[&site]);
+        until(&mut agent, "offered", |a| offer(a) == Some(update::OfferState::Offered) && a.ready.is_some());
+        steps(&mut agent, 3);
+        assert_eq!(offer(&agent), Some(update::OfferState::Offered), "another version than the one on offer");
+        *wanted.lock().unwrap() = "0.40.26".into();
+        for p in agent.sites.iter_mut() {
+            p.due = Instant::now();
+        }
+        until(&mut agent, "updated", |a| a.ollama.version().as_deref() == Some("0.40.26"));
+        let polled = polls(&site);
+        assert!(polled.iter().any(|p| p["report"]["updates"][0]["state"] == "offered"));
+        agent.ollama.stop();
+        let _ = std::fs::remove_dir_all(agent.store.dir());
     }
 
     #[test]

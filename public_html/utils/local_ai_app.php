@@ -18,11 +18,25 @@
  * installer for the same platform offered instead. Every installer published stays in static_files/local_ai/, so a
  * site on an older release still gets the one its page describes.
  *
+ * ?proof=macos or ?proof=windows is asked by an app that is installed, once a
+ * day, to learn of a newer one: what LocalAiAppPublisher::proof() says, as JSON.
+ *
+ * @version 1.2 - ?proof=: the newest installer and what vouches for it, for an installed app
  * @version 1.1 - a Windows installer beside the Mac's (one pin file each)
  * @version 1.0
  */
 
 // PathHelper, Globalvars, SessionControl are pre-loaded via serve.php
+
+if (isset($_GET['proof'])) {
+	$platform = is_string($_GET['proof']) ? $_GET['proof'] : '';
+	$proof = LocalAiAppPublisher::proof(PathHelper::getSiteRoot(), $platform);
+	http_response_code(isset(LocalAiAppPublisher::PIN_FILES[$platform]) ? ($proof === null ? 404 : 200) : 400);
+	header('Content-Type: application/json');
+	header('Cache-Control: no-store');
+	echo json_encode($proof ?? array('error' => 'This site has no signed installer for that kind of computer.'), JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+	exit;
+}
 
 $static_dir = PathHelper::getSiteRoot() . '/' . LocalAiAppPublisher::STATIC_SUBDIR . '/';
 $wanted = isset($_GET['file']) ? trim((string)$_GET['file']) : '';

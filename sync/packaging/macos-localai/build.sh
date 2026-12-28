@@ -84,8 +84,8 @@ MACOSX_DEPLOYMENT_TARGET="$MIN_MACOS" cargo build --release --locked \
 rm -rf "$STAGE"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$TARGET_DIR/$TARGET/release/joinery-local-ai" "$APP/Contents/MacOS/joinery-local-ai"
-cp "$HERE/uninstall.sh" "$APP/Contents/Resources/uninstall.sh"
-chmod 755 "$APP/Contents/MacOS/joinery-local-ai" "$APP/Contents/Resources/uninstall.sh"
+cp "$HERE/uninstall.sh" "$HERE/update.sh" "$APP/Contents/Resources/"
+chmod 755 "$APP/Contents/MacOS/joinery-local-ai" "$APP/Contents/Resources/uninstall.sh" "$APP/Contents/Resources/update.sh"
 
 # The app icon. sips draws an SVG at the size its first line gives, and only
 # that line is changed.

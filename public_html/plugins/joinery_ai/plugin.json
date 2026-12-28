@@ -1,6 +1,6 @@
 {
     "name": "Joinery AI",
-    "version": "0.9.47",
+    "version": "0.9.48",
     "security_fixes": {
         "0.9.47": "A chat that holds both the site's data and text a stranger wrote asks before the AI opens a web page or searches; a recipe is refused."
     },

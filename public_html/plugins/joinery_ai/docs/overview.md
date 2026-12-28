@@ -1302,8 +1302,8 @@ its first file, so its name does not matter.
   the check-in). `loaded_context` is the window from the site's Ollama settings, which
   Splash is started with too, as is the time an idle model stays in memory.
 
-**A new version of the app.** Running a newer installer over the app is the whole
-update. It stops the running copy and its Ollama and Splash, replaces the program and starts
+**A new version of the app.** The app offers one itself (*Updates*, below). Running
+a newer installer over the app does the same. It stops the running copy and its Ollama and Splash, replaces the program and starts
 it again. The paired sites, the answers about extra models, the downloaded models
 and the sign-ins are kept outside the program (`config.json` and `models/` in the
 app's folder, and the system credential store) and the installer does not touch
@@ -1312,6 +1312,42 @@ changed. The Mac installer always writes to `/Applications`. A Mac keeps a
 sign-in for the signed program that stored it, so an app without a Developer ID
 signature is a different program to the keychain after each update, and macOS may
 ask the person to allow it; until they do, the sites stay listed as not readable.
+
+**Updates.** A minute after it starts, and then once a day, the app looks for a newer
+version of itself and of Ollama (`sync/jla/src/update.rs`) and offers what it finds at
+the top of its window and menu, with *Update* and *Later* (which hides it for a week, or
+until a newer one). Nothing installs by itself. A Mac's menu-bar icon carries an arrow
+while something is offered, and on Windows the icon's tooltip says so.
+
+- *Ollama* is offered as soon as its maker publishes it (GitHub's newest release). It is
+  downloaded and unpacked while the old one goes on answering, and every program in it
+  must carry the maker's signature: Apple team `3MU9H2V9Y9` on a Mac; on Windows a valid
+  signature by `Ollama Inc.`, or Microsoft's on the libraries that travel along. It is
+  started once on a port of its own beside the old one. Then, between two requests and
+  not while a model downloads, it takes the old one's place and answers one question
+  with the computer's own model. One that does not start, says it is another version or
+  answers wrongly is dropped, the old one stays in use, and that version is not offered
+  again. `config.json` keeps the version in use (`ollama`); the one compiled in is used
+  when it is as new.
+- *The app* is offered when a Joinery release carries a newer installer. It asks
+  getjoinery.com (`/utils/local_ai_app?proof=macos` or `windows`,
+  `LocalAiAppPublisher::proof()`) for the release's signed list of the plugin's files
+  (`RELEASE_MANIFEST`), its signature and the pin file, and takes the installer only when
+  a release key compiled into the app signed the list, the list covers the pin file and
+  the pin file's SHA-256 is the installer's. When the release key has changed since, the
+  app says that a newer one may be ready at getjoinery.com. On Windows it runs the
+  installer silently. On a Mac macOS asks for an administrator's password, and
+  `update.sh` inside the app copies the installer to a folder only root can write, checks
+  it there and installs it from there; it logs to
+  `/Library/Logs/Joinery Local AI update.log`.
+- *Splash* is not offered: its maker does not sign it, so a newer one comes with the app
+  version that names it.
+- *From a site.* The check-in's report names what is on offer (`updates`, kept as
+  `aih_updates`), and the computer's row on Your Computers says so. For Ollama it has an
+  *Update* button (`ai_host_update`, `keys:write`): the next check-in made while the
+  computer is not working a job is answered with that version once (`do_update`), and the
+  computer starts it only when it offers that version itself. The app is updated at the
+  computer.
 
 **Relaying a request.** `PairedHostProvider` builds the request exactly as for a
 local Ollama, refuses at once when no computer serving the model checked in within a

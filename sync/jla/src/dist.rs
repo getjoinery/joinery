@@ -5,7 +5,9 @@
 //! on Windows, whose Ollama carries the NVIDIA libraries), and most Macs never
 //! use Splash. So the installers stay small and an update of the app fetches
 //! only what changed. Each pin (version, address, size, SHA-256) is compiled
-//! in, so a program changes version only with a release of the app.
+//! in, so a program changes version only with a release of the app. Ollama alone
+//! may also be a newer one the person asked for (`update`), trusted by its
+//! publisher's signature.
 //!
 //! The archive is downloaded beside the app's folder with resume, checked
 //! against the pin, unpacked by the system's own `tar` into a temporary folder,
@@ -21,6 +23,7 @@
 
 use crate::model::{download_pinned, ensure_disk, Progress};
 use crate::ollama::{OllamaError, OllamaResult};
+use crate::update::{newer, Release};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -103,6 +106,37 @@ pub fn ollama() -> Option<&'static Dist> {
     }
 }
 
+impl Dist {
+    /// The same program at another version. Made once for each update a person
+    /// asks for, and kept for as long as the app runs.
+    pub fn at(&self, r: &Release) -> &'static Dist {
+        let kept = |s: String| -> &'static str { Box::leak(s.into_boxed_str()) };
+        Box::leak(Box::new(Dist {
+            version: kept(r.version.clone()),
+            file: kept(self.file.replace(self.version, &r.version)),
+            url: kept(r.url.clone()),
+            spare: None,
+            size: r.size,
+            sha256: kept(r.sha256.clone()),
+            unpacked: self.unpacked / 100 * (r.size * 100 / self.size.max(1)).max(100),
+            ..self.clone()
+        }))
+    }
+}
+
+/// The Ollama to run from `dir`: the one it was updated to (`kept`), while that
+/// is newer than the pin and there; otherwise the pin.
+pub fn ollama_to_run(dir: &Path, kept: Option<&str>) -> Option<&'static Dist> {
+    let pin = ollama()?;
+    Some(kept_or_pin(dir, kept, pin))
+}
+
+fn kept_or_pin(dir: &Path, kept: Option<&str>, pin: &'static Dist) -> &'static Dist {
+    let Some(version) = kept.filter(|v| newer(v, pin.version)) else { return pin };
+    let there = pin.at(&Release { version: version.into(), size: pin.size, ..Release::default() });
+    if exe(dir, there).exists() { there } else { pin }
+}
+
 /// The folder a build is unpacked into.
 pub fn folder(dir: &Path, d: &Dist) -> PathBuf {
     dir.join(format!("{}-{}", d.key, d.version))
@@ -115,7 +149,12 @@ pub fn exe(dir: &Path, d: &Dist) -> PathBuf {
 
 /// Make sure the pinned build is unpacked in `dir`, downloading it when it is
 /// not. Returns the program's path.
-pub fn ensure(dir: &Path, d: &Dist, mut progress: impl FnMut(Progress)) -> OllamaResult<PathBuf> {
+pub fn ensure(dir: &Path, d: &Dist, progress: impl FnMut(Progress)) -> OllamaResult<PathBuf> {
+    ensure_checked(dir, d, &|_| Ok(()), progress)
+}
+
+/// The same; the unpacked copy is put in place only once `check` passes it.
+pub fn ensure_checked(dir: &Path, d: &Dist, check: &dyn Fn(&Path) -> Result<(), String>, mut progress: impl FnMut(Progress)) -> OllamaResult<PathBuf> {
     let program = exe(dir, d);
     if program.exists() {
         return Ok(program);
@@ -162,7 +201,7 @@ pub fn ensure(dir: &Path, d: &Dist, mut progress: impl FnMut(Progress)) -> Ollam
     let wrong = match failed {
         Some(why) => Some(format!("{name}'s download would not unpack: {why}")),
         None if !unpacking.join(d.program).exists() => Some(format!("{name}'s download did not hold the {name} program")),
-        None => None,
+        None => check(&unpacking).err().map(|why| format!("{name} {} is not known to be its publisher's: {why}", d.version)),
     };
     if let Some(why) = wrong {
         let _ = fs::remove_dir_all(&unpacking);
@@ -178,21 +217,21 @@ pub fn ensure(dir: &Path, d: &Dist, mut progress: impl FnMut(Progress)) -> Ollam
 }
 
 /// Remove every other version of `d` in `dir`: unpacked copies, downloads and
-/// leftovers.
-pub fn remove_others(dir: &Path, d: &Dist) {
-    let Ok(entries) = fs::read_dir(dir) else { return };
+/// leftovers. False when something would not go: Windows keeps the files of a
+/// program for a moment after it ended.
+pub fn remove_others(dir: &Path, d: &Dist) -> bool {
+    let Ok(entries) = fs::read_dir(dir) else { return false };
+    let mut all = true;
     let (keep, begins) = (folder(dir, d), format!("{}-", d.key));
     for entry in entries.flatten() {
         let path = entry.path();
         if path == keep || !entry.file_name().to_string_lossy().starts_with(&begins) {
             continue;
         }
-        if path.is_dir() {
-            let _ = fs::remove_dir_all(&path);
-        } else {
-            let _ = fs::remove_file(&path);
-        }
+        let gone = if path.is_dir() { fs::remove_dir_all(&path) } else { fs::remove_file(&path) };
+        all &= gone.is_ok();
     }
+    all
 }
 
 /// The system's own tar (bsdtar, which reads zip files too), by its full path
@@ -255,6 +294,37 @@ mod tests {
     }
 
     #[test]
+    fn an_ollama_updated_to_is_run_only_while_it_is_newer_than_the_pin_and_there() {
+        let dir = scratch("kept");
+        let runs = |kept: Option<&str>| kept_or_pin(&dir, kept, &OLLAMA_MACOS).version;
+        assert_eq!(runs(Some("0.40.26")), "0.40.21", "its folder is not there");
+        for v in ["0.40.26", "0.40.9"] {
+            fs::create_dir_all(dir.join(format!("ollama-{v}"))).unwrap();
+            fs::write(dir.join(format!("ollama-{v}/ollama")), b"").unwrap();
+        }
+        assert_eq!(runs(Some("0.40.26")), "0.40.26");
+        assert_eq!(runs(Some("0.40.9")), "0.40.21", "a newer app brings a newer one");
+        assert_eq!((runs(None), runs(Some("../x"))), ("0.40.21", "0.40.21"));
+        let at = OLLAMA_WINDOWS.at(&Release { version: "0.41.0".into(), size: 2 * OLLAMA_WINDOWS.size, ..Release::default() });
+        assert_eq!((at.file, at.spare, at.program), ("ollama-windows-amd64-0.41.0.zip", None, "ollama.exe"));
+        assert!(at.unpacked > OLLAMA_WINDOWS.unpacked * 19 / 10, "{}", at.unpacked);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_copy_its_publisher_did_not_sign_is_never_put_in_place() {
+        let dir = scratch("unsigned");
+        let body = packed(&dir, &["ollama"]);
+        let home = dir.join("home");
+        let d = Dist { in_a_folder: true, ..pin("7.7.9", &body) };
+        let e = ensure_checked(&home, &d, &|copy| if copy.join("ollama").exists() { Err("nobody signed it".into()) } else { Ok(()) }, |_| {}).unwrap_err();
+        assert!(e.0.contains("not known to be its publisher's: nobody signed it"), "{}", e.0);
+        assert!(left(&home).is_empty(), "{:?}", left(&home));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn a_download_that_does_not_match_the_pin_is_refused_and_nothing_is_unpacked() {
         let dir = scratch("refuse");
         let d = Dist { sha256: leak("0".repeat(64)), ..pin("9.9.9", &b"not the pinned file".repeat(1000)) };
@@ -295,7 +365,7 @@ mod tests {
         for n in ["ollama-0.1.0.zip.partial", "ollama.log", "config.json"] {
             fs::write(dir.join(n), b"x").unwrap();
         }
-        remove_others(&dir, &pin("0.2.0", b"x"));
+        assert!(remove_others(&dir, &pin("0.2.0", b"x")));
         assert_eq!(left(&dir), ["config.json", "models", "ollama-0.2.0", "ollama.log", "splash", "splash-1.0.0"]);
         fs::remove_dir_all(&dir).unwrap();
     }

@@ -44,6 +44,11 @@
  *
  * publish() never throws; it reports a status and the caller decides.
  *
+ * An app that is installed asks what the newest installer is (proof()): it is
+ * told by the release's signed listing of the plugin's files, so what it trusts
+ * is the release key it carries and not the site that answers.
+ *
+ * @version 1.5 - proof(): the signed listing that covers a pin file, for the app's own update
  * @version 1.4 - a pin's `engines`: copies of the programs the app downloads
  * @version 1.3 - writes in static_files/ as the web user, whose folder it is (WebFolder)
  * @version 1.2 - a pin's `from`: the publishing site fetches an installer it does not have
@@ -152,6 +157,35 @@ class LocalAiAppPublisher {
 			$say($msg);
 			return $result(self::STATUS_FAILED, $msg);
 		}
+	}
+
+	/**
+	 * What shows an installed app that this site's installer for $platform is
+	 * the one a Joinery release names: the plugin's signed listing, the
+	 * signature over it, and the pin file the listing covers. Null when the
+	 * listing does not cover the pin file as it is (a tree somebody works in)
+	 * or the installer is not served here.
+	 *
+	 * @return array{list:string, signature:string, pin:string}|null the signature in hex
+	 */
+	public static function proof($full_site_dir, $platform) {
+		$root = rtrim($full_site_dir, '/');
+		$pin_file = self::PIN_FILES[$platform] ?? null;
+		if ($pin_file === null) {
+			return null;
+		}
+		$plugin = $root . '/' . dirname($pin_file) . '/';
+		$list = @file_get_contents($plugin . PackageSignature::MANIFEST_NAME);
+		$signature = base64_decode(trim((string)@file_get_contents($plugin . PackageSignature::SIGNATURE_NAME)), true);
+		$pin = @file_get_contents($root . '/' . $pin_file);
+		$named = self::readPin($root . '/' . $pin_file);
+		if (!is_string($list) || !is_string($pin) || $named === null || !is_string($signature)
+				|| strlen($signature) !== SODIUM_CRYPTO_SIGN_BYTES
+				|| !in_array(hash('sha256', $pin) . '  ' . $pin_file, explode("\n", $list), true)
+				|| !is_file($root . '/' . self::STATIC_SUBDIR . '/' . $named['file'])) {
+			return null;
+		}
+		return array('list' => $list, 'signature' => bin2hex($signature), 'pin' => $pin);
 	}
 
 	/** The platform an installer's file name is for: windows or macos. */

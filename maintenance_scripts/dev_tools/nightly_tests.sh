@@ -16,6 +16,9 @@
 #                            goes on, and done when a night passes. Needs the `card`
 #                            command; without it, the log is all.
 #
+# It also looks whether the Local AI app still installs the newest Ollama and Splash
+# (local_ai_versions.sh), which has a card of its own.
+#
 #   nightly_tests.sh             run and report
 #   nightly_tests.sh --report FILE EXIT   report on a run's JSON that is already there
 #                                (what the tests use)
@@ -23,6 +26,7 @@
 # Installed by hand in the crontab of the account that owns the tree:
 #   10 7 * * * /var/www/html/SITE/maintenance_scripts/dev_tools/nightly_tests.sh
 #
+# @version 1.2 - runs local_ai_versions.sh too
 # @version 1.1 - a slow suite's pass of the last seven days stands while nothing it tests has changed
 
 set -u
@@ -101,6 +105,8 @@ if [ "${1:-}" = "--report" ]; then
     report "$2" "$3"
     exit 0
 fi
+
+bash "$ROOT/maintenance_scripts/dev_tools/local_ai_versions.sh" >> "$LOG" 2>&1
 
 out="$(mktemp)" || exit 1
 trap 'rm -f "${out:?}"' EXIT

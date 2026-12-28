@@ -72,6 +72,22 @@ struct Saved {
     /// Extra models answered about, by model name: true to have it, false not to.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     extras: BTreeMap<String, bool>,
+    /// The version of Ollama the app was updated to, when not its own pin.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ollama: Option<String>,
+    /// One that did not work here, so it is not offered again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ollama_refused: Option<String>,
+    /// Updates put off: what, the version, and until when (Unix time).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    put_off: BTreeMap<String, (String, u64)>,
+}
+
+/// The version of Ollama `dir`'s app was updated to, read without opening the
+/// credential store.
+pub fn kept_ollama(dir: &Path) -> Option<String> {
+    let saved: Saved = serde_json::from_slice(&std::fs::read(dir.join("config.json")).ok()?).ok()?;
+    saved.ollama
 }
 
 /// What the slot says of one site's password.
@@ -308,6 +324,36 @@ impl Store {
         }
     }
 
+    pub fn ollama(&self) -> Option<String> {
+        self.saved.lock().unwrap().ollama.clone()
+    }
+
+    pub fn set_ollama(&self, version: &str) {
+        let mut s = self.saved.lock().unwrap();
+        s.ollama = Some(version.into());
+        self.write(&s);
+    }
+
+    pub fn ollama_refused(&self) -> Option<String> {
+        self.saved.lock().unwrap().ollama_refused.clone()
+    }
+
+    pub fn refuse_ollama(&self, version: &str) {
+        let mut s = self.saved.lock().unwrap();
+        s.ollama_refused = Some(version.into());
+        self.write(&s);
+    }
+
+    pub fn put_off(&self, what: &str, version: &str, until: u64) {
+        let mut s = self.saved.lock().unwrap();
+        s.put_off.insert(what.into(), (version.into(), until));
+        self.write(&s);
+    }
+
+    pub fn is_put_off(&self, what: &str, version: &str, now: u64) -> bool {
+        self.saved.lock().unwrap().put_off.get(what).is_some_and(|(v, until)| v == version && now < *until)
+    }
+
     /// Every password, site id to password. `Err` when the slot cannot be read.
     ///
     /// A slot holding something that is not a JSON object is an old app's bare
@@ -438,7 +484,22 @@ pub mod tests {
         }
     }
 
+    /// A folder for one test. Threads of a test may still write to it when the
+    /// test ends, so many are left; each run removes those of runs over an hour ago.
     pub fn temp_dir(tag: &str) -> PathBuf {
+        static SWEPT: std::sync::Once = std::sync::Once::new();
+        SWEPT.call_once(|| {
+            for old in std::fs::read_dir(std::env::temp_dir()).into_iter().flatten().flatten() {
+                let name = old.file_name().to_string_lossy().into_owned();
+                let mut ends = name.rsplit('-');
+                let id = ends.next().is_some_and(|e| e.len() == 8 && e.bytes().all(|b| b.is_ascii_hexdigit()));
+                let run = ends.next().is_some_and(|e| !e.is_empty() && e.bytes().all(|b| b.is_ascii_digit()));
+                let age = old.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok());
+                if name.starts_with("jla-") && id && run && age.is_some_and(|a| a.as_secs() > 3600) {
+                    let _ = std::fs::remove_dir_all(old.path());
+                }
+            }
+        });
         let d = std::env::temp_dir().join(format!("jla-{tag}-{}-{}", std::process::id(), new_id()));
         std::fs::create_dir_all(&d).unwrap();
         d
@@ -447,6 +508,26 @@ pub mod tests {
     /// A password of the shape the site mints: a prefix, 16 and 52 characters.
     fn password(n: usize) -> String {
         format!("jyapp{n:03}-{}-{}", "a".repeat(16), "b".repeat(52))
+    }
+
+    #[test]
+    fn an_update_is_remembered_and_an_older_file_has_none() {
+        let dir = temp_dir("kept-ollama");
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!(kept_ollama(&dir), None);
+        std::fs::write(dir.join("config.json"), r#"{"sites":[],"extras":{"m":true}}"#).unwrap();
+        let store = Store::open_with(&dir, Box::new(FakeSlot::default())).unwrap();
+        assert_eq!((store.ollama(), store.ollama_refused(), kept_ollama(&dir)), (None, None, None));
+        store.set_extra_choice("m", true);
+        assert!(!std::fs::read_to_string(dir.join("config.json")).unwrap().contains("ollama"), "nothing is written of it before there is one");
+        store.set_ollama("0.40.26");
+        store.refuse_ollama("0.40.27");
+        store.put_off("app", "9.0.0", 100);
+        assert_eq!(kept_ollama(&dir).as_deref(), Some("0.40.26"));
+        let again = Store::open_with(&dir, Box::new(FakeSlot::default())).unwrap();
+        assert_eq!(again.ollama_refused().as_deref(), Some("0.40.27"));
+        assert!(again.is_put_off("app", "9.0.0", 99) && !again.is_put_off("app", "9.0.0", 100));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

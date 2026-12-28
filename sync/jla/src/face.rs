@@ -4,6 +4,7 @@
 use crate::agent::{ExtraState, State, Status, WAITS_FOR_SIGN_INS};
 use crate::ollama::truncate;
 use crate::others::Address;
+use crate::update::{Offer, OfferState, What};
 
 /// What a menu line or a button does.
 #[derive(Clone, Debug, PartialEq)]
@@ -20,6 +21,9 @@ pub enum Act {
     Copy,
     NewAddress,
     AddressOff,
+    /// Update to this version.
+    Update(What, String),
+    PutOff(What),
     Remove,
     Quit,
 }
@@ -148,12 +152,78 @@ pub fn site_question(first: bool, computer: &str) -> String {
     format!("{}The address of your Joinery site:", if first { &what } else { "" })
 }
 
+/// How large a download is, in words.
+fn size(bytes: u64) -> String {
+    match bytes {
+        0..=999_999_999 => format!("{} MB", bytes.div_ceil(1_000_000)),
+        _ => format!("{:.1} GB", bytes as f64 / 1e9),
+    }
+}
+
+/// A newer version, and how far it got.
+fn update_item(o: &Offer, computer: &str) -> Item {
+    let (name, version, have) = (o.what.name(), &o.version, &o.have);
+    let act = Act::Update(o.what, version.clone());
+    match &o.state {
+        OfferState::Offered => Item::new(true, &format!("{name} {version} is ready. You have {have}."))
+            .note(&match (o.what, computer) {
+                (What::Ollama, _) => format!("The program that runs your AI. {} to download.", size(o.size)),
+                (What::App, "Mac") => format!("{} to download. Then macOS asks for your password.", size(o.size)),
+                (What::App, _) => format!("{} to download. Then this app restarts.", size(o.size)),
+            })
+            .button(&format!("Update {name}"), act)
+            .button("Later", Act::PutOff(o.what)),
+        // Minutes for Ollama on Windows: 2.4 GB unpacked, and the signature of every program.
+        OfferState::Downloading(100) => Item::new(true, &format!("Updating {name}: unpacking and checking it")),
+        OfferState::Downloading(percent) => Item::new(true, &format!("Updating {name}: downloading ({percent}%)")),
+        OfferState::Starting => Item::new(true, &format!("Updating {name}: starting {version} once to see that it works")),
+        OfferState::Waiting => Item::new(true, &format!("Updating {name}: it goes on once nothing else is under way")),
+        OfferState::Installing if o.what == What::Ollama => Item::new(true, &format!("Updating {name}: trying {version}")),
+        OfferState::Installing if computer == "Mac" => Item::new(true, &format!("Updating {name}: macOS asks for your password")),
+        OfferState::Installing => Item::new(true, &format!("Updating {name}: this app restarts")),
+        OfferState::Failed(why) => Item::new(true, &format!("{name} {version} could not be installed"))
+            .note(why)
+            .button("Try again", act)
+            .button("Later", Act::PutOff(o.what)),
+        OfferState::Undone(why) => Item::new(true, &format!("{name} {version} did not work here, so {have} stays in use."))
+            .note(why)
+            .button("OK", Act::PutOff(o.what)),
+    }
+}
+
+/// The updates in one line without what changes every moment, for app.log.
+pub fn updates_line(s: &Status) -> Option<String> {
+    let said = s.updates.iter().map(|o| {
+        let how = match &o.state {
+            OfferState::Offered => "ready".into(),
+            OfferState::Downloading(_) => "downloading".into(),
+            OfferState::Starting => "starting it beside the old one".into(),
+            OfferState::Waiting => "waiting".into(),
+            OfferState::Installing => "installing".into(),
+            OfferState::Failed(why) => format!("failed: {why}"),
+            OfferState::Undone(why) => format!("did not work, {} stays in use: {why}", o.have),
+        };
+        format!("Update of {} to {}: {how}", o.what.name(), o.version)
+    });
+    let said = said.collect::<Vec<_>>().join("; ");
+    (!said.is_empty()).then_some(said)
+}
+
+/// Is there an update to look at?
+pub fn offers_update(s: &Status) -> bool {
+    s.updates.iter().any(|o| o.state == OfferState::Offered)
+}
+
 /// Everything under the line that says what the app is doing. `address` is
 /// what `Others::address` says; `computer` is Mac or PC.
 pub fn items(s: &Status, address: Option<&Result<Address, String>>, computer: &str) -> Vec<Item> {
     let mut out = Vec::new();
     if matches!(s.state, State::Pairing { .. }) {
         out.push(Item::default().button("Open the approval page", Act::Approve));
+    }
+    out.extend(s.updates.iter().map(|o| update_item(o, computer)));
+    if s.app_unchecked {
+        out.push(Item::new(true, "A newer Joinery Local AI may be ready. Get it at getjoinery.com."));
     }
     out.extend(address_item(s, address, computer));
     let good = s.sites.iter().position(|site| site.trouble.is_empty() && !s.models.is_empty());
@@ -261,6 +331,33 @@ mod tests {
         for address in [found(true, false), found(true, true), found(false, false)] {
             assert!(!format!("{:?}", items(&s, Some(&address), "PC")).contains("SECRET"));
         }
+    }
+
+    #[test]
+    fn an_update_is_offered_above_the_rest_and_says_how_it_goes() {
+        let mut s = first_status().lock().unwrap().clone();
+        let mut item = |what, state, computer| {
+            s.updates = vec![Offer { what, version: "0.40.26".into(), have: "0.40.21".into(), size: 1_812_044_673, state }];
+            (items(&s, None, computer).remove(0), offers_update(&s), updates_line(&s).unwrap())
+        };
+        let (offer, sign, line) = item(What::Ollama, OfferState::Offered, "PC");
+        assert_eq!((offer.text.as_str(), offer.note.as_str()), ("Ollama 0.40.26 is ready. You have 0.40.21.", "The program that runs your AI. 1.8 GB to download."));
+        assert_eq!(acts(&[offer]), [Act::Update(What::Ollama, "0.40.26".into()), Act::PutOff(What::Ollama)]);
+        assert_eq!((sign, line.as_str()), (true, "Update of Ollama to 0.40.26: ready"));
+        assert!(item(What::App, OfferState::Offered, "Mac").0.note.contains("your password"));
+        assert!(!item(What::App, OfferState::Offered, "PC").0.note.contains("password"));
+        assert!(item(What::Ollama, OfferState::Downloading(100), "PC").0.text.ends_with("checking it"));
+        for state in [OfferState::Downloading(63), OfferState::Starting, OfferState::Waiting, OfferState::Installing] {
+            let (going, sign, _) = item(What::Ollama, state, "Mac");
+            assert!(going.text.starts_with("Updating Ollama: ") && going.buttons.is_empty() && !sign, "{going:?}");
+        }
+        let (failed, ..) = item(What::App, OfferState::Failed("no room".into()), "PC");
+        assert_eq!((failed.text.as_str(), failed.note.as_str(), failed.buttons.len()), ("Joinery Local AI 0.40.26 could not be installed", "no room", 2));
+        let (undone, ..) = item(What::Ollama, OfferState::Undone("it stopped".into()), "Mac");
+        assert_eq!((undone.text.as_str(), acts(&[undone.clone()])), ("Ollama 0.40.26 did not work here, so 0.40.21 stays in use.", vec![Act::PutOff(What::Ollama)]));
+        s.updates.clear();
+        s.app_unchecked = true;
+        assert!(items(&s, None, "Mac")[0].text.contains("getjoinery.com") && updates_line(&s).is_none());
     }
 
     #[test]

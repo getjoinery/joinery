@@ -6,6 +6,8 @@
 //! - `site`: the site's API (pairing, check-ins, the job calls)
 //! - `ollama`: the app's own Ollama child and the calls made to it
 //! - `dist`: downloading, checking and unpacking that Ollama, and Splash
+//! - `update`: newer versions of the app and of Ollama
+//!   (specs/local_ai_app_updates.md)
 //! - `model`: getting the profile's model into it (Ollama pull, or pinned
 //!   Hugging Face files into its blob folder)
 //! - `splash`: on an M1 or M2 Mac, the faster program that answers instead of
@@ -32,6 +34,7 @@ pub mod relay;
 pub mod site;
 pub mod splash;
 pub mod store;
+pub mod update;
 
 use std::fs::OpenOptions;
 use std::io::{Read, Seek, SeekFrom, Write};
@@ -61,13 +64,14 @@ pub(crate) fn keep_log_short(path: &Path) {
     let _ = cut();
 }
 
-/// The Ollama the app runs: the pinned copy it downloads into its folder (which
-/// may not be there yet), or `JLA_OLLAMA` when set.
+/// The Ollama the app runs: the copy it downloads into its folder (which may
+/// not be there yet), or `JLA_OLLAMA` when set.
 pub fn own_ollama() -> Option<PathBuf> {
     if let Ok(p) = std::env::var("JLA_OLLAMA") {
         return Some(PathBuf::from(p));
     }
-    dist::ollama().map(|d| dist::exe(&store::Store::default_dir(), d))
+    let dir = store::Store::default_dir();
+    dist::ollama_to_run(&dir, store::kept_ollama(&dir).as_deref()).map(|d| dist::exe(&dir, d))
 }
 
 #[cfg(test)]

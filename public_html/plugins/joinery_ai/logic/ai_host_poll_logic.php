@@ -13,6 +13,11 @@
  * nothing this site can reach. A computer working a job for another site says
  * `busy`, so requests here wait for it instead of calling it unreachable.
  *
+ * A computer also says what it could update. An admin's Update for its Ollama
+ * is handed over once, to a check-in that is not made during a job, and only
+ * while the computer still offers that very version.
+ *
+ * @version 1.5.0 - reads the report's updates, and hands over the update an admin asked for (do_update)
  * @version 1.4.1 - a name another endpoint declares is not made the site's default model
  * @version 1.4.0 - the report's answers_programs: this computer is handed the requests of computers that use this site's AI
  * @version 1.3.0 - answers with the models the computer may have beside its own (optional_models)
@@ -94,6 +99,13 @@ function ai_host_poll_logic(array $input): LogicResult {
 	$own = trim((string)(is_scalar($report['own_model'] ?? null) ? $report['own_model'] : ''));
 	$host->set('aih_own_model', $own !== '' && in_array($own, array_column($models, 'id'), true) ? $own : null);
 	$host->set('aih_answers_programs', !empty($report['answers_programs']));
+	$host->set('aih_updates', AiHost::readUpdates($report['updates'] ?? null));
+	$do_update = null;
+	$asked = (string)$host->get('aih_update_asked');
+	if ($asked !== '' && empty($report['busy'])) {
+		$do_update = $host->ollamaOnOffer() === $asked ? $asked : null;
+		$host->set('aih_update_asked', null);
+	}
 	$host->set('aih_busy_time', !empty($report['busy']) ? gmdate('Y-m-d H:i:s') : null);
 	$host->set('aih_state', $state);
 	$host->set('aih_last_poll_time', gmdate('Y-m-d H:i:s'));
@@ -124,6 +136,7 @@ function ai_host_poll_logic(array $input): LogicResult {
 		'shortfall'  => $shortfall,
 		'optional_models' => $profile ? AiHostProfiles::optionalFor(...$computer) : array(),
 		'ollama_env' => AiHostProfiles::ollamaEnv($profile, $computer[0]),
+		'do_update'  => $do_update,
 		'job'        => $job,
 		'poll_after' => 2,
 	));

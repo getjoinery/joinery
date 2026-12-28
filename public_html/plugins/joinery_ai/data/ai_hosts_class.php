@@ -17,6 +17,7 @@
  * (AiEndpointRegistry, models_source paired_hosts) while it is ready and has
  * asked within joinery_ai_paired_host_stale_minutes.
  *
+ * @version 1.4.0 - the newer versions a computer offers (aih_updates), and the Ollama an admin asked it to update to (aih_update_asked)
  * @version 1.3.1 - written at the level that may change keys
  * @version 1.3.0 - an app that answers any program's request says so (aih_answers_programs); forPrograms()
  * @version 1.2.0 - a computer says which model is its own (aih_own_model) and when it is busy (aih_busy_time); other models it serves are offered only when an admin ticks them (aih_offered_models); busyFor()
@@ -40,6 +41,11 @@ class AiHost extends SystemBase {
 
 	/** Seconds a host may go quiet and still count as up for a job about to be sent. */
 	const REACHABLE_SECONDS = 60;
+
+	/** What a computer can update, as its report names it, and as a person reads it. */
+	const UPDATE_NAMES = array('app' => 'Joinery Local AI', 'ollama' => 'Ollama');
+	/** On offer; being fetched or tried; could not be installed; did not work, so the old one is back. */
+	const UPDATE_STATES = array('offered', 'updating', 'failed', 'undone');
 
 	/** The most models read from one report. */
 	const MAX_REPORTED_MODELS = 64;
@@ -80,6 +86,10 @@ class AiHost extends SystemBase {
 		'aih_busy_time'       => array('type' => 'timestamp(6)', 'is_nullable' => true),
 		// Its app takes a request as a program wrote it (AiHostJob, aij_path), which an app before 0.2.10 does not.
 		'aih_answers_programs' => array('type' => 'bool', 'is_nullable' => false, 'default' => false),
+		// [{name, version, state}] of what the computer could update: its app and its Ollama (UPDATE_*).
+		'aih_updates'         => array('type' => 'jsonb', 'is_nullable' => true),
+		// The version of Ollama an admin asked it to update to; empty once it was told.
+		'aih_update_asked'    => array('type' => 'varchar(32)', 'is_nullable' => true),
 		'aih_on_ac'           => array('type' => 'bool', 'is_nullable' => true),
 		'aih_free_disk_gb'    => array('type' => 'int4', 'is_nullable' => true),
 		'aih_last_poll_time'  => array('type' => 'timestamp(6)', 'is_nullable' => true),
@@ -87,7 +97,7 @@ class AiHost extends SystemBase {
 		'aih_delete_time'     => array('type' => 'timestamp(6)', 'is_nullable' => true),
 	);
 
-	public static $json_vars = array('aih_models', 'aih_offered_models');
+	public static $json_vars = array('aih_models', 'aih_offered_models', 'aih_updates');
 
 	/** The live host a credential belongs to, or null. */
 	public static function forCredential(int $api_key_id): ?AiHost {
@@ -149,6 +159,35 @@ class AiHost extends SystemBase {
 			}
 		}
 		return $out;
+	}
+
+	/** Pure: what a report's `updates` says, one entry a program, less what is not understood. */
+	public static function readUpdates($reported): array {
+		$out = array();
+		foreach (array_slice(is_array($reported) ? $reported : array(), 0, 8) as $u) {
+			$name = is_array($u) ? ($u['name'] ?? null) : null;
+			$version = is_array($u) && is_string($u['version'] ?? null) ? $u['version'] : '';
+			if (is_string($name) && isset(self::UPDATE_NAMES[$name]) && in_array($u['state'] ?? null, self::UPDATE_STATES, true)
+					&& strlen($version) <= 32 && preg_match('/^\d+(\.\d+){1,3}$/D', $version)) {
+				$out[$name] = array('name' => $name, 'version' => $version, 'state' => $u['state']);
+			}
+		}
+		return array_values($out);
+	}
+
+	/** What the computer last said it could update, by name. */
+	public function updates(): array {
+		$u = $this->get('aih_updates');
+		if (is_string($u)) {
+			$u = json_decode($u, true);
+		}
+		return array_column(self::readUpdates($u), null, 'name');
+	}
+
+	/** The version of Ollama it can be asked to update to, or null. */
+	public function ollamaOnOffer(): ?string {
+		$u = $this->updates()['ollama'] ?? null;
+		return $u !== null && in_array($u['state'], array('offered', 'failed'), true) ? $u['version'] : null;
 	}
 
 	/** Did it say it was working within REACHABLE_SECONDS, or is it working a job of this site's? */

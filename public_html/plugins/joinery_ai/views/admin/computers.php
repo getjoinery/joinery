@@ -24,6 +24,10 @@
  * computer that runs AI is sent what people here ask it, so changing the first
  * list needs keys:write, as the AI's own address and key do.
  *
+ * A computer says when a newer version of its Ollama or of its app is out;
+ * Update has it do the first, and the second is done at the computer.
+ *
+ * @version 1.3.0 - what a computer could update, with Update for its Ollama
  * @version 1.2.0 - adding, offering and removing a computer that runs AI need the level that may change keys
  * @version 1.1.1 - both Add a computer buttons in the table headers; a person reads add, never pair
  * @version 1.1.0 - Computers that use AI: Add a computer, its address, Remove
@@ -41,6 +45,7 @@
 require_once(PathHelper::getIncludePath('includes/AdminPage.php'));
 require_once(PathHelper::getIncludePath('plugins/joinery_ai/logic/ai_host_remove_logic.php'));
 require_once(PathHelper::getIncludePath('plugins/joinery_ai/logic/ai_host_offer_logic.php'));
+require_once(PathHelper::getIncludePath('plugins/joinery_ai/logic/ai_host_update_logic.php'));
 require_once(PathHelper::getIncludePath('plugins/joinery_ai/logic/ai_use_remove_logic.php'));
 
 $session = SessionControl::get_instance();
@@ -50,7 +55,7 @@ $may_add = Access::permits('keys:write', $session);
 $add_level = Access::level('keys:write');
 $add_note = 'Computers that run this site\'s AI are changed by level ' . $add_level . ' (' . Access::levelName($add_level) . ').';
 
-if ($_SERVER['REQUEST_METHOD'] === 'POST' && in_array($_POST['action'] ?? '', array('remove', 'offer'), true)
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && in_array($_POST['action'] ?? '', array('remove', 'offer', 'update'), true)
 		&& !Access::decide('keys:write', $session)) {
 	$session->save_message(new DisplayMessage($add_note, 'Nothing was changed', NULL, DisplayMessage::MESSAGE_ERROR));
 	header('Location: /admin/joinery_ai/computers');
@@ -72,6 +77,16 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'offer
 	$session->save_message($result->error
 		? new DisplayMessage($result->error, 'Not saved', NULL, DisplayMessage::MESSAGE_ERROR)
 		: new DisplayMessage('This site offers the models ticked.', 'Models saved', NULL, DisplayMessage::MESSAGE_ANNOUNCEMENT));
+	header('Location: /admin/joinery_ai/computers');
+	exit;
+}
+
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'update') {
+	$result = ai_host_update_logic(array('host_id' => (int)($_POST['host_id'] ?? 0), 'version' => (string)($_POST['version'] ?? '')));
+	$session->save_message($result->error
+		? new DisplayMessage($result->error, 'Not updated', NULL, DisplayMessage::MESSAGE_ERROR)
+		: new DisplayMessage('It starts within a few seconds, and goes on answering while it downloads. If the new version does not work there, it keeps the one it has.',
+			'The computer was told to update', NULL, DisplayMessage::MESSAGE_ANNOUNCEMENT));
 	header('Location: /admin/joinery_ai/computers');
 	exit;
 }
@@ -178,6 +193,21 @@ foreach ($hosts as $host) {
 	}
 	if ($live && $fresh && $host->get('aih_on_ac') === false) {
 		$state[] = Markup::of('<small class="text-muted">On battery: it may sleep.</small>');
+	}
+	foreach ($live && $fresh ? $host->updates() : array() as $name => $u) {
+		$what = AiHost::UPDATE_NAMES[$name] . ' ' . $u['version'];
+		$asked = $name === 'ollama' && (string)$host->get('aih_update_asked') === $u['version'];
+		$state[] = Markup::format('<small>%s</small>', $asked || $u['state'] === 'updating' ? 'Updating to ' . $what . '.'
+			: ($u['state'] === 'undone' ? $what . ' did not work there, so it kept the one it had.'
+			: ($u['state'] === 'failed' ? $what . ' could not be installed.' : $what . ' is ready.')
+				. ($name === 'app' ? ' Update it on that computer.' : '')));
+		if ($name === 'ollama' && !$asked && $host->ollamaOnOffer() !== null) {
+			$state[] = Markup::of(AdminPage::action_button('Update', '/admin/joinery_ai/computers', array(
+				'hidden'   => array('action' => 'update', 'host_id' => (int)$host->key, 'version' => $u['version']),
+				'requires' => 'keys:write',
+				'class'    => 'btn btn-secondary btn-sm',
+			)));
+		}
 	}
 	$row[] = Markup::join($state, Markup::of('<br>'));
 

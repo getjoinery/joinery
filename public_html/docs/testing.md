@@ -650,6 +650,8 @@ in the log says how many of those stood. What failed goes to `logs/nightly_tests
 board, "Night test run failed", which gets a note each night it goes on and closes itself
 after a night that passes. Every scoped run then names the suites that already failed there, so a
 session can tell its own break from one that landed before it.
+It also runs `local_ai_versions.sh`, which compares the Ollama and the Splash that the Local AI app
+installs with the newest published ones and keeps a card on the work board while either is newer.
 
 A night passes only when everything was tested. It fails for a suite that did not run because
 something this machine has was missing, one that checked nothing, and one that skipped a check the

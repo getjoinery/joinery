@@ -182,7 +182,9 @@ SHA-256 in `sync/jla/src/dist.rs`. Splash's helper models and settings are in
 `sync/jla/src/splash.rs` and belong to that one version of it: measure again before
 changing it. The installer refuses an Intel Mac and one below the smallest
 profile's memory, sets the graphics memory limit at boot and starts the app at
-login; `uninstall.sh` (also inside the app) undoes all of it. The app is an
+login; `uninstall.sh` (also inside the app) undoes all of it. `update.sh`, inside
+the app too, is what the app runs as root to install a newer version of itself
+(*Updates* in plugins/joinery_ai/docs/overview.md). The app is an
 ordinary one, with a Dock icon and a window (`sync/jla/src/window.rs`) beside its
 menu-bar item.
 
@@ -205,6 +207,11 @@ serves them as the spare copies the app falls back on. A release of the installe
    installer is served from `static_files/local_ai/` and the upload can be deleted.
 3. Publish. The publish refuses when the `.pkg` the committed file names is not
    there with that SHA-256 and cannot be fetched (`LocalAiAppPublisher`).
+
+Installed apps offer the new version once getjoinery.com runs that release. They
+check it with the release key compiled into them (`RELEASE_KEYS` in
+`sync/jla/src/update.rs`): a release signed with a new key reaches them by hand
+only, so an app that knows the new key goes out before the key changes.
 
 Each build makes different bytes, so the `.pkg` copied and the
 `local_ai_app.json` committed must come from the same build. Signing uses the

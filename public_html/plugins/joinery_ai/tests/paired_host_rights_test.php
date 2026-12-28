@@ -23,12 +23,12 @@
 require_once(__DIR__ . '/../../../tests/lib/harness.php');
 require_once(__DIR__ . '/../../../tests/lib/http.php');
 harness_boot();
-foreach (array('link_approve', 'link_info', 'link_deny', 'offer', 'remove', 'poll', 'stream', 'finish', 'unlink') as $f) {
+foreach (array('link_approve', 'link_info', 'link_deny', 'offer', 'remove', 'update', 'poll', 'stream', 'finish', 'unlink') as $f) {
 	require_once(PathHelper::getIncludePath('plugins/joinery_ai/logic/ai_host_' . $f . '_logic.php'));
 }
 
 section('Only the level that may change keys');
-foreach (array('link_approve', 'link_info', 'link_deny', 'offer', 'remove', 'poll', 'stream', 'finish', 'unlink') as $f) {
+foreach (array('link_approve', 'link_info', 'link_deny', 'offer', 'remove', 'update', 'poll', 'stream', 'finish', 'unlink') as $f) {
 	$needs = ('ai_host_' . $f . '_logic_descriptor')()['auth']['min_user_permission'] ?? 0;
 	check(!Access::allows($needs, 9) && Access::allows($needs, 10), "ai_host_$f: 10, not 9", json_encode($needs));
 }
@@ -46,6 +46,7 @@ $host->set('aih_last_poll_time', gmdate('Y-m-d H:i:s'));
 $host->set('aih_own_model', 'rights-own');
 $host->set('aih_profile', 'gemma4-e2b');
 $host->set('aih_models', array(array('id' => 'rights-own'), array('id' => 'extra-model')));
+$host->set('aih_updates', array(array('name' => 'app', 'version' => '9.0.0', 'state' => 'offered'), array('name' => 'ollama', 'version' => '9.40.26', 'state' => 'offered')));
 $host->save();
 harness_register_model('AiHost', (int)$host->key);
 
@@ -70,14 +71,18 @@ foreach (array(8, 10) as $level) {
 	$jar = harness_jar_new('aihr' . $level);
 	harness_web_login($jar, $admin->get('usr_email'), 'TestPassword_Aihrpage' . $level . $run_id);
 	$seen[$level] = harness_request('GET', $pages, array('jar' => $jar));
-	foreach (array('offer', 'remove') as $action) {
-		$body = array('action' => $action, 'host_id' => (int)$host->key, 'offer' => array('extra-model'));
+	foreach (array('offer', 'update', 'remove') as $action) {
+		$body = array('action' => $action, 'host_id' => (int)$host->key, 'offer' => array('extra-model'), 'version' => '9.40.26');
 		if ($level === 10 && $action === 'remove') break;
 		$r = harness_request('POST', $pages, array('jar' => $jar, 'encode' => 'form', 'body' => $body));
 		$row = new AiHost((int)$host->key, TRUE);
 		$kept = !$row->get('aih_delete_time') && (new ApiKey((int)$key->key, TRUE))->get('apk_is_active') && !(new ApiKey((int)$key->key, TRUE))->get('apk_delete_time');
 		if ($level === 8) {
-			check($r['status'] === 302 && $kept && $row->offeredModels() === array(), "level 8: $action changes nothing, and the computer's credential goes on working", $r['status'] . ' ' . json_encode($row->offeredModels()));
+			check($r['status'] === 302 && $kept && $row->offeredModels() === array() && !$row->get('aih_update_asked'), "level 8: $action changes nothing, and the computer's credential goes on working", $r['status'] . ' ' . json_encode($row->offeredModels()));
+		} elseif ($action === 'update') {
+			check($row->get('aih_update_asked') === '9.40.26', 'level 10: the update is asked for', (string)$row->get('aih_update_asked'));
+			$told = harness_request('GET', $pages, array('jar' => $jar))['body'];
+			check(strpos($told, 'Updating to Ollama 9.40.26.') !== false && strpos($told, 'value="update"') === false, 'and the page says it is under way, with no second button');
 		} else {
 			check($row->offeredModels() === array('extra-model'), "level 10: $action is saved", json_encode($row->offeredModels()));
 		}
@@ -89,9 +94,43 @@ check($seen[8]['status'] === 200 && strpos($seen[8]['body'], 'computers?add"') !
 check($seen[10]['status'] === 200 && strpos($seen[10]['body'], 'computers?code"') !== false && strpos($seen[10]['body'], 'id="aihPairBox"') !== false
 	&& strpos($seen[10]['body'], 'are changed by level 10') === false, 'a level 10 may add either');
 foreach ($seen as $level => $page) {
+	check(strpos($page['body'], 'Ollama 9.40.26 is ready.') !== false && strpos($page['body'], 'Joinery Local AI 9.0.0 is ready. Update it on that computer.') !== false
+		&& substr_count($page['body'], 'value="update"') === ($level === 10 ? 1 : 0), "level $level: is told of the newer versions" . ($level === 10 ? ', with one button, for Ollama' : ', without a button'));
 	check(substr_count($page['body'], 'Too small to check mail for phishing.') >= 1 && strpos($page['body'], 'rights-own') !== false,
 		"level $level: the row of a computer with the smallest model names it and says what it is too small for");
 }
+
+section('An update an admin asked for');
+$calling = new ReflectionProperty('ApiAuth', 'current_api_key');
+$poll = function ($updates, bool $busy = false) use ($calling, $key, $boss, $host) {
+	$calling->setValue(null, $key);
+	SessionControl::get_instance()->set_api_user((int)$boss->key);
+	$r = ai_host_poll_logic(array('report' => array('platform' => 'macos', 'chip' => 'Apple M1 Max', 'memory_gb' => 32, 'state' => 'preparing', 'updates' => $updates, 'busy' => $busy)));
+	SessionControl::get_instance()->clear_api_user();
+	$calling->setValue(null, null);
+	$host->load();
+	return $r->error ? 'refused: ' . $r->error : $r->data['do_update'];
+};
+$offer = function ($version, $state = 'offered') { return array(array('name' => 'ollama', 'version' => $version, 'state' => $state)); };
+$ask = function ($version) use ($host) {
+	$host->load();
+	return ai_host_update_logic(array('host_id' => (int)$host->key, 'version' => $version))->error;
+};
+check($poll($offer('9.40.26'), true) === null && $host->get('aih_update_asked') === '9.40.26', 'is not handed over in the middle of a job, when only the last answer is read');
+check($poll($offer('9.40.26')) === '9.40.26' && !$host->get('aih_update_asked'), 'it is at the next check-in');
+check($poll($offer('9.40.26', 'updating')) === null, 'and once');
+check($ask('9.40.26') !== null, 'it is not asked for while it is under way');
+$poll($offer('9.40.26', 'undone'));
+check($ask('9.40.26') !== null, 'nor once it did not work there');
+$poll($offer('9.40.27', 'failed'));
+check($ask('9.40.27') === null && $ask('9.40.28') !== null, 'one that could not be fetched may be asked for again, and no version the computer does not offer');
+check($poll($offer('9.40.28')) === null && !$host->get('aih_update_asked'), 'an update that is no longer the one on offer is forgotten');
+foreach (array('text', array('ollama'), $offer('../x'), $offer('9.40-rc1'), $offer(array(1)), $offer('9.40.26', 'other'), array(array('name' => 'splash', 'version' => '9.1.0', 'state' => 'offered')), array(array('name' => array(), 'version' => '9.1.0', 'state' => 'offered'))) as $nonsense) {
+	check($poll($nonsense) === null && $host->updates() === array(), 'a report that names no update it knows leaves none', json_encode($nonsense));
+}
+check($poll(null) === null && $host->updates() === array(), 'nor does an app that reports none');
+$host->set('aih_state', AiHost::STATE_READY);
+$host->save();
 
 section('A name another endpoint declares');
 $declared = 'accounts/fireworks/models/gpt-oss-120b';

@@ -34,7 +34,7 @@ use crate::direct::Reply;
 use crate::dist::{self, Dist};
 use crate::host;
 use crate::model::{download_pinned, ensure_disk, Progress};
-use crate::ollama::{truncate, ChatClient, ModelParts, Ollama, OllamaError, OllamaResult};
+use crate::ollama::{ask_known, truncate, ChatClient, ModelParts, Ollama, OllamaError, OllamaResult};
 use crate::others::with_settings;
 use serde_json::{json, Value};
 use std::fs;
@@ -590,26 +590,7 @@ impl Splash {
 
     /// Ask it something with a known answer.
     fn test(&self, model: &str) -> OllamaResult<()> {
-        let question = json!({
-            "model": model,
-            "messages": [{"role": "user", "content": "What is 17 times 3? Answer with the number alone."}],
-            "temperature": 0,
-            "max_tokens": 600,
-            "reasoning_effort": "none",
-        });
-        let answer: Value = self
-            .agent
-            .post(&format!("{}/v1/chat/completions", self.base()))
-            .timeout(TEST_LIMIT)
-            .send_json(question)
-            .map_err(|e| OllamaError(format!("it did not answer a test question: {e}")))?
-            .into_json()
-            .map_err(|e| OllamaError(format!("it did not answer a test question: {e}")))?;
-        let said = answer["choices"][0]["message"]["content"].as_str().unwrap_or_default();
-        if said.contains("51") {
-            return Ok(());
-        }
-        Err(OllamaError(format!("it got a test question wrong: {}", truncate(said.trim(), 60))))
+        ask_known(&self.agent, &self.base(), model, TEST_LIMIT)
     }
 
     /// Links to the model's files under the names Splash wants: the first file

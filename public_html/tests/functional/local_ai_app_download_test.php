@@ -13,6 +13,10 @@
  * same name, with a hop count, and the chain stops at MAX_HOPS. A stand-in
  * file in static_files/local_ai/ plays a served installer.
  *
+ * An installed app asks what the newest installer is (?proof=) and is told only
+ * where the release's signed listing covers it.
+ *
+ * @version 1.2 - ?proof=
  * @version 1.1 - a Windows installer name
  * @version 1.0
  */
@@ -39,6 +43,19 @@ harness_defer(function () use ($dir, $here, $here_win, $made_dir) {
 section('Names');
 $r = $get('?file=' . rawurlencode('../../config/Globalvars_site.php'));
 check($r['status'] === 400, 'a name that is not an installer is refused', (string)$r['status']);
+
+section('What an installed app asks');
+$r = $get('?proof=linux');
+check($r['status'] === 400, 'a kind of computer there is no app for is refused', (string)$r['status']);
+$r = $get('?proof[]=macos');
+check($r['status'] === 400, 'and so is a list', (string)$r['status']);
+foreach (array('macos', 'windows') as $platform) {
+	$r = $get('?proof=' . $platform);
+	$proof = LocalAiAppPublisher::proof(PathHelper::getSiteRoot(), $platform);
+	$said = json_decode($r['body'], true);
+	check($proof === null ? $r['status'] === 404 && isset($said['error']) : $r['status'] === 200 && $said === $proof,
+		"$platform: told what this site can show for its installer, or that it cannot", $r['status'] . ' ' . substr($r['body'], 0, 120));
+}
 
 section('An installer this site serves');
 $r = $get('?file=' . rawurlencode($here));
