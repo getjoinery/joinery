@@ -1442,22 +1442,39 @@ body.jy-default .jy-app-bar h1 { font-size: var(--jy-text-xl); font-weight: 600;
 .jy-ui .alert[role="alert"] p { margin-bottom: 0; }
 .jy-ui .alert svg { width: 18px; height: 18px; flex-shrink: 0; margin-top: 1px; }
 
+/* .jy-alert .jy-alert-{type}: the same notice as running text, for one whose
+   words carry links, buttons or bold (a flex row would set each apart). Not
+   scoped, so it looks the same on an admin page. */
+.jy-alert {
+  padding: var(--jy-space-3) var(--jy-space-4);
+  border-radius: var(--jy-radius-md);
+  border: 1px solid transparent;
+  font-size: var(--jy-text-sm);
+  margin-bottom: var(--jy-space-4);
+}
+.jy-alert:last-child { margin-bottom: 0; }
+
+.jy-alert-success,
 .jy-ui .alert-success {
   background: var(--jy-color-success-bg);
   color: var(--jy-color-success);
   border-color: color-mix(in srgb, var(--jy-color-success) 25%, transparent);
 }
+.jy-alert-info,
 .jy-ui .alert-info {
   background: var(--jy-color-info-bg);
   color: var(--jy-color-info);
   border-color: color-mix(in srgb, var(--jy-color-info) 25%, transparent);
 }
+.jy-alert-warning,
 .jy-ui .alert-warning,
 .jy-ui .alert-warn {
   background: var(--jy-color-warning-bg);
   color: var(--jy-color-warning);
   border-color: color-mix(in srgb, var(--jy-color-warning) 25%, transparent);
 }
+.jy-alert-error,
+.jy-alert-danger,
 .jy-ui .alert-error,
 .jy-ui .alert-danger {
   background: var(--jy-color-danger-bg);

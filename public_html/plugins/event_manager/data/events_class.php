@@ -178,7 +178,7 @@ class Event extends SystemBase {	public static $prefix = 'evt';
 	    'evt_end_time_local' => array('type'=>'timestamp(6)'),
 	    'evt_create_time' => array('type'=>'timestamp(6)', 'default'=>'now()'),
 	    'evt_external_register_link' => array('type'=>'varchar(255)'),
-	    'evt_timezone' => array('type'=>'varchar(32)', 'default'=>'America/New_York'),
+	    'evt_timezone' => array('type'=>'varchar(32)', 'default'=>'America/New_York', 'validation'=>array('time_zone'=>true)),
 	    'evt_is_accepting_signups' => array('type'=>'bool'),
 	    'evt_picture_link' => array('type'=>'varchar(255)'),
 	    'evt_grp_group_id' => array('type'=>'int4'),
@@ -605,6 +605,12 @@ function get_leader() {
 			if ($this->key && !$this->get($time . '_local') && $this->value_changes($time . '_local')) {
 				$this->set($time, NULL);
 			}
+		}
+		// The rule on the column (save_row()) comes after this conversion, which
+		// a zone nobody knows would end with PHP's own error.
+		if ((($derive_start && $this->get('evt_start_time_local')) || ($derive_end && $this->get('evt_end_time_local')))
+			&& $this->get('evt_timezone') && LibraryFunctions::time_zone_name($this->get('evt_timezone')) === '') {
+			throw new DisplayableUserException('The timezone you entered is invalid.');
 		}
 		if ($derive_start && $this->get('evt_start_time_local') && $this->get('evt_timezone')) {
 			$this->set('evt_start_time', LibraryFunctions::convert_time(

@@ -16,6 +16,7 @@
  *
  * Run: php tests/run.php db --filter=event_time_range
  *
+ * @version 1.4 - a timezone nobody knows is refused before the times are converted
  * @version 1.3 - a row saved before the rule keeps saving until its times are set
  * @version 1.2 - the line that says when a session is
  * @version 1.1 - its rows are named by harness_fixture_name(), so another run leaves them alone while this one lives
@@ -66,6 +67,22 @@ $msg = $refused(function () use ($event) {
 	$s->prepare();
 });
 check($msg !== false && strpos($msg, 'session ends before it starts') !== false, 'a session that ends before it starts is refused', (string)$msg);
+
+section('a timezone nobody knows is refused before the times are converted');
+$msg = $refused(function () use ($event) {
+	$e = new Event($event->key, TRUE);
+	$e->set('evt_timezone', 'Mars/Olympus');
+	$e->save();
+});
+check($msg === 'The timezone you entered is invalid.', 'an event with times and an unknown timezone is refused in plain words', (string)$msg);
+$stored = new Event($event->key, TRUE);
+check($stored->get('evt_timezone') === 'America/New_York' && $stored->get('evt_start_time') === $event->get('evt_start_time'), 'and nothing of it is saved');
+$db->prepare("UPDATE evt_events SET evt_timezone = 'Mars/Olympus' WHERE evt_event_id = ?")->execute(array($event->key));
+$msg = $refused(function () use ($event) { $e = new Event($event->key, TRUE); $e->set('evt_short_description', 'Unrelated'); $e->save(); });
+check($msg === false, 'one stored earlier does not stop an unrelated save', (string)$msg);
+$msg = $refused(function () use ($event) { $e = new Event($event->key, TRUE); $e->set('evt_start_time_local', '2030-03-04 17:30:00'); $e->save(); });
+check($msg === 'The timezone you entered is invalid.', 'and a new time beside it is refused, not saved with an old UTC time', (string)$msg);
+$db->prepare("UPDATE evt_events SET evt_timezone = 'America/New_York' WHERE evt_event_id = ?")->execute(array($event->key));
 
 $s = new EventSession(NULL);
 $s->set('evs_evt_event_id', $event->key);

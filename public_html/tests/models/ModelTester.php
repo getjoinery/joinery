@@ -1070,9 +1070,11 @@ class ModelTester {
      */
     /**
      * The shape a field's own rules ask of its value, so generated values pass
-     * them: 'slug' (lower-case letters, digits, single dashes), 'email' or
-     * 'domain'. A model names its fields in $test_fixture['formats']; any text
-     * column named like an email address is 'email' without being named.
+     * them: 'slug' (lower-case letters, digits, single dashes), 'email',
+     * 'domain' or 'time_zone'. A model names its fields in
+     * $test_fixture['formats']; any text column named like an email address is
+     * 'email' without being named, and one that declares the time_zone rule is
+     * 'time_zone'.
      */
     protected function field_format($field) {
         $model_class = $this->model_class;
@@ -1083,6 +1085,9 @@ class ModelTester {
         if (property_exists($model_class, 'test_fixture')
             && isset($model_class::$test_fixture['formats'][$field])) {
             return $model_class::$test_fixture['formats'][$field];
+        }
+        if (!empty($model_class::$field_specifications[$field]['validation']['time_zone'])) {
+            return 'time_zone';
         }
         $type = strtolower($model_class::$field_specifications[$field]['type'] ?? '');
         if (strpos(strtolower($field), 'email') !== false && strpos($type, 'char') !== false) {
@@ -1105,6 +1110,9 @@ class ModelTester {
                 return 'https://example.com/' . substr('mt-' . $token, 0, max(1, $max - 20));
             case 'email':
                 return substr('mt-' . $token, 0, max(1, $max - 12)) . '@example.com';
+            case 'time_zone':
+                $zones = array_values(array_filter(DateTimeZone::listIdentifiers(), function ($zone) use ($max) { return strlen($zone) <= $max; }));
+                return $zones[crc32($variant) % count($zones)];
         }
         throw new Exception("Unknown test_fixture format '$format' for field $field");
     }

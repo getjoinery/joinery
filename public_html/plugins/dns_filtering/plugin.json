@@ -1,6 +1,6 @@
 {
     "name": "DNS Filtering",
-    "version": "0.9.11",
+    "version": "0.9.12",
     "security_fixes": {
         "0.9.11": "The AI is told that a device's type and time zone are its owner's words."
     },

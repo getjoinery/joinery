@@ -31,7 +31,7 @@ class SdScheduledBlock extends SystemBase {
 	    'sdb_schedule_start' => array('type'=>'varchar(5)'),
 	    'sdb_schedule_end' => array('type'=>'varchar(5)'),
 	    'sdb_schedule_days' => array('type'=>'varchar(128)'),
-	    'sdb_schedule_timezone' => array('type'=>'varchar(64)'),
+	    'sdb_schedule_timezone' => array('type'=>'varchar(64)', 'validation'=>array('time_zone'=>true)),
 	    'sdb_is_active' => array('type'=>'bool', 'default'=>true),
 	    'sdb_create_time' => array('type'=>'timestamp(6)', 'default'=>'now()'),
 	    'sdb_delete_time' => array('type'=>'timestamp(6)'),

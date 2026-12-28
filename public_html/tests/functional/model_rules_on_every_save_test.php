@@ -14,10 +14,13 @@
  *  - a 'stamp_on_save' column is set on insert and on update
  *  - a name stored as it is survives an unrelated save; a name being changed
  *    is still tidied
+ *  - a time zone name nobody knows is refused where it is written, and one
+ *    stored before the rule stops no other save
  *  - a name rule holds among live rows: one in the trash is saved, and is not
  *    restored beside a newer row of its name
  *  - a boards rule refuses (it used to return a result nobody read)
  *
+ * @version 1.5 - a time zone nobody knows
  * @version 1.4 - the same for backup targets, hosts, mailboxes, agent files, products and posts
  * @version 1.3 - names among live rows and rows in the trash
  * @version 1.2 - a broken rule refuses the save
@@ -245,6 +248,24 @@ check((new User((int)$user->key, true))->get('usr_last_name') === 'van der berg'
 $user->set('usr_last_name', 'MCDONALD');
 $user->save();
 check((new User((int)$user->key, true))->get('usr_last_name') === 'Mcdonald', 'a name being changed is tidied', (new User((int)$user->key, true))->get('usr_last_name'));
+
+section('A time zone nobody knows is refused by every save that writes one');
+$user = new User((int)$user->key, true);
+$said = '';
+try { $user->set('usr_timezone', 'Mars/Olympus'); $user->save(); } catch (Throwable $e) { $said = $e->getMessage(); }
+check($said === 'The timezone you entered is invalid.' && (new User((int)$user->key, true))->get('usr_timezone') === 'UTC',
+	'with the words the pages use, and nothing is written', $said);
+$user = new User((int)$user->key, true);
+$said = '';
+try { $user->set('usr_timezone', 'Asia/Calcutta'); $user->save(); } catch (Throwable $e) { $said = $e->getMessage(); }
+check($said === '' && (new User((int)$user->key, true))->get('usr_timezone') === 'Asia/Calcutta', 'an old name still in use is taken', $said);
+$db->prepare('UPDATE usr_users SET usr_timezone = ? WHERE usr_user_id = ?')->execute(array('Mars/Olympus', (int)$user->key));
+$user = new User((int)$user->key, true);
+$said = '';
+try { $user->set('usr_nickname', 'Ada'); $user->save(); } catch (Throwable $e) { $said = $e->getMessage(); }
+check($said === '' && (new User((int)$user->key, true))->get('usr_nickname') === 'Ada', 'a bad name stored before the rule stops no other save', $said);
+$user->set('usr_timezone', 'UTC');
+$user->save();
 
 section('A row going to the trash is not judged by the rules');
 $bad = new CouponCode(NULL);

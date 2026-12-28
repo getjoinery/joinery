@@ -54,7 +54,7 @@ class SignRequest extends SystemBase {
 		'snr_upload_warnings'    => array('type' => 'jsonb', 'is_nullable' => true),
 		// The consent text and the sender's zone, as they stood at send.
 		'snr_disclosure'         => array('type' => 'text', 'is_nullable' => true),
-		'snr_timezone'           => array('type' => 'varchar(64)', 'is_nullable' => true),
+		'snr_timezone'           => array('type' => 'varchar(64)', 'is_nullable' => true, 'validation' => array('time_zone' => true)),
 		'snr_expire_days'        => array('type' => 'int4', 'is_nullable' => false, 'default' => 30),
 		'snr_expires_time'       => array('type' => 'timestamp(6)', 'is_nullable' => true),
 		'snr_remind_days'        => array('type' => 'int4', 'is_nullable' => false, 'default' => 0),

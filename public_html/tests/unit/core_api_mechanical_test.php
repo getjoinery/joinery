@@ -700,6 +700,15 @@ check($long === LibraryFunctions::convert_time($utc, 'UTC', 'America/Chicago', '
 check($row->get_local('qst_delete_time') === FALSE,
 	'an empty field renders as nothing, not as now');
 
+// A column of type 'date' is a day, not a moment: west of UTC it is still that day.
+$dated = new User(NULL);
+$dated->set('usr_signup_date', '2026-12-27');
+foreach (array('America/Chicago', 'Pacific/Auckland') as $zone) {
+	$_SESSION['timezone'] = $zone;
+	check($dated->get_local('usr_signup_date', 'M j, Y') === 'Dec 27, 2026',
+		'a date column shows the day it holds to a viewer in ' . $zone, $dated->get_local('usr_signup_date', 'M j, Y'));
+}
+
 $_SESSION['timezone'] = 'UTC';
 check($row->get_local('qst_create_time', 'Y-m-d H:i') === LibraryFunctions::convert_time($utc, 'UTC', 'UTC', 'Y-m-d H:i'),
 	'and follows the session timezone when it changes');
@@ -731,6 +740,20 @@ check(count($unlisted) === 0, 'a stored or sent zone name is read by LibraryFunc
 	$unlisted ? implode(', ', $unlisted) : 'no other file builds one');
 check(array_diff(array_keys($own_zones), $zone_builders) === array(), 'and every file listed here still builds one',
 	implode(', ', array_diff(array_keys($own_zones), $zone_builders)));
+
+// Refused where it is written: every column that holds a zone declares the rule.
+$zone_columns = array();
+$unruled = array();
+foreach ($scan as $file) {
+	if (substr($file->getFilename(), -10) !== '_class.php' || !preg_match('#/data/[^/]+$#', $file->getPathname())) continue;
+	preg_match_all('/^\s*\'([a-z]{3}_\w*time_?zone)\'\s*=>\s*array\(.*$/m', file_get_contents($file->getPathname()), $m, PREG_SET_ORDER);
+	foreach ($m as $line) {
+		$zone_columns[] = $line[1];
+		if (!preg_match('/\'time_zone\'\s*=>\s*true/', $line[0])) $unruled[] = $line[1];
+	}
+}
+check(count($zone_columns) >= 9 && $unruled === array(), 'every time zone column declares the time_zone rule',
+	$unruled ? 'without it: ' . implode(', ', $unruled) : implode(', ', $zone_columns));
 
 // ------------------------------------------------------------ Setting::put()
 

@@ -368,6 +368,7 @@ class User extends SystemBase {
 'email' => true,                 // Must be valid email (auto-detected)
 'url' => true,                   // Must be valid URL
 'pattern' => '/regex/',          // Regex pattern match
+'time_zone' => true,             // A time zone name the site knows; checked when the column changes
 ```
 
 ### Model->prepare() Method

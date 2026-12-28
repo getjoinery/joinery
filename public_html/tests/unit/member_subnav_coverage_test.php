@@ -17,8 +17,11 @@
  * to reach /profile/calendar or any other member page.
  *
  * This test asserts every renderer that owns a public_header() also emits the
- * nav — by calling render_member_subnav() or by overriding it.
+ * nav — by calling render_member_subnav() or by overriding it. The menu a
+ * visitor gets instead sends someone without an account to the one place the
+ * site names, sign_up_link().
  *
+ * @version 1.2 - the visitor menu's sign-up entry follows sign_up_link()
  * @version 1.1 - the inventory check asks for renderers in both places, not for a fixed number of themes
  * @version 1.0
  */
@@ -108,5 +111,27 @@ foreach ($candidates as $file) {
 		'overrides render_member_subnav() but builds its own item list — the '
 		. 'seeded profile menu and its gates must stay in PublicPageBase.');
 }
+
+// ---------------------------------------------------------------------------
+section("A visitor's menu sends them where the site's other sign-up links go");
+// ---------------------------------------------------------------------------
+
+harness_set_setting_mem('register_active', '1');
+$sign_up_entry = function (PublicPageBase $page): ?string {
+	foreach ($page->get_menu_data()['user_menu']['items'] as $item) {
+		if ($item['slug'] === 'core-signup') {
+			return $item['link'];
+		}
+	}
+	return null;
+};
+$to = $sign_up_entry(new class extends PublicPage {
+	public function sign_up_link(): ?string { return '/pricing'; }
+});
+check($to === '/pricing', 'the sign-up entry follows a theme that starts people on another page', var_export($to, true));
+$to = $sign_up_entry(new class extends PublicPage {
+	public function sign_up_link(): ?string { return null; }
+});
+check($to === null, 'and is not there while there is nowhere to send them', var_export($to, true));
 
 harness_finish();

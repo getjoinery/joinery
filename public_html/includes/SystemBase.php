@@ -3817,6 +3817,19 @@ abstract class SystemBase {
 								}
 							}
 							break;
+
+						case 'time_zone':
+							// Converting a time with a name nobody knows throws, on
+							// every page and mail that shows one. Like an address,
+							// checked when written: a name stored earlier never
+							// stops an unrelated save.
+							if ($rule_param === true && $this->column_value_changed($field_name) && !is_null($field_value) && $field_value !== '') {
+								if (LibraryFunctions::time_zone_name($field_value) === '') {
+									$is_valid = false;
+									$error_message = $custom_messages['time_zone'] ?? 'The timezone you entered is invalid.';
+								}
+							}
+							break;
 					}
 
 					if (!$is_valid && $error_message) {
@@ -4444,6 +4457,9 @@ abstract class SystemBase {
 	 * Returns FALSE for an empty field, so an optional date renders as nothing
 	 * rather than as "now".
 	 *
+	 * A column of type 'date' holds a day, not a moment: it is the same day for
+	 * every viewer, so it is shown as stored.
+	 *
 	 * LibraryFunctions::convert_time() remains for values that are not model
 	 * fields, and for a timezone that is not the viewer's.
 	 *
@@ -4452,10 +4468,11 @@ abstract class SystemBase {
 	 * @return string|false
 	 */
 	public function get_local($field, $format = 'M j, Y g:i A T') {
+		$is_day = (static::$field_specifications[$field]['type'] ?? '') === 'date';
 		return LibraryFunctions::convert_time(
 			$this->get($field),
 			'UTC',
-			SessionControl::get_instance()->get_timezone(),
+			$is_day ? 'UTC' : SessionControl::get_instance()->get_timezone(),
 			$format
 		);
 	}

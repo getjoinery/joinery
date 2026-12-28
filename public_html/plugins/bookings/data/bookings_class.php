@@ -12,6 +12,7 @@ class BookingException extends SystemBaseException {}
  * reschedule) is authorized by the random `bkn_action_token`, not a login.
  * External-provider bookings carry their provider id in `bkn_external_uri`.
  *
+ * @version 1.6 - an invitee time zone nobody knows is refused
  * @version 1.5 - the campaign words of a booking's link are marked for the AI as a visitor's
  * @version 1.4 - can_cancel(): only a booking that is still booked can be cancelled
  * @version 1.3 - manage_url(): the invitee's manage page, /book/manage, at the book area's word
@@ -64,7 +65,7 @@ class Booking extends SystemBase {
 	    'bkn_tzdata_version' => array('type'=>'varchar(10)', 'is_nullable'=>true),
 	    'bkn_status' => array('type'=>'int4', 'zero_on_create'=>true),
 	    'bkn_location' => array('type'=>'text'),
-	    'bkn_invitee_timezone' => array('type'=>'varchar(64)'),
+	    'bkn_invitee_timezone' => array('type'=>'varchar(64)', 'validation'=>array('time_zone'=>true)),
 	    'bkn_action_token' => array('access_class' => 'restricted', 'type'=>'varchar(64)'),
 	    'bkn_hold_expires_time' => array('type'=>'timestamp(6)'),
 	    'bkn_canceled_by' => array('type'=>'varchar(16)'),   // invitee | host | admin | system

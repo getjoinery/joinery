@@ -50,7 +50,7 @@
 
 		array_push($rowvalues, Markup::format('%s %s', Markup::of(PublicPageBase::admin_user_link($user)), $deleted_status));
 		array_push($rowvalues, $user->login_label());
-		array_push($rowvalues, LibraryFunctions::convert_time($user->get('usr_signup_date'), "UTC", $session->get_timezone(), 'M j, Y'));
+		array_push($rowvalues, $user->get_local('usr_signup_date', 'M j, Y'));
 
 		if(!$user->get('usr_email')) {
 			$status = 'No email';

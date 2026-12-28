@@ -37,7 +37,7 @@ class SdDevice extends SystemBase {
 	    'sdd_create_time' => array('type'=>'timestamp(6)', 'default'=>'now()'),
 	    'sdd_delete_time' => array('type'=>'timestamp(6)'),
 	    'sdd_deactivation_pin' => array('type'=>'varchar(10)'),
-	    'sdd_timezone' => array('type'=>'varchar(64)'),
+	    'sdd_timezone' => array('type'=>'varchar(64)', 'validation'=>array('time_zone'=>true)),
 	    'sdd_allow_device_edits' => array('type'=>'int4'),
 	    'sdd_activate_time' => array('type'=>'timestamp(6)'),
 	    'sdd_resolver_uid' => array('type'=>'varchar(32)'),

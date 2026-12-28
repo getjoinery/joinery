@@ -9,6 +9,7 @@
  *   close   close a test's leftover (MailSubaccountAudit::closeLeftover says
  *           which those are). Level 10: it stops a subaccount sending.
  *
+ * @version 1.1 - counts the ones not known here apart from the leftovers
  * @version 1.0
  */
 
@@ -58,17 +59,14 @@ function admin_mail_subaccounts_logic(array $input): LogicResult {
 			$problem = 'SMTP2GO did not answer with the list: ' . $e->getMessage();
 		}
 	}
-	$leftovers = 0;
-	foreach ($rows as $row) {
-		if ($row['leftover']) {
-			$leftovers++;
-		}
-	}
+	$leftovers = count(array_filter(array_column($rows, 'leftover')));
+	$unknown = count(array_filter(array_column($rows, 'unknown')));
 
 	return LogicResult::render(array(
 		'session'   => $session,
 		'rows'      => $rows,
 		'leftovers' => $leftovers,
+		'unknown'   => $unknown,
 		'problem'   => $problem,
 		'page_url'  => $page_url,
 	));

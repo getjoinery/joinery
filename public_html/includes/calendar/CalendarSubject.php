@@ -80,13 +80,15 @@ class CalendarSubject {
         return 'Unknown';
     }
 
-    /** IANA timezone for the owner; falls back to the platform default. */
+    /**
+     * IANA timezone for the owner; falls back to the platform default, also
+     * for an account whose stored zone is one nobody knows: what is made from
+     * it (a schedule) is saved, and a save refuses such a name.
+     */
     public function getTimezone(): string {
         $owner = $this->resolveOwner();
-        if ($owner instanceof User && $owner->get('usr_timezone')) {
-            return $owner->get('usr_timezone');
-        }
-        return 'America/New_York';
+        $zone = $owner instanceof User ? LibraryFunctions::time_zone_name($owner->get('usr_timezone')) : '';
+        return $zone !== '' ? $zone : 'America/New_York';
     }
 
     /** Avatar URL for the owner (best-effort), or the blank avatar. */

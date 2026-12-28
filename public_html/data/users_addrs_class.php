@@ -65,7 +65,7 @@ class Address extends SystemBase {	public static $prefix = 'usa';
 	    'usa_zip_code_id' => array('type'=>'varchar(10)'),
 	    'usa_usr_user_id' => array('type'=>'int8', 'is_nullable'=>false),
 	    'usa_is_default' => array('type'=>'bool'),
-	    'usa_timezone' => array('type'=>'varchar(64)'),
+	    'usa_timezone' => array('type'=>'varchar(64)', 'validation'=>array('time_zone'=>true)),
 	    'usa_create_time' => array('type'=>'timestamp(6)', 'default'=>'now()'),
 	    'usa_cco_country_code_id' => array('type'=>'int2'),
 	);

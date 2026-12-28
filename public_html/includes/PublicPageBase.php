@@ -568,7 +568,10 @@ abstract class PublicPageBase {
 			$nav_items = array();
 			foreach ($rows as $row) {
 				// An area link resolves to the area's word; hidden while its plugin is off.
-				$link = PluginAreas::resolveLink($row->get('amu_defaultpage'));
+				// The sign-up entry goes where the site's other sign-up links go.
+				$link = $row->get('amu_slug') === 'core-signup'
+					? $this->sign_up_link()
+					: PluginAreas::resolveLink($row->get('amu_defaultpage'));
 				if ($link === null) {
 					continue;
 				}

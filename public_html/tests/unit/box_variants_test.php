@@ -21,6 +21,7 @@
  *   2. Leaking onto plain boxes. Every existing admin page calls begin_box
  *      without a variant and must render byte-for-byte what it did before.
  *
+ * @version 1.1 - the notice classes (.jy-alert) are styled too
  * @version 1.0
  */
 
@@ -260,7 +261,8 @@ check(preg_match("/dns_publish_box_render\(\\\$page, \\\$protect_dns_box,\s*\n?[
 // The presentation has to exist, or every variant above is a class name that
 // styles nothing.
 $css = file_get_contents(PathHelper::getIncludePath('assets/css/joinery-styles.css'));
-foreach (array('.jy-box-stage', '.jy-box-focus', '.jy-box-nested') as $sel) {
+foreach (array('.jy-box-stage', '.jy-box-focus', '.jy-box-nested', '.jy-alert', '.jy-alert-success', '.jy-alert-info',
+		'.jy-alert-warning', '.jy-alert-error', '.jy-alert-danger') as $sel) {
 	check(strpos($css, $sel . ' {') !== false || strpos($css, $sel . ',') !== false,
 		'the shared kit stylesheet styles ' . $sel);
 }

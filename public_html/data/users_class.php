@@ -187,7 +187,7 @@ class User extends SystemBase {	public static $prefix = 'usr';
 	    'usr_signup_date' => array('type'=>'date', 'default'=>'now()'),
 	    'usr_password' => array('access_class' => 'restricted', 'type'=>'varchar(255)'),
 	    'usr_permission' => array('type'=>'int4', 'zero_on_create'=>true),
-	    'usr_timezone' => array('type'=>'varchar(32)', 'required'=>true, 'default'=>'America/New_York'),
+	    'usr_timezone' => array('type'=>'varchar(32)', 'required'=>true, 'default'=>'America/New_York', 'validation'=>array('time_zone'=>true)),
 	    'usr_email_is_verified' => array('type'=>'bool', 'default'=>false),
 	    'usr_email_is_verified_time' => array('type'=>'timestamp(6)'),
 	    'usr_is_activated' => array('type'=>'bool', 'default'=>false),

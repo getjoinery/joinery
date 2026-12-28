@@ -82,4 +82,24 @@ $deleted = new MultiScheduleWindow(['schedule_id' => $schedule->key, 'deleted' =
 $deleted->load();
 ok('soft-deleted window still present in deleted set', count($deleted) >= 1);
 
+section('An account whose stored timezone nobody knows can still have a schedule');
+$owner = new User(NULL);
+$owner->set('usr_first_name', 'Schedule');
+$owner->set('usr_last_name', 'Zone');
+$owner->set('usr_email', harness_fixture_email('schedzone'));
+$owner->set('usr_timezone', 'Asia/Calcutta');
+$owner->save();
+harness_register_user($owner);
+ok('an old name is read as the current one', CalendarSubject::user($owner->key)->getTimezone() === LibraryFunctions::time_zone_name('Asia/Calcutta') && LibraryFunctions::time_zone_name('Asia/Calcutta') !== '');
+foreach (['Mars/Olympus', '+05:00', ''] as $stored) {
+    $dblink->prepare("UPDATE usr_users SET usr_timezone = ? WHERE usr_user_id = ?")->execute([$stored, $owner->key]);
+    ok("'$stored' stored gives the platform default", CalendarSubject::user($owner->key)->getTimezone() === 'America/New_York');
+}
+$dblink->prepare("UPDATE usr_users SET usr_timezone = 'Mars/Olympus' WHERE usr_user_id = ?")->execute([$owner->key]);
+$thrown = '';
+try { $made = Schedule::get_or_create_for_subject(CalendarSubject::user($owner->key)); }
+catch (\Throwable $e) { $thrown = $e->getMessage(); $made = null; }
+if ($made) harness_register_row('sch_schedules', 'sch_schedule_id', (int)$made->key);
+ok('and its first schedule is saved', $made && $made->key && $made->get('sch_timezone') === 'America/New_York', $thrown);
+
 harness_finish();

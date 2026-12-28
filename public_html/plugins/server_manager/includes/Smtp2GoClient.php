@@ -33,6 +33,7 @@
  * site's are the same thing at the provider, so they must not be read by two
  * pieces of code that can drift apart.
  *
+ * @version 1.13 - listDomains(): the domains a subaccount sends for, for the operator's audit
  * @version 1.12 - addSubaccount(): a name the provider says is taken is added once more under a new name, so a
  *   provision no longer fails every minute on a name it can never have
  * @version 1.11 - listSubaccounts(): every subaccount the account holds, for the operator's audit
@@ -304,6 +305,24 @@ class Smtp2GoClient {
 			'verified' => Smtp2GoProvider::stateOf($entry) === 'active',
 			'records'  => Smtp2GoProvider::recordsOf($entry),
 		);
+	}
+
+	/**
+	 * The domains the subaccount itself sends for, lower case. A domain the
+	 * master account lends its subaccounts (from_master) says nothing about
+	 * whose the subaccount is, so it is left out.
+	 */
+	public function listDomains(string $subaccount_id): array {
+		$data = $this->post('domain/view', array('subaccount_id' => $subaccount_id));
+		$out = array();
+		foreach ((array)($data['domains'] ?? array()) as $entry) {
+			$name = strtolower(trim((string)($entry['domain']['fulldomain'] ?? '')));
+			if ($name !== '' && empty($entry['from_master'])) {
+				$out[] = $name;
+			}
+		}
+		sort($out);
+		return $out;
 	}
 
 	// ── SMTP users ────────────────────────────────────────────────────────────

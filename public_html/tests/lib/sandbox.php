@@ -14,6 +14,7 @@
  *
  * Both clean themselves up at harness_finish().
  *
+ * @version 1.9 - sandbox_fence_ready() waits two turns of the root step, which a busy night can stretch past one
  * @version 1.8 - a fixture name's lock is in /tmp whatever TMPDIR says, so every run on the box sees it
  * @version 1.7 - sandbox_fence_ready(): a missing jail user is waited for before the fenced half, in a private copy
  *                too, in place of skipping it; keep_folder is gone
@@ -195,7 +196,7 @@ function sandbox_sync_fixture(string $name): void {
  * the site's own tree, and removes it a week after the folder was last seen. A run
  * in a private copy shows that tree no folder, so the user of a suite only ever run
  * there goes for good. Where it is missing, a folder of the right shape is put into the
- * site's tree until the user is there. False only when the root step does not come.
+ * site's tree until the user is there, for two turns at most. False only when the root step does not come.
  */
 function sandbox_fence_ready(string $name): bool {
 	$user = SandboxRunner::userFor($name);
@@ -215,7 +216,7 @@ function sandbox_fence_ready(string $name): bool {
 		file_put_contents($dir . '/manifest.json', json_encode(array('name' => $name, 'id' => md5('fixture:' . $name), 'title' => 'HarnessTest ' . $name, 'version' => '1.0.0', 'platform' => 1)));
 		mkdir($dir . '/src', 0755);
 	}
-	for ($i = 0; $i < 75 && posix_getpwnam($user) === false; $i++) sleep(1);
+	for ($i = 0; $i < 130 && posix_getpwnam($user) === false; $i++) sleep(1);
 	if ($made) $clear();
 	return posix_getpwnam($user) !== false;
 }

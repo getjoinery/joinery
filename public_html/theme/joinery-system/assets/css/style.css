@@ -1028,10 +1028,10 @@ a.form-check.jy-radio-card:hover {
 }
 .alert-close:hover { opacity: 1; }
 
-.alert-success  { background: var(--success-light); border-color: rgba(0,210,122,.3); color: #006b3f; }
-.alert-danger   { background: var(--danger-light);  border-color: rgba(230,55,87,.3);  color: #8b1a2c; }
-.alert-warning  { background: var(--warning-light); border-color: rgba(245,128,62,.3); color: #a3431a; }
-.alert-info     { background: var(--info-light);    border-color: rgba(39,188,253,.3); color: #0a6280; }
+.alert-success, .jy-alert-success { background: var(--success-light); border-color: rgba(0,210,122,.3); color: #006b3f; }
+.alert-danger, .jy-alert-danger, .jy-alert-error { background: var(--danger-light);  border-color: rgba(230,55,87,.3);  color: #8b1a2c; }
+.alert-warning, .jy-alert-warning { background: var(--warning-light); border-color: rgba(245,128,62,.3); color: #a3431a; }
+.alert-info, .jy-alert-info { background: var(--info-light);    border-color: rgba(39,188,253,.3); color: #0a6280; }
 .alert-secondary, .alert-light { background: var(--lighter); border-color: var(--border); color: var(--body-color); }
 .alert-link     { font-weight: 600; color: inherit; text-decoration: underline; }
 .alert-primary  { background: var(--primary-light); border-color: rgba(42,123,228,.3); color: var(--primary-dark); }

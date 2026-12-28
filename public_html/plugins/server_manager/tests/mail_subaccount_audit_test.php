@@ -10,7 +10,11 @@
  * (MailSubaccountAudit, the Mail Subaccounts page):
  *
  *   - every subaccount is listed with the record here that owns it;
- *   - an open one with no live record is a leftover, listed first;
+ *   - an open one whose record ended, or a test's with none, is a leftover,
+ *     listed first;
+ *   - an open one with no record that is no test's is not known here: it says
+ *     the domains it sends for, and is never called a leftover;
+ *   - the subaccount this site sends its own mail through is named as that;
  *   - only a leftover whose name carries the test prefix may be closed from
  *     here: one provider account may serve another management node, whose
  *     customers have no record here;
@@ -54,16 +58,31 @@ $listing = array('subaccounts' => array(
 	array('id' => $sub_live, 'name' => 'test-Joinery-services-live', 'state' => 'Active', 'plan_used' => 7, 'plan_size' => 2000),
 	array('id' => $sub_done, 'name' => 'test-Joinery-services-done', 'state' => 'Active', 'plan_used' => 0, 'plan_size' => 2000),
 	array('id' => 'sub-other-' . $tag, 'name' => 'Joinery-hosted-customer-example-com', 'state' => 'Active'),
+	array('id' => 'sub-own-' . $tag, 'name' => 'thissite-own-mail', 'state' => 'Active', 'plan_used' => 14),
 	array('id' => 'sub-orphan-' . $tag, 'name' => 'test-Joinery-hosted-orphan', 'state' => 'Active'),
 	array('id' => 'sub-closed-' . $tag, 'name' => 'test-Joinery-hosted-old', 'state' => 'Closed'),
 ));
 
 section('the list');
-$reply(array($listing));
+$sender = function (string $name, bool $lent = false) {
+	return array('from_master' => $lent, 'domain' => array('fulldomain' => $name));
+};
+harness_set_setting_mem('email_service', 'smtp2go');
+harness_set_setting_mem('defaultemail', 'info@Mail.Thissite.example');
+$reply(array($listing,
+	array('domains' => array($sender('mail.othernode.example'), $sender('lent.example', true))),
+	array('domains' => array($sender('mail.thissite.example')))));
 $rows = MailSubaccountAudit::rows($client);
 $by = array();
 foreach ($rows as $r) { $by[$r['id']] = $r; }
-check(count($rows) === 5, 'every subaccount is listed');
+check(count($rows) === 6, 'every subaccount is listed');
+$asked = array();
+foreach ($history as $call) {
+	if (ltrim($call['request']->getUri()->getPath(), '/') === 'domain/view') {
+		$asked[] = json_decode((string)$call['request']->getBody(), true)['subaccount_id'] ?? '';
+	}
+}
+check($asked === array('sub-other-' . $tag, 'sub-own-' . $tag), 'only the ones with no record and no test name are asked for their domains', $asked);
 check($by[$sub_live]['standing'] === MailSubaccountAudit::STANDING_IN_USE && !$by[$sub_live]['leftover'] && !$by[$sub_live]['closable']
 	&& strpos($by[$sub_live]['record'], 'live-' . $tag) !== false && $by[$sub_live]['used'] === 7,
 	'one a live record uses names its site and is no leftover');
@@ -71,10 +90,26 @@ check($by[$sub_done]['standing'] === MailSubaccountAudit::STANDING_ENDED && $by[
 	'one whose record is released is a leftover, and a test one may be closed');
 check($by['sub-orphan-' . $tag]['standing'] === MailSubaccountAudit::STANDING_NO_RECORD && $by['sub-orphan-' . $tag]['closable'],
 	'a test one with no record at all may be closed');
-check($by['sub-other-' . $tag]['leftover'] && !$by['sub-other-' . $tag]['closable'],
-	'one with no record and no test name is shown as a leftover but may not be closed here');
+$other = $by['sub-other-' . $tag];
+check($other['unknown'] && !$other['leftover'] && !$other['closable'] && $other['sends_for'] === array('mail.othernode.example'),
+	'one with no record and no test name is not known here, says what it sends for, and is no leftover', $other);
+$own = $by['sub-own-' . $tag];
+check($own['standing'] === MailSubaccountAudit::STANDING_OWN_MAIL && !$own['leftover'] && !$own['unknown'] && !$own['closable']
+	&& strpos($own['record'], 'mail.thissite.example') !== false, 'the one this site sends its own mail through is named as that', $own);
 check(!$by['sub-closed-' . $tag]['open'] && !$by['sub-closed-' . $tag]['leftover'], 'a closed one is no leftover');
-check($rows[0]['leftover'] && !$rows[4]['open'], 'leftovers come first and closed ones last');
+check($rows[0]['leftover'] && $rows[1]['leftover'] && $rows[2]['unknown'] && !$rows[5]['open'],
+	'leftovers come first, then the ones not known here, and closed ones last');
+harness_set_setting_mem('email_service', 'mailgun');
+harness_set_setting_mem('email_fallback_service', 'postfix');
+$mock->reset();
+$reply(array($listing));
+$mock->append(new \GuzzleHttp\Psr7\Response(500, array(), '{}'));
+$reply(array(array('domains' => array($sender('mail.thissite.example')))));
+$by = array();
+foreach (MailSubaccountAudit::rows($client) as $r) { $by[$r['id']] = $r; }
+check($by['sub-other-' . $tag]['unknown'] && $by['sub-other-' . $tag]['sends_for'] === null,
+	'domains the provider would not give are said to be unread, not absent');
+check($by['sub-own-' . $tag]['unknown'], 'a site whose mail goes another way does not claim a subaccount of its domain');
 check(MailSubaccountAudit::isTestName('test-Joinery-hosted-a-example-com') && !MailSubaccountAudit::isTestName('testing-co-example-com')
 	&& !MailSubaccountAudit::isTestName('Joinery-services-a-example-com'), 'a test name starts test-');
 
