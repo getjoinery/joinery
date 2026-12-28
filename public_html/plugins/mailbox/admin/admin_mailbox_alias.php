@@ -3,6 +3,7 @@
 /**
  * Inbound Email - Create/Edit Alias
  *
+ * @version 1.16 - a mailbox that may not forward offers Forward to a mailbox on this site
  * @version 1.15 - the mode's help text says a mailbox on this site is delivered here, unasked
  * @version 1.14 - the confirmation for a mailbox already in use, and who was given it in the last 90 days
  * @version 1.13 - any user can be given access: a user search beside the list of staff and current holders
@@ -129,7 +130,8 @@ $formwriter->textinput('iea_alias', 'Mailbox', [
 	'helptext' => 'The name before the @ — for example, "info" creates the mailbox info@' . $example_domain . '.',
 ]);
 
-// A mailbox sealed to a key this server does not hold is store-only, and says why.
+// A mailbox sealed to a key this server does not hold never forwards off this
+// site; it may hand its mail to one mailbox here (InboundEmailAlias::handoff_target()).
 $forwarding_offered = !$alias->get('iea_ied_inbound_email_domain_id') || $alias->forwarding_offered();
 $mode_options = [
 	// Store is listed first so it is what a new mailbox gets: a dropdown with no
@@ -139,7 +141,10 @@ $mode_options = [
 	'forward_and_store' => 'Forward and store a copy',
 ];
 if (!$forwarding_offered) {
-	$mode_options = ['store' => 'Store locally (no forwarding)'];
+	$mode_options = [
+		'store'   => 'Store locally (no forwarding)',
+		'forward' => 'Forward to a mailbox on this site',
+	];
 }
 $formwriter->dropinput('iea_delivery_mode', 'Delivery Mode', [
 	'options' => $mode_options,
@@ -148,9 +153,10 @@ $formwriter->dropinput('iea_delivery_mode', 'Delivery Mode', [
 			. 'and does not forward. Forward mode requires at least one destination. '
 			. 'Nothing is forwarded to an address until the person at it confirms, unless it is a mailbox '
 			. 'on this site, which is delivered here at once.'
-		: 'This mailbox keeps its mail here and cannot forward: its mail is sealed to a key this server '
-			. 'does not hold (Fortress, or Seal at the relay), and a forward would hand the receiving '
-			. 'provider a readable copy.',
+		: 'This mailbox\'s mail is sealed to a key this server does not hold (Fortress, or Seal at the relay), '
+			. 'so it never leaves this site: a forward would hand the receiving provider a readable copy. '
+			. 'It can go to one other mailbox on this site that is protected as strongly, and is sealed and '
+			. 'kept there exactly as mail sent to that mailbox is.',
 	'visibility_rules' => [
 		'store'             => ['show' => [], 'hide' => ['iea_destinations']],
 		'forward'           => ['show' => ['iea_destinations'], 'hide' => []],
@@ -161,9 +167,12 @@ $formwriter->dropinput('iea_delivery_mode', 'Delivery Mode', [
 $formwriter->textbox('iea_destinations', 'Destination Addresses', [
 	'rows' => 4,
 	'htmlmode' => 'no',
-	'helptext' => 'Required for Forward / Forward and store modes. Enter one full email address per line, '
-		. 'or separate them with commas — for example, you@gmail.com. Every address is validated when you save. '
-		. 'Leave empty for "Store locally" mode.',
+	'helptext' => $forwarding_offered
+		? 'Required for Forward / Forward and store modes. Enter one full email address per line, '
+			. 'or separate them with commas — for example, you@gmail.com. Every address is validated when you save. '
+			. 'Leave empty for "Store locally" mode.'
+		: 'Required to forward: the full address of one mailbox on this site, for example info@' . $example_domain
+			. '. Leave empty for "Store locally" mode.',
 ]);
 
 $formwriter->textinput('iea_description', 'Notes', [

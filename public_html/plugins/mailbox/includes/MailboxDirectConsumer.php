@@ -20,6 +20,7 @@
  *     question DKIM already asks, answered the same way, so a domain with the
  *     sending lock cannot sign in anyone's name from a locked box.
  *
+ * @version 1.6 - resolveAddress() answers for a mailbox that hands its mail to another here as that mailbox
  * @version 1.5 - signingDomainOwner() and signingAuthority(), named with the other hooks in plugin.json (contracts)
  * @version 1.4 - signingVaultOwner() throws on a failed vault lookup instead of reading it as no vault
  * @version 1.3.1 - comment wording: Private plus the relay-sealing and sending-lock add-ons
@@ -93,6 +94,12 @@ class MailboxDirectConsumer {
 			// when it does not accept this sender.
 			return $answer;
 		}
+
+		// A mailbox that hands its mail to another here answers as that mailbox: the
+		// relay names that mailbox's key, so its owner is who can open the delivery.
+		$alias = $alias->handoff_end() ?? $alias;
+		$answer['domain_id'] = intval($alias->get('iea_ied_inbound_email_domain_id'));
+		$domain = new InboundEmailDomain($answer['domain_id'], TRUE);
 
 		// Any live alias is an addressable IDENTITY — exists is about who, never
 		// about email routing. What each kind needs from that identity is the

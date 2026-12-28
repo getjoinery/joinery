@@ -1185,14 +1185,32 @@ confirmation covers every way one mailbox's mail reaches that address
 (`InboundForwardDestination`, keyed by domain, mailbox — none for the
 catch-all — and address; `ForwardConfirmation`).
 
-**Not offered where the server cannot read the mail.** At Fortress, or on a
-domain with Seal at the relay, a forward would hand the receiving provider a
-readable copy, which is what those levels exist to prevent. Such a mailbox is
-store-only and the editor says why
-(`InboundEmailAlias::forwarding_offered()`, `InboundEmailDomain::forwarding_offered()`);
-one saved with a forwarding mode before the level was raised stores its mail
-instead, and the log line says so. A catch-all address on such a domain is
-treated the same way.
+**Never off the site where the server cannot read the mail.** At Fortress, or
+on a domain with Seal at the relay, a forward would hand the receiving provider
+a readable copy, which is what those levels exist to prevent
+(`InboundEmailAlias::forwarding_offered()`, `InboundEmailDomain::forwarding_offered()`).
+Such a mailbox offers Store, or **Forward to a mailbox on this site**: one
+destination, a live mailbox here that keeps mail at least as safe — its level
+is the same or higher, and where the first mailbox's domain seals at the relay,
+so does its own (`InboundEmailAlias::handoff_target()`,
+`keeps_mail_as_safe_as()`). Its mail is then that mailbox's mail, sealed as
+mail sent to it is: the relay map gives the address that mailbox's seal target
+(`RelayMapExporter::recipientSealTarget()`, following `handoff_end()` along a
+chain; a loop hands off to nothing, and each mailbox on it keeps its own mail),
+the pull files an entry sealed to it there, unopened, with the address it came
+to as its recipient (`RelaySpoolConsumer::ingestOne()`; an entry the relay
+sealed to the address's own owner before the handoff was set stays in its own
+mailbox), a Joinery Direct preflight answers as that mailbox
+(`MailboxDirectConsumer::resolveAddress()`), and mail the server opens on
+arrival is delivered there (`deliverHere()`). Nobody is asked to confirm and
+nothing is relayed. A message sent to both addresses and pulled sealed is filed
+twice in that mailbox, once per address it came to; opened on arrival, once.
+Mail the relay sealed under a handoff that has since been taken off, where the
+two mailboxes have different owners, is kept but cannot be opened, as any
+entry sealed to a key no holder of its mailbox has. The editor refuses any other forward on such a
+mailbox and says why; one saved with another forwarding mode before the level
+was raised stores its mail instead, and the log line says so. A catch-all
+address on such a domain is never forwarded to: unmatched mail is stored.
 
 Forwarding relays the message through the **selected outbound provider**
 (`email_service`, the same provider ordinary outbound mail uses) when that
@@ -1415,7 +1433,7 @@ echo $?   # 0 = success, 67 = unknown alias, 75 = temp failure
 
 Each alias has a **delivery mode** (`iea_delivery_mode`):
 
-- **`forward`** (default) — relay to one or more destination addresses; no copy is kept locally. Each destination receives forwards only once the person at it confirms, or at once when it is a mailbox on this site, which is delivered here (see **Forwarding relay**), and a mailbox at Fortress or under Seal at the relay cannot forward at all.
+- **`forward`** (default) — relay to one or more destination addresses; no copy is kept locally. Each destination receives forwards only once the person at it confirms, or at once when it is a mailbox on this site, which is delivered here (see **Forwarding relay**), and a mailbox at Fortress or under Seal at the relay forwards only to one mailbox here that keeps its mail as safe (see **Never off the site where the server cannot read the mail**).
 - **`store`** — persist the message to `iem_inbound_email_messages` for inspection in the admin Mailbox tab. Nothing is relayed. Destinations are not required.
 - **`forward_and_store`** — relay AND keep a faithful copy of the original message.
 
@@ -1909,7 +1927,8 @@ own when `iea_security_level` says so.
   (`relay_seals_to_owner()`): the server key (`key_kind=user`, producing pending-parse
   rows) at Private, the mail vault's key (`key_kind=client`, `key_scope=mail`) at
   Fortress. Every other domain seals to the ambient transport key, which Joinery opens
-  at pull and re-seals per the domain's own level.
+  at pull and re-seals per the domain's own level. A mailbox that hands its mail to
+  another mailbox here takes that mailbox's target (`recipientSealTarget()`).
 - **Setup/health DNS shape** — `InboundEmailSetupCheck` expects the inverted protected
   shape (SPF without the box, `p=reject; aspf=s; adkim=s`, DKIM matching the sealed
   key) for a domain whose `ied_is_protected_identity` flag is set, and for that

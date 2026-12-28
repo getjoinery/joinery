@@ -1,7 +1,7 @@
 {
     "name": "Mailbox",
     "description": "Self-hosted email: receiving, forwarding, local mailboxes, webmail reader, IMAP sync, DKIM/SRS",
-    "version": "1.0.52",
+    "version": "1.0.53",
     "security_fixes": {
         "1.0.52": "The AI is told that the HTML body, headers, recipients, attachment names and AI summary of a received message are a stranger's words, not only the sender, subject and plain body.",
         "1.0.50": "Staff below level 8 import old mail only into a mailbox they hold, and the import page no longer shows another mailbox's address.",

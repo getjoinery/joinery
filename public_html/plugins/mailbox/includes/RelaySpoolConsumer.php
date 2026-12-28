@@ -29,6 +29,8 @@
  * pinned to the relay's identity, and the relay scopes every path to this
  * tenant's own spool: ids only, no paths, no root.
  *
+ * @version 1.24 - a sealed entry for a mailbox that hands its mail to another here is filed in that mailbox,
+ *   or in its own when it was sealed to its own owner before the handoff was set (holdsKey())
  * @version 1.23 - an entry that fails steps aside for a while (rememberFailed) and does not use up a pull's cap, so
  *   entries that fail every time do not hide the mail behind them
  * @version 1.22 - held mail does not use up a pull's cap, so mail behind it is still collected; a pull ends at its
@@ -416,6 +418,24 @@ class RelaySpoolConsumer {
 		}
 		$alias = $this->router->lookupAlias($local, $domain);
 
+		// Mail for a mailbox that hands its mail to another here is sealed to that
+		// mailbox's key (RelayMapExporter::recipientSealTarget()), so it is filed
+		// there, unopened, as mail sent to it; the row keeps the address it came to.
+		if (($key_kind === 'client' || $key_kind === 'user') && $alias !== null) {
+			$end = $alias->handoff_end();
+			// Sealed before the handoff was set, it is under the recipient's own key.
+			if ($end !== null && !$this->holdsKey($end, $meta, $key_kind) && $this->holdsKey($alias, $meta, $key_kind)) {
+				$end = null;
+			}
+			if ($end !== null) {
+				$end_domain = new InboundEmailDomain(intval($end->get('iea_ied_inbound_email_domain_id')), TRUE);
+				if ($end_domain->key) {
+					$alias = $end;
+					$domain = $end_domain;
+				}
+			}
+		}
+
 		if ($key_kind === 'client') {
 			return $this->ingestClient($meta, $sealed_raw, $spool_id, $domain, $alias, $recipient);
 		}
@@ -566,6 +586,14 @@ class RelaySpoolConsumer {
 			intval($vault->get('uev_usr_user_id')), $this->relayAuthservId(),
 			array('sealed_dek' => $sealed_dek, 'vault' => $vault, 'generation' => $generation));
 		return $result['dedup'] ? 'dedup' : 'pending';
+	}
+
+	/** Does the one owner of $alias hold the key this entry is sealed to? */
+	private function holdsKey(InboundEmailAlias $alias, array $meta, string $key_kind): bool {
+		$owner_id = InboundEmailMessage::singleOwnerUserId(intval($alias->key));
+		$vault = ($owner_id === null) ? null : UserEncryptionVault::loadForUser($owner_id,
+			$key_kind === 'client' ? InboundEmailMessage::SEAL_SCOPE_FORTRESS : UserEncryptionVault::SCOPE_USER);
+		return $vault !== null && $this->generationOf($vault, (string)($meta['public_key'] ?? '')) !== null;
 	}
 
 	/** The generation of $vault whose public key is $public_key (current or pending), or null. */

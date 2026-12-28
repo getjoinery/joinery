@@ -18,6 +18,8 @@
  * decision asks the alias; domain identity (DKIM, protected identity, DNS shape,
  * relay export) keeps asking the domain.
  *
+ * @version 2.5 - handoff_target(), handoff_end(), keeps_mail_as_safe_as(), here_mailbox(): a mailbox that may not
+ *   forward may hand its mail to one mailbox here that keeps it at least as safe
  * @version 2.4 - is_here() and outside_destinations(): a destination that is a mailbox on this site is delivered here
  * @version 2.3 - save() writes down each address the mailbox's mail is newly forwarded to, and its own
  *   address once mail to it no longer reaches the mailbox (MailboxAccessChanges)
@@ -571,17 +573,93 @@ class InboundEmailAlias extends SystemBase {
 	 * outside address is.
 	 */
 	static function is_here(string $address): bool {
+		return self::here_mailbox($address) !== null;
+	}
+
+	/** The live mailbox on this site an address is (is_here()), or null. */
+	static function here_mailbox(string $address): ?InboundEmailAlias {
 		$parts = explode('@', strtolower(trim($address)), 2);
 		if (count($parts) !== 2 || $parts[0] === '' || $parts[1] === '') {
-			return false;
+			return null;
 		}
 		require_once(PathHelper::getIncludePath('plugins/mailbox/data/inbound_email_domains_class.php'));
 		$domain = InboundEmailDomain::GetByDomain($parts[1]);
 		if (!$domain || !$domain->is_authoritative()) {
-			return false;
+			return null;
 		}
 		list($alias) = self::resolveRecipient(intval($domain->key), $parts[0]);
-		return $alias !== null;
+		return $alias;
+	}
+
+	/**
+	 * The mailbox here a mailbox that may not forward (forwarding_offered() is
+	 * false: Fortress, or Seal at the relay) hands its mail to, or null.
+	 *
+	 * Such a mailbox's mail never leaves this site, but it may go to one other
+	 * mailbox on it, as mail sent to that mailbox: the mode is Forward, the one
+	 * destination is a live mailbox here other than this one, and that mailbox
+	 * keeps mail at least as safe (keeps_mail_as_safe_as()). The relay then
+	 * seals this address's mail to that mailbox's key, and the pull files it
+	 * there (RelayMapExporter, RelaySpoolConsumer); mail this site opens on
+	 * arrival is delivered there (InboundEmailRouter::deliverHere()).
+	 * Anything else stores instead, as before.
+	 */
+	function handoff_target(): ?InboundEmailAlias {
+		if ($this->forwarding_offered() || (string)$this->get('iea_delivery_mode') !== self::MODE_FORWARD) {
+			return null;
+		}
+		$destinations = $this->get_destinations_array();
+		if (count($destinations) !== 1) {
+			return null;
+		}
+		$target = self::here_mailbox((string)reset($destinations));
+		if ($target === null || ($this->key && intval($target->key) === intval($this->key)) || $target->has_handler()) {
+			return null;
+		}
+		return $target->keeps_mail_as_safe_as($this) ? $target : null;
+	}
+
+	/**
+	 * The mailbox this one's mail ends in when it hands off (handoff_target(),
+	 * followed while each hands off again), or null when it does not. A chain
+	 * that comes back on itself hands off to nothing, so each mailbox on the
+	 * loop keeps its own mail. Every caller asks this, never handoff_target()
+	 * alone: a mailbox on a loop passes that one.
+	 */
+	function handoff_end(): ?InboundEmailAlias {
+		$seen = array(intval($this->key));
+		$end = null;
+		$next = $this->handoff_target();
+		while ($next !== null) {
+			if (in_array(intval($next->key), $seen, true)) {
+				return null;
+			}
+			$seen[] = intval($next->key);
+			$end = $next;
+			$next = $next->handoff_target();
+		}
+		return $end;
+	}
+
+	/**
+	 * Does this mailbox keep mail at least as safe as $source? Its level is
+	 * the same or higher (Standard, Private, Fortress), and where $source's
+	 * domain seals at the relay, so does this one's: mail handed to it is then
+	 * sealed as $source's own would be, or more strongly.
+	 */
+	function keeps_mail_as_safe_as(InboundEmailAlias $source): bool {
+		require_once(PathHelper::getIncludePath('plugins/mailbox/data/inbound_email_domains_class.php'));
+		$rank = array(InboundEmailDomain::LEVEL_STANDARD => 0, InboundEmailDomain::LEVEL_PRIVATE => 1,
+			InboundEmailDomain::LEVEL_FORTRESS => 2);
+		if (($rank[$this->security_level()] ?? 0) < ($rank[$source->security_level()] ?? 0)) {
+			return false;
+		}
+		$source_domain = new InboundEmailDomain(intval($source->get('iea_ied_inbound_email_domain_id')), TRUE);
+		if (!$source_domain->key || !$source_domain->relay_seals_to_owner()) {
+			return true;
+		}
+		$domain = new InboundEmailDomain(intval($this->get('iea_ied_inbound_email_domain_id')), TRUE);
+		return $domain->key && $domain->relay_seals_to_owner();
 	}
 
 	/**

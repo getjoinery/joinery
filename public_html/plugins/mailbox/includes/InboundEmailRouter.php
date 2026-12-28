@@ -83,6 +83,7 @@
  * dedup return adopts from the raw in hand, storeDirectMessage's from the
  * delivered parts. See AttachmentByteCustody.
  *
+ * @version 1.73 - a mailbox that may not forward hands its mail to the one mailbox here it names that keeps it as safe
  * @version 1.72 - a forward or catch-all to a mailbox on this site is delivered here, as mail sent to it (deliverHere())
  * @version 1.71 - an SRS bounce notice is sent only for a delivery report, in fixed words, and only while SRS has its secret
  * @version 1.70 - a raw copy is written, or destroyed, together with what its row says of it (RawMessageStore::holding(), B565);
@@ -577,10 +578,13 @@ class InboundEmailRouter {
 		$stores = ($mode === InboundEmailAlias::MODE_STORE || $mode === InboundEmailAlias::MODE_FORWARD_AND_STORE);
 
 		// A mailbox whose level does not offer forwarding (Fortress, or Seal at the
-		// relay) and still carries a forwarding mode from before the level was
-		// raised stores instead: nothing leaves, nothing is lost, and the log says why.
+		// relay) hands its mail to the one mailbox here it names when that mailbox
+		// keeps it at least as safe (handoff_end(): 4a below delivers it there; a
+		// mailbox on a loop keeps its own mail).
+		// One that still carries any other forwarding mode, from before the level
+		// was raised, stores instead: nothing leaves, nothing is lost, and the log says why.
 		$store_note = null;
-		if ($forwards && !$alias->forwarding_offered()) {
+		if ($forwards && !$alias->forwarding_offered() && $alias->handoff_end() === null) {
 			$forwards = false;
 			$stores = true;
 			$store_note = self::FORWARD_NOT_OFFERED;

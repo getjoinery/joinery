@@ -20,7 +20,9 @@
  * at pull. Catch-all recipients have no single owner, so they are always
  * transport-sealed. A Fortress mailbox under the add-on seals to its owner's
  * browser-held mail key (key_kind=client, key_scope=mail) when the relay can
- * write the browser's format; otherwise it takes the transport key.
+ * write the browser's format; otherwise it takes the transport key. A mailbox
+ * that hands its mail to another mailbox here (InboundEmailAlias::
+ * handoff_end()) takes that mailbox's seal target.
  *
  * The relay only receives (specs/relay_receive_only_forwarding.md): every
  * recipient it is told about is spooled, a forwarding mailbox included, and
@@ -29,6 +31,7 @@
  * no SRS secret. The forwarding domains stay: bounces of the forwards this site
  * sends return to them, and the relay spools those too.
  *
+ * @version 2.12 - a mailbox that hands its mail to another here is sealed to that mailbox's key (recipientSealTarget())
  * @version 2.11 - SRS bounce addresses are taken only while SRS has its secret (SRSRewriter::ready())
  * @version 2.10 - mail_apps' settings are read silently: they are absent wherever that plugin is not installed
  * @version 2.9 - relayTakes() asks only the relay's version: every key is X-Wing
@@ -171,14 +174,7 @@ class RelayMapExporter {
 				}
 				$address = $local . '@' . $domain_name;
 
-				$client = $this->clientSealTarget($alias, $domain);
-				if ($client !== null) {
-					list($public_key, $generation) = $client;
-					$key_kind = 'client';
-				} else {
-					list($public_key, $key_kind) = $this->sealTargetForAlias($alias, $domain);
-					$generation = $this->keyGenerationFor($alias, $domain, $key_kind);
-				}
+				list($public_key, $key_kind, $generation) = $this->recipientSealTarget($alias, $domain);
 
 				$fragment['recipients'][$address] = array(
 					'public_key'        => $public_key,
@@ -272,6 +268,27 @@ class RelayMapExporter {
 			'direct_spool_address_cap_bytes'  => DirectSettings::spoolAddressCapBytes(),
 			'direct_session_ttl'              => DirectSettings::sessionTtlSeconds(),
 		);
+	}
+
+	/**
+	 * What the relay seals one mailbox's mail to: [public key, key kind,
+	 * generation]. A mailbox that hands its mail to another here
+	 * (InboundEmailAlias::handoff_end()) takes that mailbox's target, so its
+	 * mail is sealed exactly as mail sent to that mailbox is, and the pull
+	 * files it there (RelaySpoolConsumer::ingestOne()).
+	 */
+	private function recipientSealTarget($alias, $domain): array {
+		$end = $alias->handoff_end();
+		if ($end !== null) {
+			$alias = $end;
+			$domain = new InboundEmailDomain(intval($end->get('iea_ied_inbound_email_domain_id')), TRUE);
+		}
+		$client = $this->clientSealTarget($alias, $domain);
+		if ($client !== null) {
+			return array($client[0], 'client', $client[1]);
+		}
+		list($public_key, $key_kind) = $this->sealTargetForAlias($alias, $domain);
+		return array($public_key, $key_kind, $this->keyGenerationFor($alias, $domain, $key_kind));
 	}
 
 	/**

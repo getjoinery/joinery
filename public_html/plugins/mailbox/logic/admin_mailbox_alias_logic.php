@@ -1,5 +1,6 @@
 <?php
 /**
+ * @version 1.5 - a mailbox that may not forward may name one mailbox here that keeps its mail as safe
  * @version 1.4 - giving somebody a mailbox already in use, or forwarding its mail somewhere new, is confirmed first;
  *   the editor shows who was given it (MailboxAccessChanges)
  * @version 1.3 - a save and a resend are a POST only: a link to the editor opens it and changes nothing
@@ -148,14 +149,15 @@ function admin_mailbox_alias_logic(array $input): LogicResult {
 		}
 
 		// A mailbox sealed to a key this server does not hold (Fortress, or Seal
-		// at the relay) is store-only: a forward would hand the recipient's
-		// provider a readable copy.
-		if ($alias->mode_forwards() && !$alias->forwarding_offered()) {
+		// at the relay) never forwards off this site: a forward would hand the
+		// recipient's provider a readable copy. It may hand its mail to one
+		// mailbox here that keeps it at least as safe (handoff_end(): a loop is refused).
+		if ($alias->mode_forwards() && !$alias->forwarding_offered() && $alias->handoff_end() === null) {
 			return LogicResult::render(array(
 				'alias' => $alias,
-				'error' => 'This mailbox cannot forward. Its mail is sealed to a key this server does not hold '
-					. '(Fortress, or Seal at the relay), and a forward would hand the receiving provider a readable copy. '
-					. 'Choose "Store locally".',
+				'error' => 'Mail on this mailbox is sealed to a key this server does not hold (Fortress, or Seal at the relay), '
+					. 'so it never leaves this site. It can go to one other mailbox on this site that is protected as '
+					. 'strongly: choose "Forward to a mailbox on this site" with that one address. Otherwise choose "Store locally".',
 				'session' => $session,
 				'settings' => $settings,
 				'domains' => new MultiInboundEmailDomain(array('deleted' => false), array('ied_domain' => 'ASC')),

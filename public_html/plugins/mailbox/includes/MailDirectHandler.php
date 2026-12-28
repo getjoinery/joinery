@@ -20,6 +20,7 @@
  * is for). Anything a kind needs to say travels in its parts, never in new
  * envelope fields; that is what keeps the envelope kind-independent.
  *
+ * @version 1.5 - the message is filed on the domain of the mailbox the preflight named (a handoff's end mailbox)
  * @version 1.4 - the header part's Reply-To is read, so a reply goes where the sender asked
  * @version 1.3
  * @changelog 1.2 - the header part carries To and Cc, so the receiver stores
@@ -75,6 +76,9 @@ class MailDirectHandler implements DirectKindHandler {
 			} catch (\Throwable $e) {
 				$alias = null;
 			}
+		}
+		if ($alias !== null && $alias->key) {
+			$domain = new InboundEmailDomain(intval($alias->get('iea_ied_inbound_email_domain_id')), TRUE);
 		}
 
 		$assembled = self::assemble($envelope, $parts, $envelope->vaultKey());
