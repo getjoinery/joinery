@@ -23,6 +23,7 @@
  *
  * Run: php tests/run.php --only=tests/unit/shell_call_sites_test.php
  *
+ * @version 1.12 - ForkCombine::run() read: the string command() built, every word escaped where it joins (1)
  * @version 1.11 - DeploymentHelper::runCompatibilityTool() read: asWebUser()'s command, every argument escaped (11)
  * @version 1.10 - DocumentText::jailProbe() read: an argv array, its caller's list fixed (3)
  * @version 1.9 - install_extension.php starts its web-user children through asWebUser() and an argument list:
@@ -65,6 +66,12 @@ $read = array(
 	// reads it; its one production caller, jailRuns(), passes a fixed list (timeout, the launcher,
 	// /usr/bin/id -u) with no value from a request in it.
 	'includes/DocumentText.php'                                     => 3,
+	// 1 read 2026-12-28 (specs/fork_combine_on_deploy.md D4): run()'s proc_open runs the string command()
+	// built: each word of the argv escapeshellarg'd where it joins, behind a constant env -i prefix and,
+	// for root, an escaped setpriv with an integer uid and gid; the suffix closing descriptor 9 is a constant.
+	// The words are timeout with a constant and an integer, then diff3 or php with fixed options and fixed
+	// file names inside the run's own folder.
+	'includes/ForkCombine.php'                                      => 1,
 	// 5 read 2026-12-11 (specs/root_loads_no_plugin_class.md WP8a part 2): officialGo()'s fetch and
 	// goBuild()'s build, each every value escapeshellarg'd, alone or as the one escaped word asAccount()
 	// hands /bin/sh behind a fixed runuser and env -i prefix (the account name pattern-checked), and
