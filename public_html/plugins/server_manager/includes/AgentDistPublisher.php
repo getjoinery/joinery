@@ -26,6 +26,9 @@
  * happen, which publish_upgrade.php treats as a reason to refuse the release
  * rather than ship a bundle it already knows is stale.
  *
+ * @version 2.18 - assertOwnKeyListed() refuses while the StackScript for new Linodes names other release keys
+ *                 than release_keys/release/ does (stackscriptKeys()); keys that do not agree fail the
+ *                 publish also when the bundle already holds the source's version
  * @version 2.17 - publish() refuses an agent version this machine's own agent rolled back (rolledBackHere(),
  *                 which reads every build that failed here), also when the bundle already holds it: a publish
  *                 does not ship to every machine an agent that did not keep running on the one that built it
@@ -225,6 +228,9 @@ class AgentDistPublisher {
 				// manifest if it predates the record, so the answer to "may this
 				// site sign" is read, not inferred, from here on.
 				$keys = self::ensureKeys($full_site_dir . '/config');
+				// Keys that do not agree are a wrong release, not a bundle to
+				// carry forward: what follows fails the publish.
+				$rebuild_required = true;
 				$key_lists = self::assertOwnKeyListed($full_site_dir, $keys['public_b64']);
 				// The binaries carry the release keys they were built with and
 				// the signature of the key that built them. A changed key list
@@ -239,7 +245,6 @@ class AgentDistPublisher {
 				sort($baked_was);
 				sort($baked_now);
 				if ($baked_was !== $baked_now || $signed_by !== $keys['public_b64']) {
-					$rebuild_required = true;
 					throw new Exception("the release keys (release_keys/release/) or this site's signing key changed since agent v{$agent_version} "
 						. 'was built, and the version did not: its binaries hold the old keys. Raise the version in main.go so the agent '
 						. 'is built again with these keys, then publish again');
@@ -267,7 +272,6 @@ class AgentDistPublisher {
 				// commit, so the version has to move first.
 				$head = $source_commit;
 				if ($head !== null && ($manifest['source_commit'] ?? null) !== $head) {
-					$rebuild_required = true;
 					$account = GoBinaryPublisher::buildAccount($full_site_dir);
 					$changed = self::rebuildDiffers($src, $agent_version, $manifest, $dist_dir . '.check', $account);
 					if ($changed !== array()) {
@@ -548,6 +552,10 @@ class AgentDistPublisher {
 	 * Refuse to sign with a key the repository does not publish. The lists are
 	 * what every node will trust; a key missing from them would verify today
 	 * and be invisible to anyone reading the commit.
+	 *
+	 * The StackScript checks the first release a new Linode installs against
+	 * keys of its own, pasted at Linode by hand. It must name the same keys, so
+	 * a change of key cannot be published while the script would refuse it.
 	 */
 	public static function assertOwnKeyListed($full_site_dir, $own_public_b64) {
 		$lists = self::repoKeyLists($full_site_dir);
@@ -555,7 +563,36 @@ class AgentDistPublisher {
 			throw new Exception('this site\'s signing key is not listed in maintenance_scripts/install_tools/release_keys/release/; '
 				. 'add its public half there (one base64 line, any name .pub) and commit it, so the key a node trusts is the key the repository shows');
 		}
+		$pasted = self::stackscriptKeys($full_site_dir);
+		if ($pasted !== null && $pasted !== $lists['release_keys']) {
+			throw new Exception('the StackScript for new Linodes (' . self::STACKSCRIPT . ') does not name the release keys in '
+				. 'maintenance_scripts/install_tools/release_keys/release/; set its RELEASE_KEYS to ' . implode(' ', $lists['release_keys'])
+				. ', commit it, and paste the file at Linode before the first release a new key signs, or new installs there stop');
+		}
 		return $lists;
+	}
+
+	/** The text pasted at Linode as our StackScript, under the site root. */
+	const STACKSCRIPT = 'maintenance_scripts/install_tools/linode_stackscript_wrapper.sh';
+
+	/**
+	 * The release keys the StackScript checks a new Linode's first release
+	 * against, sorted as repoKeyLists() sorts them, or null in a tree that
+	 * holds no StackScript.
+	 *
+	 * @return string[]|null
+	 */
+	public static function stackscriptKeys($full_site_dir): ?array {
+		$file = rtrim($full_site_dir, '/') . '/' . self::STACKSCRIPT;
+		if (!is_file($file)) {
+			return null;
+		}
+		if (!preg_match('/^RELEASE_KEYS="([^"]*)"$/m', (string)file_get_contents($file), $m)) {
+			return array();
+		}
+		$keys = preg_split('/\s+/', trim($m[1]), -1, PREG_SPLIT_NO_EMPTY);
+		sort($keys);
+		return $keys;
 	}
 
 	/**

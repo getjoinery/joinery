@@ -1,4 +1,6 @@
 #!/bin/bash
+#VERSION 2.5 - The release is checked against our public key, kept here, before anything in it runs, and
+#              one older than OLDEST_RELEASE is refused
 #VERSION 2.4 - A release download that is cut part way is tried again, up to five times
 #VERSION 2.3 - The sending key field names the providers a key sets up, and says a blank field leaves the choice
 #              for later or for SMTP
@@ -35,12 +37,14 @@
 # source of truth for what was pasted, so a change is reviewable and a
 # deployment that misbehaves can be compared against what it should be.
 #
-# It contains no logic on purpose. Everything it could delegate, it delegates
-# to linode_stackscript.sh inside the release archive, which ships with every
+# It does one thing itself: it checks that the release is one we signed, which
+# nothing inside the release can do for it. Everything else it delegates to
+# linode_stackscript.sh inside the release archive, which ships with every
 # publish and therefore improves without anyone touching Linode. Once this is a
 # Marketplace listing, editing this file means a pull request and a review
-# cycle - so the only things that belong here are the field declarations and
-# the handoff, and the only change that should ever be needed is a new field.
+# cycle - so the only things that belong here are the field declarations, the
+# check and the handoff, and the only changes that should ever be needed are a
+# new field and a new signing key.
 #
 # The field declarations below are a Linode platform feature: they render as a
 # form on the Create page and arrive as environment variables. Three
@@ -90,6 +94,79 @@
 
 set -euo pipefail
 
+# The public keys our releases are signed with, one or more, separated by
+# spaces: the same keys as in release_keys/release/ (a publish refuses while
+# the two differ). They are kept here because this text is at Linode, where
+# somebody who breaks into the download server cannot change it. When the
+# signing key changes, paste this file at Linode with the new key in it before
+# the first release that key signs, or new installs stop at the check below.
+RELEASE_KEYS="b1y6ZnAH/rX9fChR14Q9d4qNycoVlI8ekZ+fNiiHULI="
+
+# The oldest release a new server installs. An older one is ours too, and its
+# signature is good, so whoever holds the download server could hand it out
+# for what has been fixed since: until 0.8.808 the installer did not check the
+# plugins it fetched from that same server. Raise this and paste the file at
+# Linode again when something in the installer is fixed that must not come
+# back, and never above the newest release that is out: every install would
+# stop.
+OLDEST_RELEASE="0.8.820"
+
+# Whether the release unpacked in $1 is exactly one we signed: the signature
+# on its file list is by one of our keys, every file is in the list with the
+# same sha256, none is missing and none is extra. The rule is that of
+# PackageSignature::verify() for a fresh archive, its one unlisted file (a
+# config template that must equal its listed copy) included. On top of that,
+# the release is not older than OLDEST_RELEASE. It answers with
+# the reason on standard output, and runs nothing from the release. Every step
+# that writes a list says so when it cannot: on a full disk two lists that were
+# never written would otherwise be the same.
+release_is_signed() {
+    local dir="$1" work odd key signed="" release
+    work="$(mktemp -d)" || return 1
+    cd "$dir" || return 1
+    odd="$(find . ! -type f ! -type d -print -quit)" || return 1
+    if [ -n "$odd" ]; then
+        echo "it holds something that is neither a file nor a folder"; return 1
+    fi
+    if [ ! -f RELEASE_MANIFEST ] || ! base64 -d RELEASE_MANIFEST.sig > "$work/signature" 2>/dev/null; then
+        echo "it carries no signature"; return 1
+    fi
+    for key in $RELEASE_KEYS; do
+        # openssl reads an Ed25519 public key with these twelve bytes before it.
+        { printf '\x30\x2a\x30\x05\x06\x03\x2b\x65\x70\x03\x21\x00'; printf '%s' "$key" | base64 -d; } > "$work/key"
+        if openssl pkeyutl -verify -pubin -keyform DER -inkey "$work/key" -rawin \
+                -in RELEASE_MANIFEST -sigfile "$work/signature" > /dev/null 2>&1; then
+            signed="yes"
+            break
+        fi
+    done
+    if [ -z "$signed" ]; then
+        echo "its signature is not by a key of ours"; return 1
+    fi
+    grep -v '^#' RELEASE_MANIFEST > "$work/list" || return 1
+    if ! sha256sum -c --quiet --strict "$work/list" > /dev/null 2>&1; then
+        echo "a file was changed or is missing"; return 1
+    fi
+    sed 's/^[0-9a-f]*  //' "$work/list" | LC_ALL=C sort > "$work/listed" || return 1
+    find . -type f ! -path ./RELEASE_MANIFEST ! -path ./RELEASE_MANIFEST.sig \
+        ! -path ./config/default_Globalvars_site.php -printf '%P\n' | LC_ALL=C sort > "$work/present" || return 1
+    if [ ! -s "$work/listed" ] || ! cmp -s "$work/listed" "$work/present"; then
+        echo "it holds a file that is not in the signed list"; return 1
+    fi
+    if [ -e config/default_Globalvars_site.php ] && ! cmp -s config/default_Globalvars_site.php \
+            maintenance_scripts/install_tools/default_Globalvars_site.php; then
+        echo "its config template is not the signed one"; return 1
+    fi
+    release="$(cat public_html/VERSION 2>/dev/null)" || release=""
+    if ! [[ "$release" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+        echo "it does not say which release it is"; return 1
+    fi
+    if ! printf '%s\n' "$OLDEST_RELEASE" "$release" | LC_ALL=C sort -V -C; then
+        echo "it is release $release, and this script installs none older than $OLDEST_RELEASE"; return 1
+    fi
+    rm -rf "${work:?}"
+}
+
 # The whole deploy prints through one real pipeline into the log, never through
 # a process substitution. `exec > >(tee ...)` is not waited for: the script ends,
 # the console session is stopped, getty hangs up its whole cgroup, and tee is
@@ -107,7 +184,7 @@ run_install() {
 
     export DEBIAN_FRONTEND=noninteractive
     apt-get update -qq
-    apt-get install -y -qq curl ca-certificates tar
+    apt-get install -y -qq curl ca-certificates tar openssl
 
     rm -rf "${WORKDIR:?}"
     mkdir -p "$WORKDIR"
@@ -117,11 +194,20 @@ run_install() {
     # that stops part way is started again, also one that goes silent without
     # an end (under 1 KB a second for 30 seconds).
     if ! curl -sfL --retry 5 --retry-delay 10 --retry-all-errors --speed-limit 1024 --speed-time 30 --max-time 900 -o "$WORKDIR/release.tar.gz" "$RELEASE_URL" \
-        || ! tar xzf "$WORKDIR/release.tar.gz" -C "$WORKDIR"; then
+        || ! tar xzf "$WORKDIR/release.tar.gz" --no-same-owner --no-same-permissions -C "$WORKDIR"; then
         echo "ERROR: could not fetch the release archive from $RELEASE_URL" >&2
         exit 1
     fi
     rm -f "$WORKDIR/release.tar.gz"
+
+    echo "Checking that the release is one we signed..."
+    if ! WHY="$(release_is_signed "$WORKDIR")"; then
+        echo "ERROR: this release did not pass the signature check: ${WHY:-the check could not run}." >&2
+        echo "Nothing in it was run and nothing was installed. Either the download is not our release, or this" >&2
+        echo "StackScript is older than our signing key. Delete this Linode and tell us, at an address that is" >&2
+        echo "not the download server's: https://github.com/getjoinery/joinery/issues" >&2
+        exit 1
+    fi
 
     HANDOFF="$WORKDIR/maintenance_scripts/install_tools/linode_stackscript.sh"
     if [ ! -f "$HANDOFF" ]; then

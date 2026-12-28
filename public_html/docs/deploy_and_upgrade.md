@@ -251,6 +251,28 @@ listed, and `agent_dist/manifest.json` carries the three lists
 (`release_keys`, `statement_keys`, `log_keys`) beside `signing_public_key`, so
 a rotation is a commit diff.
 
+##### The StackScript names the release keys too
+
+`maintenance_scripts/install_tools/linode_stackscript_wrapper.sh`, the text
+pasted at Linode for one-click installs, checks a new server's first release
+against its own `RELEASE_KEYS`. A publish that builds or refreshes the agent
+bundle refuses while they differ from `release_keys/release/`
+(`AgentDistPublisher::stackscriptKeys()`). To change the signing key:
+
+1. Publish the release that adds the new key, with both keys in `RELEASE_KEYS`,
+   and paste the file at Linode.
+2. Publish the release the new key signs, which leaves the old key out of
+   `release_keys/release/` and `RELEASE_KEYS`, and paste the file again.
+
+Without the first paste new installs at Linode stop with an error once the
+release of step 2 is out. Without the second the script still accepts a
+release signed by the old key.
+
+`OLDEST_RELEASE` in the same file is the oldest release a new Linode installs.
+When something in the installer is fixed that must not come back, raise it to
+the release that carries the fix, once that release is out, and paste the file
+again. Set above the newest release out, it stops every install.
+
 Tests: `tests/unit/release_commit_test.php` (the clean-tree rule, what
 ships and the archive cut from its manifest, the toolchain pin, the key lists) and `tests/core/install_sql_deterministic_test.php`
 (two runs of the generator, byte-identical).

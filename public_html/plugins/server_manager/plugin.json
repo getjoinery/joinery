@@ -1,6 +1,6 @@
 {
   "name": "Server Manager",
-  "version": "1.0.123",
+  "version": "1.0.124",
   "security_fixes": {
     "1.0.121": "Connecting a site sends a one-time code in the page address, not the site's key, which web servers log."
   },

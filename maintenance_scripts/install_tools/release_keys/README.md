@@ -25,8 +25,12 @@ log/<origin>.pub     the checkpoint keys of one transparency-log origin, one per
 ```
 
 The publisher refuses to build when its own signing key is not listed under
-`release/`, and refuses to log a statement when its statement key is not
-listed under `statement/`. The first logged publish mints the statement key
+`release/`, or when the StackScript for new Linodes
+(`../linode_stackscript_wrapper.sh`, `RELEASE_KEYS`) names other keys than
+`release/` does: that script is pasted at Linode by hand, before a new key
+signs (docs/deploy_and_upgrade.md, "The StackScript names the release keys
+too"). It refuses to log a statement when its statement key is not listed
+under `statement/`. The first logged publish mints the statement key
 (`config/release_statement_key`) and writes its public half here as
 `statement/joinery-<id>.pub`, to be committed with that release; after that a
 statement key is only ever added by hand, and signs only once a release
@@ -49,6 +53,8 @@ The agent is built with every key under `release/`, `statement/` and `log/`
 compiled in as its starting set, and an agent
 holding both requires the public log of every later self-update. A fork that
 publishes its own releases without logging them removes `statement/` and
-`log/` from its tree before its first agent build; a fork's nodes that ever
+`log/` from its tree before its first agent build. One that signs its own
+releases puts its own key in the StackScript's `RELEASE_KEYS`, or removes that
+file, or its publish is refused. A fork's nodes that ever
 ran an agent built with this repository's keys keep them in
 `/etc/joinery-agent/`, and are reinstalled from the fork's own build.

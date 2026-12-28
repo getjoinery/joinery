@@ -23,7 +23,8 @@
  *  - the Go toolchain pin is read from go.mod and an unpinned tree is refused
  *    (GoBinaryPublisher::pinnedToolchain, officialGo)
  *  - the repository's key lists are read from release_keys/ and a signing
- *    key not listed there is refused (AgentDistPublisher)
+ *    key not listed there is refused (AgentDistPublisher), as is a StackScript
+ *    for new Linodes that names other release keys
  *
  * Runs offline, no DB. Run: php tests/unit/release_commit_test.php
  */
@@ -751,6 +752,66 @@ $refused = null;
 try { AgentDistPublisher::assertOwnKeyListed($site, base64_encode(random_bytes(32))); } catch (Exception $e) { $refused = $e->getMessage(); }
 check($refused !== null && strpos($refused, 'not listed') !== false, 'a signing key the repository does not list is refused', (string)$refused);
 check(AgentDistPublisher::assertOwnKeyListed($site, $pub)['release_keys'] === array($pub), 'a listed key passes and returns the lists');
+
+// The StackScript for new Linodes names the same keys, or nothing is signed.
+$stackscript = $site . '/' . AgentDistPublisher::STACKSCRIPT;
+$next = base64_encode(sodium_crypto_sign_publickey(sodium_crypto_sign_keypair()));
+$with_keys = function (string $line) use ($stackscript, $site, $pub): ?string {
+	file_put_contents($stackscript, "#!/bin/bash\n" . $line . "\n");
+	try { AgentDistPublisher::assertOwnKeyListed($site, $pub); } catch (Exception $e) { return $e->getMessage(); }
+	return null;
+};
+check($with_keys('RELEASE_KEYS="' . $pub . '"') === null, 'a StackScript that names the listed key passes');
+$refused = $with_keys('RELEASE_KEYS="' . $next . '"');
+check($refused !== null && strpos($refused, 'StackScript') !== false && strpos($refused, $pub) !== false,
+	'one that names another key stops the publish, and is told the right one', (string)$refused);
+check($with_keys('RELEASE_KEYS="' . $pub . ' ' . $next . '"') !== null, 'so does one that still names a key no longer listed');
+check($with_keys('echo no keys here') !== null, 'and one that names none');
+file_put_contents($site . '/maintenance_scripts/install_tools/release_keys/release/two.pub', $next . "\n");
+check($with_keys('RELEASE_KEYS="' . $pub . '"') !== null, 'while a new key is brought in, one that lacks it stops the publish');
+check($with_keys('RELEASE_KEYS="' . $next . ' ' . $pub . '"') === null, 'and one that names both, in any order, passes');
+unlink($site . '/maintenance_scripts/install_tools/release_keys/release/two.pub');
+unlink($stackscript);
+
+// The same through publish(), with the agent's version unchanged: what most
+// releases are. Keys that do not agree fail the publish (publish_upgrade.php
+// stops on STATUS_FAILED alone); they are not a bundle to carry forward.
+mkdir($site . '/config', 0755, true);
+mkdir($site . '/public_html/agent_dist', 0755, true);
+mkdir($tmp . '/agent_src', 0755, true);
+file_put_contents($tmp . '/agent_src/main.go', "package main\n\nvar version = \"1.2.3\"\n");
+file_put_contents($site . '/config/agent_signing_key', base64_encode(sodium_crypto_sign_secretkey($pair)));
+file_put_contents($site . '/config/agent_signing_key.pub', $pub);
+chmod($site . '/config/agent_signing_key', 0600);
+file_put_contents($site . '/public_html/agent_dist/joinery-agent-linux-amd64.gz', 'x');
+$publish_with = function (string $stackscript_keys, array $listed) use ($site, $tmp, $stackscript, $pub): array {
+	array_map('unlink', glob($site . '/maintenance_scripts/install_tools/release_keys/release/*.pub'));
+	foreach (array_values($listed) as $i => $key) {
+		file_put_contents($site . '/maintenance_scripts/install_tools/release_keys/release/k' . $i . '.pub', $key . "\n");
+	}
+	file_put_contents($stackscript, 'RELEASE_KEYS="' . $stackscript_keys . "\"\n");
+	file_put_contents($site . '/public_html/agent_dist/manifest.json', json_encode(array('version' => '1.2.3',
+		'binaries' => array('linux-amd64' => array('file' => 'joinery-agent-linux-amd64.gz')),
+		'signing_public_key' => $pub, 'baked_keys' => array('release_keys' => array($pub)))));
+	return AgentDistPublisher::publish($site, null, array('dir' => $tmp . '/agent_src'));
+};
+$r = $publish_with($pub, array($pub));
+check($r['status'] === AgentDistPublisher::STATUS_SKIPPED, 'publish: all keys agree and the version is bundled: nothing to do', json_encode($r));
+$r = $publish_with($next, array($pub));
+check($r['status'] === AgentDistPublisher::STATUS_FAILED && strpos($r['message'], 'StackScript') !== false,
+	'publish: a StackScript with another key fails it', json_encode($r));
+$r = $publish_with($pub, array($pub, $next));
+check($r['status'] === AgentDistPublisher::STATUS_FAILED, 'publish: a key added to the list and nowhere else fails it', json_encode($r));
+$r = $publish_with($pub . ' ' . $next, array($pub, $next));
+check($r['status'] === AgentDistPublisher::STATUS_FAILED && strpos($r['message'], 'main.go') !== false,
+	'publish: added to the StackScript too, the agent built without it still does', json_encode($r));
+$r = $publish_with($next, array($next));
+check($r['status'] === AgentDistPublisher::STATUS_FAILED && strpos($r['message'], 'not listed') !== false,
+	'publish: this site\'s own key missing from the list fails it', json_encode($r));
+
+$repo_site = PathHelper::getSiteRoot();
+check(AgentDistPublisher::stackscriptKeys($repo_site) === AgentDistPublisher::repoKeyLists($repo_site)['release_keys'],
+	'the StackScript in this tree names exactly the release keys in this tree');
 
 // ---------------------------------------------------------------------------
 section('What stops a publish, asked before it is queued (ownerBlockers)');

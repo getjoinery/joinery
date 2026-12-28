@@ -51,6 +51,7 @@ $not_script_output = array(
 	'AGENT_DIST_DIR' => 'a line of a settings file a live proof writes',
 	'SHA256'         => 'a file of this release, read on this server',
 	'RUN_SPEC_CAPS'  => 'a file of this release, read on this server',
+	'RELEASE_KEYS'   => 'a file of this release, read on this server',
 	'INSTALL_SUCCESS' => 'a live proof\'s own command, run over SSH on a test server',
 	'LOCAL_DELETE_OK' => 'looked for in a transcript no script word prints (delete_backup answers in fields)',
 	'CLOUD_DELETE_OK' => 'looked for in a transcript no script word prints (delete_backup answers in fields)',
