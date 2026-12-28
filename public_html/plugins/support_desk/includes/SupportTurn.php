@@ -10,6 +10,7 @@
  * FAILED with a sentence the asking person can read, never a provider's error
  * text (that goes to the worker log).
  *
+ * @version 0.1.7 - an answer keeps what was written beside a tool call, as the person saw it appear
  * @version 0.1.6 - an answer that failed carries the record of what it had done into the next one
  * @version 0.1.5 - an answer the model's provider cut short keeps the tokens it had spent
  * @version 0.1.4 - a question the model declined says so, and offers a person
@@ -98,10 +99,7 @@ class SupportTurn {
 			return null;
 		}
 
-		$text = trim((string)($result['assistant_text'] ?? ''));
-		if ($text === '') {
-			$text = self::stopNote((string)($result['stop_reason'] ?? ''));
-		}
+		$text = trim(AgentLoop::reply($result, self::stopNote((string)($result['stop_reason'] ?? ''))));
 		if (self::escalated($ctx->toolCalls()) && strpos($text, self::ESCALATED_SENTENCE) === false) {
 			$text = rtrim($text) . "\n\n" . self::ESCALATED_SENTENCE;
 		}

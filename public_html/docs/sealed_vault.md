@@ -1350,7 +1350,7 @@ transport failure on a hot send is logged and final.
 search query) leave the box verbatim, so when sealed content is in play they
 stop executing inline: in chat the call queues as a pending action whose card
 shows the complete outbound argument, and on an autonomous recipe run it is
-refused — see the hot-turn egress passage in
+refused — see the passage on web calls in
 `plugins/joinery_ai/docs/overview.md#proposed-actions`.
 
 **Sealed content is opened only in a protected chat.** Protection is a
@@ -1360,9 +1360,9 @@ Rather than patch that, the AI simply does not open sealed content in a standard
 chat: `ToolContext::sealedReadsAllowed()` is true for a protected chat and for a
 recipe (its whole run is the protected unit), false for a standard chat, and the
 read executor excludes an actually-sealed row when it is false — the same
-exclusion a locked vault triggers. A standard turn therefore never goes hot, and
-an approved fetch's result only ever rides back into a protected conversation,
-where the transcript seals. A backstop fails a standard turn cleanly (pointing to
+exclusion a locked vault triggers. A standard turn therefore never goes hot, and a
+fetch approved because of sealed content rides back only into a protected
+conversation, where the transcript seals. A backstop fails a standard turn cleanly (pointing to
 a private chat) if some other path decrypts anyway.
 
 Egress reads a wider predicate than the write-guard, `SealedEgressGuard::

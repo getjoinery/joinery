@@ -18,6 +18,8 @@ require_once(PathHelper::getIncludePath('plugins/joinery_ai/data/recipes_class.p
  */
 class ApprovedActionContext implements ToolContext {
 
+    use HoldsContent;
+
     /** @var Recipe */
     private $recipe;
     private $acting_user_id;

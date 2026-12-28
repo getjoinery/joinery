@@ -18,6 +18,7 @@ require_once(PathHelper::getIncludePath('plugins/joinery_ai/data/recipe_runs_cla
  * stays inline is the recipe's own workspace (OWN_STATE_TOOLS): nothing but
  * this recipe reads it, and it is wrapped as untrusted when it does.
  *
+ * @version 2.3 - heldContent(): a run that holds site content and an outsider's text sends no more web calls
  * @version 2.2 - a recipe is owner-scoped on mail: no browser session, so no oversight step-up, so no read of
  *   mail across users (mail_access_hardening WP3, Q5)
  * @version 2.1 - resolveTimezone() is public, for a browser run's system prompt
@@ -57,6 +58,9 @@ class RecipeRunContext implements ToolContext {
      */
     public $untrusted_input_nonce;
 
+    /** @var HeldContent */
+    private $held_content;
+
     /** Hard wall-clock timeout for a recipe run (sync mode). */
     const WALL_CLOCK_SECONDS = 90;
 
@@ -73,6 +77,25 @@ class RecipeRunContext implements ToolContext {
         $this->loop_started_at = microtime(true);
         require_once(PathHelper::getIncludePath('plugins/joinery_ai/includes/TaintGate.php'));
         $this->taint_eval = TaintGate::forRecipe($recipe);
+        $this->held_content = new HeldContent(false, false, null, $this->readsSite());
+    }
+
+    /** What this run holds so far (HeldContent). */
+    public function heldContent(): HeldContent {
+        return $this->held_content;
+    }
+
+    /** A run has nobody watching it. */
+    public function approverPresent(): bool {
+        return false;
+    }
+
+    /** May this recipe read the site at all? One that only looks things up on the
+     *  web keeps nothing of the site's in its workspace or its past output. */
+    private function readsSite(): bool {
+        if ($this->allowedModels() || $this->allowedActions()) return true;
+        return (bool)array_diff(self::decodeJsonArray($this->recipe->get('rcp_allowed_tools')),
+            RiskHeuristic::WEB_EGRESS_TOOLS, HeldContent::PLATFORM_TEXT, HeldContent::EARLIER_RUNS);
     }
 
     /** The user whose identity the loop acts under (owner-or-staff writes,

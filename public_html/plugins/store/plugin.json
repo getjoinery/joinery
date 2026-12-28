@@ -1,7 +1,8 @@
 {
     "name": "Store",
-    "version": "1.0.38",
+    "version": "1.0.39",
     "security_fixes": {
+        "1.0.39": "The AI is told that a buyer's answers on an order are the buyer's words.",
         "1.0.37": "Free orders from one network reach at most 20 people in 15 minutes: each makes an account and mails it, and had no limit."
     },
     "ownContracts": {

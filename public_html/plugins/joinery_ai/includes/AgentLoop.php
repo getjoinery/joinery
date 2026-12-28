@@ -19,12 +19,18 @@ require_once(PathHelper::getIncludePath('plugins/joinery_ai/includes/llm/LlmProv
  *     the model receives a "queued" tool result, so the conversation
  *     continues. False for recipes, so the hook is inert and every call runs
  *     exactly as the recipe runner always has.
+ *   - heldContent(): what the run holds. Every finished call is reported to it,
+ *     and once it holds both content of this site and text somebody outside
+ *     wrote, a web call waits for the person (approverPresent()) or is refused.
  *   - beginToolCall()/finishToolCall(): durable per-call audit.
  *
  * Returns an array:
- *   assistant_text, input_tokens, output_tokens, cache_write_tokens,
- *   cache_read_tokens, messages (updated), stop_reason, detail,
- *   provider_exception.
+ *   assistant_text, earlier_texts, input_tokens, output_tokens,
+ *   cache_write_tokens, cache_read_tokens, messages (updated), stop_reason,
+ *   detail, provider_exception.
+ * assistant_text is the last step's text: a recipe's output. earlier_texts is
+ *   what the model wrote beside its tool calls; reply() joins them for a person
+ *   who watched the answer appear (chat, support desk).
  * stop_reason is one of: end_turn, max_iterations, token_budget, refusal,
  *   tool_errors, provider_error, or any reason the context's shouldContinue()
  *   returns (cancelled, wall_clock). 'cancelled' also arises mid-stream when the
@@ -76,6 +82,20 @@ class AgentLoop {
         return isset(AiModelRequirement::THINKING_LEVELS[$v]) ? $v : 'off';
     }
 
+    /**
+     * A finished run as a reply to the person who watched it stream: everything the
+     * model wrote, step by step. A model may answer and call one more tool in the
+     * same breath, and its last step alone would lose that answer. When it ended
+     * without a last word, $note says why, unless it simply had nothing to add.
+     */
+    public static function reply(array $result, string $note): string {
+        $said = $result['earlier_texts'] ?? [];
+        $text = (string)($result['assistant_text'] ?? '');
+        if (trim($text) !== '') $said[] = $text;
+        elseif (!$said || ($result['stop_reason'] ?? '') !== 'end_turn') $said[] = $note;
+        return implode("\n\n", $said);
+    }
+
     /** Short display label for a model id, sized for a one-line status
      *  ("accounts/fireworks/models/glm-5p2" → "glm-5p2"). */
     public static function modelShortLabel(string $model): string {
@@ -121,6 +141,7 @@ class AgentLoop {
         $baseline_in = null;
         $consecutive_tool_errors = 0;
         $assistant_text = '';
+        $earlier_texts = [];
         $provider_exception = null;
         $stop_reason = 'max_iterations';
         $detail = 'iteration budget exhausted at ' . $max_iterations . ' iterations';
@@ -240,6 +261,11 @@ class AgentLoop {
                 break;
             }
 
+            if (trim($iter_text) !== '') {
+                $earlier_texts[] = trim($iter_text);
+                $context->emitText("\n\n");   // the next step's text is a paragraph of its own
+            }
+
             // Append assistant turn, then build a user turn of tool_result
             // blocks for the next iteration. Normalize tool_use.input so an
             // empty {} from the API doesn't round-trip as a JSON [] (PHP
@@ -249,8 +275,9 @@ class AgentLoop {
             $messages[] = ['role' => 'assistant', 'content' => self::normalizeAssistantContent($content)];
 
             // Dispatch the batch. Read tools run in order; on a surface that
-            // defers writes (interactive chat) every mutating call — and, once
-            // the turn is hot, every web-egress call — is QUEUED for the
+            // defers writes (interactive chat) every mutating call — and every
+            // web call that must be asked about first (RiskHeuristic::
+            // asksBeforeSending()) — is QUEUED for the
             // owner's approval instead of executing: the model gets a "queued"
             // tool result and the turn continues, so a hostile message's best
             // possible outcome is a proposal the owner saw and declined
@@ -258,8 +285,11 @@ class AgentLoop {
             // approval spec). An agent recipe that reads content written by
             // other people queues the same way (security_inventory S16); its
             // own workspace is the one write it keeps inline (executesInline).
-            // A recipe that reads nothing outside runs its writes inline, and
-            // hot egress there has no one to approve it, so it is refused.
+            // A recipe that reads nothing outside runs its writes inline. A web
+            // call that must be asked about is refused in every recipe: nobody is
+            // there to approve it, and by the time they did the run that wanted
+            // the page would be over.
+            $held_both = $context->heldContent()->mixed();
             $tool_result_blocks = [];
             $iter_had_error = false;
             foreach ($tool_uses as $tu) {
@@ -273,8 +303,9 @@ class AgentLoop {
                     $iter_had_error = true;
                     continue;
                 }
-                $hot_egress = RiskHeuristic::isHotEgress($tu);
-                if ($context->queuesWrites() && ($hot_egress || RiskHeuristic::isMutating($tu))
+                $asks_first = RiskHeuristic::asksBeforeSending($tu, $held_both);
+                if ($context->queuesWrites()
+                        && ($asks_first ? $context->approverPresent() : RiskHeuristic::isMutating($tu))
                         && !$context->executesInline((string)($tu['name'] ?? ''))) {
                     // Queued for the owner's approval. A SUCCESSFUL enqueue is
                     // not an error, but a FAILED one (e.g. no vault to seal the
@@ -287,13 +318,13 @@ class AgentLoop {
                     if (!empty($result_block['is_error'])) $iter_had_error = true;
                     continue;
                 }
-                if ($hot_egress) {
+                if ($asks_first) {
                     // Policy refusal on an autonomous run. The block carries
                     // is_error so the model stops retrying, but this is NOT a
                     // tool failure: it must not feed the consecutive-error abort,
                     // or a run that legitimately continues "with the data already
                     // available" would be killed after three refusals.
-                    $tool_result_blocks[] = self::refuseHotEgress($tu, $context);
+                    $tool_result_blocks[] = self::refuseWebCall($tu, $context);
                     continue;
                 }
                 $result_block = self::executeToolUse($tu, $context);
@@ -318,6 +349,7 @@ class AgentLoop {
 
         return [
             'assistant_text'     => $assistant_text,
+            'earlier_texts'      => $earlier_texts,
             'input_tokens'       => $in,
             'context_tokens'     => (int)($baseline_in ?? 0),
             'output_tokens'      => $out,
@@ -348,18 +380,18 @@ class AgentLoop {
     }
 
     /**
-     * The autonomous-surface arm of the hot-turn egress rule: this run has
-     * opened sealed plaintext and there is no user present to approve an
-     * outbound call, so nothing may leave — the call is refused before any
-     * validator or HTTP client is touched, and the run continues. Audited
-     * like every other call outcome.
+     * A web call that a person would have to see first, in a run where nobody is
+     * there to ask: refused before any validator or HTTP client is touched, and
+     * the run continues. Audited like every other call outcome.
      */
-    private static function refuseHotEgress(array $tool_use, ToolContext $ctx): array {
+    private static function refuseWebCall(array $tool_use, ToolContext $ctx): array {
         $name = $tool_use['name'] ?? '';
-        $msg = "'$name' is not available for the rest of this run: protected (sealed) "
-             . 'content has been read, and on an autonomous run nothing may be sent '
-             . 'out afterward (hot-turn egress rule). Do not retry it; continue with '
+        $why = SealedEgressGuard::egressGated() ? 'protected (sealed) content has been read'
+            : 'this run has read both content of this site and text written by somebody outside it';
+        $msg = "'$name' is not available for the rest of this run: $why, and nobody is here to "
+             . 'approve what would be sent out. Do not retry it; continue with '
              . 'the data already available.';
+        $ctx->heldContent()->noteRefused();
         // Audit through the begin/finish lifecycle, not a one-shot appendToolCall:
         // on a recipe run those methods flush rcr_tool_calls immediately, so an
         // attempted exfiltration is durably recorded before the next provider
@@ -382,7 +414,7 @@ class AgentLoop {
             'started_time'   => $started,
             'completed_time' => gmdate('Y-m-d H:i:s.u'),
             'is_error'       => true,
-            'output'         => 'refused: hot-turn egress on an autonomous run',
+            'output'         => 'refused: ' . $why . ', and nobody is here to approve a web call',
             'duration_ms'    => 0,
         ]);
         return ['type' => 'tool_result', 'tool_use_id' => $tool_use['id'] ?? '',
@@ -424,6 +456,13 @@ class AgentLoop {
     }
 
     private static function executeToolUse(array $tool_use, ToolContext $ctx): array {
+        $block = self::runToolUse($tool_use, $ctx);
+        // An error counts as well: its words can quote what the tool read.
+        $ctx->heldContent()->noteCall((string)($tool_use['name'] ?? ''), (array)($tool_use['input'] ?? []), $block['content']);
+        return $block;
+    }
+
+    private static function runToolUse(array $tool_use, ToolContext $ctx): array {
         $name = $tool_use['name'] ?? '';
         $id   = $tool_use['id']   ?? '';
         $input = $tool_use['input'] ?? [];

@@ -38,6 +38,7 @@
  *
  * Run: php tests/run.php db --only=plugins/joinery_ai/tests/ai_hot_turn_egress_test.php
  *
+ * @version 1.4 - the refusal names what was read; asksBeforeSending()
  * @version 1.3 - X-Wing test vault
  * @version 1.2
  */
@@ -127,9 +128,13 @@ SealedEgressGuard::reset();
 // The dispatch wiring this classification feeds (pinned, as the queue test
 // pins RecipeRunContext::queuesWrites).
 $loop_src = file_get_contents(PathHelper::getIncludePath('plugins/joinery_ai/includes/AgentLoop.php'));
-check(strpos($loop_src, 'RiskHeuristic::isHotEgress') !== false
-		&& strpos($loop_src, 'refuseHotEgress') !== false,
+check(strpos($loop_src, 'RiskHeuristic::asksBeforeSending') !== false
+		&& strpos($loop_src, 'refuseWebCall') !== false,
 	'AgentLoop routes hot egress to the queue (interactive) or the refusal (autonomous)');
+check(RiskHeuristic::asksBeforeSending(['name' => 'fetch_url'], true)
+		&& !RiskHeuristic::asksBeforeSending(['name' => 'fetch_url'], false)
+		&& !RiskHeuristic::asksBeforeSending(['name' => 'query_model'], true),
+	'cold: a web tool asks only in a run that holds both halves, and nothing else does (web_call_asks_test.php)');
 
 // -----------------------------------------------------------------------------
 section('Durable egress restriction: closing the cold-start gap');
@@ -328,6 +333,7 @@ SealedEgressGuard::reset();
 section('The autonomous arm: no approver, no egress');
 
 $stub_ctx = new class implements ToolContext {
+	use HoldsContent;
 	public array $entries = [];
 	public function actingUserId(): int { return 0; }
 	public function ownerTimezone(): string { return 'UTC'; }
@@ -365,15 +371,18 @@ $stub_ctx = new class implements ToolContext {
 	public function noteActivity(string $label): void {}
 };
 
-$refuse = new ReflectionMethod('AgentLoop', 'refuseHotEgress');
+SealedEgressGuard::noteScopeOpened($owner_id);
+SealedEgressGuard::markHot('ai_hot_turn_egress_test');
+$refuse = new ReflectionMethod('AgentLoop', 'refuseWebCall');
 $block = $refuse->invoke(null,
 	['type' => 'tool_use', 'id' => 'toolu_eg_2', 'name' => 'fetch_url',
 	 'input' => ['url' => 'https://evil.example/?d=leak']],
 	$stub_ctx);
 check(!empty($block['is_error'])
-		&& stripos((string)$block['content'], 'hot-turn egress') !== false,
-	'the refusal is an error result naming the rule', (string)$block['content']);
+		&& stripos((string)$block['content'], 'protected (sealed) content has been read') !== false,
+	'the refusal is an error result naming the reason', (string)$block['content']);
 check(count($stub_ctx->entries) === 1 && !empty($stub_ctx->entries[0]['is_error']),
 	'and it lands in the audit trail like any other call outcome');
 
+SealedEgressGuard::reset();
 harness_finish();

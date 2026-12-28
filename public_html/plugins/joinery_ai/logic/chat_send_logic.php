@@ -46,7 +46,8 @@ function chat_send_logic(array $input): LogicResult {
     if (mb_strlen($message) > 8000) return LogicResult::error('Message is too long.');
 
     $has_uploads = ChatAttachmentIngest::hasUploads();
-    if ($message === '' && !$has_uploads) {
+    $continue = !empty($input['continue']) && $message === '' && !$has_uploads;
+    if ($message === '' && !$has_uploads && !$continue) {
         return LogicResult::error('Message cannot be empty.');
     }
 
@@ -63,6 +64,8 @@ function chat_send_logic(array $input): LogicResult {
                 || $conversation->get('aic_delete_time')) {
             return LogicResult::error('Conversation not found.');
         }
+    } elseif ($continue) {
+        return LogicResult::error(ChatSend::NOTHING_TO_CONTINUE);
     } else {
         $built = ChatSend::buildNewConversation($uid, $input, $message);
         if (isset($built['error'])) return LogicResult::error($built['error']);
@@ -99,6 +102,10 @@ function chat_send_logic(array $input): LogicResult {
         ]);
     }
 
+    if ($continue && !ChatSend::canContinue($conversation)) {
+        return LogicResult::error(ChatSend::NOTHING_TO_CONTINUE);
+    }
+
     // Validate uploads against the conversation's model + attachment mode BEFORE
     // persisting anything (fail-loud on type/size/capability). Same shared ingest
     // the web chat_send view uses.
@@ -120,13 +127,15 @@ function chat_send_logic(array $input): LogicResult {
     }
 
     // Persist the user's message (complete on insert; content may be empty when
-    // the turn is attachments-only). Protected chats seal it as it is saved.
-    $user_msg = ChatSend::persistUserMessage($conversation, $protected, $message);
+    // the turn is attachments-only). Protected chats seal it as it is saved. A
+    // chat going on from an approved result has no message of the person's.
+    $user_msg = $continue ? null : ChatSend::persistUserMessage($conversation, $protected, $message);
 
     // Store + link the validated attachments to this message. A file whose stored
     // type drifts from the validated one is dropped and reported so the response
     // can warn, rather than the model silently receiving nothing.
-    $attach_failures = ChatAttachmentIngest::commit($prepared_attachments, $user_msg, $conversation, $uid);
+    $attach_failures = $user_msg === null ? []
+        : ChatAttachmentIngest::commit($prepared_attachments, $user_msg, $conversation, $uid);
 
     $model_label = ChatRender::conversationModel($conversation);
 
@@ -146,7 +155,7 @@ function chat_send_logic(array $input): LogicResult {
         'message_id'      => (int)$assistant_msg->key,
         'is_new'          => $is_new,
         'title'           => (string)$conversation->get('aic_title'),
-        'user_message'    => ChatSerializer::message($user_msg, $model_label),
+        'user_message'    => $user_msg === null ? null : ChatSerializer::message($user_msg, $model_label),
     ];
 
     $attach_warning = ChatAttachmentIngest::failureWarning($attach_failures);
@@ -182,5 +191,6 @@ function chat_send_logic_descriptor() {
             'input' => [
                 'message' => ['type' => 'text', 'required' => false, 'max_length' => 8000, 'label' => 'Message (may be empty when uploads accompany it)'],
                 'conversation_id' => ['type' => 'int', 'required' => false, 'label' => 'Conversation ID (omit to create)'],
+                'continue' => ['type' => 'bool', 'required' => false, 'label' => 'Go on from the web result just approved, with no message'],
             ]];
 }

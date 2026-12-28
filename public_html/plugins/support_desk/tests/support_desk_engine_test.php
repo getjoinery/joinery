@@ -477,15 +477,19 @@ check($follow['thread_id'] === $first['thread_id'] && empty($follow['token']) &&
 $poll = SupportIntake::poll($thread, $follow['message_id']);
 check($poll['status'] === 'running', 'the poll shows it running');
 $esc_row = new AiConversationMessage($follow['message_id'], TRUE);
+// It answers and hands over in the same step.
+$handover = sde_tool_use('e1', 'escalate', array('reason' => 'restore fails after following the doc'));
+array_unshift($handover['content'], array('type' => 'text', 'text' => 'Try the restore from the Backups page.'));
 $p2 = new SdeRecordingProvider(array(
-	sde_tool_use('e1', 'escalate', array('reason' => 'restore fails after following the doc')),
+	$handover,
 	array('stop_reason' => 'end_turn', 'content' => array(array('type' => 'text', 'text' => 'I have handed this to a person.')), 'usage' => array()),
 ));
 SupportTurn::runAndFinalize($thread, $esc_row, $p2->resolution('fake/support-model'));
 $esc_row->load();
 $thread->load();
 check((string)$thread->get('sth_state') === SupportThread::STATE_WAITING, 'escalate leaves the thread waiting on a person');
-check(strpos((string)$esc_row->get('aim_content'), SupportTurn::ESCALATED_SENTENCE) !== false, 'the answer ends with the fixed sentence');
+check((string)$esc_row->get('aim_content') === "Try the restore from the Backups page.\n\nI have handed this to a person.\n\n" . SupportTurn::ESCALATED_SENTENCE,
+	'the answer keeps what was written beside the handover, and ends with the fixed sentence', (string)$esc_row->get('aim_content'));
 $held = SupportIntake::ask(array_merge($ask, array('thread_id' => $first['thread_id'], 'token' => $first['token'],
 	'message' => 'Any news?', 'origin_nonce' => null)), array(), '203.0.113.9');
 check($held['message_id'] === 0 && $held['state'] === SupportThread::STATE_WAITING,

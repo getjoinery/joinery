@@ -29,6 +29,7 @@ require_once(__DIR__ . '/../../../tests/lib/harness.php');
 harness_boot();
 
 class MailConsentReadContext implements ToolContext {
+	use HoldsContent;
 	private $trust;
 	public function __construct(?string $trust) { $this->trust = $trust; }
 	public function actingUserId(): int { return 0; }

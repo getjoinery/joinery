@@ -12,6 +12,8 @@
  *   - capability allowlists: which models and actions are in scope (a recipe's
  *     rcp_allowed_* or a conversation's aic_allowed_*);
  *   - the untrusted-input nonce used to wrap externally-authored text;
+ *   - heldContent(): whether the run holds content of the site and text an
+ *     outsider wrote, which together make a web call wait for approval;
  *   - queuesWrites() / enqueueProposedAction() / executesInline(): the
  *     deferred-write boundary — an interactive surface queues every mutating
  *     call for the owner's approval (specs/implemented/ai_action_queue.md), and
@@ -29,6 +31,8 @@
  * the handful of recipe-only tools reach them through the concrete
  * RecipeRunContext and are never listed in a chat conversation's tools.
  */
+require_once(PathHelper::getIncludePath('plugins/joinery_ai/includes/HeldContent.php'));
+
 interface ToolContext {
 
     /** The user whose identity the loop acts under (owner-or-staff writes,
@@ -41,6 +45,15 @@ interface ToolContext {
     /** Per-run/per-turn hex nonce wrapping externally-authored text in tool
      *  results (the <<UNTRUSTED_nonce>>…>> delimiters). */
     public function untrustedNonce(): string;
+
+    /** What this run holds so far: the site's content, an outsider's text, or
+     *  both. The loop tells it of every finished call and asks it before a web
+     *  tool sends anything out. HoldsContent gives one that starts empty. */
+    public function heldContent(): HeldContent;
+
+    /** Is a person there who sees an approval card while this work goes on? True
+     *  in a chat. Without one a web call that must be asked about is refused. */
+    public function approverPresent(): bool;
 
     /** The trust class (local, trusted, cloud) of the endpoint the loop's model
      *  runs on, which decides how far what a tool reads may travel. Set by the

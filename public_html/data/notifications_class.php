@@ -4,6 +4,7 @@
  *
  * In-app notification system for user-facing events.
  *
+ * @version 1.4 - its owner sets only the read marks over the API; its words are marked for the AI as somebody else's
  * @version 1.3
  * @changelog 1.3 - a notification about a message names it (ntf_msg_message_id): the text it quotes goes when the message is deleted
  * @changelog 1.2 - ntf_create_time is stamped when the row is made; it was left empty
@@ -37,12 +38,15 @@ class Notification extends SystemBase {
 	public static $api_writable = true;
 	// A person marks their own notification read or clears it; making one is the site's.
 	public static $api_owner_writes = array('update', 'delete');
+	public static $api_owner_writable_fields = array('ntf_is_read', 'ntf_read_time');
 
 	// AI auto-discovery (read)
 	public static $ai_readable        = true;
 	public static $ai_owner_field     = 'ntf_usr_user_id'; // recipient (not ntf_source_usr_user_id, the actor)
 	public static $ai_description     = 'Notifications addressed to the user.';
 	public static $ai_excluded_fields = [];
+	// The words of a notification name the person who caused it and quote what they wrote.
+	public static $ai_untrusted_fields = ['ntf_title', 'ntf_body'];
 
 	protected static $foreign_key_actions = [
 		'ntf_usr_user_id' => ['action' => 'permanent_delete'],

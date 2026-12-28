@@ -26,6 +26,7 @@ class MailingListRegistrant extends SystemBase {	public static $prefix = 'mlr';
 	public static $ai_readable        = true;
 	public static $ai_description     = 'The user\'s mailing-list subscription records.';
 	public static $ai_excluded_fields = [];
+	public static $ai_untrusted_fields = ['mlr_confirm_email'];
 
 	protected static $foreign_key_actions = [
 		'mlr_mlt_mailing_list_id' => ['action' => 'prevent', 'message' => 'Cannot delete mailing list - registrants exist'],

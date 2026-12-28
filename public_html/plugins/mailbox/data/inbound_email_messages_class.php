@@ -106,6 +106,7 @@
  * cleared last). aliasSealedContentActive() is the search-path key: the sealed FTS index
  * serves a mailbox only while sealed content actually remains.
  *
+ * @version 1.69 - every column the sender's words reach is marked for the AI
  * @version 1.68 - a stopped lowering's row put right on a page view too, as the server's own write
  * @version 1.67 - an opened raw copy and the row that names it change under the row's lock (B565); a lowering says on the row
  *   that it has begun, and settleStoppedLowering() seals again what a stopped one left open once the mailbox seals again
@@ -387,7 +388,12 @@ class InboundEmailMessage extends SystemBase {
 	// appends this fixed predicate to every AI read of this model.
 	public static $ai_read_filter = "iem_direction IS DISTINCT FROM 'draft'";
 	public static $ai_owner_field = 'iem_sealed_owner_user_id';
-	public static $ai_untrusted_fields = array('iem_sender', 'iem_subject', 'iem_body_plain');
+	// Everything the sender wrote, and what was made from it: the search text, the
+	// snippet, the spam filter's notes and the AI's own summary all repeat their words.
+	public static $ai_untrusted_fields = array('iem_sender', 'iem_subject', 'iem_body_plain', 'iem_body_html',
+		'iem_raw_message', 'iem_raw_headers', 'iem_recipient', 'iem_to', 'iem_cc', 'iem_bcc', 'iem_reply_to',
+		'iem_message_id_header', 'iem_search_text', 'iem_snippet', 'iem_attachment_manifest', 'iem_spam_meta',
+		'iem_ai_scan', 'iem_ai_summary');
 
 	/**
 	 * The rows a model on an endpoint of this trust class may read: those whose

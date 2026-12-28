@@ -22,7 +22,7 @@ class SdDevice extends SystemBase {
 	public static $ai_readable        = true;
 	public static $ai_description     = 'DNS-filtering devices the user has registered.';
 	public static $ai_excluded_fields = ['sdd_deactivation_pin', 'sdd_resolver_uid'];
-	public static $ai_untrusted_fields = ['sdd_device_name'];
+	public static $ai_untrusted_fields = ['sdd_device_name', 'sdd_device_type', 'sdd_timezone'];
 
 	protected static $foreign_key_actions = [
 		'sdd_usr_user_id' => ['action' => 'permanent_delete'],

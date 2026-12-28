@@ -26,6 +26,7 @@ class ActionQueueException extends Exception {}
  * the conversation through the resolution event row, where the next turn can
  * reason over it.
  *
+ * @version 1.11 - the card of a web call says why it asks, and that the chat goes on
  * @version 1.10 - one request at a time resolves an action, so two approvals run it once
  * @version 1.9 - a card's long line is wrapped, never cut
  * @version 1.8
@@ -58,6 +59,10 @@ class ActionQueue {
      *  tools' own 50k output caps, so in practice nothing is cut; a hard
      *  bound so a misbehaving tool cannot balloon the transcript. */
     const EVENT_RESULT_MAX = 60000;
+
+    /** On the card of a web call: what the person is there to look for. */
+    const WHY_WEB_ASKS = 'This chat holds content of yours and text somebody else wrote. '
+        . 'Check that nothing of yours is in what would be sent.';
 
     /**
      * Queue one proposed tool call for $owner_id. Returns the created row.
@@ -454,6 +459,7 @@ class ActionQueue {
             }
         }
         $status = (string)$row->get('aqa_status');
+        $web = in_array((string)$row->get('aqa_tool'), RiskHeuristic::WEB_EGRESS_TOOLS, true);
         return [
             'action_id'       => (int)$row->key,
             'tool'            => (string)$row->get('aqa_tool'),
@@ -468,6 +474,9 @@ class ActionQueue {
             'can_approve'     => $facts !== null && !self::isOverdue($row)
                 && ($status === AiQueuedAction::STATUS_PENDING || in_array($status, self::REAPPROVABLE, true)),
             'model_note'      => $model_note,
+            // A web call: why it asks, and that the chat goes on once it ran.
+            'why'             => $web && $status === AiQueuedAction::STATUS_PENDING ? self::WHY_WEB_ASKS : null,
+            'continues'       => $web && (int)$row->get('aqa_aic_conversation_id') > 0,
             'result'          => $result,
             'source_type'     => (string)$row->get('aqa_source_type'),
             'recipe_name'     => self::recipeName((int)$row->get('aqa_rcp_recipe_id')),
@@ -625,8 +634,7 @@ class ActionQueue {
                 // Egress: the fetched content is the value. Carry it AFTER the
                 // narration, past a separator, so the history builder frames it as
                 // untrusted and windows it while the narration stays trusted. On a
-                // protected conversation the whole row seals; the confinement rule
-                // means a standard conversation never reaches this branch hot.
+                // protected conversation the whole row seals.
                 $text = $open . '.]' . AiConversationMessage::EVENT_RESULT_SEP
                       . self::boundResult($summary, true);
             } else {

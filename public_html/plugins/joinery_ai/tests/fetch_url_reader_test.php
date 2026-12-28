@@ -93,6 +93,7 @@ class FurBrokenTool implements RecipeToolInterface {
 }
 /** The run it is called in, keeping what is written about each call. */
 class FurContext extends ChatTurnContext {
+	use HoldsContent;
 	public $written = array();
 	public function __construct() {}
 	public function beginToolCall(array $entry): void {}

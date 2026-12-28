@@ -26,6 +26,7 @@ class CalendarEntryException extends SystemBaseException {}
  * quick-create popover, the API save and an approved AI proposal all work
  * with the window closed. Editing sealed content needs the window.
  *
+ * @version 1.5 - an entry's own words are marked for the AI as somebody else's
  * @version 1.4 - an occurrence that began before the window and runs into it is found: past midnight, or over several days
  * @version 1.3 - a filter that carries a value binds it (SqlCondition); no value is joined into a condition
  * @version 1.2 - recurrence arithmetic lives in RecurrenceRule; the public methods delegate to it
@@ -44,6 +45,9 @@ class CalendarEntry extends SystemBase {
 	// AI model surface (joinery_ai) — plugins/joinery_ai/docs/overview.md
 	public static $ai_readable = true;
 	public static $ai_description = 'Native personal calendar entries: appointments and blocked-out time created directly on a subject\'s calendar.';
+	// An entry can come from an invitation or an imported calendar, whose words are its sender's.
+	public static $ai_untrusted_fields = ['cal_title', 'cal_location', 'cal_link', 'cal_notes', 'cal_uid',
+		'cal_rrule_raw', 'cal_source_event_id'];
 	// The owner is a CalendarSubject (cal_subject_type + cal_subject_id), not a
 	// single owner column — declare the polymorphic form so OwnerScopeResolver
 	// can still confine a member's reads to their own entries (type=user only;

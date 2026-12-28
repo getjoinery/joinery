@@ -84,6 +84,10 @@ class ChatMemory {
         $bodies = self::prefetchSection($uid, $terms, $prefetch_max, $prefetch_chars, $nonce, $tz);
         $index = self::indexSection($uid, $index_max, $bodies['ids'], $nonce);
 
+        // A memory given whole is content of this site. The list of titles is not
+        // counted: it is in every chat, and to read one the model must recall it.
+        if ($bodies['ids']) $ctx->heldContent()->note(true, false);
+
         if ($bodies['text'] === '' && $index === '') return '';
 
         $out = "## Stored memories\n\n"

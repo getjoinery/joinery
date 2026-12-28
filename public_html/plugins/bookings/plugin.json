@@ -1,6 +1,9 @@
 {
     "name": "Bookings Management",
-    "version": "0.8.6",
+    "version": "0.8.7",
+    "security_fixes": {
+        "0.8.7": "The AI is told that the campaign words on a booking's link are a visitor's words."
+    },
     "depends": { "store": ">=1.0.0" },
     "areas": {
         "book": {

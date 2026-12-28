@@ -62,6 +62,7 @@ interface FileRemote {
  * File — uploaded file records: storage (local/cloud), visibility, resizing,
  * serving gates, and signed URLs (docs/file_signed_urls.md).
  *
+ * @version 1.30.1 - a file's type is marked for the AI as its sender's word
  * @version 1.30.0 - commit_head(): a file takes new bytes by pointing at a new blob, under its row hold and only
  *                   while its head (and the columns the caller read) are as the caller read them (B668); a split
  *                   for replace_bytes() or move_to_correct_directory() is repointed the same way and made again when
@@ -148,7 +149,7 @@ class File extends SystemBase {	public static $prefix = 'fil';
 	public static $ai_readable        = true;
 	public static $ai_description     = 'Files the user has uploaded.';
 	public static $ai_excluded_fields = [];
-	public static $ai_untrusted_fields = ['fil_title', 'fil_description', 'fil_name'];
+	public static $ai_untrusted_fields = ['fil_title', 'fil_description', 'fil_name', 'fil_type'];
 
 	protected static $foreign_key_actions = [
 		'fil_usr_user_id' => ['action' => 'set_value', 'value' => User::USER_DELETED],

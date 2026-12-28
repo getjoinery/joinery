@@ -15,6 +15,7 @@ require_once(PathHelper::getIncludePath('includes/SealedEgressGuard.php'));
  * the sealed-egress guard's hot flag — so there is no new per-tool marking.
  * An unknown or unresolvable action fails safe to mutating.
  *
+ * @version 2.5 - a web call asks first in a run that holds site content and an outsider's text (asksBeforeSending())
  * @version 2.4 - joinery_site queues its sends and any action that is not one of its reads
  * @version 2.3 - memory, note and workspace writes are mutating (security_inventory S15)
  * @version 2.2
@@ -49,6 +50,18 @@ class RiskHeuristic {
     public static function isHotEgress(array $tool_use): bool {
         return in_array($tool_use['name'] ?? '', self::WEB_EGRESS_TOOLS, true)
             && SealedEgressGuard::egressGated();
+    }
+
+    /**
+     * Must a person see this web call before it goes? When sealed content is in
+     * play (isHotEgress()), and in a run that holds both content of this site and
+     * text somebody outside wrote (HeldContent). $held_both is what the run held
+     * when the model wrote the call: the calls of one step were all written
+     * before any of their results came back.
+     */
+    public static function asksBeforeSending(array $tool_use, bool $held_both): bool {
+        return self::isHotEgress($tool_use)
+            || ($held_both && in_array($tool_use['name'] ?? '', self::WEB_EGRESS_TOOLS, true));
     }
 
     /**

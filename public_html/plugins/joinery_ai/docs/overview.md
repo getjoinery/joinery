@@ -661,41 +661,71 @@ cuts a long field name with a count so it cannot push its value away. Only a hea
 bounded, and says how much it leaves out; a title too long for it follows whole on its own
 line. `ActionQueue` wraps any longer line a tool returns.
 
-**Hot-turn web egress queues the same way.** The web tools' arguments leave
-the box verbatim — a URL, a search query, a ticker symbol all reach an
-external host — so a call to `fetch_url`, `web_search`, or `get_stock_data`
-(`RiskHeuristic::WEB_EGRESS_TOOLS`, `isHotEgress()`) does not execute inline
-whenever sealed content is in play for egress (`SealedEgressGuard::
-egressGated()`). In chat it queues like a write, and the card shows the
-**complete** outbound argument — the URL wrapped across lines, never
-truncated, because smuggled data would sit in the cut-off tail; whitespace
-is revealed rather than collapsed, so a payload hidden in spacing shows on
-the card. This closes the injection-exfiltration channel: a hostile email
-or fetched page steering the model into sending sealed data out inside a URL
-produces a card the owner reads first.
+**A web call that could carry something out asks first.** The web tools'
+arguments leave the box verbatim — a URL, a search query, a ticker symbol all
+reach an external host. Text a stranger wrote, a hostile email or a fetched
+page, can tell the model to put what else it has read into one. So a call to
+`fetch_url`, `web_search` or `get_stock_data`
+(`RiskHeuristic::WEB_EGRESS_TOOLS`) does not run on its own in two cases
+(`RiskHeuristic::asksBeforeSending()`):
 
-`egressGated()` is true for either reason: the process is hot (`isHot()` —
-sealed plaintext opened in this process), or the conversation is durably
-egress-restricted. The second arm matters because each chat turn is a fresh
-process while the transcript carries sealed-derived context forward. The
-first turn to open sealed content marks the conversation
-`aic_egress_restricted`, and every later turn — cold or not — gates its web
-tools from that mark ([Sealed Vault](../../../docs/sealed_vault.md#the-hot-turn-rule)):
-a protected conversation from its first turn, a standard one only after it
-touches sealed content. A conversation that has never touched sealed content
-is unaffected — its web lookups run inline.
+1. **The chat holds both content of this site and text somebody outside
+   wrote.** Either half alone asks nothing: plain web research has nothing of
+   the site's to lose, and a chat that has read only the site's own records has
+   nobody steering it. `HeldContent` keeps the two halves. The loop reports
+   every finished call to it (`ToolContext::heldContent()`):
 
-On a **recipe run** there is no one to approve, so a hot egress call is
-refused with an error result and the run continues.
+   | What came in | Site content | Outside text |
+   |---|---|---|
+   | A web tool's result | | yes |
+   | `query_model`, `get_my_notes` | yes | when the result carries an `$ai_untrusted_fields` marker |
+   | A stored memory given whole, by `recall` or matched to the message | yes | |
+   | The list of memory titles, which is in every chat with memory on | | |
+   | A file in the chat | yes | yes |
+   | The platform's own text (`describe_models`, `search_joinery_docs`, …) | | |
+   | A recipe's workspace or earlier output | when the recipe can read the site, as it is set now | yes |
+   | Any other tool, one added later included | yes | yes |
 
-Unlike a write, a fetch's value is its content, so an approved egress result
-is carried back for the model to reason over — but only on a **protected**
-conversation. Sealed content is opened only in a protected chat (a standard
-chat's read executor excludes sealed rows, so it never goes hot; see
-[Sealed Vault](../../../docs/sealed_vault.md#the-hot-turn-rule)), and only there
-does the transcript seal to hold the result. The result is stored on the
+   A half once held stays held, in a chat for good: later turns read what the
+   earlier ones wrote, so both facts are on the conversation
+   (`aic_holds_site_content`, `aic_holds_outside_text`), written the moment a
+   turn reads something. The calls of one step are judged by what was held when
+   the model wrote them, before any of their results came back.
+2. **Sealed content is in play** (`isHotEgress()`,
+   `SealedEgressGuard::egressGated()`): the process is hot (`isHot()` — sealed
+   plaintext opened in this process), or the conversation is durably
+   egress-restricted. The second arm matters because each chat turn is a fresh
+   process while the transcript carries sealed-derived context forward. The
+   first turn to open sealed content marks the conversation
+   `aic_egress_restricted`, and every later turn — cold or not — gates its web
+   tools from that mark ([Sealed Vault](../../../docs/sealed_vault.md#the-hot-turn-rule)):
+   a protected conversation from its first turn, a standard one only after it
+   touches sealed content.
+
+What the person typed in the chat is not counted: they put it there, knowing
+the web tools were on.
+
+In chat the call queues like a write. The card shows the **complete** outbound
+argument — the URL wrapped across lines, never truncated, because smuggled data
+would sit in the cut-off tail; whitespace is revealed rather than collapsed, so
+a payload hidden in spacing shows on the card — and says why it asks
+(`ActionQueue::WHY_WEB_ASKS`). **Approving is the one click**: the page is
+fetched, its text goes on the transcript, and the chat goes on by itself. The
+card of a web call carries `continues`; once no such card is pending, the page
+posts `chat_send` with `continue` and no message, which `ChatSend::canContinue()`
+allows only while the newest row is how an action came out and no turn is
+running. A declined call starts nothing.
+
+Where nobody is there to approve (`ToolContext::approverPresent()` is false: a
+**recipe run**) the call is refused with an error result, the run continues, and
+its status says how many web calls were refused. A recipe that needs both should
+do its web reading before it reads the site's records. Taking the site's tools away
+from a recipe does not empty the notes it made with them: clear its workspace too.
+
+An approved result is carried back for the model to reason over. It is stored on the
 resolution event row after `AiConversationMessage::EVENT_RESULT_SEP`, which
-separates the trusted platform narration from the untrusted fetched bytes.
+separates the trusted platform narration from the untrusted fetched bytes; on a
+protected conversation the row is sealed like any other turn.
 `ChatRunner::buildHistoryMessages` splits on it to **frame** the result in the
 turn's `<<UNTRUSTED_nonce>>` markers and to **window** it — only the most recent
 carried result is sent in full; older ones collapse to a short prefix so a fetch
@@ -1882,7 +1912,7 @@ Tools type-hint **`ToolContext`** (`includes/ToolContext.php`), the surface-inde
 
 - **`shouldContinue()`** — a per-iteration guard. For a recipe that's the mid-run kill flag and the hard wall-clock timeout; for a chat turn it's a per-turn wall clock. Returns a stop reason or null.
 - **`beginToolCall()` / `finishToolCall()`** — the durable per-call audit. The recipe context flushes a started-but-not-completed entry to `rcr_tool_calls` before each call (so the dispatcher reaper can name the last call a hung run started) and updates it after; the chat context accumulates the trace in memory and the endpoint saves it on the assistant message (`aim_tool_calls`), where there is no hang-and-reap path.
-- **`queuesWrites()` / `enqueueProposedAction()`** — the deferred boundary ([Proposed actions](#proposed-actions)). When `queuesWrites()` is true, every mutating call (`RiskHeuristic::isMutating()`) — and every hot-turn web-egress call (`RiskHeuristic::isHotEgress()`) — is handed to `enqueueProposedAction()`, which queues it for the owner's approval and returns the "queued" tool result — the turn continues, nothing executes. Recipes answer **false** — their author gave the standing approval at save time and their write surface is bounded by allow-lists or the verdict handler — so the queue hook is inert for recipe runs; writes execute as always, and a hot-turn egress call (which no one is present to approve) is refused with an error result instead. Chat answers **true** (see [Chat](#chat) below).
+- **`queuesWrites()` / `enqueueProposedAction()`** — the deferred boundary ([Proposed actions](#proposed-actions)). When `queuesWrites()` is true, every mutating call (`RiskHeuristic::isMutating()`) — and every web call that must be asked about first (`RiskHeuristic::asksBeforeSending()`) — is handed to `enqueueProposedAction()`, which queues it for the owner's approval and returns the "queued" tool result — the turn continues, nothing executes. Recipes answer **false** — their author gave the standing approval at save time and their write surface is bounded by allow-lists or the verdict handler — so the queue hook is inert for recipe runs; writes execute as always. A web call that must be asked about is refused in every recipe, since no one is present to approve it (`approverPresent()`). Chat answers **true** (see [Chat](#chat) below).
 - **`emitText()`** — the streamed-text sink the loop hands the provider. The chat context forwards it to a throttled writer that streams partial answer text onto the assistant row; the recipe context no-ops it (a recipe produces a one-shot report, not a live transcript).
 
 `RecipeRunContext` additionally carries `$recipe` and `$run`; `ChatTurnContext` carries the `AiConversation`. `appendToolCall()` remains on both for one-shot trace notes.
@@ -1975,7 +2005,7 @@ Native app clients speak the same chat over `/api/v1` actions (owner-scoped, mem
 
 - `joinery_ai/chat_list` `{search?}` → `{conversations: [{id, title, pinned, security_level, protected, locked?}], search_locked?}`. A locked protected chat's `title` is a placeholder and `locked` is set (see **Chat encryption**); `search_locked` marks a search that couldn't reach protected chats because the vault is locked.
 - `joinery_ai/chat_thread` `{conversation_id}` → `{conversation: {id, title, pinned, security_level, protected, model, usage_label}, messages: [turn]}`, where a turn is `{id, role, content (markdown), status, error, created_time (UTC), attachments: [{file_id, name, category, image_url}], tool_calls: [{name, is_error, duration_ms}], usage: {input_tokens, output_tokens, cost_label}}`. A locked protected chat returns `{conversation, messages: [], locked: true}` — metadata only, no turns.
-- `joinery_ai/chat_send` `{message, conversation_id?, security_level?, data_access?, …seed fields, attachments[]}` → a poll handle `{conversation_id, message_id, is_new, title, status: "running", user_message}` (omitting `conversation_id` creates the conversation, seeded through `ChatControls`; `security_level` sets the new chat's level; a value that is not `standard` or `private` is refused with an error, except the retired `fortress` an older page still sends, which reads as `private` with Local models only). `attachments[]` are multipart file uploads (see **Attachments** below); `message` may be empty when at least one file is attached. Sending to a protected chat while the vault is locked returns `{locked: true}` instead — the client unlocks and resends.
+- `joinery_ai/chat_send` `{message, conversation_id?, security_level?, data_access?, …seed fields, attachments[]}` → a poll handle `{conversation_id, message_id, is_new, title, status: "running", user_message}` (omitting `conversation_id` creates the conversation, seeded through `ChatControls`; `continue: true` with no message goes on from a web result just approved, and `user_message` is then null; `security_level` sets the new chat's level; a value that is not `standard` or `private` is refused with an error, except the retired `fortress` an older page still sends, which reads as `private` with Local models only). `attachments[]` are multipart file uploads (see **Attachments** below); `message` may be empty when at least one file is attached. Sending to a protected chat while the vault is locked returns `{locked: true}` instead — the client unlocks and resends.
 - `joinery_ai/chat_poll` `{message_id}` → `{status}` plus `partial_text`, `activity`, and `running_seconds` while running (the stage label and elapsed seconds of the live turn — the runner stamps the label onto the row's `aim_activity` at each stage transition and nulls it at finalize), `{message, usage_label}` on complete (and on `cancelled`, with the kept partial), or `error` on failed. A `running` message serialized by `ChatSerializer::message()` (e.g. a thread loaded mid-turn) carries the same two fields.
 - `joinery_ai/chat_cancel` `{message_id}` → sets `aim_cancel_requested` on the running row (a no-op `{already_settled: true}` if the turn already finished); the worker stops cooperatively and the poll settles to `cancelled`.
 - `joinery_ai/chat_turn_action` `{message_id, action: "delete"}` → `{deleted_ids}`; `joinery_ai/chat_thread_action` `{conversation_id, action: "pin" | "rename" | "delete", value?}`.
@@ -2140,6 +2170,8 @@ Some readable fields contain text written by external parties — message bodies
 ```php
 public static $ai_untrusted_fields = ['msg_body'];
 ```
+
+Three rules read the declaration: the markers below, the queue a recipe's writes wait in when it can read such a model (`TaintGate`), and the question asked before a web call in a chat that also holds content of the site (`HeldContent`, [Proposed actions](#proposed-actions)). A column nobody declared passes under all three. So every readable column of text longer than twenty characters is on one side: declared here when anybody but staff can put words in it, directly or through mail, an import, an order or another site, or listed as written by staff or the site in `tests/outside_text_marks_test.php`, which fails on one that is on neither.
 
 When `query_model` returns rows, every value at one of those keys is wrapped with a per-run hex nonce:
 

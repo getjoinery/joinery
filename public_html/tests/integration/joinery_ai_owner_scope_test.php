@@ -36,6 +36,7 @@ require_once(PathHelper::getIncludePath('plugins/joinery_ai/includes/ModelQueryE
  *  knobs the read fence consults; allowedModels() returns every readable model
  *  so the executor's own scope logic (not the allowlist) is what's under test. */
 class StubReadContext implements ToolContext {
+	use HoldsContent;
     private $uid; private $scoped;
     public function __construct(int $uid, bool $scoped) { $this->uid = $uid; $this->scoped = $scoped; }
     public function actingUserId(): int { return $this->uid; }

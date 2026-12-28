@@ -32,6 +32,7 @@ class PhoneNumber extends SystemBase {	public static $prefix = 'phn';
 	public static $ai_readable        = true;
 	public static $ai_description     = 'Phone numbers attached to the user\'s account.';
 	public static $ai_excluded_fields = [];
+	public static $ai_untrusted_fields = ['phn_phone_number', 'phn_phone_carrier'];
 
 		/**
 	 * Field specifications define database column properties and validation rules

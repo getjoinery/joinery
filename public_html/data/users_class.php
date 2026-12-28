@@ -103,6 +103,8 @@ class User extends SystemBase {	public static $prefix = 'usr';
 	public static $ai_untrusted_fields = [
 		'usr_bio', 'usr_first_name', 'usr_last_name',
 		'usr_nickname', 'usr_organization_name',
+		'usr_email', 'usr_username', 'usr_recovery_email',
+		'usr_timezone', 'usr_gender', 'usr_contact_preferences',
 	];
 
 	//SPECIAL USER IDS

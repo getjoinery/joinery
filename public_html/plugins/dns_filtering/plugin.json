@@ -1,6 +1,9 @@
 {
     "name": "DNS Filtering",
-    "version": "0.9.10",
+    "version": "0.9.11",
+    "security_fixes": {
+        "0.9.11": "The AI is told that a device's type and time zone are its owner's words."
+    },
     "depends": { "store": ">=1.0.0" },
     "description": "Self-hosted DNS filtering service with per-device filtering profiles",
     "author": "System Developer",

@@ -1,6 +1,9 @@
 {
     "name": "Email Lists & Campaigns",
-    "version": "0.9.17",
+    "version": "0.9.18",
+    "security_fixes": {
+        "0.9.18": "The AI is told that a subscriber's address is a stranger's words."
+    },
     "contracts": {
         "signal_subscriber": [
             {"name": "email_lists_address_verified", "class": "EmailListSubscriptions", "method": "on_email_verified", "signals": ["account.email_verified"]}

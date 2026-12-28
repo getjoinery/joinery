@@ -5,6 +5,7 @@
  * arrival labels, the pipeline, arrival and manual mode names, the write and
  * web tools, and which models and jobs read untrusted content.
  *
+ * @version 1.2 - says when a web page would be refused
  * @version 1.1 - one wrapper: RCP is not a global
  * @version 1.0
  */
@@ -207,6 +208,17 @@ var RCP = (window.joineryPageData && joineryPageData('recipe-edit-config')) || {
         return { required: false, why: 'Nothing it reads was written by anyone else, so its changes apply directly.' };
     }
 
+    // Nobody is there to approve what a web call would send out (HeldContent).
+    function webNote() {
+        if (modeEl && modeEl.value === PIPELINE) return '';
+        var tools = checkedValues('rcp_allowed_tools[]');
+        var web = tools.filter(function (t) { return WEB_TOOLS.indexOf(t) !== -1; });
+        if (!web.length || !checkedValues('rcp_allowed_models[]').length) return '';
+        return '<br><strong>Web pages first.</strong> Once a run has read both this site\'s records and text '
+             + 'somebody else wrote (a web page is such text), it is refused every further web call, because '
+             + 'nobody is there to check what would be sent out. Have it do its web reading before it reads the records.';
+    }
+
     function render() {
         var state = evaluate();
         var cls, text;
@@ -227,7 +239,7 @@ var RCP = (window.joineryPageData && joineryPageData('recipe-edit-config')) || {
                  + ' Saving is refused until you tick the box below.';
         }
         box.className = cls;
-        box.innerHTML = text;
+        box.innerHTML = text + webNote();
     }
 
     document.addEventListener('change', function (e) {

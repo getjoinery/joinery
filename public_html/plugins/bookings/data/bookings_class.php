@@ -12,6 +12,7 @@ class BookingException extends SystemBaseException {}
  * reschedule) is authorized by the random `bkn_action_token`, not a login.
  * External-provider bookings carry their provider id in `bkn_external_uri`.
  *
+ * @version 1.5 - the campaign words of a booking's link are marked for the AI as a visitor's
  * @version 1.4 - can_cancel(): only a booking that is still booked can be cancelled
  * @version 1.3 - manage_url(): the invitee's manage page, /book/manage, at the book area's word
  * @version 1.2 - a filter that carries a value binds it (SqlCondition); no value is joined into a condition
@@ -38,7 +39,8 @@ class Booking extends SystemBase {
 	public static $ai_owner_field     = ['bkn_usr_user_id_booked', 'bkn_usr_user_id_client']; // a member sees bookings where they are host or client
 	public static $ai_description     = 'Time-slot bookings: appointments booked against a booking type.';
 	public static $ai_excluded_fields = ['bkn_action_token'];
-	public static $ai_untrusted_fields = ['bkn_notes', 'bkn_cancel_reason'];
+	public static $ai_untrusted_fields = ['bkn_notes', 'bkn_cancel_reason', 'bkn_external_uri',
+		'bkn_utm_source', 'bkn_utm_medium', 'bkn_utm_campaign', 'bkn_utm_content', 'bkn_utm_term'];
 
 	const BOOKING_STATUS_CREATED = 0;          // pending hold (paid flow) — slot reserved, not confirmed
 	const BOOKING_STATUS_BOOKED = 1;

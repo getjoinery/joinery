@@ -20,6 +20,7 @@ class OrderItemException extends SystemBaseException {}
 /**
  * OrderItem - one line of an order; a subscription line carries its billing state.
  *
+ * @version 1.33 - a buyer's answers are marked for the AI as theirs
  * @version 1.32 - a refund and what it takes back are one write (record_refund()); two refunds sent at once are judged one after the other
  * @version 1.31 - a subscription PayPal suspended is listed with those its buyer can cancel (with_suspended), never as
  *                cancelled (subscription_is_cancelled())
@@ -93,7 +94,7 @@ class OrderItem extends SystemBase {	public static $prefix = 'odi';
 	public static $ai_readable        = true;
 	public static $ai_description     = 'Line items within the user\'s orders.';
 	public static $ai_excluded_fields = [];
-	public static $ai_untrusted_fields = ['odi_comment'];
+	public static $ai_untrusted_fields = ['odi_comment', 'odi_product_info'];
 
 	protected static $foreign_key_actions = [
 		'odi_usr_user_id' => ['action' => 'set_value', 'value' => User::USER_DELETED],

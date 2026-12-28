@@ -108,14 +108,12 @@ class ChatRunner {
     }
 
     /**
-     * The text to store/show for a finished turn. Normally the model's reply;
-     * when the loop stopped without producing text, a short note explaining
-     * the terminal state so the bubble is never blank.
+     * The text to store/show for a finished turn (AgentLoop::reply()). A short
+     * note explains a turn that stopped without a last text, so the bubble is
+     * never blank and a turn cut short says so.
      */
     public static function resolveAssistantText(array $result): string {
-        $text = (string)($result['assistant_text'] ?? '');
-        if ($text !== '') return $text;
-        return self::stopReasonNote((string)($result['stop_reason'] ?? ''));
+        return AgentLoop::reply($result, self::stopReasonNote((string)($result['stop_reason'] ?? '')));
     }
 
     /** User-facing note for a turn that ended without a normal reply. */
@@ -152,7 +150,7 @@ class ChatRunner {
             AiModelRequirementBuilder::forConversation($conversation));
         $model = $resolution->modelId();
 
-        $system = self::buildSystemPrompt($conversation, $ctx, $messages);
+        $system = self::buildSystemPrompt($conversation, $ctx);
         $allowed_tools = self::resolveAllowedTools($conversation, $ctx);
         $max_iterations = max(1, (int)$settings->get_setting('joinery_ai_chat_max_iterations'));
 
@@ -264,6 +262,8 @@ class ChatRunner {
                 }
             }
 
+            if ($row->get('aim_role') === AiConversationMessage::ROLE_USER) $ctx->noteTypedText($text);
+
             // Assistant rows are plain text; only user rows carry attachments.
             $blocks = $is_assistant ? []
                 : self::attachmentBlocks($row, $attach_mode, $caps, $nonce, $owner);
@@ -273,6 +273,9 @@ class ChatRunner {
                 $out[] = ['role' => $role, 'content' => $text];
                 continue;
             }
+
+            // A file is the person's, and anyone may have written what is in it.
+            $ctx->heldContent()->note(true, true);
 
             // A user turn with attachments becomes block-array content: the typed
             // text first (when present), then each attachment's block(s).
@@ -455,13 +458,12 @@ class ChatRunner {
      * catalog (Data access on), and the untrusted-input contract placed after the
      * cache breakpoint. Mirrors the recipe runner's caching shape.
      *
-     * $messages is the turn's built history — the memory layers key their
-     * pre-retrieval off the latest user text in it, and the memory block itself
+     * Call it once the history is built: the memory layers match against the
+     * person's newest message ($ctx->typedText()), and the memory block itself
      * rides after the cache breakpoint (nonce-wrapped, so it can never sit in
      * the cached prefix).
      */
-    private static function buildSystemPrompt(AiConversation $conversation, ChatTurnContext $ctx,
-            array $messages = []): array {
+    private static function buildSystemPrompt(AiConversation $conversation, ChatTurnContext $ctx): array {
         $today_local = LibraryFunctions::convert_time(
             gmdate('Y-m-d H:i:s'), 'UTC', $ctx->ownerTimezone(), 'l, F j, Y g:i A T'
         );
@@ -495,8 +497,13 @@ class ChatRunner {
             $text .= "Tools that change data never run directly: each such call is queued "
                    . "as a pending action the user approves or declines on an approval card "
                    . "in this chat, and you learn the outcome on a later turn. "
+                   . "A web page or search may have to wait on a card the same way. "
                    . "Propose the single most useful action, say what it will do, and never "
-                   . "assume a queued action ran.\n";
+                   . "assume a queued action ran.\n"
+                   . "Only calling the tool makes a card. Earlier replies of yours that say "
+                   . "something is queued were each made after a tool call; do the same: call "
+                   . "the tool first, and never say something is queued or waiting unless you "
+                   . "called the tool in this same turn.\n";
         }
 
         // 4. Model catalog — when Data access is on.
@@ -530,7 +537,7 @@ class ChatRunner {
         $model = (string)$conversation->get('aic_model') ?: self::defaultModel();
         if (ChatMemory::activeFor($conversation, $model)) {
             $extra_untrusted[] = ChatMemory::CONTRACT_LINE;
-            $memory_block = ChatMemory::contextBlock($conversation, $ctx, self::lastUserText($messages));
+            $memory_block = ChatMemory::contextBlock($conversation, $ctx, $ctx->typedText());
         }
 
         $untrusted = AiPromptBuilder::untrustedInputBlock(
@@ -539,33 +546,6 @@ class ChatRunner {
             $untrusted .= ($untrusted !== '' ? "\n\n" : '') . $memory_block;
         }
         return AiPromptBuilder::systemBlocks($text, $untrusted);
-    }
-
-    /**
-     * The latest user-authored text in a built message array — what Layer-1
-     * memory pre-retrieval matches against. Walks backward past assistant
-     * turns and non-text user turns (a resume's synthesized tool_result), and
-     * concatenates the text blocks of a block-array user turn (typed text +
-     * attachment framing; framing shares no salient words, so it's harmless).
-     */
-    private static function lastUserText(array $messages): string {
-        for ($i = count($messages) - 1; $i >= 0; $i--) {
-            if (($messages[$i]['role'] ?? '') !== 'user') continue;
-            $content = $messages[$i]['content'] ?? '';
-            if (is_string($content)) {
-                if (trim($content) !== '') return $content;
-                continue;
-            }
-            $texts = [];
-            foreach ((array)$content as $block) {
-                if (is_array($block) && ($block['type'] ?? '') === 'text') {
-                    $texts[] = (string)($block['text'] ?? '');
-                }
-            }
-            $joined = trim(implode("\n", $texts));
-            if ($joined !== '') return $joined;
-        }
-        return '';
     }
 
     /** Whether any non-deleted message in the conversation has an in-context

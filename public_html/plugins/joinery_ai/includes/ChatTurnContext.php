@@ -64,6 +64,9 @@ class ChatTurnContext implements ToolContext {
     /** @var callable|null  live sink for stage labels (set by the endpoint) */
     private $activity_stamper = null;
 
+    /** @var HeldContent */
+    private $held_content;
+
     /** @var string  the browser session this turn runs in ('' when there is none:
      *  a test, or a turn with no request). The mail reader's oversight marker is
      *  keyed by it (mail_access_hardening WP3). */
@@ -78,6 +81,28 @@ class ChatTurnContext implements ToolContext {
         $this->nonce = bin2hex(random_bytes(4));
         $this->turn_started_at = microtime(true);
         $this->session_id = $session_id ?? (string)session_id();
+        $this->held_content = new HeldContent((bool)$conversation->get('aic_holds_site_content'),
+            (bool)$conversation->get('aic_holds_outside_text'), [$this, 'keepHeldContent']);
+    }
+
+    /** What this chat holds, from every turn so far (HeldContent). */
+    public function heldContent(): HeldContent {
+        return $this->held_content;
+    }
+
+    /** The person is in the chat, and its page shows them the card. */
+    public function approverPresent(): bool {
+        return true;
+    }
+
+    /** Onto the row at once, so a turn that dies after a read leaves the mark behind.
+     *  Only what is held is written, never that something is not: an approval or a
+     *  second tab may have noted the other half since this turn read the row.
+     *  Two yes/no facts: a turn that opened sealed content may write them too. */
+    public function keepHeldContent(bool $site, bool $outside): void {
+        $held = array_filter(['aic_holds_site_content' => $site, 'aic_holds_outside_text' => $outside]);
+        foreach ($held as $column => $yes) $this->conversation->set($column, $yes);
+        if ($this->conversation->key) AiConversation::updateColumns((int)$this->conversation->key, $held);
     }
 
     public function actingUserId(): int {
@@ -153,8 +178,22 @@ class ChatTurnContext implements ToolContext {
     /** Whether the conversation has Data access on. */
     public function dataAccessOn(): bool { return (bool)$this->conversation->get('aic_data_access'); }
 
-    public function noteCarriedResult(): void { $this->has_carried_result = true; }
+    public function noteCarriedResult(): void {
+        $this->has_carried_result = true;
+        $this->held_content->note(false, true);
+    }
     public function hasCarriedResult(): bool { return $this->has_carried_result; }
+
+    /** @var string */
+    private $typed_text = '';
+
+    /** The person's own newest message, set while the history is built. Memories are
+     *  matched against it alone: a fetched page or a file must not choose which of
+     *  them come in. */
+    public function noteTypedText(string $text): void {
+        if (trim($text) !== '') $this->typed_text = $text;
+    }
+    public function typedText(): string { return $this->typed_text; }
 
     /** Data access on → every readable model in scope; off → none. For a member
      *  caller (owner-scoped), models with ambiguous or undeclared ownership are
@@ -226,11 +265,16 @@ class ChatTurnContext implements ToolContext {
             'output' => 'queued for the owner\'s approval as action #' . (int)$row->key,
             'duration_ms' => 0,
         ]);
+        // An approved web call starts the next turn itself (ai_action_resolve's
+        // card says 'continues'), so the model can stop and wait for the page.
+        $then = in_array($name, RiskHeuristic::WEB_EGRESS_TOOLS, true)
+            ? 'say in one line what you asked to open and stop: once they approve, the chat goes on by itself and you get the result.'
+            : 'tell the user it is waiting for their approval and continue.';
         return ['type' => 'tool_result', 'tool_use_id' => $id,
             'content' => 'Queued for approval as pending action #' . (int)$row->key
                 . '. It has NOT run: the owner will approve or decline it on the approval '
                 . 'card this chat shows them. Do not retry this call or assume its outcome — '
-                . 'tell the user it is waiting for their approval and continue.'];
+                . $then];
     }
 
     /** Chat queues everything; nothing runs inline. */

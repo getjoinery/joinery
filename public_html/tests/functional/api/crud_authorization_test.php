@@ -528,6 +528,16 @@ try {
 		$r = api_request('POST', '/api/v1/' . $model, $ha, $fields, true);
 		check($r['status'] === 403, "a member's POST /$model → 403", 'status ' . $r['status'] . ' ' . $r['raw']);
 	}
+	// A person's own notification: they mark it read. Its words and its link are
+	// the site's, and staff and the AI read them as such.
+	$ntf = Notification::create_notification((int)$user_a->key, 'system', 'The site wrote this', 'And this', '/profile');
+	harness_register_model('Notification', (int)$ntf->key);
+	$r = api_request('PUT', '/api/v1/Notification/' . $ntf->key, $ha, array('ntf_is_read' => 1, 'ntf_title' => 'mine',
+		'ntf_body' => 'mine', 'ntf_link' => 'https://evil.example/', 'ntf_type' => 'mine'));
+	$ntf = new Notification($ntf->key, TRUE);
+	check($r['status'] === 200 && (bool)$ntf->get('ntf_is_read'), 'a member marks their notification read', $r['raw']);
+	check(array($ntf->get('ntf_title'), $ntf->get('ntf_body'), $ntf->get('ntf_link'), $ntf->get('ntf_type'))
+		=== array('The site wrote this', 'And this', '/profile', 'system'), 'and cannot rewrite its words, link or type', json_encode($ntf->export_as_array()));
 	// Every model the record endpoints write says what its owner may do, and
 	// the ones that say anything are listed here: a new one is a decision.
 	$owner_writers = array();

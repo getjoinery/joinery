@@ -50,7 +50,9 @@ $message = trim((string)LibraryFunctions::fetch_variable_local($_POST, 'message'
 $conversation_id = (int)LibraryFunctions::fetch_variable_local($_POST, 'conversation_id', 0);
 
 $has_uploads = ChatAttachmentIngest::hasUploads();
-if ($message === '' && !$has_uploads) chat_send_fail('Message cannot be empty.');
+$continue = !empty($_POST['continue']) && $message === '' && !$has_uploads;
+if ($message === '' && !$has_uploads && !$continue) chat_send_fail('Message cannot be empty.');
+if ($continue && $conversation_id <= 0) chat_send_fail(ChatSend::NOTHING_TO_CONTINUE);
 if (mb_strlen($message) > 8000) chat_send_fail('Message is too long.');
 
 // Load (and authorize) or build the conversation. A NEW conversation is built in
@@ -92,6 +94,8 @@ if (ChatSend::lockedForWrite($uid, $needs_window)) {
     exit;
 }
 
+if ($continue && !ChatSend::canContinue($conversation)) chat_send_fail(ChatSend::NOTHING_TO_CONTINUE);
+
 // Validate uploads against the conversation's model + attachment mode BEFORE
 // persisting anything (fail-loud on type/size/capability). Held in memory for
 // the commit after the user message exists.
@@ -111,14 +115,16 @@ try {
 }
 
 // Persist the user's message (complete on insert; content may be empty when the
-// turn is attachments-only). Protected chats seal it as it is saved.
-$user_msg = ChatSend::persistUserMessage($conversation, $protected, $message);
+// turn is attachments-only). Protected chats seal it as it is saved. A chat going
+// on from an approved result has no message of the person's.
+$user_msg = $continue ? null : ChatSend::persistUserMessage($conversation, $protected, $message);
 
 // Store + link the validated attachments to this message (private File rows,
 // text extracted once in the subprocess). Any file whose stored type drifts from
 // the validated one is dropped and reported, so we can warn instead of letting
 // the model silently receive nothing.
-$attach_failures = ChatAttachmentIngest::commit($prepared_attachments, $user_msg, $conversation, $uid);
+$attach_failures = $user_msg === null ? []
+    : ChatAttachmentIngest::commit($prepared_attachments, $user_msg, $conversation, $uid);
 
 // Create the assistant placeholder the page will poll. It is RUNNING until the
 // turn (below) finalizes it. It carries no content, so a protected chat's
@@ -132,7 +138,8 @@ $assistant_msg->save();
 $assistant_msg->load();
 
 $tz = $session->get_timezone();
-$user_time = LibraryFunctions::convert_time($user_msg->get('aim_create_time'), 'UTC', $tz, 'g:i A');
+$user_html = $user_msg === null ? '' : ChatRender::userBubble($message,
+    LibraryFunctions::convert_time($user_msg->get('aim_create_time'), 'UTC', $tz, 'g:i A'), (int)$user_msg->key);
 
 // Common fields for the immediate response.
 $payload = [
@@ -141,7 +148,7 @@ $payload = [
     'message_id'      => (int)$assistant_msg->key,
     'is_new'          => $is_new,
     'title'           => $conversation->get('aic_title'),
-    'user_html'       => ChatRender::userBubble($message, $user_time, (int)$user_msg->key),
+    'user_html'       => $user_html,
 ];
 
 $attach_warning = ChatAttachmentIngest::failureWarning($attach_failures);

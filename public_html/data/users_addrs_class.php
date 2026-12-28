@@ -34,6 +34,7 @@ class Address extends SystemBase {	public static $prefix = 'usa';
 	public static $ai_readable        = true;
 	public static $ai_description     = 'Mailing or billing addresses attached to user accounts.';
 	public static $ai_excluded_fields = [];
+	public static $ai_untrusted_fields = ['usa_address1', 'usa_address2', 'usa_city', 'usa_state', 'usa_timezone'];
 
 	const PRIVACY_SHOW_ALL = 1;
 	const PRIVACY_SHOW_CLIENTS = 2;

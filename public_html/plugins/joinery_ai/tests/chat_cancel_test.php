@@ -169,6 +169,27 @@ $res_r = AgentLoop::run($prov_ref->resolution('stub'), $SYSTEM, $HISTORY, [], ne
 check(($res_r['stop_reason'] ?? '') === 'refusal' && $prov_ref->calls === 1, 'a refusal with no tool call stops as refusal', $res_r['stop_reason'] ?? '');
 
 // ==========================================================================
+section('What a model writes beside a tool call is part of its reply');
+$streamed = '';
+$ctx_t = new ChatTurnContext($convA, $uidA);
+$ctx_t->setStreamSink(function (string $d) use (&$streamed) { $streamed .= $d; });
+$beside = array('stop_reason' => 'tool_use', 'usage' => array(), 'content' => array(
+    array('type' => 'text', 'text' => 'The heading is Example Domain.'),
+    array('type' => 'tool_use', 'id' => 't1', 'name' => 'no_such_tool', 'input' => array())));
+$silent = array('stop_reason' => 'tool_use', 'usage' => array(), 'content' => array($beside['content'][1]));
+$two = new ScriptedLlmProvider(array($silent, $beside, array('text' => 'And the first name is Claude.')));
+$res_t = AgentLoop::run($two->resolution('stub'), $SYSTEM, $HISTORY, [], $ctx_t, 5, 1000);
+check(ChatRunner::resolveAssistantText($res_t) === "The heading is Example Domain.\n\nAnd the first name is Claude.",
+    'a chat keeps the answer given beside a tool call, and the last step after it', ChatRunner::resolveAssistantText($res_t));
+check($streamed === ChatRunner::resolveAssistantText($res_t), 'it keeps what the person saw appear', $streamed);
+check($res_t['assistant_text'] === 'And the first name is Claude.', 'a recipe\'s output is still its last step alone', $res_t['assistant_text']);
+$cut = AgentLoop::run((new ScriptedLlmProvider(array($beside)))->resolution('stub'), $SYSTEM, $HISTORY, [], new ChatTurnContext($convA, $uidA), 1, 1000);
+check(ChatRunner::resolveAssistantText($cut) === "The heading is Example Domain.\n\n" . ChatRunner::stopReasonNote('max_iterations'),
+    'a turn cut short keeps what was said and says that it was cut', ChatRunner::resolveAssistantText($cut));
+check(ChatRunner::resolveAssistantText(array('assistant_text' => '', 'earlier_texts' => array('Done.'), 'stop_reason' => 'end_turn')) === 'Done.',
+    'a turn that ends without a last word needs no note');
+
+// ==========================================================================
 section('Finalize writes CANCELLED, keeps the partial, clears the flag');
 $msg5 = $make_running_msg((int)$convA->key, 'half an answer');
 AiConversationMessage::updateColumns((int)$msg5->key, ['aim_cancel_requested' => true]);

@@ -90,6 +90,12 @@ class AiConversation extends SystemBase {
         // from this flag, gating the web tools behind the owner's approval.
         // See specs/ai_hot_turn_egress_approval.md and docs/sealed_vault.md.
         'aic_egress_restricted'  => array('type'=>'bool', 'is_nullable'=>false, 'default'=>false),
+        // What the chat's turns have read so far (HeldContent): content of this
+        // site, and text somebody outside wrote. A chat that holds both asks
+        // before a web tool sends anything out. Set as a turn reads; never cleared,
+        // since later turns read what earlier ones wrote.
+        'aic_holds_site_content' => array('type'=>'bool', 'is_nullable'=>false, 'default'=>false),
+        'aic_holds_outside_text' => array('type'=>'bool', 'is_nullable'=>false, 'default'=>false),
         // Pinned threads sort above the rest in the chat list. Non-nullable so the
         // ORDER BY aic_pinned DESC is clean (NULL would sort ahead of true).
         'aic_pinned'             => array('type'=>'bool', 'is_nullable'=>false, 'default'=>false),

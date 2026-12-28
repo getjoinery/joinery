@@ -16,6 +16,8 @@ class Recipe extends SystemBase {
     public static $ai_readable        = true;
     public static $ai_description     = 'AI automation recipes the user has configured.';
     public static $ai_excluded_fields = [];
+    // What a run kept for the next one, from whatever it had read.
+    public static $ai_untrusted_fields = ['rcp_workspace'];
 
     public static $field_specifications = array(
         'rcp_recipe_id'           => array('type'=>'int8', 'is_nullable'=>false, 'serial'=>true),

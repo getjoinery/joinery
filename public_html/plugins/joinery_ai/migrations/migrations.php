@@ -5,6 +5,7 @@
  * Tables and columns come from the data classes; settings come from
  * plugin.json. These are data changes only.
  *
+ * @version 0.9.47 - aic_004 notes what the chats already there hold
  * @version 0.9.6 - aic_002 seeds the local model snapshot from the retired typed list
  * @version 0.24.10
  */
@@ -231,6 +232,38 @@ return [
 			foreach (array('joinery_ai_chat_default_tools') as $name) {
 				$stmt->execute(array($name));
 			}
+		},
+	],
+	[
+		// A chat asks before a web tool sends anything out once it holds both
+		// content of this site and text somebody outside wrote (HeldContent). It
+		// notes both as its turns read. This gives them to the chats that were
+		// there before: a file or any tool but a web one counts as both, a web
+		// tool as outside text. A sealed trace cannot be read here, so it counts
+		// as both. No trace says which memories a turn was given, so a chat with
+		// memory on counts as holding the site's.
+		'id' => 'aic_004_what_existing_chats_hold',
+		'version' => '0.9.47',
+		'up' => function($dbconnector) {
+			$web = "'\"name\": *\"(fetch_url|web_search|get_stock_data|search_joinery_docs|describe_models|describe_actions)\"'";
+			$both = $dbconnector->get_db_link()->exec(
+				"UPDATE aic_conversations SET aic_holds_site_content = true, aic_holds_outside_text = true
+				 WHERE aic_data_access OR EXISTS (SELECT 1 FROM aim_conversation_messages m
+					WHERE m.aim_aic_conversation_id = aic_conversation_id
+					  AND (m.aim_tool_calls LIKE 'v1.%'
+						OR regexp_replace(m.aim_tool_calls, $web, '', 'g') ~ '\"name\": *\"'
+						OR EXISTS (SELECT 1 FROM aia_message_attachments a
+							WHERE a.aia_aim_conversation_message_id = m.aim_conversation_message_id)))");
+			$web_only = $dbconnector->get_db_link()->exec(
+				"UPDATE aic_conversations SET aic_holds_outside_text = true
+				 WHERE NOT aic_holds_outside_text AND EXISTS (SELECT 1 FROM aim_conversation_messages m
+					WHERE m.aim_aic_conversation_id = aic_conversation_id
+					  AND m.aim_tool_calls ~ '\"name\": *\"')");
+			$memory = $dbconnector->get_db_link()->exec(
+				"UPDATE aic_conversations SET aic_holds_site_content = true
+				 WHERE aic_memory_access AND NOT aic_holds_site_content AND EXISTS (SELECT 1 FROM aim_conversation_messages m
+					WHERE m.aim_aic_conversation_id = aic_conversation_id)");
+			echo "aic_004: $both chat(s) hold both, $web_only read the web, $memory had memories.\n";
 		},
 	],
 ];

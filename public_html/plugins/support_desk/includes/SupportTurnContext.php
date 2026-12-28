@@ -20,12 +20,16 @@
  * row after every call, so a turn that fails, or whose worker dies, leaves
  * what it had done.
  *
+ * @version 0.2.2 - heldContent()
  * @version 0.2.1 - the tool trace is saved after every call, not only when the turn finishes
  * @version 0.2.0 - a turn searches three times at most and looks nothing up in its second half (lookupsSpent)
  * @version 0.1.1 - the wait on the model is shown as Writing an answer, never by the model's name
  * @version 0.1.0
  */
 class SupportTurnContext implements ToolContext {
+
+	/** The desk's tools send nothing out, so what a turn holds decides nothing here. */
+	use HoldsContent;
 
 	/** Per-turn wall clock. A node read can wait a minute, and a turn may make a few. */
 	const PER_TURN_SECONDS = 420;

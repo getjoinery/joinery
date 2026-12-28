@@ -144,7 +144,7 @@ class Example extends SystemBase
     // The query executor wraps those values with a per-run nonce so the LLM
     // treats them as data, not instructions. Probabilistic defense against
     // indirect prompt injection; cheap to declare, free for fields you omit.
-    public static $ai_untrusted_fields = [];                // e.g. ['exm_user_note', 'exm_public_caption']
+    public static $ai_untrusted_fields = [];                // every text column anybody but staff can fill, e.g. ['exm_user_note', 'exm_public_caption']
 
     // Write: opt the model into the AI write tools (create_model / update_model
     // / delete_model) by allow-listing writable columns. The core write floor

@@ -84,6 +84,24 @@ class ChatSend {
     }
 
     /**
+     * May this chat go on without a new message? An approved web call puts the
+     * page it fetched on the transcript for the next turn to read, so that turn
+     * has what it needs: the newest row says how a proposed action came out, and
+     * no turn is running.
+     */
+    public static function canContinue(AiConversation $c): bool {
+        if (!$c->key) return false;
+        $rows = new MultiAiConversationMessage(['conversation_id' => (int)$c->key, 'deleted' => false],
+            ['aim_conversation_message_id' => 'DESC'], 1);
+        $last = $rows->first();
+        return $last !== null && $last->get('aim_role') === AiConversationMessage::ROLE_EVENT
+            && !count(new MultiAiConversationMessage(['conversation_id' => (int)$c->key, 'deleted' => false,
+                'aim_role' => AiConversationMessage::ROLE_ASSISTANT, 'aim_status' => AiConversationMessage::STATUS_RUNNING]));
+    }
+
+    const NOTHING_TO_CONTINUE = 'There is no new result for the chat to go on with.';
+
+    /**
      * Persist a freshly built conversation. On a Private chat save() seals the
      * title/instructions under a fresh DEK once the id (which the AD binds to)
      * exists; a Standard chat's title was already set in memory by

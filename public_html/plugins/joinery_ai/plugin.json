@@ -1,6 +1,9 @@
 {
     "name": "Joinery AI",
-    "version": "0.9.46",
+    "version": "0.9.47",
+    "security_fixes": {
+        "0.9.47": "A chat that holds both the site's data and text a stranger wrote asks before the AI opens a web page or searches; a recipe is refused."
+    },
     "description": "Scheduled LLM recipes that gather information, write to a workspace, and deliver results to a dashboard or email.",
     "author": "Joinery",
     "license": "PolyForm-Noncommercial-1.0.0",

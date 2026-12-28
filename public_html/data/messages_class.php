@@ -22,7 +22,7 @@ class Message extends SystemBase {	public static $prefix = 'msg';
 	public static $ai_owner_field     = 'msg_usr_user_id_sender'; // a member sees the messages they sent
 	public static $ai_description     = 'Direct messages between users (or to/from event hosts). msg_body is the message text.';
 	public static $ai_excluded_fields = [];
-	public static $ai_untrusted_fields = ['msg_body'];
+	public static $ai_untrusted_fields = ['msg_body', 'msg_remote_sender_address', 'msg_guid'];
 
 	protected static $foreign_key_actions = [
 		'msg_usr_user_id_sender' => ['action' => 'set_value', 'value' => User::USER_DELETED],

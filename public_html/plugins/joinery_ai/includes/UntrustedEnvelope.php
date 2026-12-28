@@ -14,6 +14,7 @@
  * Every wrap site calls wrap() or wrapBlock(); none builds the markers by
  * hand, so a site added later cannot forget the rewrite.
  *
+ * @version 1.2 - MARKER_OPENING, for a reader that asks whether text carries one
  * @version 1.1 - invisible formatting characters inside a marker are rewritten too
  * @version 1.0
  */
@@ -29,8 +30,11 @@ class UntrustedEnvelope {
 
     const MARKER_REPLACEMENT = '[marker removed]';
 
+    /** What every envelope starts with, whatever its nonce (HeldContent). */
+    const MARKER_OPENING = '<<UNTRUSTED_';
+
     public static function open(string $nonce): string {
-        return "<<UNTRUSTED_$nonce>>";
+        return self::MARKER_OPENING . $nonce . '>>';
     }
 
     public static function close(string $nonce): string {

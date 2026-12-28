@@ -161,10 +161,16 @@ class RecipeRunner {
             // What the platform did with the run's writes: none of a queuing
             // recipe's changes happened yet, and the owner should see that on
             // the run before they look for the cards.
-            if ($ctx->queuedCount() > 0) {
-                $n = $ctx->queuedCount();
-                $run->set('rcr_status_note', $n . ($n === 1 ? ' change is' : ' changes are')
-                    . ' waiting for your approval');
+            // The same for web calls refused because of what it had read by then.
+            $notes = array();
+            if (($n = $ctx->queuedCount()) > 0) {
+                $notes[] = $n . ($n === 1 ? ' change is' : ' changes are') . ' waiting for your approval';
+            }
+            if (($n = $ctx->heldContent()->refusedCount()) > 0) {
+                $notes[] = $n . ($n === 1 ? ' web call' : ' web calls') . ' refused after it read outside text here';
+            }
+            if ($notes) {
+                $run->set('rcr_status_note', implode('; ', $notes));
                 $run->saveContent();
             }
 

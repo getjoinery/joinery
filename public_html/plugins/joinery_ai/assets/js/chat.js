@@ -5,6 +5,7 @@
  * private-content consent and whether this site restricts outbound calls.
  * Loaded after passkeys.js, not deferred, where the inline script stood.
  *
+ * @version 1.1 - an approved web page: the chat goes on by itself
  * @version 1.0
  */
 (function () {
@@ -1151,8 +1152,49 @@
         if (!currentConversationId || !window.joineryApi) { queuedBox.hidden = true; return; }
         joineryApi.post('joinery_ai/ai_actions_list',
                 { conversation_id: currentConversationId, status: 'pending' })
-            .then(function (data) { renderQueuedCards((data && data.actions) || []); })
+            .then(function (data) {
+                var pending = (data && data.actions) || [];
+                renderQueuedCards(pending);
+                goOnAfterApproval(pending);
+            })
             .catch(function () { /* quiet — the cards refresh on the next turn */ });
+    }
+
+    // An approved web call has put its page on the transcript, and the chat goes
+    // on with it: no message is needed. It waits for the last web call still on
+    // a card, so the turn reads every page at once, and for a turn under way.
+    // The chat it was approved in, since the person may open another meanwhile.
+    var approvedIn = 0;
+    function goOnAfterApproval(pending) {
+        if (!approvedIn || approvedIn !== Number(currentConversationId) || input.disabled) return;
+        if (pending.some(function (a) { return a.continues; })) return;
+        var chat = approvedIn;
+        approvedIn = 0;
+        lastTurn = null;   // a Retry would send the person's last message again
+        setBusy(true);
+        var body = new FormData();
+        body.append('continue', '1');
+        body.append('conversation_id', chat);
+        fetch(JOAI_BASE + 'chat_send', { method: 'POST', body: body })
+            .then(function (r) { return r.json(); })
+            .then(function (data) {
+                if (!data.success) { setBusy(false); showSendNotice(data.message); return; }
+                if (data.locked) {
+                    setBusy(false);
+                    unlockVault().then(function (ok) {
+                        if (ok) { approvedIn = chat; goOnAfterApproval([]); }
+                        else showSendNotice('Unlock your vault to go on with this protected chat.');
+                    });
+                    return;
+                }
+                if (data.status === 'complete') { appendReply(data.assistant_html); updateUsage(data.conversation_usage); return; }
+                if (data.status === 'failed') { renderFailedBubble(data.message_id, data.error || 'Send failed.'); return; }
+                streamInto(data.message_id);
+            })
+            .catch(function () {
+                setBusy(false);
+                showSendNotice('The chat could not go on by itself. Send a message to continue.');
+            });
     }
 
     function renderQueuedCards(actions) {
@@ -1181,6 +1223,12 @@
                         p.textContent = line;
                         card.appendChild(p);
                     });
+                }
+                if (a.why) {
+                    var why = document.createElement('p');
+                    why.className = 'joai-queued-kicker';
+                    why.textContent = a.why;
+                    card.appendChild(why);
                 }
                 if (a.model_note) {
                     var det = document.createElement('details');
@@ -1279,6 +1327,11 @@
                 }
                 card.innerHTML = '';
                 card.appendChild(line);
+                if (c && c.continues && (c.status === 'approved' || c.status === 'failed')) {
+                    approvedIn = Number(c.conversation_id);
+                    refreshQueuedCards();
+                    return;
+                }
                 setTimeout(refreshQueuedCards, 4000);
             })
             .catch(function (err) {

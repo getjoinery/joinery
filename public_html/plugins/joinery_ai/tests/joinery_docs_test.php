@@ -74,6 +74,7 @@ check(SearchJoineryDocsTool::name() === 'search_joinery_docs' && JoinerySiteTool
 check(ChatRunner::DOC_TOOLS === array('search_joinery_docs', 'joinery_site'), 'chat offers both, and only these two');
 $site_tool = new JoinerySiteTool();
 $ctx_docs = new class implements ToolContext {
+	use HoldsContent;
 	public function actingUserId(): int { return 0; }
 	public function ownerTimezone(): string { return 'UTC'; }
 	public function untrustedNonce(): string { return 'n'; }
