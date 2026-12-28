@@ -59,6 +59,7 @@
  *
  * Run: php tests/run.php test-db --filter=fortress_relay_pull
  *
+ * @version 1.10 - B33 runs in one repeatable-read snapshot: another session's mailbox made mid-section no longer changes the map it compares (card 410)
  * @version 1.9 - every row a device names as skipped is left out, however many (B500)
  * @version 1.8 - the "apply to existing" walk hands out received mail only
  * @version 1.7 - the site's account of the relay's identity (updateFor), the code people compare (fingerprint)
@@ -850,40 +851,53 @@ try {
 
 	// ---------------------------------------------------------------- B33
 	section('B33: a mail rotation waits for the relay to switch keys');
-	$relay = new MailboxRelay(NULL);
-	$relay->set('mrl_name', 'harnesstest relay');
-	$relay->set('mrl_is_enabled', true);
-	$relay->set('mrl_last_health_json', json_encode(array('state' => 'ok', 'provisioned' => '3.2')));
-	$relay->save();
-	harness_register_row('mrl_mailbox_relays', 'mrl_mailbox_relay_id', intval($relay->key));
-	$active = MailboxRelay::active();
-	if ($active === null || intval($active->key) !== intval($relay->key)) {
-		harness_skip('another relay row is the active one here');
-	} else {
-		require_once(PathHelper::getIncludePath('plugins/mailbox/logic/admin_mailbox_domains_logic.php'));
-		$relay_refusal = function () use ($domain, $owner_id) {
-			return (string)admin_mailbox_domains_fortress_refusal($domain, $owner_id, true);
-		};
-		check(strpos($relay_refusal(), 'older version') === false, 'the add-on with Fortress is allowed on a 3.2 relay');
-		check(VaultUnlock::clientRotationCommitRefusal($owner_id, 'mail') !== null, 'a relay that never took this map refuses the commit');
-		$relay = new MailboxRelay(intval($relay->key), TRUE);
-		$hash = RelayMapSync::pushedHash($relay, (new RelayMapExporter($relay))->build());
-		$relay->set('mrl_map_content_hash', $hash);
-		$relay->set('mrl_last_push_time', gmdate('Y-m-d H:i:s', time() - 60));
-		$relay->set('mrl_last_pull_time', gmdate('Y-m-d H:i:s'));
-		$relay->set('mrl_last_pull_drained_time', gmdate('Y-m-d H:i:s', time() - 120));
+	// The relay map covers every mailbox and relay on the database, and other
+	// sessions' tests share the test database: a mailbox one of them makes between
+	// two builds changes the hash. One snapshot for the whole section keeps their
+	// rows out of both builds and out of the active-relay question (card 410).
+	$db->beginTransaction();
+	$db->exec('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ');
+	try {
+		$relay = new MailboxRelay(NULL);
+		$relay->set('mrl_name', 'harnesstest relay');
+		$relay->set('mrl_is_enabled', true);
+		$relay->set('mrl_last_health_json', json_encode(array('state' => 'ok', 'provisioned' => '3.2')));
 		$relay->save();
-		check(VaultUnlock::clientRotationCommitRefusal($owner_id, 'mail') !== null,
-			'a pull since the push that did not drain the listing is not enough (B41)');
-		$relay->set('mrl_last_pull_drained_time', gmdate('Y-m-d H:i:s'));
-		$relay->save();
-		check(VaultUnlock::clientRotationCommitRefusal($owner_id, 'mail') === null, 'map taken and a drained pull since: the commit may go');
-		$relay->set('mrl_last_health_json', json_encode(array('state' => 'ok', 'provisioned' => '3.1')));
-		$relay->set('mrl_map_content_hash', 'stale');
-		$relay->save();
-		check(strpos($relay_refusal(), 'older version') !== false, 'on a 3.1 relay the add-on with Fortress is refused');
-		check(VaultUnlock::clientRotationCommitRefusal($owner_id, 'mail') === null,
-			'a relay that seals Fortress mail to the transport key never holds a commit up');
+		harness_register_row('mrl_mailbox_relays', 'mrl_mailbox_relay_id', intval($relay->key));
+		$active = MailboxRelay::active();
+		if ($active === null || intval($active->key) !== intval($relay->key)) {
+			harness_skip('another relay row is the active one here');
+		} else {
+			require_once(PathHelper::getIncludePath('plugins/mailbox/logic/admin_mailbox_domains_logic.php'));
+			$relay_refusal = function () use ($domain, $owner_id) {
+				return (string)admin_mailbox_domains_fortress_refusal($domain, $owner_id, true);
+			};
+			check(strpos($relay_refusal(), 'older version') === false, 'the add-on with Fortress is allowed on a 3.2 relay');
+			check(VaultUnlock::clientRotationCommitRefusal($owner_id, 'mail') !== null, 'a relay that never took this map refuses the commit');
+			$relay = new MailboxRelay(intval($relay->key), TRUE);
+			$hash = RelayMapSync::pushedHash($relay, (new RelayMapExporter($relay))->build());
+			$relay->set('mrl_map_content_hash', $hash);
+			$relay->set('mrl_last_push_time', gmdate('Y-m-d H:i:s', time() - 60));
+			$relay->set('mrl_last_pull_time', gmdate('Y-m-d H:i:s'));
+			$relay->set('mrl_last_pull_drained_time', gmdate('Y-m-d H:i:s', time() - 120));
+			$relay->save();
+			check(VaultUnlock::clientRotationCommitRefusal($owner_id, 'mail') !== null,
+				'a pull since the push that did not drain the listing is not enough (B41)');
+			$relay->set('mrl_last_pull_drained_time', gmdate('Y-m-d H:i:s'));
+			$relay->save();
+			check(VaultUnlock::clientRotationCommitRefusal($owner_id, 'mail') === null, 'map taken and a drained pull since: the commit may go');
+			$relay->set('mrl_last_health_json', json_encode(array('state' => 'ok', 'provisioned' => '3.1')));
+			$relay->set('mrl_map_content_hash', 'stale');
+			$relay->save();
+			check(strpos($relay_refusal(), 'older version') !== false, 'on a 3.1 relay the add-on with Fortress is refused');
+			check(VaultUnlock::clientRotationCommitRefusal($owner_id, 'mail') === null,
+				'a relay that seals Fortress mail to the transport key never holds a commit up');
+		}
+		$db->commit();
+	} finally {
+		if ($db->inTransaction()) {
+			$db->rollBack();
+		}
 	}
 } catch (\Throwable $e) {
 	check(false, 'EXCEPTION', $e->getMessage() . ' @ ' . $e->getFile() . ':' . $e->getLine());
