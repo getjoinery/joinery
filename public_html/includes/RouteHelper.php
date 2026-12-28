@@ -1498,8 +1498,13 @@ class RouteHelper {
             $real_path = realpath($fast_path);
             $real_dir = realpath($fast_dir);
             if ($real_path && $real_dir && strpos($real_path, $real_dir . '/') === 0) {
-                self::serveStaticFile($real_path, 43200, [], false, true);
-                exit();
+                // PHP remembers a resolved path for a while (realpath_cache_ttl), so
+                // the file may have been deleted or made private since. Then nothing
+                // was sent, and the /uploads/* route further down answers.
+                $sent = self::serveStaticFile($real_path, 43200, [], false, true);
+                if ($sent) {
+                    exit();
+                }
             }
         }
 
