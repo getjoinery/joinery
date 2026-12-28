@@ -17,6 +17,7 @@
  * kept 90 days and then pruned). It is how the account holder cuts off a site they no
  * longer run, or one they were tricked into approving.
  *
+ * @version 1.3 - what a purchase includes reads emails/month
  * @version 1.2 - Disconnect cancels the site's subscription and says so; its writes are allowed to the member whose site it is
  * @version 1.1 - each site's card state and the products on sale (JoineryServicesFulfillment)
  * @version 1.0
@@ -72,7 +73,7 @@ function profile_services_logic(array $input): LogicResult {
 		'offers'   => $offers,
 		// What a purchase includes, from the plane's own allowances.
 		'includes' => JoineryServices::formatFigure(ServiceTenant::SERVICE_MAIL, JoineryServices::allowance(ServiceTenant::SERVICE_MAIL))
-			. ' emails a month and '
+			. ' emails/month and '
 			. JoineryServices::formatFigure(ServiceTenant::SERVICE_SHELF, JoineryServices::allowance(ServiceTenant::SERVICE_SHELF))
 			. ' of backup storage',
 		'self_url' => $self_url,

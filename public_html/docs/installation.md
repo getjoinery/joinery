@@ -33,7 +33,7 @@ mkdir -p /tmp/joinery && \
   curl -sL https://getjoinery.com/utils/latest_release | tar xz -C /tmp/joinery && \
   cd /tmp/joinery/maintenance_scripts/install_tools && \
   sudo ./install.sh docker && \
-  sudo ./install.sh site mysite example.com 8080
+  sudo ./install.sh site <sitename> <yourdomain.com> <port>
 ```
 
 Bare-metal:
@@ -43,8 +43,10 @@ mkdir -p /tmp/joinery && \
   curl -sL https://getjoinery.com/utils/latest_release | tar xz -C /tmp/joinery && \
   cd /tmp/joinery/maintenance_scripts/install_tools && \
   sudo ./install.sh server && \
-  sudo ./install.sh site mysite example.com
+  sudo ./install.sh site <sitename> <yourdomain.com>
 ```
+
+Replace the parts in angle brackets; `docker`, `server` and `site` stay as they are. `<sitename>` is a short name for the site, used for its directory and its database: 2 to 50 of lowercase letters, digits, `-` and `_`. `<yourdomain.com>` is the site's domain; point its DNS at the server first, so the installer can get its certificate. `<port>` (Docker only) is the host port for the site's web traffic, such as `8080`.
 
 Joinery is intended to have the entire OS to itself and to run sealed: at the end of `install.sh docker` or `install.sh server`, SSH login to the machine is off for every account. The installer says so first and goes on only when you type `Confirm`; to keep SSH login, add `--keep-root-login` to that line. See [SSH login](#ssh-login).
 
@@ -96,8 +98,8 @@ cd maintenance_scripts/install_tools
 sudo ./install.sh docker         # OR: sudo ./install.sh server
 
 # Create your first site (password auto-generated — save it!)
-sudo ./install.sh site mysite mysite.com 8080   # Docker (with port)
-sudo ./install.sh site mysite mysite.com        # Bare-metal (no port)
+sudo ./install.sh site <sitename> <yourdomain.com> <port>   # Docker (with port)
+sudo ./install.sh site <sitename> <yourdomain.com>          # Bare-metal (no port)
 ```
 
 The presence of a port signals Docker mode; omitting it signals bare-metal. To force either explicitly, use `--docker` or `--bare-metal`. The resolved mode is recorded in the site's `Globalvars_site.php` as `deployment_environment` (`docker` or `baremetal`) — the single source of truth the platform reads instead of probing for a container at runtime.
@@ -145,7 +147,7 @@ Each site connects as its own role, `joinery_SITENAME`, whose password is genera
 
 ```bash
 sudo ./install.sh -y docker
-sudo ./install.sh -y -q site mysite mysite.com 8080
+sudo ./install.sh -y -q site <sitename> <yourdomain.com> <port>
 ```
 
 `-y` accepts all prompts; `-q` suppresses progress output. Both flags work before or after the subcommand — write them first, as above, so every example reads the same way. An unknown flag stops the install with a message.
@@ -600,7 +602,7 @@ Both bundled plugins arrive installed and unconfigured, and each needs the owner
 
 ```bash
 # choose a different bundle at install time
-JOINERY_INSTALL_BUNDLE=personal sudo ./install.sh site mysite mysite.com
+JOINERY_INSTALL_BUNDLE=personal sudo ./install.sh site <sitename> <yourdomain.com>
 
 # or apply one to an existing site
 sudo php /var/www/html/{sitename}/maintenance_scripts/sysadmin_tools/install_bundle.php --list
@@ -622,7 +624,7 @@ Three things the setup wizard would otherwise ask for can be handed to `install.
 ```bash
 JOINERY_MAIL_API_KEY=api-… \
 JOINERY_BACKUP_BUCKET=joinerybackups JOINERY_BACKUP_KEY_ID=… JOINERY_BACKUP_KEY=… \
-sudo -E ./install.sh site mysite mysite.com
+sudo -E ./install.sh site <sitename> <yourdomain.com>
 ```
 
 Outcomes land in `{site root}/config/install_services.txt` (`mail=`, `backup=`, `dns_credential=`, and `plugins=` when the bundle did not install; each `done:`, `failed:` or `skipped:`; `640 root:www-data`, no secrets), which the closing summary reads and the setup wizard's Welcome step shows (`InstallReport`) — on a Linode StackScript deploy the closing summary is never seen, so the wizard is where the owner learns what the keys they handed over did; the first-task email notice is printed only when email was not set up. In a container, every `JOINERY_*` input `_site_init.sh` reads crosses from one list in `install.sh` (`SITE_INIT_ENV_INPUTS`) as a root-only file, `/etc/joinery/first_boot_inputs`, which `install.sh` puts into the container after it is made and before it starts; `_site_init.sh` reads it and deletes it once the site's config is written. None of it is the container's environment, which the engine keeps for the container's life and hands to every command run in it; `run_spec_save_env` drops the same names when a rebuild carries a container's environment over. Each tool is CLI-only, reads only the environment, and can be run by hand on an existing site.
@@ -718,9 +720,9 @@ Change them later without a reinstall:
 
 ```bash
 sudo joinery-limits ceiling 500                  # the machine's ceiling
-sudo joinery-limits ceiling off --site=mysite    # one container site's
+sudo joinery-limits ceiling off --site=<sitename>    # one container site's
 sudo joinery-limits conn-rate default            # back to the built-in figure
-sudo joinery-limits set --ceiling=300 --open-conns=512 --site=mysite
+sudo joinery-limits set --ceiling=300 --open-conns=512 --site=<sitename>
 ```
 
 Each writes the host file, or the site's run spec through the same helper `install.sh site` uses, and runs the unit.
@@ -756,7 +758,7 @@ Each run fetches a one-time value through the domain first and only invokes Cert
 
 ```bash
 sudo systemctl list-timers 'joinery-ssl-retry@*'      # is one pending
-sudo journalctl -fu joinery-ssl-retry@mysite.example.com   # what it is seeing
+sudo journalctl -fu joinery-ssl-retry@<yourdomain.com>   # what it is seeing
 ```
 
 Its state is a single file per domain at `/etc/joinery/ssl-retry/{domain}.conf`. Delete it to stop the retries. Each run also writes `/etc/joinery/ssl-retry/{domain}.status`, readable by the site: when it last looked, what it found (`not_reached`, `edge_strict`, `edge_no_site`, `requesting`, `failed`, `issued`), and on a failure the certificate authority's own reason, which sees the server from outside and so shows a firewall in front of it.
@@ -774,7 +776,7 @@ A check made from the server itself cannot see a firewall in front of it (the se
 ### Skip SSL
 
 ```bash
-sudo ./install.sh site mysite mysite.example.com --no-ssl
+sudo ./install.sh site <sitename> <yourdomain.com> --no-ssl
 ```
 
 What `--no-ssl` gives you: a site that answers on plain HTTP for its domain. No HTTP→HTTPS redirect exists until a Let's Encrypt certificate does: the redirect is gated on that certificate, so a visitor is never sent to the placeholder certificate their browser would warn about.
@@ -784,7 +786,7 @@ What `--no-ssl` gives you: a site that answers on plain HTTP for its domain. No 
 To issue now rather than wait for the timer, or after adding a DNS provider credential file:
 
 ```bash
-sudo /var/www/html/{sitename}/maintenance_scripts/sysadmin_tools/setup_ssl.sh mysite.example.com
+sudo /var/www/html/{sitename}/maintenance_scripts/sysadmin_tools/setup_ssl.sh <yourdomain.com>
 ```
 
 It runs the same steps as the installer, for both modes, and leaves the site on HTTP if none succeeds.
@@ -802,7 +804,7 @@ The challenge has to get past the edge: Under Attack mode, or a firewall rule th
 By default, fresh installs include only the core application. Use `--themes` to download stock themes and plugins from the upgrade server during site creation:
 
 ```bash
-sudo ./install.sh site mysite mysite.com 8080 --themes
+sudo ./install.sh site <sitename> <yourdomain.com> <port> --themes
 ```
 
 Everything the installer downloads (the newest core for a container's image, themes, plugins) is unpacked beside the tree and goes into it only once its signature holds against the release keys the installer carries. A core that does not pass is named in the output and left out; the site is then built from the installer's own copy. A theme or plugin that does not pass, or cannot be fetched, ends the install: the output names it and says why, nothing of the site is in place yet, and the same command can be run again.
@@ -811,10 +813,10 @@ To download themes and plugins after the site exists, use `upgrade.php`:
 
 ```bash
 # Docker
-docker exec mysite php /var/www/html/mysite/public_html/utils/upgrade.php
+docker exec <sitename> php /var/www/html/<sitename>/public_html/utils/upgrade.php
 
 # Bare-metal
-php /var/www/html/mysite/public_html/utils/upgrade.php
+php /var/www/html/<sitename>/public_html/utils/upgrade.php
 ```
 
 The `--themes` flag uses the same distribution system as `upgrade.php`. See [Deploy and Upgrade](deploy_and_upgrade.md) for the upgrade pipeline.
@@ -827,22 +829,22 @@ Use `manage_domain.sh` (in `maintenance_scripts/sysadmin_tools/`) to give a site
 cd maintenance_scripts/sysadmin_tools
 
 # Current state: domain, certificate, whether the retry timer is waiting
-sudo ./manage_domain.sh status mysite
+sudo ./manage_domain.sh status <sitename>
 
 # Assign or change the domain, with a certificate
-sudo ./manage_domain.sh set mysite example.com
+sudo ./manage_domain.sh set <sitename> <yourdomain.com>
 
 # Without a certificate for now (it serves HTTP; setup_ssl.sh issues one later)
-sudo ./manage_domain.sh set mysite example.com --no-ssl
+sudo ./manage_domain.sh set <sitename> <yourdomain.com> --no-ssl
 
 # Remove the domain (the site answers at the machine's address, like an install with no domain)
-sudo ./manage_domain.sh clear mysite
+sudo ./manage_domain.sh clear <sitename>
 
 # Go ahead although the site holds passkeys (see below)
-sudo ./manage_domain.sh set mysite example.com --confirm
+sudo ./manage_domain.sh set <sitename> <yourdomain.com> --confirm
 
 # Put back the configuration from before the last set or clear
-sudo ./manage_domain.sh rollback mysite
+sudo ./manage_domain.sh rollback <sitename>
 ```
 
 `set` does what the installer does for a domain:
@@ -868,23 +870,23 @@ Every `set` and `clear` saves the files it replaces under `/var/lib/joinery/site
 ### Docker container lifecycle
 
 ```bash
-docker stop mysite
-docker start mysite
-docker restart mysite
-docker ps --filter "name=mysite"
+docker stop <sitename>
+docker start <sitename>
+docker restart <sitename>
+docker ps --filter "name=<sitename>"
 ```
 
 ### Logs
 
 ```bash
 # Docker
-docker logs mysite                                       # Startup
-docker logs -f mysite                                    # Follow
-docker logs --tail 100 mysite                            # Last 100
-docker exec mysite tail -100 /var/www/html/mysite/logs/error.log
+docker logs <sitename>                                       # Startup
+docker logs -f <sitename>                                    # Follow
+docker logs --tail 100 <sitename>                            # Last 100
+docker exec <sitename> tail -100 /var/www/html/<sitename>/logs/error.log
 
 # Bare-metal
-tail -f /var/www/html/mysite/logs/error.log
+tail -f /var/www/html/<sitename>/logs/error.log
 tail -f /var/log/apache2/access.log
 ```
 
@@ -892,10 +894,10 @@ tail -f /var/log/apache2/access.log
 
 ```bash
 # Docker
-docker exec -it mysite bash
+docker exec -it <sitename> bash
 
 # Bare-metal — just use the host shell
-cd /var/www/html/mysite/
+cd /var/www/html/<sitename>/
 ```
 
 ### Apache management
@@ -903,9 +905,9 @@ cd /var/www/html/mysite/
 In Docker, **never `service apache2 restart`** — it kills the container. Use `reload` or `graceful`:
 
 ```bash
-docker exec mysite service apache2 reload
-docker exec mysite apache2ctl graceful
-docker exec mysite apache2ctl configtest
+docker exec <sitename> service apache2 reload
+docker exec <sitename> apache2ctl graceful
+docker exec <sitename> apache2ctl configtest
 ```
 
 Bare-metal:
@@ -923,10 +925,10 @@ There is no exception. A machine that needs a site's data reads it through the s
 
 ```bash
 # Docker
-docker exec -it mysite psql -U postgres -d mysite
+docker exec -it <sitename> psql -U postgres -d <sitename>
 
 # Bare-metal (as root)
-sudo psql -U postgres -d mysite
+sudo psql -U postgres -d <sitename>
 ```
 
 ## Maintenance Operations
@@ -935,17 +937,17 @@ sudo psql -U postgres -d mysite
 
 ```bash
 # Backup (Docker)
-docker exec mysite pg_dump -U postgres mysite | gzip > backup.sql.gz
+docker exec <sitename> pg_dump -U postgres <sitename> | gzip > backup.sql.gz
 
 # Backup (bare-metal)
-./maintenance_scripts/sysadmin_tools/backup_database.sh mysite
+./maintenance_scripts/sysadmin_tools/backup_database.sh <sitename>
 
 # Restore (Docker)
-docker cp backup.sql.gz mysite:/root/backup.sql.gz
-docker exec -it mysite bash /var/www/html/mysite/maintenance_scripts/sysadmin_tools/restore_database.sh mysite /root/backup.sql.gz
+docker cp backup.sql.gz <sitename>:/root/backup.sql.gz
+docker exec -it <sitename> bash /var/www/html/<sitename>/maintenance_scripts/sysadmin_tools/restore_database.sh <sitename> /root/backup.sql.gz
 
 # Restore (bare-metal)
-./maintenance_scripts/sysadmin_tools/restore_database.sh mysite backup.sql.gz
+./maintenance_scripts/sysadmin_tools/restore_database.sh <sitename> backup.sql.gz
 ```
 
 Run `backup_database.sh` with no database name and it backs up every database on
@@ -962,10 +964,10 @@ Both modes upgrade with `upgrade.php`, run where the site runs:
 
 ```bash
 # Docker
-docker exec mysite php /var/www/html/mysite/public_html/utils/upgrade.php
+docker exec <sitename> php /var/www/html/<sitename>/public_html/utils/upgrade.php
 
 # Bare-metal
-php /var/www/html/mysite/public_html/utils/upgrade.php
+php /var/www/html/<sitename>/public_html/utils/upgrade.php
 ```
 
 Re-creating a container does not change its code: the code lives in the site's own volumes, which the image fills only the first time. A container rebuild is for a change to the system underneath (a new base image), not for a release. For more detail on the upgrade pipeline and on rebuilds, see [Deploy and Upgrade](deploy_and_upgrade.md).
@@ -974,10 +976,10 @@ Re-creating a container does not change its code: the code lives in the site's o
 
 ```bash
 # Docker
-docker exec mysite php /var/www/html/mysite/public_html/utils/update_database.php
+docker exec <sitename> php /var/www/html/<sitename>/public_html/utils/update_database.php
 
 # Bare-metal
-php /var/www/html/mysite/public_html/utils/update_database.php
+php /var/www/html/<sitename>/public_html/utils/update_database.php
 ```
 
 ### Remove a site
@@ -985,8 +987,8 @@ php /var/www/html/mysite/public_html/utils/update_database.php
 `remove_account.sh` detects whether the site is Docker or bare-metal and handles both:
 
 ```bash
-sudo ./maintenance_scripts/sysadmin_tools/remove_account.sh mysite
-sudo ./maintenance_scripts/sysadmin_tools/remove_account.sh mysite -y   # No prompt
+sudo ./maintenance_scripts/sysadmin_tools/remove_account.sh <sitename>
+sudo ./maintenance_scripts/sysadmin_tools/remove_account.sh <sitename> -y   # No prompt
 ```
 
 | Docker sites                                  | Bare-metal sites                                        |
@@ -1009,7 +1011,7 @@ The converger's records beside a VirtualHost (`.<site>.conf.rendered` and `.<sit
 ### Container won't start
 
 ```bash
-docker logs mysite
+docker logs <sitename>
 ```
 
 Common causes: port already in use (the installer normally detects this and offers alternatives), volume permission issues, or out of disk space.
@@ -1019,14 +1021,14 @@ Common causes: port already in use (the installer normally detects this and offe
 The container's CMD should bring services up automatically. If not:
 
 ```bash
-docker exec mysite service postgresql start
-docker exec mysite service apache2 start
+docker exec <sitename> service postgresql start
+docker exec <sitename> service apache2 start
 ```
 
 ### Permission errors (bare-metal)
 
 ```bash
-sudo ./fix_permissions.sh mysite --production
+sudo ./fix_permissions.sh <sitename> --production
 ```
 
 ### Database load failure during install
@@ -1041,10 +1043,10 @@ Almost always a syntax error.
 Debugging:
 
 ```bash
-docker logs mysite 2>&1 | grep -i "error\|fail"
+docker logs <sitename> 2>&1 | grep -i "error\|fail"
 
-docker exec -it mysite bash
-su postgres -c "psql -d mysite -c '\\dt'"
+docker exec -it <sitename> bash
+su postgres -c "psql -d <sitename> -c '\\dt'"
 ```
 
 ### Composer autoload errors after cloning
@@ -1053,12 +1055,12 @@ The `composerAutoLoad` setting was copied from the source and points to an inval
 
 ```bash
 # Docker
-docker exec -it mysite bash
-PGPASSWORD='your_db_password' psql -U postgres -d mysite \
+docker exec -it <sitename> bash
+PGPASSWORD='your_db_password' psql -U postgres -d <sitename> \
   -c "UPDATE stg_settings SET stg_value = '../vendor/' WHERE stg_name = 'composerAutoLoad';"
 
 # Bare-metal
-sudo -u postgres psql -d mysite \
+sudo -u postgres psql -d <sitename> \
   -c "UPDATE stg_settings SET stg_value = '../vendor/' WHERE stg_name = 'composerAutoLoad';"
 ```
 

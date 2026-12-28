@@ -167,7 +167,7 @@ $offered = ManagedSiteDraft::offered_plans();
 check(isset($offered['starter']) && isset($offered['managed']), 'with a starter host free, both plans are offered',
 	implode(',', array_keys($offered)));
 check(array_key_first($offered) === 'starter', 'cheapest first: Starter leads');
-check(strpos(ManagedSiteDraft::plans_sentence(), 'Starter $4.99 a month') === 0,
+check(strpos(ManagedSiteDraft::plans_sentence(), 'Starter $4.99/month') === 0,
 	'the plans sentence names Starter first, with its price', ManagedSiteDraft::plans_sentence());
 
 $host->set('mgh_provisioning_enabled', false);

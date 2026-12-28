@@ -195,11 +195,11 @@ $key['api_key']->save();
 // ---------------------------------------------------------------------------
 section('what the site is told before it pays');
 $s = JoineryServices::statusOf($mail);
-check(strpos($s['notice'], '$2.99 a month') !== false && strpos($s['notice'], 'connected sites') !== false,
+check(strpos($s['notice'], '$2.99/month') !== false && strpos($s['notice'], 'connected sites') !== false,
 	'an unpaid row\'s notice names the cheapest offer and where to buy it', $s['notice']);
 check($s['renews'] === false, 'an unpaid row does not renew');
 $offer = JoineryServices::offer();
-check($offer !== null && $offer['price'] === '$2.99 a month' && substr($offer['url'], -32) === '/profile/server_manager/services',
+check($offer !== null && $offer['price'] === '$2.99/month' && substr($offer['url'], -32) === '/profile/server_manager/services',
 	'the status answer\'s offer is the product\'s price and the connected sites page', json_encode($offer));
 $site = ServicesConnect::sitesFor((int)$buyer->key)[0] ?? array();
 check(($site['row_id'] ?? 0) === (int)$mail->key, 'the connected sites page knows the row a purchase names');
@@ -396,7 +396,7 @@ $mail->save();
 foreach (array($mail, $shelf) as $row) { $row->set('svt_paid_until', $at(10)); $row->save(); }
 $owed = ServicesNudge::owed(array($mail, $shelf), $now);
 check($keys($owed) === array('due:' . substr($at(10), 0, 10)), 'ten days out, not renewing: the due reminder', json_encode($keys($owed)));
-check(strpos($owed[0]['doors'], 'https://' . $host . '/setup') !== false && strpos($owed[0]['doors'], '$2.99 a month') !== false,
+check(strpos($owed[0]['doors'], 'https://' . $host . '/setup') !== false && strpos($owed[0]['doors'], '$2.99/month') !== false,
 	'with both doors: the site\'s own setup first, then the offer');
 foreach (array($mail, $shelf) as $row) { $row->set('svt_paid_until', $at(-1)); $row->set('svt_lapse_time', $at(-1)); $row->save(); }
 check($keys(ServicesNudge::owed(array($mail, $shelf), $now)) === array('ended:' . substr($at(-1), 0, 10)), 'the date passed: the ended reminder');
@@ -595,12 +595,12 @@ EmailSender::$capture = null;
 
 // ---------------------------------------------------------------------------
 section('the banner: the paid period as its own row');
-$offer = array('price' => '$2.99 a month', 'url' => 'https://plane.example/profile/server_manager/services');
+$offer = array('price' => '$2.99/month', 'url' => 'https://plane.example/profile/server_manager/services');
 check(ServicesStatusPoll::periodRow($at(30), '', 21, $offer) === null, 'outside the window: no row');
 $row = ServicesStatusPoll::periodRow($at(10), '', 21, $offer);
 check($row !== null && $row['due'] && !$row['urgent'] && strpos($row['used'], 'paid through') === 0,
 	'inside the window: a due row, paid through the date', json_encode($row));
-check($row['second_label'] === 'keep going, $2.99 a month' && $row['second_url'] === $offer['url'], 'the second door is the offer');
+check($row['second_label'] === 'keep going, $2.99/month' && $row['second_url'] === $offer['url'], 'the second door is the offer');
 $late = ServicesStatusPoll::periodRow($at(-2), $at(12), 21, $offer);
 check($late !== null && $late['urgent'] && strpos($late['used'], 'ended on') === 0 && strpos($late['used'], 'stop on') !== false,
 	'past the date: urgent, with the day they stop', json_encode($late));

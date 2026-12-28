@@ -35,6 +35,7 @@
  *
  * A Managed site never buys this: its hosting is the entitlement.
  *
+ * @version 1.8 - a price reads /month (and /year) after the amount, not a month
  * @version 1.7 - a line cancelled with a full refund of its current period paid through the day of the refund (refunded())
  * @version 1.6 - the alert emails are plain text whatever a name or a provider answer holds (EmailSender::sendText())
  * @version 1.5 - cancelNotice(): the cancel question says email and backups through us stop, and the site keeps running
@@ -514,14 +515,13 @@ class JoineryServicesFulfillment implements FulfillmentProvider, FulfillmentCanc
 		return (strtotime($until . ' UTC') - strtotime($now . ' UTC') <= $notice_days * 86400) ? 'keep' : '';
 	}
 
-	/** "$2.99 a month", "$29.99 a year", "$2.99 once". */
+	/** "$2.99/month", "$29.99/year", "$2.99 once". */
 	public static function price_label($version): string {
 		$settings = Globalvars::get_instance();
 		$symbol = CurrencyHelper::symbol(strtolower((string)$settings->get_setting('site_currency'))) ?: '$';
 		$amount = $symbol . number_format((float)$version->get('prv_version_price'), 2, '.', '');
-		$per = array('month' => 'a month', 'year' => 'a year', 'week' => 'a week', 'day' => 'a day');
 		$type = (string)$version->get('prv_price_type');
-		return $amount . ' ' . ($per[$type] ?? 'once');
+		return $amount . (in_array($type, array('month', 'year', 'week', 'day'), true) ? '/' . $type : ' once');
 	}
 
 	/**

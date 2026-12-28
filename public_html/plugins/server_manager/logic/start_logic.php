@@ -5,8 +5,9 @@
  * A visitor who pressed "Set up your site" without a session used to be
  * handed the plain sign-in page, with nothing saying why. This page says why:
  * step 1 of three is an account, because that is where the site's first
- * password is shown to them and where they manage the site later. It offers
- * signing in and creating an account side by side, with no preference.
+ * password is shown to them and where they manage billing and the site later.
+ * It shows one form: creating an account, with signing in offered under it as
+ * a link (?signin=1) that shows the sign-in form in its place.
  *
  * Both forms post back here, and both are handled by the platform's own
  * sign-in and sign-up handlers — login_logic and register_logic — so every
@@ -16,6 +17,7 @@
  * the configure page, which both handlers do by reading the session's return
  * slot that this page sets.
  *
+ * @version 1.5 - one form at a time: creating an account, or signing in when asked (shown)
  * @version 1.4 - a sign-in form gone out of date says so, instead of calling a right password incorrect
  * @version 1.3 - a sign-in refused for an unconfirmed email or too many attempts says so, instead of calling a right
  *               password incorrect (specs/hosting_purchase_walkthrough_test.md, finding 59)
@@ -73,6 +75,12 @@ function start_logic(array $input): LogicResult {
 		}
 	}
 
+	// One form shows: creating an account, unless the visitor asked to sign
+	// in, a sign-in was just refused, or this site takes no sign-ups.
+	$register_active = (bool)$settings->get_setting('register_active');
+	$asked_signin = !$is_post && (string)($input['signin'] ?? '') === '1';
+	$shown = ($form === 'login' || $asked_signin || !$register_active) ? 'login' : 'register';
+
 	return LogicResult::render(array(
 		'session'          => $session,
 		'settings'         => $settings,
@@ -80,9 +88,9 @@ function start_logic(array $input): LogicResult {
 		'form'             => $form,
 		'error'            => $error,
 		'values'           => $is_post ? $input : array(),
-		'register_active'  => (bool)$settings->get_setting('register_active'),
+		'shown'            => $shown,
+		'register_active'  => $register_active,
 		'passkeys_enabled' => (bool)$settings->get_setting('passkeys_enabled'),
-		'price_sentence'   => ManagedSiteDraft::plans_sentence(),
 		'steps_html'       => ManagedSiteDraft::steps_html(1),
 	));
 }
@@ -110,7 +118,7 @@ function start_logic_login_refusal(string $redirect): string {
 		return 'Login from your IP address (' . $ip . ') is not permitted for this account. '
 			. 'Please contact an administrator if you believe this is an error.';
 	}
-	return 'Your email or password was incorrect. Please try again, or create an account on the right '
+	return 'Your email or password was incorrect. Please try again, or create an account '
 		. 'if you do not have one. If you forgot your password, <a href="/password-reset-1">click here</a> '
 		. 'and we will send you a new one.';
 }

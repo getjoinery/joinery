@@ -21,6 +21,7 @@
  * registration phase, which already refuses to buy from anything but a paid
  * row.
  *
+ * @version 1.23 - prices read /month (and /year) after the amount, not a month
  * @version 1.22 - store links built with PluginHelper::url(), shown only while the store answers them
  * @version 1.21 - a Managed site is built with its own mail server and receives at its own domain, as a site on its buyer's Linode does
  * @version 1.20 - the sign-in email must be at a domain that receives mail today, the rule the new site's account applies
@@ -122,7 +123,7 @@ class ManagedSiteDraft {
 	const OWN_LINODE_TYPE = 'g6-nanode-1';
 
 	/** That server in a buyer's words, with what Linode lists it at. Changes with OWN_LINODE_TYPE. */
-	const OWN_LINODE_SERVER = 'A 1 GB Linode. Linode bills you for it: $5 a month at their list price.';
+	const OWN_LINODE_SERVER = 'A 1 GB Linode. Linode bills you for it: $5/month at their list price.';
 
 	/**
 	 * The plans a buyer chooses between, cheapest first. Each is one product
@@ -133,13 +134,13 @@ class ManagedSiteDraft {
 
 	/** What the Joinery Managed Bundle brings an own-Linode site: email and backups. */
 	const BUNDLE_FEATURES = array(
-		'2,000 sent emails a month',
+		'2,000 sent emails/month',
 		'Daily backups',
 	);
 
 	/** What Managed hosting brings: the bundle's two, and our management of the server. */
 	const MANAGED_FEATURES = array(
-		'2,000 sent emails a month',
+		'2,000 sent emails/month',
 		'Daily backups',
 		'Joinery monitors and manages your server',
 	);
@@ -637,7 +638,7 @@ class ManagedSiteDraft {
 
 	/**
 	 * Every plan on sale as one phrase, cheapest first:
-	 * "Starter is $4.99 a month, Managed $9.99 a month, from today"; '' when none is.
+	 * "Starter is $4.99/month, Managed $9.99/month, from today"; '' when none is.
 	 */
 	public static function plans_sentence(): string {
 		$parts = array();
@@ -686,7 +687,7 @@ class ManagedSiteDraft {
 		return ($versions && count($versions) > 0) ? $versions->get(0) : null;
 	}
 
-	/** "$12.99 a month from today", read from the product; 'free' for a free one; '' when none is on sale. */
+	/** "$12.99/month from today", read from the product; 'free' for a free one; '' when none is on sale. */
 	public static function price_sentence($product): string {
 		$version = self::managed_version($product);
 		if ($version === null) {
@@ -697,9 +698,8 @@ class ManagedSiteDraft {
 		}
 		$amount = self::money((string)$version->get('prv_version_price'));
 		$type = (string)$version->get('prv_price_type');
-		$per = array('month' => 'a month', 'year' => 'a year', 'week' => 'a week', 'day' => 'a day');
-		if (isset($per[$type])) {
-			return $amount . ' ' . $per[$type] . ' from today';
+		if (in_array($type, array('month', 'year', 'week', 'day'), true)) {
+			return $amount . '/' . $type . ' from today';
 		}
 		return $amount . ' once';
 	}
@@ -734,7 +734,7 @@ class ManagedSiteDraft {
 				$recurring[$period] = ($recurring[$period] ?? 0.0) + $amount;
 			}
 			$lines[] = array('label' => $label, 'note' => $note, 'today' => self::money((string)$amount),
-				'then' => $period !== '' ? self::money((string)$amount) . ' a ' . $period : '');
+				'then' => $period !== '' ? self::money((string)$amount) . '/' . $period : '');
 		};
 
 		$add('Plan: ' . self::PLANS[self::plan_of($row)]['label'], '', $version);
@@ -763,7 +763,7 @@ class ManagedSiteDraft {
 
 		$then = array();
 		foreach ($recurring as $period => $amount) {
-			$then[] = self::money((string)$amount) . ' a ' . $period;
+			$then[] = self::money((string)$amount) . '/' . $period;
 		}
 		return array(
 			'lines' => $lines,

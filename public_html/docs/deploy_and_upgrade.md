@@ -25,7 +25,7 @@ Docker site images build `FROM joinery-base:VERSION` rather than from a stock Ub
 ./install.sh build-base
 
 # 2. Create sites normally — each site image builds in seconds and is ~500 MB.
-./install.sh site mysite mysite.com 8080
+./install.sh site <sitename> <yourdomain.com> <port>
 ```
 
 `install.sh site` builds `joinery-base:VERSION` itself when the host does not have it, so the first site on a new Docker host takes the extra minutes.

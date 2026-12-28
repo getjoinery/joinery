@@ -212,7 +212,7 @@ harness_register_row('cvp_customer_cloud_provisions', 'cvp_customer_cloud_provis
 check($site && (string)$site->get('cvp_license_choice') === 'founder', 'the choice is saved with the freeze', implode(' | ', $r['errors']));
 $t = ManagedSiteDraft::price_table($site, $managed, null);
 check($t['lines'][1]['label'] === 'Founder licence' && $t['lines'][1]['today'] === '$499.00' && $t['lines'][1]['then'] === ''
-	&& $t['today'] === '$511.99' && $t['then'] === '$12.99 a month',
+	&& $t['today'] === '$511.99' && $t['then'] === '$12.99/month',
 	'the summary has a one-time Founder licence line and the total due today counts it', json_encode($t));
 
 $req = new ManagedSiteRequirement();

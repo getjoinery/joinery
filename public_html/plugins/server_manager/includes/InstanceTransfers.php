@@ -33,6 +33,7 @@
  * row at once. Both take the row's lock (SELECT … FOR UPDATE) and re-read it
  * before they decide, so neither saves over the other's state.
  *
+ * @version 1.9 - a server's list price reads /month after the amount
  * @version 1.8 - the checklist has no install password item: no root password is stored (specs/remove_emergency_root_access.md)
  * @version 1.7 - a held root password's blocker says how it is retired now (no retire_install_password job)
  * @version 1.6 - the customer emails are on the outbox, about the row; done is send-once; apply_status() names the
@@ -744,7 +745,7 @@ class InstanceTransfers {
 		} catch (Throwable $e) {
 			return '';
 		}
-		return $price === null ? '' : '$' . number_format($price, 2) . ' a month';
+		return $price === null ? '' : '$' . number_format($price, 2) . '/month';
 	}
 
 	/** The label the instance carries at the provider ({slug}-{provision id}). */
