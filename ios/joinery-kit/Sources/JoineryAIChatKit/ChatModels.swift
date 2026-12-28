@@ -184,14 +184,70 @@ public struct ChatControlsMeta: Sendable {
     }
 }
 
-/// A mutating action the assistant proposed and is holding for approval. Its
-/// presence on a turn is what surfaces the Confirm / Cancel card.
-public struct ChatPendingAction: Equatable, Sendable {
-    public let description: String
+/// One labelled fact on a waiting action's card. `display` is how the server
+/// asks for a long value to be shown: `line` (one line until tapped), `clamp`
+/// (three lines until tapped) or `text`.
+public struct ChatQueuedField: Equatable, Sendable {
+    public let label: String
+    public let value: String
+    public let display: String
+
+    init(data: JSONValue) {
+        label = data["label"]?.stringValue ?? ""
+        value = data["value"]?.stringValue ?? ""
+        display = data["display"]?.stringValue ?? "text"
+    }
+}
+
+/// An action the assistant proposed, waiting for the person's answer. Every
+/// word on the card is the server's own statement of the stored call; the app
+/// never reads the arguments.
+public struct ChatQueuedAction: Identifiable, Equatable, Sendable {
+    public let id: Int
+    public let status: String       // pending | approved | declined | failed | expired
+    /// Sealed to a vault that is locked: there are no facts to show.
+    public let locked: Bool
+    public let kicker: String
+    public let headline: String
+    public let fields: [ChatQueuedField]
+    /// What a card without labelled fields says after its headline.
+    public let facts: [String]
+    /// Why it asks, when the server gives a reason.
+    public let why: String
+    public let modelNote: String
+    /// The chat goes on by itself once this one has been approved.
+    public let continues: Bool
+    public let result: String
 
     init?(data: JSONValue?) {
-        guard let data, !data.isNull else { return nil }
-        description = data["description"]?.stringValue ?? "Run this action?"
+        guard let data, let id = data["action_id"]?.intValue else { return nil }
+        self.id = id
+        status = data["status"]?.stringValue ?? ""
+        locked = data["locked"]?.boolValue ?? false
+        kicker = data["kicker"]?.stringValue ?? ""
+        let lines = (data["facts"]?.arrayValue ?? []).compactMap { $0.stringValue }
+        if let labelled = data["fields"]?.arrayValue {
+            fields = labelled.map(ChatQueuedField.init(data:))
+            headline = data["headline"]?.stringValue ?? ""
+            facts = []
+        } else {
+            fields = []
+            headline = lines.first ?? ""
+            facts = Array(lines.dropFirst())
+        }
+        why = data["why"]?.stringValue ?? ""
+        modelNote = data["model_note"]?.stringValue ?? ""
+        continues = data["continues"]?.boolValue ?? false
+        result = data["result"]?.stringValue ?? ""
+    }
+
+    /// What came of the answer, for the line that takes the card's place.
+    public var outcome: String {
+        switch status {
+        case "approved": return result.isEmpty ? "Approved — done." : "Approved — done. \(result)"
+        case "failed": return "Approved, but it failed: \(result.isEmpty ? "unknown error" : result)"
+        default: return "Declined — nothing was run."
+        }
     }
 }
 
@@ -256,7 +312,6 @@ public struct ChatMessage: Identifiable, Equatable, Sendable {
     public var status: ChatStatus
     public var error: String
     public let createdTime: String
-    public var pendingAction: ChatPendingAction?
     public var toolCalls: [ChatToolCall]
     public var costLabel: String
     public var attachments: [ChatAttachment]
@@ -277,7 +332,6 @@ public struct ChatMessage: Identifiable, Equatable, Sendable {
         status = ChatStatus(data["status"]?.stringValue)
         error = data["error"]?.stringValue ?? ""
         createdTime = data["created_time"]?.stringValue ?? ""
-        pendingAction = ChatPendingAction(data: data["pending_action"])
         toolCalls = (data["tool_calls"]?.arrayValue ?? []).map(ChatToolCall.init(data:))
         costLabel = data["usage"]?["cost_label"]?.stringValue ?? ""
         attachments = (data["attachments"]?.arrayValue ?? []).compactMap(ChatAttachment.init(data:))
@@ -292,7 +346,6 @@ public struct ChatMessage: Identifiable, Equatable, Sendable {
         self.status = status
         self.error = error
         self.createdTime = ""
-        self.pendingAction = nil
         self.toolCalls = []
         self.costLabel = ""
         self.attachments = []
@@ -325,7 +378,7 @@ public struct ChatThreadPayload: Sendable {
     }
 }
 
-/// The result of a send or a confirm: the poll handle for the running turn,
+/// The result of a send or a go-on: the poll handle for the running turn,
 /// plus the user turn (send) and — on the synchronous fallback — the finished
 /// assistant turn.
 public struct ChatSendResult: Sendable {

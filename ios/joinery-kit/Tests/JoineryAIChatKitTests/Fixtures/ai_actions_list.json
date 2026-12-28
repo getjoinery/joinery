@@ -1,0 +1,125 @@
+{
+  "api_version": "1.0",
+  "success_message": "",
+  "data": {
+    "actions": [
+      {
+        "action_id": 412,
+        "tool": "fetch_url",
+        "area": "web",
+        "status": "pending",
+        "locked": false,
+        "facts": [
+          "Fetch a web page from example.com",
+          "URL: https://example.com/dovetail/jigs?size=12"
+        ],
+        "kicker": null,
+        "headline": null,
+        "fields": null,
+        "can_approve": true,
+        "model_note": "The page lists the jig sizes you asked about.",
+        "why": "This chat holds content of yours and text somebody else wrote. Check that nothing of yours is in what would be sent.",
+        "continues": true,
+        "result": null,
+        "source_type": "chat",
+        "recipe_name": null,
+        "conversation_id": 29,
+        "created_time": "2026-12-28 14:00:00",
+        "expires_time": "2027-01-04 14:00:00",
+        "resolved_time": ""
+      },
+      {
+        "action_id": 411,
+        "tool": "create_calendar_entry",
+        "area": "calendar",
+        "status": "pending",
+        "locked": false,
+        "facts": [
+          "Add to your calendar: Workshop",
+          "When: 2027-01-09 10:00",
+          "Where: Shed",
+          "Notes: Bring the marking gauge.⏎Bring clamps.⏎Bring glue.⏎Bring the saw."
+        ],
+        "kicker": "Add to your calendar",
+        "headline": "Workshop",
+        "fields": [
+          {
+            "label": "When",
+            "value": "2027-01-09 10:00",
+            "display": "text"
+          },
+          {
+            "label": "Where",
+            "value": "Shed",
+            "display": "text"
+          },
+          {
+            "label": "Notes",
+            "value": "Bring the marking gauge.\nBring clamps.\nBring glue.\nBring the saw.",
+            "display": "clamp"
+          }
+        ],
+        "can_approve": true,
+        "model_note": "",
+        "why": null,
+        "continues": false,
+        "result": null,
+        "source_type": "chat",
+        "recipe_name": null,
+        "conversation_id": 29,
+        "created_time": "2026-12-28 14:00:00",
+        "expires_time": "2027-01-04 14:00:00",
+        "resolved_time": ""
+      },
+      {
+        "action_id": 410,
+        "tool": "remember",
+        "area": "memory",
+        "status": "pending",
+        "locked": false,
+        "facts": [
+          "Remember a fact in your private memory",
+          "title: Wood",
+          "content: Prefers walnut."
+        ],
+        "kicker": null,
+        "headline": null,
+        "fields": null,
+        "can_approve": true,
+        "model_note": "",
+        "why": null,
+        "continues": false,
+        "result": null,
+        "source_type": "chat",
+        "recipe_name": null,
+        "conversation_id": 29,
+        "created_time": "2026-12-28 14:00:00",
+        "expires_time": "2027-01-04 14:00:00",
+        "resolved_time": ""
+      },
+      {
+        "action_id": 409,
+        "tool": "remember",
+        "area": "memory",
+        "status": "pending",
+        "locked": true,
+        "facts": null,
+        "kicker": null,
+        "headline": null,
+        "fields": null,
+        "can_approve": false,
+        "model_note": null,
+        "why": null,
+        "continues": false,
+        "result": null,
+        "source_type": "chat",
+        "recipe_name": null,
+        "conversation_id": 29,
+        "created_time": "2026-12-28 14:00:00",
+        "expires_time": "2027-01-04 14:00:00",
+        "resolved_time": ""
+      }
+    ],
+    "pending_count": 4
+  }
+}

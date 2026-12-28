@@ -164,6 +164,23 @@ class ChatThreadStore(
     var meta by mutableStateOf<ChatControlsMeta?>(null)
         private set
 
+    /** What this chat proposed and waits for the person to answer, newest first. */
+    var queued by mutableStateOf<List<ChatQueuedAction>>(emptyList())
+        private set
+
+    /** The waiting action an answer is on its way for; no card takes another
+     *  tap meanwhile. */
+    var resolvingId by mutableStateOf<Int?>(null)
+        private set
+
+    /** What came of the last answer, until the chat moves on. */
+    var queuedNotice by mutableStateOf("")
+        private set
+
+    /** An approved action's result is on the transcript and no turn has read it. */
+    private var goOnWanted = false
+    private var queuedGeneration = 0
+
     private var pollJob: Job? = null
     private var localFailureCounter = 0
 
@@ -222,6 +239,7 @@ class ChatThreadStore(
             if (last != null && last.role == ChatRole.ASSISTANT && last.status == ChatStatus.RUNNING) {
                 startPolling(last.id)
             }
+            refreshQueued()
         } catch (e: Exception) {
             phase = Phase.Failed(displayMessage(e))
         }
@@ -235,6 +253,8 @@ class ChatThreadStore(
         composerText = ""
         pendingAttachments = emptyList()
         attachmentNotice = ""
+        queuedNotice = ""
+        goOnWanted = false   // this turn reads what was approved
         try {
             val isNew = conversationId == null
             val result = api.send(
@@ -263,19 +283,68 @@ class ChatThreadStore(
         }
     }
 
-    /** Approve or decline a proposed action; the same assistant row resumes. */
-    suspend fun resolvePending(messageId: Int, decision: String) {
+    // MARK: Waiting for the person
+
+    /** Read what still waits for an answer. A failed read keeps the cards it
+     *  has: the next turn reads them again. */
+    suspend fun refreshQueued() {
         val id = conversationId ?: return
-        setRunning(messageId)
-        try {
-            val result = api.confirm(id, messageId, decision)
-            finishOrPoll(result, fallbackMessageId = messageId)
+        queuedGeneration += 1
+        val generation = queuedGeneration
+        val fresh = try {
+            api.queuedActions(id)
         } catch (e: Exception) {
-            markFailed(
-                messageId,
-                (e as? JoineryApiError)?.displayMessage ?: "Could not resolve the action.",
-            )
+            return
         }
+        if (generation != queuedGeneration) return
+        queued = fresh
+        goOnAfterApproval()
+    }
+
+    /** Approve or decline one waiting action. */
+    suspend fun resolveQueued(action: ChatQueuedAction, approve: Boolean) {
+        if (resolvingId != null) return
+        resolvingId = action.id
+        try {
+            val card = api.resolveAction(action.id, approve)
+            queued = queued.filter { it.id != action.id }
+            queuedNotice = card.outcome
+            if (card.continues && (card.status == "approved" || card.status == "failed")) goOnWanted = true
+        } catch (e: Exception) {
+            queuedNotice = (e as? JoineryApiError)?.displayMessage ?: "Could not resolve the action."
+            // The answer was lost on the way back, not necessarily the approval:
+            // when the card is gone from the next read, it ran.
+            if (e is JoineryApiError.Network && approve && action.continues) goOnWanted = true
+        } finally {
+            resolvingId = null
+        }
+        refreshQueued()
+    }
+
+    /** The chat goes on with what an approved action brought back; no message
+     *  is needed. It waits for the last such card to be answered, so one turn
+     *  reads every result, and for a turn under way. */
+    private suspend fun goOnAfterApproval() {
+        val id = conversationId ?: return
+        if (!goOnWanted || isSending || isTurnRunning || queued.any { it.continues }) return
+        goOnWanted = false
+        isSending = true
+        queuedNotice = ""
+        try {
+            finishOrPoll(api.goOn(id))
+        } catch (e: Exception) {
+            appendLocalFailure(
+                (e as? JoineryApiError)?.displayMessage
+                    ?: "The chat could not go on by itself. Send a message to continue.",
+            )
+        } finally {
+            isSending = false
+        }
+    }
+
+    /** A turn has ended: it may have proposed something. */
+    private fun turnSettled() {
+        scope.launch { refreshQueued() }
     }
 
     suspend fun deleteTurn(message: ChatMessage) {
@@ -323,19 +392,20 @@ class ChatThreadStore(
 
     /** A synchronous fallback response carries the finished assistant turn;
      *  otherwise show a placeholder and poll the running row. */
-    private fun finishOrPoll(result: ChatSendResult, fallbackMessageId: Int? = null) {
+    private fun finishOrPoll(result: ChatSendResult) {
+        val id = result.messageId
         val assistant = result.assistantMessage
         if (assistant != null) {
             upsert(assistant)
             result.usageLabel?.let { usageLabel = it }
+            turnSettled()
         } else if (result.status == ChatStatus.FAILED) {
-            val id = fallbackMessageId ?: result.messageId
             markFailed(
                 id, result.error ?: "The assistant could not complete this turn.",
                 insertIfMissing = true,
             )
+            turnSettled()
         } else {
-            val id = fallbackMessageId ?: result.messageId
             if (messages.none { it.id == id }) {
                 messages = messages + ChatMessage.runningPlaceholder(id)
             }
@@ -361,6 +431,7 @@ class ChatThreadStore(
                         ChatStatus.COMPLETE -> {
                             result.message?.let { upsert(it) }
                             result.usageLabel?.let { usageLabel = it }
+                            turnSettled()
                             return@launch
                         }
                         ChatStatus.FAILED -> {
@@ -368,6 +439,7 @@ class ChatThreadStore(
                                 messageId,
                                 result.error ?: "The assistant could not complete this turn.",
                             )
+                            turnSettled()
                             return@launch
                         }
                     }
@@ -407,12 +479,6 @@ class ChatThreadStore(
     private fun updateActivity(id: Int, activity: String, runningSeconds: Int?) {
         messages = messages.map {
             if (it.id == id) it.copy(activity = activity, runningSeconds = runningSeconds) else it
-        }
-    }
-
-    private fun setRunning(id: Int) {
-        messages = messages.map {
-            if (it.id == id) it.copy(status = ChatStatus.RUNNING, pendingAction = null) else it
         }
     }
 

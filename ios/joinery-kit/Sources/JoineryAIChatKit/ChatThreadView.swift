@@ -86,12 +86,22 @@ struct ChatThreadView: View {
                         emptyState
                     }
                     ForEach(store.messages) { message in
-                        MessageRow(message: message, baseURL: store.baseURL) { decision in
-                            Task { await store.resolve(pending: message.id, decision: decision) }
-                        } onDelete: {
+                        MessageRow(message: message, baseURL: store.baseURL) {
                             Task { await store.deleteTurn(message) }
                         }
                         .id(message.id)
+                    }
+                    ForEach(store.queued) { action in
+                        QueuedCard(action: action, enabled: store.resolvingID == nil) { approve in
+                            Task { await store.resolve(action, approve: approve) }
+                        }
+                        .id("queued_\(action.id)")
+                    }
+                    if !store.queuedNotice.isEmpty {
+                        Text(store.queuedNotice)
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                            .accessibilityIdentifier("chat_queued_notice")
                     }
                     // Anchor so we can pin the view to the newest content.
                     Color.clear.frame(height: 1).id(bottomAnchor)
@@ -102,6 +112,8 @@ struct ChatThreadView: View {
             .accessibilityIdentifier("chat_transcript")
             .onChange(of: store.messages.count) { _ in scrollToBottom(proxy) }
             .onChange(of: lastContentLength) { _ in scrollToBottom(proxy) }
+            .onChange(of: store.queued.count) { _ in scrollToBottom(proxy) }
+            .onChange(of: store.queuedNotice) { _ in scrollToBottom(proxy) }
             .onAppear { scrollToBottom(proxy, animated: false) }
         }
     }
@@ -308,11 +320,10 @@ struct ChatThreadView: View {
 }
 
 /// One turn. The user's on the right; the assistant on the left with markdown,
-/// an optional tool trace, a running indicator, an error, or a confirm card.
+/// an optional tool trace, a running indicator or an error.
 struct MessageRow: View {
     let message: ChatMessage
     let baseURL: URL
-    let onDecision: (String) -> Void
     let onDelete: () -> Void
 
     var body: some View {
@@ -360,10 +371,6 @@ struct MessageRow: View {
 
             if !message.toolCalls.isEmpty {
                 toolTrace
-            }
-
-            if let pending = message.pendingAction {
-                ConfirmCard(description: pending.description, onDecision: onDecision)
             }
 
             // The runner's live stage line while the turn works ("Waiting for
@@ -491,29 +498,99 @@ struct AttachmentsView: View {
     }
 }
 
-/// The assistant's "confirm before I do this" card for a held mutating action.
-struct ConfirmCard: View {
-    let description: String
-    let onDecision: (String) -> Void
+/// Something the assistant proposed, waiting for the person: what it would do in
+/// the server's own words, and the two answers.
+struct QueuedCard: View {
+    let action: ChatQueuedAction
+    let enabled: Bool
+    let onAnswer: (Bool) -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text(description)
-                .font(.subheadline)
-            HStack(spacing: 10) {
-                Button("Confirm") { onDecision("confirm") }
-                    .buttonStyle(.borderedProminent)
-                    .accessibilityIdentifier("chat_confirm_yes")
-                Button("Cancel") { onDecision("cancel") }
-                    .buttonStyle(.bordered)
-                    .accessibilityIdentifier("chat_confirm_no")
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Waiting for you")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(Color.accentColor)
+            if action.locked {
+                Text("Sealed to your vault. Unlock it to see and answer this.")
+                    .font(.subheadline)
+            } else {
+                facts
+                HStack(spacing: 10) {
+                    Button("Approve") { onAnswer(true) }
+                        .buttonStyle(.borderedProminent)
+                        .accessibilityIdentifier("chat_queued_approve")
+                    Button("Decline") { onAnswer(false) }
+                        .buttonStyle(.bordered)
+                        .accessibilityIdentifier("chat_queued_decline")
+                }
+                .disabled(!enabled)
             }
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(RoundedRectangle(cornerRadius: 12).fill(Color(.secondarySystemBackground)))
         .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Color.accentColor.opacity(0.4)))
-        .accessibilityIdentifier("chat_confirm_card")
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("chat_queued_card")
+    }
+
+    /// What the action would do, why it asks, and the assistant's own reason
+    /// behind a tap.
+    @ViewBuilder
+    private var facts: some View {
+        if !action.kicker.isEmpty {
+            Text(action.kicker).font(.caption).foregroundStyle(.secondary)
+        }
+        if !action.headline.isEmpty {
+            Text(action.headline).font(.subheadline.weight(.semibold))
+        }
+        ForEach(Array(action.fields.enumerated()), id: \.offset) { _, field in
+            QueuedFieldRow(field: field)
+        }
+        ForEach(Array(action.facts.enumerated()), id: \.offset) { _, line in
+            Text(line).font(.subheadline)
+        }
+        if !action.why.isEmpty {
+            Text(action.why)
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .accessibilityIdentifier("chat_queued_why")
+        }
+        if !action.modelNote.isEmpty {
+            DisclosureGroup {
+                Text(action.modelNote)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            } label: {
+                Text("The assistant’s stated reason").font(.footnote)
+            }
+            .tint(.secondary)
+        }
+    }
+}
+
+/// One labelled fact. A long one is cut, with its dots, until it is tapped.
+private struct QueuedFieldRow: View {
+    let field: ChatQueuedField
+    @State private var isOpen = false
+
+    private var closedLines: Int? {
+        switch field.display {
+        case "line": return 1
+        case "clamp": return 3
+        default: return nil
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 1) {
+            Text(field.label).font(.caption).foregroundStyle(.secondary)
+            Text(field.value)
+                .font(.subheadline)
+                .lineLimit(isOpen ? nil : closedLines)
+                .onTapGesture { isOpen.toggle() }
+        }
     }
 }
 

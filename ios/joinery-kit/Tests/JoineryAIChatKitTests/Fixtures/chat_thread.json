@@ -17,7 +17,6 @@
         "status": "complete",
         "error": "",
         "created_time": "2026-06-28 14:28:40.121391",
-        "pending_action": null,
         "tool_calls": [],
         "usage": { "input_tokens": 0, "output_tokens": 0, "cost_label": "" }
       },
@@ -28,7 +27,6 @@
         "status": "complete",
         "error": "",
         "created_time": "2026-06-28 14:28:52.882913",
-        "pending_action": null,
         "tool_calls": [
           { "name": "web_search", "is_error": false, "duration_ms": 412 }
         ],
@@ -41,7 +39,6 @@
         "status": "complete",
         "error": "",
         "created_time": "2026-06-28 14:30:01.004000",
-        "pending_action": { "description": "Create a note titled “Dovetail guide”." },
         "tool_calls": [],
         "usage": { "input_tokens": 120, "output_tokens": 40, "cost_label": "" }
       }

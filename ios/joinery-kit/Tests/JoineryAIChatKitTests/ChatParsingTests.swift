@@ -30,7 +30,6 @@ final class ChatParsingTests: XCTestCase {
         let user = payload.messages[0]
         XCTAssertEqual(user.role, .user)
         XCTAssertEqual(user.status, .complete)
-        XCTAssertNil(user.pendingAction)
 
         let assistant = payload.messages[1]
         XCTAssertEqual(assistant.role, .assistant)
@@ -42,12 +41,29 @@ final class ChatParsingTests: XCTestCase {
         XCTAssertFalse(assistant.toolCalls.first?.isError ?? true)
     }
 
-    func testPendingActionParses() throws {
-        let payload = try XCTUnwrap(ChatThreadPayload(data: fixture("chat_thread")))
-        let proposal = try XCTUnwrap(payload.messages.last)
-        XCTAssertEqual(proposal.role, .assistant)
-        let pending = try XCTUnwrap(proposal.pendingAction)
-        XCTAssertEqual(pending.description, "Create a note titled “Dovetail guide”.")
+    func testWaitingActionsParse() throws {
+        let cards = (try fixture("ai_actions_list")["actions"]?.arrayValue ?? []).compactMap { ChatQueuedAction(data: $0) }
+        XCTAssertEqual(cards.map(\.id), [412, 411, 410, 409])
+
+        let page = cards[0]   // facts as lines: the first is the headline
+        XCTAssertEqual(page.headline, "Fetch a web page from example.com")
+        XCTAssertEqual(page.facts, ["URL: https://example.com/dovetail/jigs?size=12"])
+        XCTAssertTrue(page.why.hasPrefix("This chat holds content of yours"))
+        XCTAssertEqual(page.modelNote, "The page lists the jig sizes you asked about.")
+        XCTAssertTrue(page.continues)
+        XCTAssertFalse(page.locked)
+
+        let entry = cards[1]  // labelled fields: the lines would say it twice
+        XCTAssertEqual(entry.kicker, "Add to your calendar")
+        XCTAssertEqual(entry.headline, "Workshop")
+        XCTAssertTrue(entry.facts.isEmpty)
+        XCTAssertEqual(entry.fields.map(\.label), ["When", "Where", "Notes"])
+        XCTAssertEqual(entry.fields[2].display, "clamp")
+        XCTAssertEqual(entry.why, "")
+        XCTAssertFalse(entry.continues)
+
+        XCTAssertTrue(cards[3].locked)
+        XCTAssertEqual(cards[3].headline, "")
     }
 
     func testListParses() throws {

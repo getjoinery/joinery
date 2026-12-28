@@ -37,7 +37,6 @@ class ChatParsingTest {
         val user = payload.messages[0]
         assertEquals(ChatRole.USER, user.role)
         assertEquals(ChatStatus.COMPLETE, user.status)
-        assertNull(user.pendingAction)
 
         val assistant = payload.messages[1]
         assertEquals(ChatRole.ASSISTANT, assistant.role)
@@ -50,13 +49,30 @@ class ChatParsingTest {
     }
 
     @Test
-    fun pendingActionParses() {
-        val payload = ChatThreadPayload.from(fixtureData("chat_thread"))!!
-        val proposal = payload.messages.last()
-        assertEquals(ChatRole.ASSISTANT, proposal.role)
-        val pending = proposal.pendingAction
-        assertNotNull(pending)
-        assertEquals("Create a note titled “Dovetail guide”.", pending!!.description)
+    fun waitingActionsParse() {
+        val cards = fixtureData("ai_actions_list")["actions"]!!.arrayValue!!.mapNotNull { ChatQueuedAction.from(it) }
+        assertEquals(listOf(412, 411, 410, 409), cards.map { it.id })
+
+        val page = cards[0]   // facts as lines: the first is the headline
+        assertEquals("Fetch a web page from example.com", page.headline)
+        assertEquals(listOf("URL: https://example.com/dovetail/jigs?size=12"), page.facts)
+        assertTrue(page.why.startsWith("This chat holds content of yours"))
+        assertEquals("The page lists the jig sizes you asked about.", page.modelNote)
+        assertTrue(page.continues)
+        assertFalse(page.locked)
+
+        val entry = cards[1]  // labelled fields: the lines would say it twice
+        assertEquals("Add to your calendar", entry.kicker)
+        assertEquals("Workshop", entry.headline)
+        assertTrue(entry.facts.isEmpty())
+        assertEquals(listOf("When", "Where", "Notes"), entry.fields.map { it.label })
+        assertEquals("clamp", entry.fields[2].display)
+        assertEquals("", entry.why)
+        assertFalse(entry.continues)
+
+        val sealed = cards[3]
+        assertTrue(sealed.locked)
+        assertEquals("", sealed.headline)
     }
 
     @Test

@@ -404,10 +404,14 @@ conversation opened natively and one opened on the web are the same thread:
   poll handle, the store polls `chat_poll` (~600ms) folding partial text into
   the row until it settles; the poll's `activity` + `running_seconds` render
   as a live status line on the running turn ("Waiting for glm-5p2… · 2m 40s").
-  An action a turn proposes waits for approval, and the approval card is on the
-  web chat: the app shows the assistant's own words about it and no card. Turn
-  delete and a lightweight block-markdown renderer (headings, bullets, rules,
-  inline emphasis) round it out.
+  An action a turn proposes waits for approval on a card under the last turn
+  (`QueuedCard`): `ai_actions_list` for the open chat, read when it opens and
+  after each turn, gives the server's own statement of the call, and Approve or
+  Decline goes to `ai_action_resolve`. When the answered card says `continues`
+  (a web page or search), the store starts the next turn itself with
+  `chat_send` `{continue: true}`, once no other such card waits. Turn delete
+  and a lightweight block-markdown renderer (headings, bullets, rules, inline
+  emphasis) round it out.
 - **Settings sheet** (`ChatSettingsSheet`, gear toolbar button) — the per-chat
   controls: a model picker (catalog from `chat_controls`, with a not-private
   warning), Data access / Web search toggles, a thinking-level picker, and the
@@ -435,8 +439,9 @@ Accessibility ids (`chat_*`) are the stable UI-test API: `chat_loading`,
 `chat_error`, `chat_retry`, `chat_list`, `chat_empty`, `chat_new`,
 `chat_thread_loading`, `chat_thread_empty`, `chat_transcript`,
 `chat_user_message`, `chat_assistant_message`, `chat_typing`,
-`chat_activity`, `chat_composer`,
-`chat_send`, `chat_attach`, `chat_attachment_strip`, `chat_attachment_remove`,
+`chat_activity`, `chat_queued_card`, `chat_queued_why`,
+`chat_queued_approve`, `chat_queued_decline`, `chat_queued_notice`,
+`chat_composer`, `chat_send`, `chat_attach`, `chat_attachment_strip`, `chat_attachment_remove`,
 `chat_attachment_notice`, `chat_attachment_image`, `chat_attachment_chip`,
 `chat_settings`, `chat_set_model`, `chat_set_data_access`,
 `chat_set_web_search`, `chat_set_thinking`, `chat_settings_done`.
@@ -993,9 +998,13 @@ client code is:
   folding partial text into the row until it settles; the poll's `activity`
   + `running_seconds` render as a live status line on the running turn
   ("Waiting for glm-5p2… · 2m 40s"). An action a turn proposes waits
-  for approval, and the approval card is on the web chat: the app shows the
-  assistant's own words about it and no card. Long-press deletes a turn; a
-  lightweight block-markdown renderer (headings, bullets, rules, inline
+  for approval on a card under the last turn (`QueuedCard`): `ai_actions_list`
+  for the open chat, read when it opens and after each turn, gives the
+  server's own statement of the call, and Approve or Decline goes to
+  `ai_action_resolve`. When the answered card says `continues` (a web page or
+  search), the store starts the next turn itself with `chat_send`
+  `{continue: true}`, once no other such card waits. Long-press deletes a turn;
+  a lightweight block-markdown renderer (headings, bullets, rules, inline
   bold/italic/code) rounds it out.
 - **Settings sheet** (`ChatSettingsSheet`, gear top-bar button) — the
   per-chat controls: a model picker (catalog from `chat_controls`, with a
@@ -1025,8 +1034,9 @@ Compose `testTag` values (`chat_*`) are the stable UI-test addressing:
 `chat_empty`, `chat_search`, `chat_new`, `chat_back`, `chat_thread_loading`,
 `chat_thread_error`, `chat_thread_empty`, `chat_transcript`,
 `chat_user_message`, `chat_assistant_message`, `chat_typing`,
-`chat_activity`, `chat_composer`,
-`chat_send`, `chat_attach`, `chat_attachment_strip`,
+`chat_activity`, `chat_queued_card`, `chat_queued_why`,
+`chat_queued_approve`, `chat_queued_decline`, `chat_queued_notice`,
+`chat_composer`, `chat_send`, `chat_attach`, `chat_attachment_strip`,
 `chat_attachment_remove`, `chat_attachment_notice`, `chat_attachment_image`,
 `chat_attachment_chip`, `chat_settings`, `chat_settings_loading`,
 `chat_set_model`, `chat_set_data_access`, `chat_set_web_search`,

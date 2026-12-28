@@ -4,7 +4,7 @@ import JoineryKit
 /// Thin typed face over the `joinery_ai/chat_*` actions (the native chat
 /// surface). Every call rides the app's session key through APIClient;
 /// conversations are owner-scoped entirely server-side. Turns run detached on
-/// the server, so `send`/`confirm` return a poll handle and `poll` delivers the
+/// the server, so `send`/`goOn` return a poll handle and `poll` delivers the
 /// streaming result — mirroring the web reader's send-then-poll transport.
 public struct ChatAPI: Sendable {
     let client: APIClient
@@ -70,10 +70,7 @@ public struct ChatAPI: Sendable {
             }
             envelope = try await client.submitMultipart("joinery_ai/chat_send", fields: fields, files: files)
         }
-        guard let result = ChatSendResult(data: envelope["data"]) else {
-            throw JoineryAPIError.malformedResponse
-        }
-        return result
+        return try Self.sendResult(envelope)
     }
 
     /// The model catalog and default control values for the settings sheet.
@@ -106,17 +103,49 @@ public struct ChatAPI: Sendable {
         return result
     }
 
-    /// Resolve a proposed action (`confirm` | `cancel`); the turn resumes on the
-    /// same message id, polled like a send.
-    public func confirm(conversationID: Int, messageID: Int, decision: String) async throws -> ChatSendResult {
-        let envelope = try await client.submitAction("joinery_ai/chat_confirm", body: .object([
+    /// What this conversation proposed and is still waiting for an answer,
+    /// newest first.
+    public func queuedActions(conversationID: Int) async throws -> [ChatQueuedAction] {
+        let envelope = try await client.submitAction("joinery_ai/ai_actions_list", body: .object([
             (key: "conversation_id", value: .number(Double(conversationID))),
-            (key: "message_id", value: .number(Double(messageID))),
-            (key: "decision", value: .string(decision)),
+            (key: "status", value: .string("pending")),
         ]))
-        guard let result = ChatSendResult(data: envelope["data"]) else {
+        return (envelope["data"]?["actions"]?.arrayValue ?? []).compactMap { ChatQueuedAction(data: $0) }
+    }
+
+    /// Answer one waiting action. An approved one runs inside this call, as the
+    /// person; the card comes back with what became of it.
+    public func resolveAction(_ actionID: Int, approve: Bool) async throws -> ChatQueuedAction {
+        let envelope = try await client.submitAction("joinery_ai/ai_action_resolve", body: .object([
+            (key: "action_id", value: .number(Double(actionID))),
+            (key: "resolution", value: .string(approve ? "approve" : "decline")),
+        ]))
+        guard let card = ChatQueuedAction(data: envelope["data"]?["card"]) else {
             throw JoineryAPIError.malformedResponse
         }
+        return card
+    }
+
+    /// Start the turn that reads what an approved action brought back: a send
+    /// with no message of the person's.
+    public func goOn(conversationID: Int) async throws -> ChatSendResult {
+        try Self.sendResult(await client.submitAction("joinery_ai/chat_send", body: .object([
+            (key: "conversation_id", value: .number(Double(conversationID))),
+            (key: "continue", value: .bool(true)),
+        ])))
+    }
+
+    /// A protected chat whose vault is locked starts no turn: the server says so
+    /// in words, which the caller shows.
+    private static func sendResult(_ envelope: JSONValue) throws -> ChatSendResult {
+        let data = envelope["data"]
+        if data?["locked"]?.boolValue == true {
+            throw JoineryAPIError.server(
+                errortype: "VaultLocked",
+                message: data?["message"]?.stringValue ?? "Unlock your vault to continue this protected chat.",
+                status: 200)
+        }
+        guard let result = ChatSendResult(data: data) else { throw JoineryAPIError.malformedResponse }
         return result
     }
 

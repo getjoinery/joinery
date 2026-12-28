@@ -16,6 +16,7 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -85,8 +86,9 @@ import kotlinx.coroutines.withContext
 
 /**
  * One conversation: the turns in a scroll with a composer pinned to the
- * bottom. A running turn streams its answer via the store's poll loop; a
- * turn that proposes an action shows a Confirm / Cancel card.
+ * bottom. A running turn streams its answer via the store's poll loop; what
+ * the chat proposed and waits for is a card with Approve and Decline under the
+ * last turn.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -166,9 +168,10 @@ private fun Transcript(store: ChatThreadStore, modifier: Modifier = Modifier) {
     val lastContentLength = store.messages.lastOrNull()?.content?.length ?: 0
 
     // Pin the view to the newest content as rows arrive and stream.
-    LaunchedEffect(store.messages.size, lastContentLength) {
+    LaunchedEffect(store.messages.size, lastContentLength, store.queued.size, store.queuedNotice) {
+        val rows = store.messages.size + store.queued.size + (if (store.queuedNotice.isEmpty()) 0 else 1)
         if (store.messages.isNotEmpty()) {
-            listState.animateScrollToItem(store.messages.size - 1)
+            listState.animateScrollToItem(rows - 1)
         }
     }
 
@@ -206,13 +209,28 @@ private fun Transcript(store: ChatThreadStore, modifier: Modifier = Modifier) {
             MessageRow(
                 message = message,
                 baseUrl = store.baseUrl,
-                onDecision = { decision ->
-                    scope.launch { store.resolvePending(message.id, decision) }
-                },
                 onDelete = {
                     scope.launch { store.deleteTurn(message) }
                 },
             )
+        }
+        items(store.queued.size, key = { "queued_${store.queued[it].id}" }) { index ->
+            val action = store.queued[index]
+            QueuedCard(
+                action = action,
+                enabled = store.resolvingId == null,
+                onAnswer = { approve -> scope.launch { store.resolveQueued(action, approve) } },
+            )
+        }
+        if (store.queuedNotice.isNotEmpty()) {
+            item(key = "queued_notice") {
+                Text(
+                    store.queuedNotice,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.testTag("chat_queued_notice"),
+                )
+            }
         }
     }
 }
@@ -424,14 +442,13 @@ private fun readChatAttachment(context: Context, uri: Uri): ChatOutgoingAttachme
 // MARK: - Message rows
 
 /** One turn. The user's on the right; the assistant on the left with
- *  markdown, an optional tool trace, a running indicator, an error, or a
- *  confirm card. Long-press deletes the turn. */
+ *  markdown, an optional tool trace, a running indicator or an error.
+ *  Long-press deletes the turn. */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun MessageRow(
     message: ChatMessage,
     baseUrl: String,
-    onDecision: (String) -> Unit,
     onDelete: () -> Unit,
 ) {
     var menuOpen by remember { mutableStateOf(false) }
@@ -496,9 +513,6 @@ private fun MessageRow(
                 }
                 if (message.toolCalls.isNotEmpty()) {
                     ToolTrace(message.toolCalls)
-                }
-                message.pendingAction?.let { pending ->
-                    ConfirmCard(pending.description, onDecision)
                 }
                 // The runner's live stage line while the turn works ("Waiting
                 // for glm-5p2… · 2m 40s") — the quiet stretch before the first
@@ -570,30 +584,99 @@ private fun ToolTrace(toolCalls: List<ChatToolCall>) {
     }
 }
 
-/** The assistant's "confirm before I do this" card for a held mutating action. */
+/** Something the assistant proposed, waiting for the person: what it would do
+ *  in the server's own words, and the two answers. */
 @Composable
-private fun ConfirmCard(description: String, onDecision: (String) -> Unit) {
+private fun QueuedCard(action: ChatQueuedAction, enabled: Boolean, onAnswer: (Boolean) -> Unit) {
     Surface(
         shape = RoundedCornerShape(12.dp),
         color = MaterialTheme.colorScheme.surfaceVariant,
         modifier = Modifier
             .fillMaxWidth()
             .border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f), RoundedCornerShape(12.dp))
-            .testTag("chat_confirm_card"),
+            .testTag("chat_queued_card"),
     ) {
-        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text(description, style = MaterialTheme.typography.bodyMedium)
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                Button(
-                    onClick = { onDecision("confirm") },
-                    modifier = Modifier.testTag("chat_confirm_yes"),
-                ) { Text("Confirm") }
-                OutlinedButton(
-                    onClick = { onDecision("cancel") },
-                    modifier = Modifier.testTag("chat_confirm_no"),
-                ) { Text("Cancel") }
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("Waiting for you", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+            if (action.locked) {
+                Text(
+                    "Sealed to your vault. Unlock it to see and answer this.",
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+            } else {
+                QueuedFacts(action)
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Button(
+                        onClick = { onAnswer(true) },
+                        enabled = enabled,
+                        modifier = Modifier.testTag("chat_queued_approve"),
+                    ) { Text("Approve") }
+                    OutlinedButton(
+                        onClick = { onAnswer(false) },
+                        enabled = enabled,
+                        modifier = Modifier.testTag("chat_queued_decline"),
+                    ) { Text("Decline") }
+                }
             }
         }
+    }
+}
+
+/** What the action would do, why it asks, and the assistant's own reason
+ *  behind a tap. */
+@Composable
+private fun QueuedFacts(action: ChatQueuedAction) {
+    val quiet = MaterialTheme.colorScheme.onSurfaceVariant
+    var noteOpen by remember { mutableStateOf(false) }
+    if (action.kicker.isNotEmpty()) {
+        Text(action.kicker, style = MaterialTheme.typography.labelSmall, color = quiet)
+    }
+    if (action.headline.isNotEmpty()) {
+        Text(action.headline, style = MaterialTheme.typography.titleSmall)
+    }
+    action.fields.forEach { QueuedField(it) }
+    action.facts.forEach { Text(it, style = MaterialTheme.typography.bodyMedium) }
+    if (action.why.isNotEmpty()) {
+        Text(
+            action.why,
+            style = MaterialTheme.typography.bodySmall,
+            color = quiet,
+            modifier = Modifier.testTag("chat_queued_why"),
+        )
+    }
+    if (action.modelNote.isNotEmpty()) {
+        Text(
+            "The assistant’s stated reason " + if (noteOpen) "▴" else "▾",
+            style = MaterialTheme.typography.labelMedium,
+            color = quiet,
+            modifier = Modifier.clickable { noteOpen = !noteOpen },
+        )
+        if (noteOpen) Text(action.modelNote, style = MaterialTheme.typography.bodySmall, color = quiet)
+    }
+}
+
+/** One labelled fact. A long one is cut, with its dots, until it is tapped. */
+@Composable
+private fun QueuedField(field: ChatQueuedField) {
+    var open by remember { mutableStateOf(false) }
+    val lines = when (field.display) {
+        "line" -> 1
+        "clamp" -> 3
+        else -> Int.MAX_VALUE
+    }
+    Column {
+        Text(
+            field.label,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Text(
+            field.value,
+            style = MaterialTheme.typography.bodyMedium,
+            maxLines = if (open) Int.MAX_VALUE else lines,
+            overflow = TextOverflow.Ellipsis,
+            modifier = if (lines == Int.MAX_VALUE) Modifier else Modifier.clickable { open = !open },
+        )
     }
 }
 

@@ -39,8 +39,19 @@ public final class ChatThreadStore: ObservableObject {
     /// The model catalog + defaults, loaded lazily when settings first opens.
     @Published public private(set) var meta: ChatControlsMeta?
 
+    /// What this chat proposed and waits for the person to answer, newest first.
+    @Published public private(set) var queued: [ChatQueuedAction] = []
+    /// The waiting action an answer is on its way for; no card takes another
+    /// tap meanwhile.
+    @Published public private(set) var resolvingID: Int?
+    /// What came of the last answer, until the chat moves on.
+    @Published public private(set) var queuedNotice: String = ""
+
     public let api: ChatAPI
     private var pollTask: Task<Void, Never>?
+    /// An approved action's result is on the transcript and no turn has read it.
+    private var goOnWanted = false
+    private var queuedGeneration = 0
 
     /// Origin for resolving the relative signed image URLs the server returns on
     /// attachments.
@@ -100,6 +111,7 @@ public final class ChatThreadStore: ObservableObject {
             if let last = messages.last, last.role == .assistant, last.status == .running {
                 startPolling(messageID: last.id)
             }
+            await refreshQueued()
         } catch {
             phase = .failed((error as? JoineryAPIError)?.displayMessage ?? error.localizedDescription)
         }
@@ -113,6 +125,8 @@ public final class ChatThreadStore: ObservableObject {
         composerText = ""
         pendingAttachments = []
         attachmentNotice = ""
+        queuedNotice = ""
+        goOnWanted = false   // this turn reads what was approved
         defer { isSending = false }
         do {
             let isNew = conversationID == nil
@@ -142,16 +156,60 @@ public final class ChatThreadStore: ObservableObject {
         }
     }
 
-    /// Approve or decline a proposed action; the same assistant row resumes.
-    public func resolve(pending messageID: Int, decision: String) async {
+    // MARK: Waiting for the person
+
+    /// Read what still waits for an answer. A failed read keeps the cards it
+    /// has: the next turn reads them again.
+    public func refreshQueued() async {
         guard let conversationID else { return }
-        setRunning(messageID)
+        queuedGeneration += 1
+        let generation = queuedGeneration
+        guard let fresh = try? await api.queuedActions(conversationID: conversationID),
+              generation == queuedGeneration else { return }
+        queued = fresh
+        await goOnAfterApproval()
+    }
+
+    /// Approve or decline one waiting action.
+    public func resolve(_ action: ChatQueuedAction, approve: Bool) async {
+        guard resolvingID == nil else { return }
+        resolvingID = action.id
         do {
-            let result = try await api.confirm(conversationID: conversationID, messageID: messageID, decision: decision)
-            finishOrPoll(result, fallbackMessageID: messageID)
+            let card = try await api.resolveAction(action.id, approve: approve)
+            queued.removeAll { $0.id == action.id }
+            queuedNotice = card.outcome
+            if card.continues, card.status == "approved" || card.status == "failed" { goOnWanted = true }
         } catch {
-            markFailed(messageID, error: (error as? JoineryAPIError)?.displayMessage ?? "Could not resolve the action.")
+            queuedNotice = (error as? JoineryAPIError)?.displayMessage ?? "Could not resolve the action."
+            // The answer was lost on the way back, not necessarily the approval:
+            // when the card is gone from the next read, it ran.
+            if case JoineryAPIError.network = error, approve, action.continues { goOnWanted = true }
         }
+        resolvingID = nil
+        await refreshQueued()
+    }
+
+    /// The chat goes on with what an approved action brought back; no message is
+    /// needed. It waits for the last such card to be answered, so one turn reads
+    /// every result, and for a turn under way.
+    private func goOnAfterApproval() async {
+        guard let conversationID, goOnWanted, !isSending, !isTurnRunning,
+              !queued.contains(where: { $0.continues }) else { return }
+        goOnWanted = false
+        isSending = true
+        queuedNotice = ""
+        defer { isSending = false }
+        do {
+            finishOrPoll(try await api.goOn(conversationID: conversationID))
+        } catch {
+            messages.append(.localFailure(error: (error as? JoineryAPIError)?.displayMessage
+                ?? "The chat could not go on by itself. Send a message to continue."))
+        }
+    }
+
+    /// A turn has ended: it may have proposed something.
+    private func turnSettled() {
+        Task { [weak self] in await self?.refreshQueued() }
     }
 
     public func deleteTurn(_ message: ChatMessage) async {
@@ -194,15 +252,16 @@ public final class ChatThreadStore: ObservableObject {
 
     /// A synchronous fallback response carries the finished assistant turn;
     /// otherwise show a placeholder and poll the running row.
-    private func finishOrPoll(_ result: ChatSendResult, fallbackMessageID: Int? = nil) {
+    private func finishOrPoll(_ result: ChatSendResult) {
+        let id = result.messageID
         if let assistant = result.assistantMessage {
             upsert(assistant)
             if let usage = result.usageLabel { usageLabel = usage }
+            turnSettled()
         } else if result.status == .failed {
-            let id = fallbackMessageID ?? result.messageID
             markFailed(id, error: result.error ?? "The assistant could not complete this turn.", insertingIfMissing: true)
+            turnSettled()
         } else {
-            let id = fallbackMessageID ?? result.messageID
             if !messages.contains(where: { $0.id == id }) {
                 messages.append(.runningPlaceholder(id: id))
             }
@@ -229,9 +288,11 @@ public final class ChatThreadStore: ObservableObject {
                     case .complete:
                         if let message = result.message { self.upsert(message) }
                         if let usage = result.usageLabel { self.usageLabel = usage }
+                        self.turnSettled()
                         return
                     case .failed:
                         self.markFailed(messageID, error: result.error ?? "The assistant could not complete this turn.")
+                        self.turnSettled()
                         return
                     }
                 } catch {
@@ -267,12 +328,6 @@ public final class ChatThreadStore: ObservableObject {
         guard let index = messages.firstIndex(where: { $0.id == id }) else { return }
         messages[index].activity = activity
         messages[index].runningSeconds = runningSeconds
-    }
-
-    private func setRunning(_ id: Int) {
-        guard let index = messages.firstIndex(where: { $0.id == id }) else { return }
-        messages[index].status = .running
-        messages[index].pendingAction = nil
     }
 
     private func markFailed(_ id: Int, error: String, insertingIfMissing: Bool = false) {

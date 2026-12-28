@@ -175,13 +175,65 @@ data class ChatControlsMeta(
     }
 }
 
-/** A mutating action the assistant proposed and is holding for approval. Its
- *  presence on a turn is what surfaces the Confirm / Cancel card. */
-data class ChatPendingAction(val description: String) {
+/** One labelled fact on a waiting action's card. [display] is how the server
+ *  asks for a long value to be shown: `line` (one line until tapped), `clamp`
+ *  (three lines until tapped) or `text`. */
+data class ChatQueuedField(val label: String, val value: String, val display: String) {
     companion object {
-        fun from(data: JsonValue?): ChatPendingAction? {
-            if (data == null || data.isNull) return null
-            return ChatPendingAction(data["description"]?.stringValue ?: "Run this action?")
+        fun from(data: JsonValue): ChatQueuedField = ChatQueuedField(
+            label = data["label"]?.stringValue ?: "",
+            value = data["value"]?.stringValue ?: "",
+            display = data["display"]?.stringValue ?: "text",
+        )
+    }
+}
+
+/** An action the assistant proposed, waiting for the person's answer. Every
+ *  word on the card is the server's own statement of the stored call; the app
+ *  never reads the arguments. */
+data class ChatQueuedAction(
+    val id: Int,
+    val status: String,             // pending | approved | declined | failed | expired
+    /** Sealed to a vault that is locked: there are no facts to show. */
+    val locked: Boolean,
+    val kicker: String,
+    val headline: String,
+    val fields: List<ChatQueuedField>,
+    /** What a card without labelled fields says after its headline. */
+    val facts: List<String>,
+    /** Why it asks, when the server gives a reason. */
+    val why: String,
+    val modelNote: String,
+    /** The chat goes on by itself once this one has been approved. */
+    val continues: Boolean,
+    val result: String,
+) {
+    /** What came of the answer, for the line that takes the card's place. */
+    val outcome: String
+        get() = when (status) {
+            "approved" -> if (result.isEmpty()) "Approved — done." else "Approved — done. $result"
+            "failed" -> "Approved, but it failed: " + result.ifEmpty { "unknown error" }
+            else -> "Declined — nothing was run."
+        }
+
+    companion object {
+        fun from(data: JsonValue?): ChatQueuedAction? {
+            val id = data?.get("action_id")?.intValue ?: return null
+            val fields = data["fields"]?.arrayValue?.map { ChatQueuedField.from(it) }
+            val facts = (data["facts"]?.arrayValue ?: emptyList()).mapNotNull { it.stringValue }
+            return ChatQueuedAction(
+                id = id,
+                status = data["status"]?.stringValue ?: "",
+                locked = data["locked"]?.boolValue ?: false,
+                kicker = data["kicker"]?.stringValue ?: "",
+                headline = if (fields != null) data["headline"]?.stringValue ?: "" else facts.firstOrNull() ?: "",
+                fields = fields ?: emptyList(),
+                facts = if (fields != null) emptyList() else facts.drop(1),
+                why = data["why"]?.stringValue ?: "",
+                modelNote = data["model_note"]?.stringValue ?: "",
+                continues = data["continues"]?.boolValue ?: false,
+                result = data["result"]?.stringValue ?: "",
+            )
         }
     }
 }
@@ -249,7 +301,6 @@ data class ChatMessage(
     val status: ChatStatus,
     val error: String,
     val createdTime: String,
-    val pendingAction: ChatPendingAction?,
     val toolCalls: List<ChatToolCall>,
     val costLabel: String,
     val attachments: List<ChatAttachment>,
@@ -271,7 +322,6 @@ data class ChatMessage(
                 status = ChatStatus.from(data["status"]?.stringValue),
                 error = data["error"]?.stringValue ?: "",
                 createdTime = data["created_time"]?.stringValue ?: "",
-                pendingAction = ChatPendingAction.from(data["pending_action"]),
                 toolCalls = (data["tool_calls"]?.arrayValue ?: emptyList()).map { ChatToolCall.from(it) },
                 costLabel = data["usage"]?.get("cost_label")?.stringValue ?: "",
                 attachments = (data["attachments"]?.arrayValue ?: emptyList())
@@ -285,7 +335,7 @@ data class ChatMessage(
          *  poll loop fills its content and finally swaps in the persisted row. */
         fun runningPlaceholder(id: Int): ChatMessage = ChatMessage(
             id = id, role = ChatRole.ASSISTANT, content = "", status = ChatStatus.RUNNING,
-            error = "", createdTime = "", pendingAction = null, toolCalls = emptyList(),
+            error = "", createdTime = "", toolCalls = emptyList(),
             costLabel = "", attachments = emptyList(),
         )
 
@@ -293,7 +343,7 @@ data class ChatMessage(
          *  (or came back from) the server; a negative id keeps it distinct. */
         fun localFailure(error: String, id: Int): ChatMessage = ChatMessage(
             id = id, role = ChatRole.ASSISTANT, content = "", status = ChatStatus.FAILED,
-            error = error, createdTime = "", pendingAction = null, toolCalls = emptyList(),
+            error = error, createdTime = "", toolCalls = emptyList(),
             costLabel = "", attachments = emptyList(),
         )
     }
@@ -316,7 +366,7 @@ data class ChatThreadPayload(
     }
 }
 
-/** The result of a send or a confirm: the poll handle for the running turn,
+/** The result of a send or a go-on: the poll handle for the running turn,
  *  plus the user turn (send) and — on the synchronous fallback — the finished
  *  assistant turn. */
 data class ChatSendResult(

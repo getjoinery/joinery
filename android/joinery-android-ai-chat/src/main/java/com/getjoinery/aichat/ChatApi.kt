@@ -9,7 +9,7 @@ import com.getjoinery.android.MultipartFile
  * Thin typed face over the `joinery_ai/chat_*` actions (the native chat
  * surface). Every call rides the app's session key through [ApiClient];
  * conversations are owner-scoped entirely server-side. Turns run detached on
- * the server, so `send`/`confirm` return a poll handle and `poll` delivers
+ * the server, so `send`/`goOn` return a poll handle and `poll` delivers
  * the streaming result — mirroring the web reader's send-then-poll transport.
  */
 class ChatApi(val client: ApiClient) {
@@ -70,7 +70,7 @@ class ChatApi(val client: ApiClient) {
             }
             envelope = client.submitMultipart("joinery_ai/chat_send", fields, files)
         }
-        return ChatSendResult.from(envelope["data"]) ?: throw JoineryApiError.Malformed
+        return sendResult(envelope)
     }
 
     /** The model catalog and default control values for the settings sheet. */
@@ -101,18 +101,55 @@ class ChatApi(val client: ApiClient) {
         return ChatPollResult.from(envelope["data"]) ?: throw JoineryApiError.Malformed
     }
 
-    /** Resolve a proposed action (`confirm` | `cancel`); the turn resumes on
-     *  the same message id, polled like a send. */
-    suspend fun confirm(conversationId: Int, messageId: Int, decision: String): ChatSendResult {
+    /** What this conversation proposed and is still waiting for an answer,
+     *  newest first. */
+    suspend fun queuedActions(conversationId: Int): List<ChatQueuedAction> {
         val envelope = client.submitAction(
-            "joinery_ai/chat_confirm",
+            "joinery_ai/ai_actions_list",
             JsonValue.obj(
                 "conversation_id" to JsonValue.Num(conversationId.toDouble()),
-                "message_id" to JsonValue.Num(messageId.toDouble()),
-                "decision" to JsonValue.Str(decision),
+                "status" to JsonValue.Str("pending"),
             ),
         )
-        return ChatSendResult.from(envelope["data"]) ?: throw JoineryApiError.Malformed
+        return (envelope["data"]?.get("actions")?.arrayValue ?: emptyList())
+            .mapNotNull { ChatQueuedAction.from(it) }
+    }
+
+    /** Answer one waiting action. An approved one runs inside this call, as the
+     *  person; the card comes back with what became of it. */
+    suspend fun resolveAction(actionId: Int, approve: Boolean): ChatQueuedAction {
+        val envelope = client.submitAction(
+            "joinery_ai/ai_action_resolve",
+            JsonValue.obj(
+                "action_id" to JsonValue.Num(actionId.toDouble()),
+                "resolution" to JsonValue.Str(if (approve) "approve" else "decline"),
+            ),
+        )
+        return ChatQueuedAction.from(envelope["data"]?.get("card")) ?: throw JoineryApiError.Malformed
+    }
+
+    /** Start the turn that reads what an approved action brought back: a send
+     *  with no message of the person's. */
+    suspend fun goOn(conversationId: Int): ChatSendResult {
+        val envelope = client.submitAction(
+            "joinery_ai/chat_send",
+            JsonValue.obj(
+                "conversation_id" to JsonValue.Num(conversationId.toDouble()),
+                "continue" to JsonValue.Bool(true),
+            ),
+        )
+        return sendResult(envelope)
+    }
+
+    /** A protected chat whose vault is locked starts no turn: the server says
+     *  so in words, which the caller shows. */
+    private fun sendResult(envelope: JsonValue): ChatSendResult {
+        val data = envelope["data"]
+        if (data?.get("locked")?.boolValue == true) {
+            throw JoineryApiError.Server("VaultLocked",
+                data["message"]?.stringValue ?: "Unlock your vault to continue this protected chat.", 200)
+        }
+        return ChatSendResult.from(data) ?: throw JoineryApiError.Malformed
     }
 
     /** Delete a turn; returns the ids the server actually removed (a user
