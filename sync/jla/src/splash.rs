@@ -212,7 +212,9 @@ impl Runners {
 
     /// The same for a request another computer sent, in any of the ways
     /// `others` takes, as it was written.
+    /// An answer with a web search in it takes several of these in one turn.
     pub fn pass(&self, path: &str, model: &str, body: &str, turn: &Arc<Turn>) -> OllamaResult<Reply> {
+        turn.with_splash.store(false, Ordering::Relaxed);
         let send = |c: ChatClient, parts: &ModelParts| {
             let settings: Vec<(String, Value)> = parts.sampling.iter().map(|(name, value)| (name.clone(), as_splash_reads(*value))).collect();
             c.pass(path, &with_settings(body, &settings), turn)
@@ -761,6 +763,15 @@ pub(crate) mod tests {
     pub(crate) const FROM_OLLAMA: &str = "data: {\"choices\":[{\"delta\":{\"content\":\"from ollama\"}}]}\n\ndata: [DONE]\n\n";
 
     impl Splash {
+        pub(crate) fn rests(&self) -> bool {
+            self.resting()
+        }
+
+        /// As if it had failed `n` times in a row.
+        pub(crate) fn count(&self, n: u32) {
+            self.health.lock().unwrap().failures = n;
+        }
+
         pub(crate) fn failures(&self) -> u32 {
             self.health.lock().unwrap().failures
         }
@@ -870,6 +881,23 @@ pub(crate) mod tests {
             }
             let mut say = |text: &str| stream.write_all(text.as_bytes()).and_then(|()| stream.flush()).is_ok();
             say("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n");
+            if let Some(then) = mode.strip_prefix("searches") {
+                let event = |data: Value| format!("event: {}\ndata: {data}\n\n", data["type"].as_str().unwrap());
+                let searched = body["input"].to_string().contains("function_call_output");
+                let item = if searched { json!({"type": "message", "role": "assistant", "content": []}) } else { json!({"type": "function_call", "call_id": "c", "name": "web_search", "arguments": "{\"query\":\"x\"}"}) };
+                say(&event(json!({"type": "response.created", "response": {"id": "r"}})));
+                say(&event(json!({"type": "response.output_item.added", "output_index": 0, "item": item})));
+                if searched && then == ", then dies" {
+                    say(&event(json!({"type": "response.output_text.delta", "output_index": 0, "delta": "Half an"})));
+                    std::process::exit(9);
+                }
+                say(&event(json!({"type": "response.output_item.done", "output_index": 0, "item": item})));
+                say(&event(json!({"type": "response.completed", "response": {"id": "r", "status": "completed", "output": [item]}})));
+                if then == " once" {
+                    std::process::exit(9);
+                }
+                return;
+            }
             say(": splash-keepalive\n\n");
             while mode == "silent" && say(": splash-keepalive\n\n") {
                 std::thread::sleep(Duration::from_millis(200));

@@ -19,7 +19,9 @@
 //! one (`PATHS`), which Ollama and Splash both speak. The request goes to them
 //! as it was written, with none of its headers, and the answer comes back
 //! piece by piece. Only tools that the maker of a program runs on its own
-//! servers are left out (`without_hosted_tools`): nobody here can. Nothing of either is written to disk or to a log. Ollama
+//! servers are left out (`without_hosted_tools`): nobody here can. In the place
+//! of a web search the model gets one of ours, when something here can search
+//! (`search`). Nothing of either is written to disk or to a log. Ollama
 //! and Splash themselves stay on the loopback address.
 //!
 //! **One address for any program.** Some have no box for a key, some want one
@@ -49,6 +51,7 @@
 
 use crate::agent::{Command, Status};
 use crate::direct::Reply;
+use crate::search::{self, Offered, Search};
 use crate::splash::{Runners, Turn};
 use jd_platform::control::new_token;
 use serde::{Deserialize, Serialize};
@@ -192,6 +195,8 @@ pub(crate) struct Question {
     streamed: bool,
     /// The model's window, when the program that asks does not know it.
     untold: Option<u64>,
+    /// The web search it offered, which was left out of the body.
+    offered: Option<Offered>,
 }
 
 /// Who waits for the answer to a `Question`.
@@ -803,10 +808,16 @@ impl Question {
             body = with_model(&body, &model);
             untold = window;
         }
-        if let Some(rest) = without_hosted_tools(&body) {
+        let mut offered = None;
+        if let Some((rest, search)) = without_hosted_tools(&body) {
+            body = rest;
+            // The third way to ask has no such search.
+            offered = search.filter(|_| path != PATHS[0]);
+        }
+        if let Some(rest) = without_past_searches(path, &body) {
             body = rest;
         }
-        Ok(Question { path, model, body, streamed, untold })
+        Ok(Question { path, model, body, streamed, untold, offered })
     }
 }
 
@@ -947,7 +958,7 @@ impl Asked {
     /// The question, to be answered to `self`.
     fn take(&mut self) -> Question {
         let q = &mut self.question;
-        Question { path: q.path, model: std::mem::take(&mut q.model), body: std::mem::take(&mut q.body), streamed: q.streamed, untold: q.untold }
+        Question { path: q.path, model: std::mem::take(&mut q.model), body: std::mem::take(&mut q.body), streamed: q.streamed, untold: q.untold, offered: q.offered.take() }
     }
 
     /// On a thread of its own, because `refuse` lingers and the agent has work.
@@ -991,7 +1002,7 @@ impl Asker for Asked {
     }
 }
 
-enum Piece {
+pub(crate) enum Piece {
     Head(u16, String),
     /// Some of the answer, and whether the model said something in it.
     Some(Vec<u8>, bool),
@@ -1001,20 +1012,21 @@ enum Piece {
 }
 
 /// Have the model answer one request, and pass the answer on as it comes.
-pub fn answer(runners: &Runners, mut asked: Asked) {
+/// `search` is what can search the web for it.
+pub fn answer(runners: &Runners, mut asked: Asked, search: Search) {
     let question = asked.take();
-    answer_to(runners, question, asked)
+    answer_to(runners, question, asked, search)
 }
 
-pub(crate) fn answer_to(runners: &Runners, question: Question, asker: impl Asker) {
-    answer_within(runners, question, asker, SILENT_LIMIT, WHOLE_LIMIT)
+pub(crate) fn answer_to(runners: &Runners, question: Question, asker: impl Asker, search: Search) {
+    answer_within(runners, question, asker, search, SILENT_LIMIT, WHOLE_LIMIT)
 }
 
-fn answer_within(runners: &Runners, question: Question, mut asker: impl Asker, silent_limit: Duration, whole_limit: Duration) {
+fn answer_within(runners: &Runners, question: Question, mut asker: impl Asker, search: Search, silent_limit: Duration, whole_limit: Duration) {
     if asker.over() {
         return;
     }
-    let Question { path, model, body, streamed, untold } = question;
+    let Question { path, model, body, streamed, untold, offered } = question;
     let turn = Arc::new(Turn::default());
     let (tx, rx) = mpsc::channel();
     {
@@ -1024,9 +1036,15 @@ fn answer_within(runners: &Runners, question: Question, mut asker: impl Asker, s
         let filling = untold.map(Filling::new);
         std::thread::spawn(move || {
             let mut events = Events::default();
-            let last = match runners.pass(path, &model, &body, &turn) {
-                Ok(reply) => pass_on(reply, &turn, &tx, &mut events, filling),
-                Err(e) => Piece::Refused(e.0),
+            let last = match offered.filter(|_| search.can()) {
+                Some(offered) => {
+                    let asked = search::Asked { path, model: &model, body: &body, offered, search };
+                    search::answer(&runners, asked, &turn, &tx, &mut events, filling)
+                }
+                None => match runners.pass(path, &model, &body, &turn) {
+                    Ok(reply) => pass_on(reply, &turn, &tx, &mut events, filling),
+                    Err(e) => Piece::Refused(e.0),
+                },
             };
             // Before the agent is told, as in `relay`: Splash is stopped first.
             match &last {
@@ -1144,7 +1162,7 @@ fn pass_on(reply: Reply, turn: &Turn, tx: &Sender<Piece>, events: &mut Events, f
 /// left in it. Such a program sums up what was said once the tokens used come
 /// near the window of the model it asked for, so then it is told of more than
 /// any model holds. That is the only event changed.
-struct Filling {
+pub(crate) struct Filling {
     /// From this many tokens on: a quarter of the window is left for what a
     /// tool puts out, the answer, and the summing up.
     from: u64,
@@ -1159,7 +1177,7 @@ impl Filling {
     }
 
     /// What to hand on for `data`: whole lines.
-    fn pass(&mut self, data: &[u8]) -> Vec<u8> {
+    pub(crate) fn pass(&mut self, data: &[u8]) -> Vec<u8> {
         let mut out = Vec::new();
         for part in data.split_inclusive(|b| *b == b'\n') {
             self.line.extend_from_slice(part);
@@ -1197,7 +1215,7 @@ impl Filling {
 /// Follows a stream of events for three things: is the model saying something,
 /// did the answer come to its end, and did the program say that it failed?
 #[derive(Default)]
-struct Events {
+pub(crate) struct Events {
     line: Vec<u8>,
     /// The name of the event under way.
     event: String,
@@ -1207,7 +1225,7 @@ struct Events {
 
 impl Events {
     /// Take in what came; true when some of it was said by the model.
-    fn hear(&mut self, data: &[u8]) -> bool {
+    pub(crate) fn hear(&mut self, data: &[u8]) -> bool {
         let mut spoke = false;
         for b in data {
             if *b == b'\n' {
@@ -1276,25 +1294,83 @@ fn with_model(body: &str, model: &str) -> String {
 /// `body` without the tools that run on the servers of a program's maker, such
 /// as OpenAI's and Anthropic's web search: Splash refuses a request with one, and
 /// no model here could use it. What the program runs itself has one of these
-/// types or none. None when there is nothing to leave out.
-fn without_hosted_tools(body: &str) -> Option<String> {
+/// types or none. With it comes the web search that was among them, unless the
+/// program has a tool of its own by that name. None when there is nothing to leave out.
+fn without_hosted_tools(body: &str) -> Option<(String, Option<Offered>)> {
     let named: BTreeMap<String, &RawValue> = serde_json::from_str(body).ok()?;
     let tools: Vec<&RawValue> = serde_json::from_str(named.get("tools")?.get()).ok()?;
-    let own = |tool: &&&RawValue| {
-        let tool: Value = serde_json::from_str(tool.get()).unwrap_or_default();
-        tool["type"].as_str().is_none_or(|t| ["function", "custom", "namespace"].contains(&t))
-    };
-    let kept: Vec<&str> = tools.iter().filter(own).map(|t| t.get()).collect();
+    let (mut kept, mut offered, mut own_search) = (Vec::new(), None, false);
+    for raw in &tools {
+        let tool: Value = serde_json::from_str(raw.get()).unwrap_or_default();
+        if tool["type"].as_str().is_none_or(|t| ["function", "custom", "namespace"].contains(&t)) {
+            // The tools of a server the person added come together, in one of that server's.
+            let within = tool["tools"].as_array().into_iter().flatten();
+            own_search |= within.chain([&tool]).any(|t| t["name"] == search::TOOL);
+            kept.push(raw.get());
+        } else {
+            offered = offered.or_else(|| Offered::read(&tool));
+        }
+    }
     if kept.len() == tools.len() {
         return None;
     }
-    // Which of them to use is no question any more when none is left.
-    let others = named.iter().filter(|(n, _)| *n != "tools" && (*n != "tool_choice" || !kept.is_empty()));
+    // Which of them to use is no question any more when none is left, or when
+    // the one that is named is gone.
+    let chosen: Value = named.get("tool_choice").and_then(|c| serde_json::from_str(c.get()).ok()).unwrap_or_default();
+    let gone = kept.is_empty() || chosen["type"].as_str().is_some_and(|t| t.starts_with(search::TOOL)) || chosen["name"] == search::TOOL && !own_search;
+    let others = named.iter().filter(|(n, _)| *n != "tools" && (*n != "tool_choice" || !gone));
     let mut parts: Vec<String> = others.map(|(n, v)| format!("{}:{v}", json!(n))).collect();
     if !kept.is_empty() {
         parts.push(format!("\"tools\":[{}]", kept.join(",")));
     }
-    Some(format!("{{{}}}", parts.join(",")))
+    Some((format!("{{{}}}", parts.join(",")), offered.filter(|_| !own_search)))
+}
+
+/// `body` without the searches made earlier in the chat, which Splash refuses
+/// the whole request for: the answer that came of them stays. None when there is none.
+fn without_past_searches(path: &str, body: &str) -> Option<String> {
+    let gone = ["web_search_call", "server_tool_use", "web_search_tool_result"];
+    // Most requests are long and have none.
+    if !gone.iter().any(|t| body.contains(t)) {
+        return None;
+    }
+    let named: BTreeMap<String, &RawValue> = serde_json::from_str(body).ok()?;
+    let is_search = |raw: &RawValue| {
+        #[derive(Deserialize)]
+        struct Part {
+            #[serde(default)]
+            r#type: String,
+        }
+        serde_json::from_str::<Part>(raw.get()).is_ok_and(|p| gone.contains(&p.r#type.as_str()))
+    };
+    let list_name = if path == PATHS[1] { "input" } else { "messages" };
+    let list: Vec<&RawValue> = serde_json::from_str(named.get(list_name)?.get()).ok()?;
+    let mut kept: Vec<String> = Vec::new();
+    let mut found = false;
+    for raw in &list {
+        if is_search(raw) {
+            found = true;
+            continue;
+        }
+        let message: BTreeMap<String, &RawValue> = serde_json::from_str(raw.get()).unwrap_or_default();
+        let blocks: Vec<&RawValue> = message.get("content").and_then(|c| serde_json::from_str(c.get()).ok()).unwrap_or_default();
+        let rest: Vec<&str> = blocks.iter().filter(|b| !is_search(b)).map(|b| b.get()).collect();
+        if rest.len() == blocks.len() {
+            kept.push(raw.get().into());
+            continue;
+        }
+        found = true;
+        // A message of nothing else goes as a whole.
+        if !rest.is_empty() {
+            let others = message.iter().filter(|(n, _)| *n != "content").map(|(n, v)| format!("{}:{v},", json!(n)));
+            kept.push(format!("{{{}\"content\":[{}]}}", others.collect::<String>(), rest.join(",")));
+        }
+    }
+    if !found {
+        return None;
+    }
+    let others = named.iter().filter(|(n, _)| *n != list_name).map(|(n, v)| format!("{}:{v},", json!(n)));
+    Some(format!("{{{}\"{list_name}\":[{}]}}", others.collect::<String>(), kept.join(",")))
 }
 
 #[cfg(test)]
@@ -1311,7 +1387,7 @@ pub(crate) mod tests {
 
     fn answer_in(runners: &Runners, mut asked: Asked, silent_limit: Duration, whole_limit: Duration) {
         let question = asked.take();
-        answer_within(runners, question, asked, silent_limit, whole_limit)
+        answer_within(runners, question, asked, Search::default(), silent_limit, whole_limit)
     }
 
     /// An app letting other computers in at a free port, with `model` ready.
@@ -1524,7 +1600,7 @@ pub(crate) mod tests {
         // The order, the spaces and a number no float holds stay.
         let body = format!(r#"{{ "z": 12345678901234567890123, "model": "{MODEL}", "a":[1, 2]}}"#);
         let (stream, asked) = app.asked(&body);
-        answer(&runners, asked);
+        answer(&runners, asked, Search::default());
         assert_eq!(sent.recv().unwrap(), format!("/v1/responses {body}"));
         let said = rest_of(stream);
         assert!(said.starts_with("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n"), "{said}");
@@ -1547,7 +1623,7 @@ pub(crate) mod tests {
         let body = format!(r#"{{"model":"{MODEL}"}}"#);
         let run = |pieces| {
             let (stream, asked) = app.asked(&body);
-            answer(&ollama(pieces).0, asked);
+            answer(&ollama(pieces).0, asked, Search::default());
             rest_of(stream)
         };
         let said = run(vec![STREAM, SPOKEN]);
@@ -1572,7 +1648,7 @@ pub(crate) mod tests {
         let (runners, sent, hung_up) = long();
         let (stream, asked) = app.asked(&body);
         let started = Instant::now();
-        let answering = std::thread::spawn(move || answer(&runners, asked));
+        let answering = std::thread::spawn(move || answer(&runners, asked, Search::default()));
         sent.recv().unwrap();
         drop(stream);
         answering.join().unwrap();
@@ -1584,11 +1660,11 @@ pub(crate) mod tests {
         let (stream, asked) = app.asked(&body);
         drop(stream);
         std::thread::sleep(Duration::from_millis(50));
-        answer(&runners, asked);
+        answer(&runners, asked, Search::default());
         assert!(sent.try_recv().is_err());
 
         let (stream, asked) = app.asked(&body);
-        let answering = std::thread::spawn(move || answer(&runners, asked));
+        let answering = std::thread::spawn(move || answer(&runners, asked, Search::default()));
         sent.recv().unwrap();
         app.others.switch_off().unwrap();
         answering.join().unwrap();
@@ -1654,7 +1730,7 @@ pub(crate) mod tests {
 
         let (runners, sent, closed) = mute();
         let (stream, asked) = app.asked(&format!(r#"{{"model":"{MODEL}"}}"#));
-        let answering = std::thread::spawn(move || answer(&runners, asked));
+        let answering = std::thread::spawn(move || answer(&runners, asked, Search::default()));
         sent.recv().unwrap();
         assert!(!closed.load(Ordering::SeqCst));
         drop(stream);
@@ -2037,7 +2113,7 @@ pub(crate) mod tests {
             let mut stream = app.connect("127.0.0.1").unwrap();
             stream.write_all(format!("POST /{}/v1/responses HTTP/1.1\r\nAuthorization: Bearer theirs\r\nContent-Length: 2\r\n\r\n{{}}", app.key).as_bytes()).unwrap();
             let Ok(Command::Answer(asked)) = app.commands.recv_timeout(Duration::from_secs(10)) else { panic!("it did not reach the agent") };
-            answer(&ollama(vec![ollama_says]).0, asked);
+            answer(&ollama(vec![ollama_says]).0, asked, Search::default());
             rest_of(stream)
         };
         refused(&ask("HTTP/1.1 500 X\r\nContent-Length: 28\r\n\r\n{\"error\":\"the runner stopped\"}"), "the runner stopped");
@@ -2092,7 +2168,7 @@ pub(crate) mod tests {
         let answered = |untold| {
             let (stream, mut asked) = app.asked(&format!(r#"{{"model":"{MODEL}","stream":true}}"#));
             asked.question.untold = untold;
-            answer(&ollama(vec![STREAM, SPOKEN, "event: response.completed\ndata: {\"response\":{\"usage\":{\"total_", "tokens\":60000,\"output_tokens\":5}}}\n\n"]).0, asked);
+            answer(&ollama(vec![STREAM, SPOKEN, "event: response.completed\ndata: {\"response\":{\"usage\":{\"total_", "tokens\":60000,\"output_tokens\":5}}}\n\n"]).0, asked, Search::default());
             rest_of(stream)
         };
         let said = answered(Some(65536));
@@ -2123,7 +2199,7 @@ pub(crate) mod tests {
         let through = |pieces: &[&'static str]| {
             let (stream, mut asked) = app.asked(&format!(r#"{{"model":"{MODEL}","stream":true}}"#));
             asked.question.untold = Some(65536);
-            answer(&ollama([&[STREAM], pieces].concat()).0, asked);
+            answer(&ollama([&[STREAM], pieces].concat()).0, asked, Search::default());
             unchunked(&rest_of(stream))
         };
         // The second piece ends no line, and nor does the third.
@@ -2236,7 +2312,7 @@ pub(crate) mod tests {
             let body = r#"{"model":"known","stream":true,"messages":[{"role":"user","content":"hello"}]}"#;
             stream.write_all(app.post("/v1/chat/completions", body).as_bytes()).unwrap();
             let Ok(Command::Answer(asked)) = app.commands.recv_timeout(Duration::from_secs(10)) else { panic!("it did not reach the agent") };
-            answer(&rig.runners, asked);
+            answer(&rig.runners, asked, Search::default());
             rest_of(stream)
         };
         // Neither an answer in one piece that takes long nor one without an end

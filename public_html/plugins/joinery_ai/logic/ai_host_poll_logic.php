@@ -17,6 +17,10 @@
  * is handed over once, to a check-in that is not made during a job, and only
  * while the computer still offers that very version.
  *
+ * `web_search` says whether this site makes web searches for the programs that
+ * use the computer's AI (ai_host_search).
+ *
+ * @version 1.6.0 - says whether this site searches the web for programs (web_search)
  * @version 1.5.0 - reads the report's updates, and hands over the update an admin asked for (do_update)
  * @version 1.4.1 - a name another endpoint declares is not made the site's default model
  * @version 1.4.0 - the report's answers_programs: this computer is handed the requests of computers that use this site's AI
@@ -137,6 +141,7 @@ function ai_host_poll_logic(array $input): LogicResult {
 		'optional_models' => $profile ? AiHostProfiles::optionalFor(...$computer) : array(),
 		'ollama_env' => AiHostProfiles::ollamaEnv($profile, $computer[0]),
 		'do_update'  => $do_update,
+		'web_search' => WebSearch::offered(),
 		'job'        => $job,
 		'poll_after' => 2,
 	));

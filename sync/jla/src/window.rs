@@ -150,9 +150,19 @@ impl Window {
                 rule.widthAnchor().constraintEqualToConstant(WIDTH - 2.0 * EDGE).setActive(true);
             }
             let row = stack(mtm, NSUserInterfaceLayoutOrientation::Horizontal, 8.0);
+            let mut buttons = Vec::new();
+            for b in &item.buttons {
+                // SAFETY: the delegate lives as long as the window, and `pressed:` takes the button.
+                let button = unsafe { NSButton::buttonWithTitle_target_action(&NSString::from_str(&b.label), Some(&self.delegate), Some(sel!(pressed:)), mtm) };
+                button.setTag(acts.len() as isize);
+                button.setEnabled(b.enabled);
+                acts.push(b.act.clone());
+                buttons.push(button);
+            }
             if !item.text.is_empty() {
-                // Beside two buttons; a longer row of them goes under the words.
-                let beside = !item.buttons.is_empty() && item.buttons.len() < 3;
+                // Beside up to two buttons that fit there; others go under the words.
+                let wide: f64 = buttons.iter().map(|b| b.fittingSize().width + 8.0).sum();
+                let beside = !buttons.is_empty() && buttons.len() < 3 && 300.0 + wide <= WIDTH - 2.0 * EDGE;
                 let text = label(mtm, &item.text, if beside { 300.0 } else { WIDTH - 2.0 * EDGE });
                 if beside {
                     text.widthAnchor().constraintEqualToConstant(300.0).setActive(true);
@@ -161,13 +171,8 @@ impl Window {
                     all.addArrangedSubview(&text);
                 }
             }
-            for b in &item.buttons {
-                // SAFETY: the delegate lives as long as the window, and `pressed:` takes the button.
-                let button = unsafe { NSButton::buttonWithTitle_target_action(&NSString::from_str(&b.label), Some(&self.delegate), Some(sel!(pressed:)), mtm) };
-                button.setTag(acts.len() as isize);
-                button.setEnabled(b.enabled);
-                acts.push(b.act.clone());
-                row.addArrangedSubview(&button);
+            for button in &buttons {
+                row.addArrangedSubview(button);
             }
             if !item.buttons.is_empty() {
                 all.addArrangedSubview(&row);

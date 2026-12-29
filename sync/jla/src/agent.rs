@@ -65,6 +65,7 @@ use crate::ollama::Ollama;
 use crate::others::{self, Asked};
 use crate::profiles::{self, Computer};
 use crate::relay::{self, Outcome};
+use crate::search::{self, Brave, Search, Searcher};
 use crate::site::{LinkPoll, LinkStart, Site, SiteError};
 use crate::splash::{Runners, Splash};
 use crate::store::{self, Followed, Password, SavedSite, Store};
@@ -139,6 +140,23 @@ pub struct Status {
     pub updates: Vec<Offer>,
     /// There may be a newer app that this one cannot check.
     pub app_unchecked: bool,
+    /// Who searches the web for programs; None while that cannot be known.
+    pub search: Option<Searching>,
+}
+
+/// Who searches the web for the programs that ask here, by their addresses.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Searching {
+    /// The site that does.
+    pub site: Option<String>,
+    /// There is a key for it in this app.
+    pub key: bool,
+    /// The site that would, were it to be reached now.
+    pub away: Option<String>,
+    /// The site where it can be switched on, when none does it.
+    pub could: Option<String>,
+    /// One that cannot until it is updated, when none could.
+    pub too_old: Option<String>,
 }
 
 pub enum Command {
@@ -157,6 +175,9 @@ pub enum Command {
     Update(What, String),
     /// Not now.
     PutOff(What),
+    /// Search the web for programs with this key of the person's, once it has worked.
+    SearchKey(String),
+    SearchKeyRemove,
     /// Answer what a program on another computer asked.
     Answer(Asked),
     Quit,
@@ -197,6 +218,9 @@ struct Paired {
     answered: bool,
     /// When a program's request through it was last answered.
     program: Option<Instant>,
+    /// Does it search the web for programs? None until it said, which one that
+    /// is too old never does.
+    searches: Option<bool>,
 }
 
 impl Paired {
@@ -254,6 +278,12 @@ pub struct Agent {
     extras: Vec<Value>,
     extras_read: Option<Instant>,
     slot_tried: Instant,
+    /// The person's own key for web searches.
+    search_key: Option<String>,
+    /// Whether there is one could not be read.
+    search_key_unread: bool,
+    /// Where Brave is.
+    brave: String,
     /// Its own model, while that can be asked.
     ready: Option<String>,
     looked: Option<Looked>,
@@ -304,7 +334,7 @@ pub const WAITS_FOR_SIGN_INS: &str = if cfg!(target_os = "macos") {
 /// The status before anything is known.
 pub fn first_status() -> Arc<Mutex<Status>> {
     let state = State::Preparing { percent: 0, detail: "Starting".into() };
-    Arc::new(Mutex::new(Status { state, sites: Vec::new(), model: None, runner: None, extras: Vec::new(), models: Vec::new(), window: None, updates: Vec::new(), app_unchecked: false }))
+    Arc::new(Mutex::new(Status { state, sites: Vec::new(), model: None, runner: None, extras: Vec::new(), models: Vec::new(), window: None, updates: Vec::new(), app_unchecked: false, search: None }))
 }
 
 /// Do `read`, which uses the credential store, and say in `status` that the
@@ -357,6 +387,9 @@ impl Agent {
             extras: Vec::new(),
             extras_read: None,
             slot_tried: Instant::now(),
+            search_key: None,
+            search_key_unread: false,
+            brave: search::BRAVE.into(),
             ready: None,
             looked: None,
             dist: Arc::new(Mutex::new(Prep::Idle)),
@@ -383,7 +416,12 @@ impl Agent {
     /// Read the list and the passwords. A site whose password is not there is
     /// dropped; one whose password cannot be read is kept and says so.
     fn load_sites(&mut self) {
-        let passwords = while_it_waits(&self.status, || self.store.passwords());
+        let secrets = while_it_waits(&self.status, || self.store.secrets());
+        self.search_key_unread = secrets.is_err();
+        let passwords = secrets.map(|(passwords, key)| {
+            self.search_key = key;
+            passwords
+        });
         let mut kept: Vec<Paired> = Vec::new();
         for saved in self.store.sites() {
             let old = self.sites.iter().position(|p| p.saved.id == saved.id).map(|i| self.sites.remove(i));
@@ -460,6 +498,48 @@ impl Agent {
         s.sites = sites;
         s.model = self.profile_model.clone();
         s.runner = self.runner_note();
+        s.search = self.searching();
+    }
+
+    /// The first site that searches the web for programs, if it can be reached.
+    fn search_site(&self) -> Option<&Paired> {
+        self.sites.iter().find(|p| p.searches == Some(true) && !matches!(p.standing, Standing::Unreachable(_)))
+    }
+
+    /// Who searches for a program that asks here: a site first, then the key.
+    fn searchers(&self) -> Vec<Searcher> {
+        let site = self.search_site().map(|p| Searcher::Site(p.client.clone()));
+        let key = self.search_key.as_ref().map(|k| Searcher::Key(Brave::at(&self.brave, k)));
+        site.into_iter().chain(key).collect()
+    }
+
+    fn searching(&self) -> Option<Searching> {
+        let site = self.search_site().map(|p| p.saved.base.clone());
+        if site.is_none() && self.search_key_unread {
+            return None;
+        }
+        let base = |p: Option<&Paired>| p.map(|p| p.saved.base.clone()).filter(|_| site.is_none());
+        let away = base(self.sites.iter().find(|p| p.searches == Some(true)));
+        let is_old = |p: &Paired| p.answered && p.searches.is_none();
+        let could = base(self.sites.iter().find(|p| !is_old(p)));
+        let too_old = base(self.sites.first()).filter(|_| could.is_none());
+        Some(Searching { site, key: self.search_key.is_some(), away, could, too_old })
+    }
+
+    /// Keep `key` for web searches, if it works.
+    fn take_search_key(&mut self, key: &str) {
+        let kept = Brave::at(&self.brave, key).check().and_then(|()| self.store.set_search_key(Some(key.trim())));
+        match kept {
+            Ok(()) => self.search_key = Some(key.trim().into()),
+            Err(why) => self.notice = Some(format!("The Brave key was not kept. {why}")),
+        }
+    }
+
+    fn remove_search_key(&mut self) {
+        match self.store.set_search_key(None) {
+            Ok(()) => self.search_key = None,
+            Err(why) => self.notice = Some(format!("The Brave key could not be removed: {why}")),
+        }
     }
 
     /// Which program answers for the computer's own model, in a line.
@@ -520,6 +600,8 @@ impl Agent {
             Command::Update(what, version) => {
                 self.updates.start(what, &version);
             }
+            Command::SearchKey(key) => self.take_search_key(&key),
+            Command::SearchKeyRemove => self.remove_search_key(),
             Command::PutOff(what) => self.updates.put_off(&self.store, what),
             Command::Answer(_) | Command::Quit => {}
         }
@@ -528,7 +610,8 @@ impl Agent {
     /// One turn of the loop; returns how long to wait before the next.
     pub fn step(&mut self) -> Duration {
         self.step_pairing();
-        if self.sites.iter().any(|p| p.standing == Standing::Unreadable) && self.slot_tried.elapsed() >= RETRY_SLOT_AFTER {
+        let unread = self.search_key_unread || self.sites.iter().any(|p| p.standing == Standing::Unreadable);
+        if unread && self.slot_tried.elapsed() >= RETRY_SLOT_AFTER {
             while_it_waits(&self.status, || self.store.reopen_slot());
             self.load_sites();
             // After the read, which may have waited for a person: a minute from the answer.
@@ -639,7 +722,8 @@ impl Agent {
         self.set_state(State::Working);
         let prep = self.prep.lock().unwrap().clone();
         let runners = self.runners();
-        self.while_busy(None, &prep, Some(&own), |_| others::answer(&runners, asked));
+        let search = Search::new(self.searchers(), self.status.lock().unwrap().window);
+        self.while_busy(None, &prep, Some(&own), |_| others::answer(&runners, asked, search));
         self.all_due();
         self.set_state(State::Ready);
     }
@@ -675,6 +759,7 @@ impl Agent {
         if let Some(version) = data["do_update"].as_str() {
             self.updates.start(What::Ollama, version);
         }
+        p.searches = data["web_search"].as_bool();
         p.optional = data["optional_models"].as_array().cloned().unwrap_or_default();
         if data["profile"].is_object() {
             p.offer = Some((data["profile"].clone(), env_of(&data["ollama_env"])));
@@ -771,7 +856,9 @@ impl Agent {
             let s = self.status.lock().unwrap();
             (s.models.clone(), s.window)
         };
-        self.while_busy(Some(i), prep, ready_model, |sites| relay::run_program_job(&sites[i].client, &runners, job, &models, window))
+        self.while_busy(Some(i), prep, ready_model, |sites| {
+            relay::run_program_job(&sites[i].client, &runners, job, &models, window, sites[i].searches == Some(true))
+        })
     }
 
     /// Do `doing`, for site `i` or for another computer. Meanwhile the other
@@ -924,6 +1011,7 @@ impl Agent {
             return;
         }
         self.sites.clear();
+        self.search_key = None;
         self.followed = None;
         self.last_served = 0;
     }
@@ -1305,6 +1393,7 @@ fn new_paired(saved: &SavedSite) -> Paired {
         optional: Vec::new(),
         answered: false,
         program: None,
+        searches: None,
     }
 }
 
@@ -2315,5 +2404,121 @@ mod tests {
         }
         let first = ollama.seen.lock().unwrap().iter().find(|(p, _)| p == "/api/pull").map(|(_, b)| b.to_string()).unwrap();
         assert!(first.contains("theirs"), "{first}");
+    }
+
+    /// A site that answers every check-in with `word` about web searches.
+    fn site_that_searches(word: Value) -> Stand {
+        stand(move |path, _| {
+            let mut data = json!({"profile": {"key": "k", "model": OWN}, "job": null});
+            if path.ends_with("/ai_host_poll") && !word.is_null() {
+                data["web_search"] = word.clone();
+            }
+            (200, json!({"data": data}).to_string())
+        })
+    }
+
+    #[test]
+    fn a_site_searches_before_the_key_and_each_is_shown() {
+        let ollama = pretend_ollama(Duration::ZERO);
+        let (old, off, on) = (site_that_searches(Value::Null), site_that_searches(json!(false)), site_that_searches(json!(true)));
+        let shown = |agent: &Agent| agent.status.lock().unwrap().search.clone().unwrap();
+        let at = |s: &Stand| Some(s.base.clone());
+        let kinds = |agent: &Agent| agent.searchers().iter().map(|s| if matches!(s, Searcher::Site(_)) { "site" } else { "key" }).collect::<Vec<_>>();
+        let key = "BSA-the-key";
+
+        let (mut agent, _) = agent_for("search-none", &[], &ollama);
+        steps(&mut agent, 2);
+        assert_eq!((shown(&agent), kinds(&agent)), (Searching::default(), vec![]));
+
+        let (mut agent, _) = agent_for("search-old", &[&old], &ollama);
+        steps(&mut agent, 2);
+        assert_eq!((shown(&agent), kinds(&agent)), (Searching { too_old: at(&old), ..Searching::default() }, vec![]));
+
+        let (mut agent, _) = agent_for("search-off", &[&old, &off], &ollama);
+        agent.store.set_search_key(Some(key)).unwrap();
+        agent.load_sites();
+        steps(&mut agent, 2);
+        assert_eq!((shown(&agent), kinds(&agent)), (Searching { key: true, could: at(&off), ..Searching::default() }, vec!["key"]));
+
+        let (mut agent, _) = agent_for("search-on", &[&off, &on], &ollama);
+        agent.store.set_search_key(Some(key)).unwrap();
+        agent.load_sites();
+        steps(&mut agent, 2);
+        assert_eq!((shown(&agent), kinds(&agent)), (Searching { site: at(&on), key: true, ..Searching::default() }, vec!["site", "key"]));
+        // It cannot be reached: the key, at once.
+        agent.sites[1].standing = Standing::Unreachable("x".into());
+        assert_eq!(kinds(&agent), ["key"]);
+        assert_eq!(agent.searching().unwrap().away, at(&on));
+        // Leaving a site keeps the key; removing the app does not.
+        let id = agent.sites[1].saved.id.clone();
+        agent.leave_site(&id);
+        assert_eq!(agent.store.secrets().unwrap().1.as_deref(), Some(key));
+        agent.leave_all();
+        assert_eq!((agent.store.secrets().unwrap().1, kinds(&agent)), (None, vec![]));
+    }
+
+    #[test]
+    fn a_key_is_kept_once_it_has_worked() {
+        let ollama = pretend_ollama(Duration::ZERO);
+        let brave = stand(|_, body| match body["q"].as_str() {
+            Some(_) => (200, r#"{"grounding":{"generic":[]}}"#.into()),
+            None => (400, "{}".into()),
+        });
+        let refuses = stand(|_, _| (422, r#"{"error":{"code":"SUBSCRIPTION_TOKEN_INVALID"}}"#.into()));
+        let (mut agent, _) = agent_for("search-key", &[], &ollama);
+        agent.brave = refuses.base.clone();
+        agent.command(Command::SearchKey("WRONG-KEY".into()));
+        assert_eq!((agent.store.secrets().unwrap().1, agent.searchers().len()), (None, 0));
+        assert_eq!(agent.notice.as_deref(), Some("The Brave key was not kept. Brave does not know this key."));
+
+        agent.brave = brave.base.clone();
+        agent.command(Command::SearchKey(" RIGHT-KEY\n".into()));
+        assert_eq!((agent.notice.clone(), agent.store.secrets().unwrap().1.as_deref()), (None, Some("RIGHT-KEY")));
+        steps(&mut agent, 1);
+        assert!(!format!("{:?}", agent.status.lock().unwrap()).contains("RIGHT-KEY"), "never shown");
+        // The next start has it.
+        agent.search_key = None;
+        agent.load_sites();
+        assert_eq!(agent.searchers().len(), 1);
+        agent.command(Command::SearchKeyRemove);
+        assert_eq!((agent.store.secrets().unwrap().1, agent.searchers().len()), (None, 0));
+    }
+
+    /// A request through a site is searched for by that site or by nobody.
+    #[test]
+    fn a_request_through_a_site_never_uses_the_key_or_another_site() {
+        for (word, searches) in [(json!(true), 1), (json!(false), 0)] {
+            let calls_a_tool = r#"{"id":"r","status":"completed","output":[{"type":"function_call","call_id":"c","name":"web_search","arguments":"{\"query\":\"x\"}"}]}"#;
+            let answers = r#"{"id":"r","status":"completed","output":[{"type":"message","role":"assistant","content":[]}]}"#;
+            let ollama = stand(move |path, body| match path {
+                "/v1/responses" => (200, if body["input"].to_string().contains("function_call_output") || body.get("tools").is_none() { answers } else { calls_a_tool }.into()),
+                "/api/version" => (200, r#"{"version":"0.0.0"}"#.into()),
+                "/api/tags" => (200, format!(r#"{{"models":[{{"name":"{OWN}:latest"}}]}}"#)),
+                "/api/show" => (200, r#"{"capabilities":["tools"],"model_info":{"x.context_length":4096}}"#.into()),
+                _ => (200, "{}".into()),
+            });
+            let handed = AtomicBool::new(false);
+            let through = stand(move |path, body| {
+                let job = path.ends_with("/ai_host_poll") && body["want_job"] == true && !handed.swap(true, Ordering::SeqCst);
+                let asked = r#"{"input":"x","tools":[{"type":"web_search"}]}"#;
+                let job = if job { json!({"id": 1, "model": OWN, "path": "/v1/responses", "body": asked}) } else { Value::Null };
+                (200, json!({"data": {"status": "running", "web_search": word, "pages": [], "profile": {"key": "k", "model": OWN}, "job": job}}).to_string())
+            });
+            let other = site_that_searches(json!(true));
+            let brave = stand(|_, _| (200, "{}".into()));
+            let (mut agent, _) = agent_for("search-through", &[&other, &through], &ollama);
+            agent.brave = brave.base.clone();
+            agent.store.set_search_key(Some("KEY")).unwrap();
+            agent.load_sites();
+            for _ in 0..20 {
+                steps(&mut agent, 1);
+                if calls(&through, "/ai_host_finish") > 0 {
+                    break;
+                }
+            }
+            assert_eq!(calls(&through, "/ai_host_finish"), 1);
+            assert_eq!(calls(&through, "/ai_host_search"), searches);
+            assert_eq!((calls(&other, "/ai_host_search"), brave.seen.lock().unwrap().len()), (0, 0));
+        }
     }
 }

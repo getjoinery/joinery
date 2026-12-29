@@ -31,6 +31,7 @@ pub mod ollama;
 pub mod others;
 pub mod profiles;
 pub mod relay;
+pub mod search;
 pub mod site;
 pub mod splash;
 pub mod store;

@@ -21,6 +21,11 @@ pub enum Act {
     Copy,
     NewAddress,
     AddressOff,
+    /// Open this site's settings, where web searches are switched on.
+    SearchSite(String),
+    /// Ask for a key for them.
+    SearchKey,
+    SearchKeyRemove,
     /// Update to this version.
     Update(What, String),
     PutOff(What),
@@ -143,6 +148,51 @@ fn address_item(s: &Status, address: Option<&Result<Address, String>>, computer:
     })
 }
 
+/// Who searches the web for programs, and how to have that: a site first, a key second.
+fn search_item(s: &Status) -> Option<Item> {
+    let search = s.search.as_ref().filter(|_| !s.models.is_empty())?;
+    let remove = |item: Item| if search.key { item.button("Remove the key…", Act::SearchKeyRemove) } else { item };
+    if let Some(site) = &search.site {
+        let item = Item::new(true, &format!("Programs search the web through {site}."));
+        let item = if search.key { item.note("Your Brave key is used when the site cannot.") } else { item };
+        return Some(remove(item.button("Settings…", Act::SearchSite(site.clone()))));
+    }
+    if search.key {
+        let item = Item::new(true, "Programs search the web with your Brave key.");
+        return Some(remove(match &search.away {
+            Some(site) => item.note(&format!("{site} cannot be reached now.")),
+            None => item,
+        }));
+    }
+    if let Some(site) = &search.away {
+        let item = Item::new(true, &format!("Programs search the web through {site}.")).note("It cannot be reached now, so they cannot search.");
+        return Some(item.button("Settings…", Act::SearchSite(site.clone())).button("Paste a Brave key…", Act::SearchKey));
+    }
+    let item = Item::new(true, "Programs cannot search the web yet.");
+    let item = match (&search.could, &search.too_old) {
+        (Some(site), _) => item.note(SEARCHES_GO).button(USE_YOUR_SITE, Act::SearchSite(site.clone())),
+        (None, Some(site)) => item.note(&format!("{site} cannot do this until it is updated.")),
+        (None, None) => item.note(SEARCHES_GO).button(USE_YOUR_SITE, Act::Pair),
+    };
+    Some(item.button("Paste a Brave key…", Act::SearchKey))
+}
+
+const SEARCHES_GO: &str = "Searches go to Brave, a search service.";
+const USE_YOUR_SITE: &str = "Use your Joinery site…";
+
+/// Where a site's web searches are switched on.
+pub fn search_settings(base: &str) -> String {
+    format!("{base}/admin/admin_settings_plugins?plugin=joinery_ai")
+}
+
+/// What is asked for a key.
+pub const SEARCH_KEY_QUESTION: &str = "With a key from Brave, programs that use this AI can search the web. What they search for goes to Brave.\n\n\
+     1. Make an account at api-dashboard.search.brave.com. Brave asks for a card.\n\
+     2. Choose the Search plan. $5 a month are free, about 1,000 searches.\n\
+     3. Set a monthly usage limit of 1,000, so it stays free.\n\
+     4. Make a key under API keys and paste it here. It is tried with one search.\n\n\
+     Your Brave key:";
+
 /// What is asked for a site to pair with. Whoever has none learns here what it is for.
 pub fn site_question(first: bool, computer: &str) -> String {
     let what = format!(
@@ -226,6 +276,7 @@ pub fn items(s: &Status, address: Option<&Result<Address, String>>, computer: &s
         out.push(Item::new(true, "A newer Joinery Local AI may be ready. Get it at getjoinery.com."));
     }
     out.extend(address_item(s, address, computer));
+    out.extend(search_item(s));
     let good = s.sites.iter().position(|site| site.trouble.is_empty() && !s.models.is_empty());
     for (i, site) in s.sites.iter().enumerate() {
         out.push(
@@ -260,7 +311,7 @@ pub fn items(s: &Status, address: Option<&Result<Address, String>>, computer: &s
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agent::{first_status, Extra, SiteStatus};
+    use crate::agent::{first_status, Extra, Searching, SiteStatus};
 
     fn acts(items: &[Item]) -> Vec<Act> {
         items.iter().flat_map(|i| i.buttons.iter().map(|b| b.act.clone())).collect()
@@ -311,6 +362,37 @@ mod tests {
         s.models.clear();
         assert_eq!(items(&s, None, "Mac")[0].note, "", "not before the AI can answer");
         assert!(site_question(true, "PC").contains("this PC") && !site_question(false, "PC").contains("getjoinery"));
+    }
+
+    #[test]
+    fn it_says_who_searches_the_web_and_offers_a_site_before_a_key() {
+        let mut s = first_status().lock().unwrap().clone();
+        s.search = Some(Searching::default());
+        assert!(!items(&s, None, "Mac").iter().any(|i| i.text.contains("the web")), "not before the AI can answer");
+        s.models = vec!["m".into()];
+        let base = || Some("https://a.example".to_string());
+        let mut entry = |site, key, could, too_old| {
+            s.search = Some(Searching { site, key, could, too_old, away: None });
+            let item = items(&s, None, "Mac").remove(1);
+            (item.text.clone(), item.note.clone(), acts(&[item]))
+        };
+        let row = |text: &str, note: &str, acts: Vec<Act>| (text.to_string(), note.to_string(), acts);
+        let (yet, at) = ("Programs cannot search the web yet.", Act::SearchSite("https://a.example".into()));
+        assert_eq!(entry(None, false, None, None), row(yet, SEARCHES_GO, vec![Act::Pair, Act::SearchKey]));
+        assert_eq!(entry(None, false, base(), None), row(yet, SEARCHES_GO, vec![at.clone(), Act::SearchKey]));
+        assert_eq!(entry(None, false, None, base()), row(yet, "https://a.example cannot do this until it is updated.", vec![Act::SearchKey]));
+        let through = "Programs search the web through https://a.example.";
+        assert_eq!(entry(base(), false, None, None), row(through, "", vec![at.clone()]));
+        assert_eq!(entry(base(), true, None, None), row(through, "Your Brave key is used when the site cannot.", vec![at, Act::SearchKeyRemove]));
+        assert_eq!(entry(None, true, base(), None), row("Programs search the web with your Brave key.", "", vec![Act::SearchKeyRemove]));
+        s.search = Some(Searching { away: base(), could: base(), ..Searching::default() });
+        let away = items(&s, None, "Mac").remove(1);
+        assert_eq!((away.text.as_str(), away.note.as_str()), (through, "It cannot be reached now, so they cannot search."), "it is set up");
+        assert_eq!(acts(&[away]), [Act::SearchSite("https://a.example".into()), Act::SearchKey]);
+        s.search = Some(Searching { away: base(), key: true, ..Searching::default() });
+        assert_eq!(items(&s, None, "Mac")[1].note, "https://a.example cannot be reached now.");
+        s.search = None;
+        assert!(!items(&s, None, "Mac").iter().any(|i| i.text.contains("the web")), "nor while it is not known");
     }
 
     #[test]

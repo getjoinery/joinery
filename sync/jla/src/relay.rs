@@ -33,6 +33,7 @@
 
 use crate::ollama::truncate;
 use crate::others::{self, Asker, Question, Refusal, PATHS};
+use crate::search::{Search, Searcher};
 use crate::site::{Site, SiteError};
 use crate::splash::{Runners, Turn};
 use serde_json::{json, Value};
@@ -308,16 +309,18 @@ impl Asker for AtSite<'_> {
 }
 
 /// Answer what a program asked through this site. `models` and `window` are
-/// what `others` goes by for one that asks here.
-pub fn run_program_job(site: &Site, runners: &Runners, job: &Value, models: &[String], window: Option<u64>) -> Outcome {
+/// what `others` goes by for one that asks here. `searches` when this site makes
+/// web searches: no other one does for it, and no key of the person at this computer.
+pub fn run_program_job(site: &Site, runners: &Runners, job: &Value, models: &[String], window: Option<u64>, searches: bool) -> Outcome {
     let id = job["id"].as_i64().unwrap_or(0);
     let Some(path) = PATHS.into_iter().find(|p| job["path"].as_str() == Some(*p)) else {
         return finish(site, id, false, "this computer does not know that way to ask. Install the new Joinery Local AI on it");
     };
     let body = job["body"].as_str().unwrap_or_default().to_string();
     let mut outcome = Outcome::Stopped;
+    let search = Search::new(if searches { vec![Searcher::Site(site.clone())] } else { Vec::new() }, window);
     match Question::read(path, body, job["model"].as_str(), models, window) {
-        Ok(question) => others::answer_to(runners, question, AtSite { parts: Parts::new(site, id), outcome: &mut outcome }),
+        Ok(question) => others::answer_to(runners, question, AtSite { parts: Parts::new(site, id), outcome: &mut outcome }, search),
         Err(Refusal(_, why)) => outcome = finish(site, id, false, &why),
     }
     outcome
@@ -630,7 +633,7 @@ mod tests {
     }
 
     fn ask_there(site: &str, ollama: &str, job: &Value) -> Outcome {
-        run_program_job(&Site::new(site, Some("secret".into())), &only_ollama(ollama), job, &["own".into(), "other".into()], Some(1000))
+        run_program_job(&Site::new(site, Some("secret".into())), &only_ollama(ollama), job, &["own".into(), "other".into()], Some(1000), false)
     }
 
     const WHOLE: &str = "event: response.output_text.delta\ndata: {\"delta\":\"h\u{e9}llo \u{1f600}\"}\n\nevent: response.completed\ndata: {\"response\":{\"usage\":{\"input_tokens\":3,\"total_tokens\":4}}}\n\n";

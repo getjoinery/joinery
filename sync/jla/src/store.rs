@@ -11,7 +11,7 @@
 //! a 0600 file where there is none), as a JSON object, site id to password.
 //! One slot, so there is one keychain item whatever the number of sites.
 //! Windows keeps a value as UTF-16 and allows 2560 bytes, 1280 characters,
-//! which is where `MAX_SITES` comes from.
+//! which is where `MAX_SITES` comes from. A key for web searches is in it too.
 //!
 //! An app before 0.3 kept one site (`site` and `name` in the file) and its
 //! password alone in the slot. `Store::open` carries that over: the file is
@@ -39,6 +39,9 @@ pub const MAX_SITES: usize = 12;
 
 /// The longest value Windows Credential Manager keeps, in UTF-16 units.
 pub const SLOT_LIMIT_UTF16: usize = 1280;
+
+/// The key for web searches, among the passwords in the slot. No site has this id.
+const SEARCH_KEY: &str = "brave";
 
 /// A paired site as the file keeps it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -360,6 +363,23 @@ impl Store {
     /// password. With one site in the list it is that site's, and the slot is
     /// rewritten as the object here (the carry-over's second half).
     pub fn passwords(&self) -> Result<BTreeMap<String, String>, String> {
+        self.secrets().map(|(passwords, _)| passwords)
+    }
+
+    /// Every password, and the key for web searches, in one read: on a Mac
+    /// each may ask the person.
+    pub fn secrets(&self) -> Result<(BTreeMap<String, String>, Option<String>), String> {
+        let mut all = self.kept()?;
+        let key = all.remove(SEARCH_KEY);
+        Ok((all, key))
+    }
+
+    /// Keep or (None) forget the key for web searches.
+    pub fn set_search_key(&self, key: Option<&str>) -> Result<(), String> {
+        self.keep(SEARCH_KEY, key, || "There is no room for the key beside the sign-ins of so many sites. Leave one first.".into())
+    }
+
+    fn kept(&self) -> Result<BTreeMap<String, String>, String> {
         let slot = self.slot.lock().unwrap();
         let Some(text) = slot.get()? else { return Ok(BTreeMap::new()) };
         let sites = self.saved.lock().unwrap().sites.clone();
@@ -367,7 +387,7 @@ impl Store {
             let all: BTreeMap<String, String> = o.into_iter().filter_map(|(k, v)| v.as_str().map(|p| (k, p.to_string()))).collect();
             // A password whose site is no longer listed could not be removed
             // when the site was (the slot was unreadable then): it goes now.
-            let kept: BTreeMap<String, String> = all.iter().filter(|(k, _)| sites.iter().any(|s| s.id == **k)).map(|(k, v)| (k.clone(), v.clone())).collect();
+            let kept: BTreeMap<String, String> = all.iter().filter(|(k, _)| *k == SEARCH_KEY || sites.iter().any(|s| s.id == **k)).map(|(k, v)| (k.clone(), v.clone())).collect();
             if kept.len() != all.len() {
                 let _ = if kept.is_empty() { slot.delete() } else { slot.set(&encode(&kept)) };
             }
@@ -394,7 +414,11 @@ impl Store {
 
     /// Keep, replace or (None) forget one site's password.
     pub fn set_password(&self, id: &str, value: Option<&str>) -> Result<(), String> {
-        let mut map = self.passwords()?;
+        self.keep(id, value, too_many)
+    }
+
+    fn keep(&self, id: &str, value: Option<&str>, no_room: impl Fn() -> String) -> Result<(), String> {
+        let mut map = self.kept()?;
         match value {
             Some(v) => {
                 map.insert(id.to_string(), v.to_string());
@@ -411,12 +435,12 @@ impl Store {
         }
         let text = encode(&map);
         if text.encode_utf16().count() > SLOT_LIMIT_UTF16 {
-            return Err(too_many());
+            return Err(no_room());
         }
         slot.set(&text)
     }
 
-    /// Forget every password.
+    /// Forget every password, and the key for web searches.
     pub fn clear_passwords(&self) -> Result<(), String> {
         self.slot.lock().unwrap().delete()
     }
@@ -721,5 +745,33 @@ pub mod tests {
         again.remove_site(&a.id);
         assert_eq!(again.followed(), None);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_search_key_fits_beside_the_most_sites_and_is_none_itself() {
+        let dir = temp_dir("search-key");
+        let slot = FakeSlot::default();
+        let store = Store::open_with(&dir, Box::new(slot.clone())).unwrap();
+        let ids: Vec<String> = (0..MAX_SITES).map(|n| store.add_site(&format!("https://{n}.example"), None).unwrap().id).collect();
+        for (n, id) in ids.iter().enumerate() {
+            store.set_password(id, Some(&password(n))).unwrap();
+        }
+        // As long as Brave's are.
+        let key = "BSA".to_string() + &"k".repeat(28);
+        store.set_search_key(Some(&key)).unwrap();
+        assert!(slot.value.lock().unwrap().as_ref().unwrap().encode_utf16().count() <= SLOT_LIMIT_UTF16);
+        let (passwords, kept) = store.secrets().unwrap();
+        assert_eq!((passwords.len(), kept.as_deref()), (MAX_SITES, Some(key.as_str())));
+        assert_eq!(store.passwords().unwrap(), passwords, "never handed out as a site's");
+
+        for id in &ids {
+            store.set_password(id, None).unwrap();
+            store.remove_site(id);
+        }
+        assert_eq!(store.secrets().unwrap(), (BTreeMap::new(), Some(key.clone())), "it stays when the sites are left");
+        assert!(!std::fs::read_to_string(dir.join("config.json")).unwrap().contains(&key));
+        store.set_search_key(None).unwrap();
+        assert_eq!(*slot.value.lock().unwrap(), None);
+        assert!(store.set_search_key(Some(&"k".repeat(1300))).unwrap_err().contains("no room"));
     }
 }

@@ -1,6 +1,6 @@
 {
     "name": "Joinery AI",
-    "version": "0.9.49",
+    "version": "0.9.50",
     "security_fixes": {
         "0.9.49": "What a recipe run read, wrote and kept for the next run, such as mail subjects and summaries, is shown only to the recipe's owner; other admins see its status and cost.",
         "0.9.47": "A chat that holds both the site's data and text a stranger wrote asks before the AI opens a web page or searches; a recipe is refused."
@@ -335,16 +335,25 @@
             "secret": true,
             "group": "tools",
             "label": "Web search API key (Brave)",
-            "helptext": "Optional. Lets the assistant search the web, in chat and in recipes. Leave it empty if you do not need that.",
+            "helptext": "Optional. Lets the assistant search the web, in chat and in recipes, and programs on your computers if you switch that on below. Leave it empty if you do not need that.",
             "help_modal": {
                 "trigger": "Help me get a key",
                 "title": "Get a Brave Search API key",
                 "steps": [
                     {"text": "Create a Brave Search API account, or sign in.", "url": "https://api.search.brave.com", "url_label": "Open Brave Search API"},
-                    "Choose a plan. The free one covers 2,000 searches a month.",
+                    "Choose the Search plan. Brave asks for a card; $5 a month are free, which is about 1,000 searches.",
+                    "Set a monthly usage limit of 1,000, so it stays free.",
                     "Create an API key, copy it and paste it here."
                 ]
             }
+        },
+        {
+            "name": "joinery_ai_use_web_search",
+            "default": "0",
+            "type": "checkbox",
+            "group": "tools",
+            "label": "Let programs on your computers search the web",
+            "helptext": "For Codex, Claude Code and other programs that use the AI of a computer connected to this site, or ask it through this site. Uses the Brave key above. What they search for goes to Brave."
         },
         {
             "name": "joinery_ai_market_data_api_key",

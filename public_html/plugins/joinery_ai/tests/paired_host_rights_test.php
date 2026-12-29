@@ -23,12 +23,12 @@
 require_once(__DIR__ . '/../../../tests/lib/harness.php');
 require_once(__DIR__ . '/../../../tests/lib/http.php');
 harness_boot();
-foreach (array('link_approve', 'link_info', 'link_deny', 'offer', 'remove', 'update', 'poll', 'stream', 'finish', 'unlink') as $f) {
+foreach (array('link_approve', 'link_info', 'link_deny', 'offer', 'remove', 'update', 'poll', 'stream', 'finish', 'search', 'unlink') as $f) {
 	require_once(PathHelper::getIncludePath('plugins/joinery_ai/logic/ai_host_' . $f . '_logic.php'));
 }
 
 section('Only the level that may change keys');
-foreach (array('link_approve', 'link_info', 'link_deny', 'offer', 'remove', 'update', 'poll', 'stream', 'finish', 'unlink') as $f) {
+foreach (array('link_approve', 'link_info', 'link_deny', 'offer', 'remove', 'update', 'poll', 'stream', 'finish', 'search', 'unlink') as $f) {
 	$needs = ('ai_host_' . $f . '_logic_descriptor')()['auth']['min_user_permission'] ?? 0;
 	check(!Access::allows($needs, 9) && Access::allows($needs, 10), "ai_host_$f: 10, not 9", json_encode($needs));
 }

@@ -334,7 +334,7 @@ mod menu {
                     let extra = |model: &str| snapshot.extras.iter().find(|e| e.model == model);
                     match act {
                         Act::Pair => {
-                            if let Some(site) = os::ask_site(&face::site_question(snapshot.sites.is_empty(), os::COMPUTER)) {
+                            if let Some(site) = os::ask_line(&face::site_question(snapshot.sites.is_empty(), os::COMPUTER), "https://", "Connect") {
                                 let _ = commands.send(Command::Pair(site));
                             }
                         }
@@ -382,6 +382,19 @@ mod menu {
                             let sites = if snapshot.sites.is_empty() { "" } else { " Your sites go on using it." };
                             if os::confirm(&format!("Stop other programs from using this AI?\n\nThe address stops working for good: allow them again and you get a new one.{sites}"), "Stop") {
                                 tell_if_failed(others.switch_off());
+                            }
+                        }
+                        Act::SearchSite(base) => {
+                            let _ = jd_platform::browser::open_url(&face::search_settings(&base));
+                        }
+                        Act::SearchKey => {
+                            if let Some(key) = os::ask_line(face::SEARCH_KEY_QUESTION, "", "Try it") {
+                                let _ = commands.send(Command::SearchKey(key));
+                            }
+                        }
+                        Act::SearchKeyRemove => {
+                            if os::confirm("Remove the Brave key?\n\nPrograms can then search the web only through a Joinery site that does it. The key itself stays valid at Brave.", "Remove") {
+                                let _ = commands.send(Command::SearchKeyRemove);
                             }
                         }
                         Act::Update(what, version) => {
@@ -628,8 +641,8 @@ mod menu {
             }
         }
 
-        pub fn ask_site(question: &str) -> Option<String> {
-            window::ask_line(question, "https://", "Connect")
+        pub fn ask_line(question: &str, start: &str, button: &str) -> Option<String> {
+            window::ask_line(question, start, button)
         }
 
         pub fn tell(what: &str, _trouble: bool) {
@@ -845,18 +858,20 @@ mod menu {
 
         /// Windows' own input box, through PowerShell started with no console.
         /// The question reaches it through the environment, never through the
-        /// script's text.
-        pub fn ask_site(question: &str) -> Option<String> {
+        /// script's text. None when the line was left as it was or cancelled.
+        /// `_button` names the Mac's button.
+        pub fn ask_line(question: &str, start: &str, _button: &str) -> Option<String> {
             let script = "Add-Type -AssemblyName Microsoft.VisualBasic; \
                 [Console]::OutputEncoding = [Text.Encoding]::UTF8; \
-                [Microsoft.VisualBasic.Interaction]::InputBox($env:JLA_ASK, 'Joinery Local AI', 'https://')";
+                [Microsoft.VisualBasic.Interaction]::InputBox($env:JLA_ASK, 'Joinery Local AI', $env:JLA_START)";
             let mut asking = jla::host::command("powershell.exe");
             asking.args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script])
                 .env("JLA_ASK", question)
+                .env("JLA_START", start)
                 .stdin(std::process::Stdio::null());
             let out = window::meanwhile(move || asking.output()).ok()?;
-            let site = String::from_utf8_lossy(&out.stdout).trim().to_string();
-            (!site.is_empty() && site != "https://").then_some(site)
+            let line = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            (!line.is_empty() && line != start).then_some(line)
         }
 
         fn wide(s: &str) -> Vec<u16> {

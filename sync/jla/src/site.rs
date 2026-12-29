@@ -58,6 +58,7 @@ pub enum LinkPoll {
     Gone(String),
 }
 
+#[derive(Clone)]
 pub struct Site {
     base: String,
     agent: ureq::Agent,

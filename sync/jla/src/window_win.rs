@@ -334,7 +334,7 @@ impl Window {
     }
 
     /// Where everything goes, and how tall it is together. The same order as on
-    /// a Mac: words beside up to two buttons, above three.
+    /// a Mac: words beside up to two buttons that fit there, above others.
     fn plan(&self, headline: &str, details: &str, items: &[Item]) -> (Vec<Part>, i32) {
         let mut parts: Vec<Part> = Vec::new();
         let (edge, all) = (self.px(EDGE), self.px(WIDTH - 2 * EDGE));
@@ -366,8 +366,10 @@ impl Window {
             let tall = self.px(30);
             let mut x = edge;
             let mut row = tall;
+            let widths: Vec<i32> = item.buttons.iter().map(|b| (self.size(&b.label, false, all).0 + self.px(28)).max(self.px(90))).collect();
             if !item.text.is_empty() {
-                if !item.buttons.is_empty() && item.buttons.len() < 3 {
+                let wide: i32 = widths.iter().map(|w| w + self.px(8)).sum();
+                if !widths.is_empty() && widths.len() < 3 && self.px(290) + self.px(10) + wide <= all + self.px(8) {
                     let width = self.px(290);
                     let (_, height) = self.size(&item.text, false, width);
                     row = tall.max(height);
@@ -377,8 +379,7 @@ impl Window {
                     y += words(&mut parts, Kind::Plain, &item.text, x, y, all) + self.px(8);
                 }
             }
-            for b in &item.buttons {
-                let width = (self.size(&b.label, false, all).0 + self.px(28)).max(self.px(90));
+            for (b, width) in item.buttons.iter().zip(widths) {
                 if x > edge && x + width > edge + all {
                     x = edge;
                     y += row + self.px(8);

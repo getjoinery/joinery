@@ -27,6 +27,10 @@
  * A computer says when a newer version of its Ollama or of its app is out;
  * Update has it do the first, and the second is done at the computer.
  *
+ * Under the second list a line says whether programs can search the web through
+ * this site (WebSearch::offered()).
+ *
+ * @version 1.4.0 - says whether programs can search the web, with a link to the setting
  * @version 1.3.0 - what a computer could update, with Update for its Ollama
  * @version 1.2.0 - adding, offering and removing a computer that runs AI need the level that may change keys
  * @version 1.1.1 - both Add a computer buttons in the table headers; a person reads add, never pair
@@ -303,6 +307,10 @@ if (!$users) {
 	echo '<tr><td colspan="4" class="text-center text-muted py-4">None yet. Press <em>Add a computer</em>, and paste the address it gives you into a program on that computer.</td></tr>';
 }
 $page->endtable();
+if ($enabled) {
+	echo '<p class="jy-muted">Programs on these computers ' . (WebSearch::offered() ? 'can' : 'cannot')
+		. ' search the web through this site. <a href="/admin/admin_settings_plugins?plugin=joinery_ai">Settings</a></p>';
+}
 if ($enabled && $users && !AiHost::forPrograms()) {
 	echo Markup::format('<p class="jy-muted">They get no answer at the moment. %s</p>', AiUse::nobodyThere());
 }

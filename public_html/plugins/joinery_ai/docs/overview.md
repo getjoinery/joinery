@@ -1109,7 +1109,8 @@ and shown in its row on Your Computers), free disk, power, versions, state (`pre
 as `aih_busy_time`) and, once ready, the models it serves with their facts (tools,
 thinking, vision, context, the window it is loaded with): the one it prepared
 for itself first, named in `own_model` (`aih_own_model`), then every other model
-in its Ollama by name, at most 64 (`AiHost::MAX_REPORTED_MODELS`). The answer carries its
+in its Ollama by name, at most 64 (`AiHost::MAX_REPORTED_MODELS`). The answer says whether
+this site searches the web for programs (`web_search`), and carries its
 profile from `ai_host_profiles.json` (`AiHostProfiles::forComputer()`): the model
 to run for that computer, where it comes from (an Ollama tag, or Hugging Face files pinned by
 revision and SHA-256, which the app streams into Ollama's blob store; a file
@@ -1254,9 +1255,44 @@ no request leaves the computer for ollama.com, a site's neither. `--others on` a
 `--others off` do the same from a terminal while the app is not running.
 
 *Tools that nobody here can run.* A program may offer the model tools that its maker runs
-on its own servers, such as a web search. Splash refuses a request with one, and no model
-here could use it, so they are left out of the request (`without_hosted_tools`); the tools
-the program runs itself stay as they are.
+on its own servers. Splash refuses a request with one, and no model here could use it, so
+they are left out of the request (`without_hosted_tools`); the tools the program runs
+itself stay as they are.
+
+*Searching the web.* One of those tools is a web search, and the app can make that one
+(`sync/jla/src/search.rs`). Nothing is set up in the program. It works for a program that
+offers its model a search in `/v1/responses` (Codex) or `/v1/messages` (Claude Code), once
+somebody has set up who searches. Both ways ask Brave, a search service:
+
+- *A Joinery site*, with the key and the switch *Let programs on your computers search the
+  web* in its Joinery AI settings (`joinery_ai_use_web_search`, off by default). The app
+  calls the action `ai_host_search`, and the site asks Brave (`WebSearch::pages()`).
+- *The app itself*, with a Brave key pasted into it. The key is tried with one search and
+  then kept with the sites' sign-ins in the computer's credential store. Leaving a site keeps
+  it; removing the app removes it.
+
+The app's window says which of them searches and has the buttons for both. For a program at
+the computer's own address the first site added that offers it does the search. When none
+does, or the site cannot make the search, the key in the app is used. A request that came
+through a site is searched for by that site or not at all: never with the key in the app,
+and never by another site.
+
+The model gets a tool `web_search` in place of the program's. When it calls it, the app makes
+the search, adds what was found to the request, and asks the model again. The program sees one
+answer, with each search in its own form (`web_search_call`, or `server_tool_use` and
+`web_search_tool_result`). A search brings the text of pages, a sixteenth of the model's window
+and from 1,024 to 8,192 tokens, under a line saying that it is information and not
+instructions. An answer has at most five searches, or the program's own `max_uses` if that is
+less. When the model wants another it is told that there are no more, and the tool is taken
+away. A search that fails is told to the model, which answers without it. When the pages of a
+search do not fit into the chat any more, the model is asked again without them. When the model
+calls a tool of the program in the same breath, only that call goes out. A program that has a
+`web_search` of its own, or a server with one that somebody added to it, keeps that one.
+Searches made earlier in a chat are taken out of its history (`without_past_searches`),
+because Splash refuses a request that mentions one.
+
+What programs search for goes to Brave and is kept nowhere here. The limit on the cost is the
+monthly usage limit of the account at Brave: once it is reached, searches fail until the next month.
 
 *Long chats.* A program that shortens a chat when it nears its model's window does not
 know this computer's window, since it named another model. Once three quarters of the
@@ -1454,6 +1490,9 @@ or `x-api-key`. The app's window opens the page with *Use it from anywhere…*.
   themselves. What the paired computer
   itself sends for it, up to four requests a second, counts against its admin's
   app-credential request limit like the rest of its work.
+- *Searching the web.* With *Let programs on your computers search the web* on and a Brave
+  key, the site makes the searches of these programs too (see *Searching the web* above). *Your
+  Computers* says under the list whether it does.
 - *Refusals* are sentences a person can act on: which computer is off, or needs a newer
   app. Over an address with the password in it every refusal but *busy* is a 400, which the
   fewest programs print with the address.

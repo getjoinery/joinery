@@ -5,14 +5,11 @@ require_once(PathHelper::getIncludePath('plugins/joinery_ai/includes/QueueableTo
 require_once(PathHelper::getIncludePath('plugins/joinery_ai/includes/ProposedActionFacts.php'));
 require_once(PathHelper::getComposerAutoloadPath());
 
-use GuzzleHttp\Client;
 use GuzzleHttp\Exception\RequestException;
 
 /**
- * Web search via Brave Search API (free tier).
- *
- * Brave was picked for v1 per spec — abstracted via WebSearchProvider would be
- * future-proofing for one provider. Swap by editing this file.
+ * Web search for the assistant, in chat and in recipes. The search service is
+ * asked by WebSearch.
  *
  * Queueable (hot-turn egress approval): the query text goes to the search
  * provider verbatim, so on a hot turn the call queues and the card shows the
@@ -27,7 +24,6 @@ class WebSearchTool implements RecipeToolInterface, QueueableToolInterface {
         );
     }
 
-    const ENDPOINT = 'https://api.search.brave.com/res/v1/web/search';
     const MAX_RESULTS = 10;
 
     public static function name(): string {
@@ -69,28 +65,15 @@ class WebSearchTool implements RecipeToolInterface, QueueableToolInterface {
         if ($count < 1) $count = 1;
         if ($count > self::MAX_RESULTS) $count = self::MAX_RESULTS;
 
-        $settings = Globalvars::get_instance();
-        $api_key = $settings->get_setting('joinery_ai_brave_search_api_key');
-        if (!$api_key) {
+        if (WebSearch::key() === '') {
             return [
                 'content' => 'web_search not configured: joinery_ai_brave_search_api_key is empty.',
                 'is_error' => true,
             ];
         }
 
-        $http = new Client(['timeout' => 15, 'connect_timeout' => 5]);
         try {
-            $response = $http->get(self::ENDPOINT, [
-                'headers' => [
-                    'X-Subscription-Token' => $api_key,
-                    'Accept'               => 'application/json',
-                    'Accept-Encoding'      => 'gzip',
-                ],
-                'query' => [
-                    'q'     => $query,
-                    'count' => $count,
-                ],
-            ]);
+            $body = WebSearch::results($query, $count);
         } catch (RequestException $e) {
             $body = $e->hasResponse() ? (string)$e->getResponse()->getBody() : '';
             return [
@@ -102,7 +85,6 @@ class WebSearchTool implements RecipeToolInterface, QueueableToolInterface {
             return ['content' => 'web_search error: ' . $e->getMessage(), 'is_error' => true];
         }
 
-        $body = (string)$response->getBody();
         $decoded = json_decode($body, true);
         if (!is_array($decoded)) {
             return ['content' => 'web_search returned non-JSON response.', 'is_error' => true];
