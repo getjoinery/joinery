@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+#VERSION 2.32 - The images recreate_site.sh keeps go with the site: the one to go back to (joinery-<site>:previous),
+#               the last that failed (:failed) and one left half built (:next). So do its marks, the database
+#               password a stopped run left (recreate.env) and its two logs, one of them the site's own words
 #VERSION 2.31 - A site's certificates go with it when the script is run from the site's own tree too: the sibling
 #               that removes them is read before the tree goes
 #VERSION 2.30 - PostgreSQL that does not answer is no longer read as a site with no database: with nothing else left of
@@ -570,7 +573,9 @@ clear_unfinished_install_mark() {
 # 'quiet' (the host's record of a dormant copy or a frozen source) and 'forward'
 # (where it forwards a switched site's requests), site_certificate_stage.sh's
 # 'certificate-staged', suspended_page.sh's 'suspended', and the run spec
-# (_site_run_spec.sh's run_spec_path); and the records above. Cleared on
+# (_site_run_spec.sh's run_spec_path); what recreate_site.sh leaves when it is
+# stopped part way ('replacing', and 'recreate.env', which holds the database
+# password), its hold and its two logs; and the records above. Cleared on
 # every path through this script, so a new site given this name starts clean.
 # Only a plain file is a mark: on a bare-metal site held/ is _site_state.sh's
 # folder of the site's cron files while it is quiet, which is not this
@@ -578,12 +583,14 @@ clear_unfinished_install_mark() {
 # directory is not this script's to remove.
 clear_site_marks() {
     local mark path f
-    for mark in held quiet forward certificate-staged suspended run_spec disk_allowance; do
+    for mark in held quiet forward certificate-staged suspended run_spec disk_allowance replacing; do
         path="${SITES_STATE:?}/${SITE_NAME:?}/${mark}"
         if [ -f "$path" ] || [ -L "$path" ]; then
             rm -f "$path"
         fi
     done
+    rm -f "${SITES_STATE:?}/${SITE_NAME:?}/recreate.env" "$FS/var/lib/joinery/site-refresh/held/${SITE_NAME:?}" \
+        "$FS/var/log/joinery/recreate/${SITE_NAME:?}.failed.log" "$FS/var/log/joinery/recreate/${SITE_NAME:?}.build.log" || echo "WARNING: what recreate_site.sh kept of ${SITE_NAME} could not be removed"
     for f in $(vhost_records); do
         rm -f "$f" || echo "WARNING: $f could not be removed"
     done
@@ -793,11 +800,12 @@ if [ "$IS_DOCKER" = true ]; then
         echo "  No volumes found for $SITE_NAME"
     fi
 
-    # Its images: the one it runs, and any rebase_site_container.sh kept to go
-    # back to (joinery-<site>:pre-rebase-pg<major>).
+    # Its images: the one it runs, the ones recreate_site.sh keeps to go back to
+    # (:previous), as the last that failed (:failed) or was building (:next), and
+    # any rebase_site_container.sh kept (:pre-rebase-pg<major>).
     echo "Removing Docker images..."
     IMAGES=$("$ENGINE" images --format '{{.Repository}}:{{.Tag}}' 2>/dev/null \
-        | while read -r i; do site_engine_image "$i"; done | grep -xE "joinery-${SITE_NAME}:(latest|pre-rebase-pg[0-9]+)" || true)
+        | while read -r i; do site_engine_image "$i"; done | grep -xE "joinery-${SITE_NAME}:(latest|previous|failed|next|pre-rebase-pg[0-9]+)" || true)
     if [ -n "$IMAGES" ]; then
         for image in $IMAGES; do
             if "$ENGINE" rmi "$image" > /dev/null 2>&1; then

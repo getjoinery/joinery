@@ -195,8 +195,14 @@ reset
 container_site getjoinery
 for s in getjoinery_developers getjoinery_orgs getjoinery_test; do container_site "$s"; in_use "$s"; done
 echo "getjoinery_postgres_pg16" >> "$D/volumes"
-echo "joinery-getjoinery:pre-rebase-pg16" >> "$D/images"
+printf 'joinery-getjoinery:%s\n' pre-rebase-pg16 previous failed next >> "$D/images"
+echo "joinery-getjoinery_orgs:previous" >> "$D/images"
 mkdir -p "$T/fs/root/rebase/getjoinery" "$T/fs/root/rebase/getjoinery_orgs"
+mkdir -p "$T/fs/var/lib/joinery/site-refresh/held" "$T/fs/var/log/joinery/recreate"
+for s in getjoinery getjoinery_orgs; do
+    touch "$T/fs/etc/joinery/sites/$s/replacing" "$T/fs/etc/joinery/sites/$s/recreate.env" \
+        "$T/fs/var/lib/joinery/site-refresh/held/$s" "$T/fs/var/log/joinery/recreate/$s."{failed,build}.log
+done
 mkdir -p "$T/fs/var/lib/joinery/sites/getjoinery/domain_sets/20260101_000000" "$T/fs/var/lib/joinery/sites/getjoinery_orgs/domain_sets"
 touch "$T/fs/etc/joinery/sites/getjoinery/held" "$T/fs/etc/joinery/sites/getjoinery/suspended" "$T/fs/etc/joinery/sites/getjoinery/quiet" \
     "$T/fs/etc/joinery/sites/getjoinery/forward" "$T/fs/etc/joinery/sites/getjoinery/certificate-staged"
@@ -224,7 +230,11 @@ chk "A: the rebase's kept database gone" "$(grep -cxF getjoinery_postgres_pg16 "
 chk "A: no docker call names a sibling" "$(grep -cE 'getjoinery_(developers|orgs|test)' "$D/log")" "0"
 chk "A: siblings' containers all there" "$(grep -cE '^getjoinery_(developers|orgs|test)$' "$D/containers")" "3"
 chk "A: siblings' images all there" "$(grep -cE '^joinery-getjoinery_(developers|orgs|test):latest$' "$D/images")" "3"
-chk "A: getjoinery's images gone" "$(grep -c '^joinery-getjoinery:' "$D/images")" "0"
+chk "A: getjoinery's images gone, the ones kept to go back to with them" "$(grep -c '^joinery-getjoinery:' "$D/images")" "0"
+chk "A: what a stopped replacement left is gone, and a sibling's is kept" \
+    "$(find "$T/fs/etc/joinery/sites" "$T/fs/var/lib/joinery/site-refresh" "$T/fs/var/log/joinery" \( -name replacing -o -name recreate.env -o -path '*/held/*' -o -name '*.log' \) -type f | sed "s|$T/fs||" | sort | tr '\n' ' ')" \
+    "/etc/joinery/sites/getjoinery_orgs/recreate.env /etc/joinery/sites/getjoinery_orgs/replacing /var/lib/joinery/site-refresh/held/getjoinery_orgs /var/log/joinery/recreate/getjoinery_orgs.build.log /var/log/joinery/recreate/getjoinery_orgs.failed.log "
+chk "A: the image a sibling goes back to is kept" "$(grep -cxF joinery-getjoinery_orgs:previous "$D/images")" "1"
 chk "A: sibling getjoinery_test's host folder kept" "$(there /var/www/html/getjoinery_test/logs)" "yes"
 chk "A: sibling vhosts kept" "$(ls "$T/fs/etc/apache2/sites-available" | grep -c '^getjoinery_')" "3"
 chk "A: getjoinery's vhost and its backup gone" "$(ls "$T/fs/etc/apache2/sites-available" | grep -c '^getjoinery\.conf')" "0"

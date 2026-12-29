@@ -13,6 +13,11 @@
  * A product or customer with no id in the new account is made there at its next
  * checkout, as a new one is.
  *
+ * With ids in use and no account on record, Stripe is asked about them with the
+ * new key: when its account knows none of them they are set aside as another
+ * account's (UNKNOWN_ACCOUNT), and otherwise they are that account's. Each new
+ * account is asked about the ones set aside so: the one that knows them has them back.
+ *
  * While Stripe does not answer whose keys they are, settle() throws what Stripe
  * said: an id made at Stripe then could not be filed under its account, so
  * nothing is made (StripeHelper).
@@ -22,6 +27,7 @@
  * may not read its account leaves the ids as they are, and says so in the error
  * log once.
  *
+ * @version 1.2.0 - ids in use with no account on record are asked about
  * @version 1.1.0 - the exchange is the server's own write, on a page view too
  * @version 1.0.0
  */
@@ -33,6 +39,9 @@ class StripeAccountIds {
 		'product'  => array('pro_products', 'pro_product_id', 'pro_stripe_product_id'),
 		'price'    => array('prv_product_versions', 'prv_product_version_id', 'prv_stripe_price_id'),
 	);
+
+	/** What ids are kept under when the account that made them was never recorded. */
+	const UNKNOWN_ACCOUNT = 'unknown';
 
 	/** @var array<string,Throwable|null> key fingerprint => settled in this process (null), or why Stripe did not answer */
 	private static $settled = array();
@@ -58,13 +67,16 @@ class StripeAccountIds {
 			}
 			return;
 		}
-		list(, $read_with) = self::recorded($test_mode);
+		list($was, $read_with) = self::recorded($test_mode);
 		if ($read_with === $print) {
 			self::$settled[$print] = null;
 			return;
 		}
+		$anothers = $has_unknown = false;
 		try {
 			$account = (string)($client->accounts->retrieve()->id ?? '');
+			$anothers = $account !== '' && $was === '' && self::knows_any($client, self::newest_in_use($test_mode)) === false;
+			$has_unknown = $account !== '' && $account !== $was && self::knows_any($client, self::newest_unknown($test_mode)) === true;
 		} catch (\Stripe\Exception\PermissionException $e) {
 			$account = '';
 			error_log('StripeAccountIds: the ' . ($test_mode ? 'test' : 'live') . ' secret key may not read its account, so a change '
@@ -77,8 +89,8 @@ class StripeAccountIds {
 		// reads the record again.
 		// The local rows follow what Stripe just answered, on whatever request
 		// noticed the new key: the server's own write, on a page view too.
-		if (SystemBase::server_initiated_write(function () use ($account, $print, $test_mode): bool {
-			return self::exchange($account, $print, $test_mode);
+		if (SystemBase::server_initiated_write(function () use ($account, $print, $test_mode, $anothers, $has_unknown): bool {
+			return self::exchange($account, $print, $test_mode, $anothers, $has_unknown);
 		})) {
 			self::$settled[$print] = null;
 		}
@@ -101,8 +113,67 @@ class StripeAccountIds {
 		return 'store_stripe_account_' . ($test_mode ? 'test' : 'live');
 	}
 
-	/** Record $account ('' = unknown) as the keys' own, exchanging the ids in use when they are another's. True when it is committed. */
-	private static function exchange(string $account, string $print, bool $test_mode): bool {
+	/** @return array<string,string> kind => the newest id in use of it */
+	private static function newest_in_use(bool $test_mode): array {
+		$db = DbConnector::get_instance()->get_db_link();
+		$ids = array('portal' => trim((string)Globalvars::get_instance()->get_setting(self::portal_setting($test_mode), false, true)));
+		foreach (self::PLACES as $kind => list($table, $key, $column)) {
+			$column .= $test_mode ? '_test' : '';
+			$ids[$kind] = (string)$db->query("SELECT $column FROM $table WHERE $column <> '' ORDER BY $key DESC LIMIT 1")->fetchColumn();
+		}
+		return $ids;
+	}
+
+	/** @return array<string,string> the same of the ids kept under UNKNOWN_ACCOUNT */
+	private static function newest_unknown(bool $test_mode): array {
+		$q = DbConnector::get_instance()->get_db_link()->prepare('SELECT DISTINCT ON (ski_kind) ski_kind, ski_stripe_id FROM ski_stripe_kept_ids
+			WHERE ski_account_id = ? AND ski_is_test = ? ORDER BY ski_kind, ski_row_key DESC');
+		self::run($q, array(self::UNKNOWN_ACCOUNT, $test_mode));
+		return $q->fetchAll(PDO::FETCH_KEY_PAIR);
+	}
+
+	/**
+	 * Whether $client's account knows any of $ids, asked until one is known: a
+	 * product can have been deleted in the very account that made it, so one
+	 * unknown id proves nothing. Null when there are none, or none the key may read.
+	 *
+	 * @param array<string,string> $ids kind => id
+	 * @throws Throwable what Stripe said, when it does not answer
+	 */
+	private static function knows_any($client, array $ids): ?bool {
+		$ask = array(
+			'price'    => function ($id) use ($client) { $client->prices->retrieve($id); },
+			'portal'   => function ($id) use ($client) { $client->billingPortal->configurations->retrieve($id); },
+			'customer' => function ($id) use ($client) { $client->customers->retrieve($id); },
+			'product'  => function ($id) use ($client) { $client->products->retrieve($id); },
+		);
+		$knows = null;
+		foreach ($ask as $kind => $retrieve) {
+			if (($ids[$kind] ?? '') === '') {
+				continue;
+			}
+			try {
+				$retrieve($ids[$kind]);
+				return true;
+			} catch (\Stripe\Exception\PermissionException $e) {
+				continue;
+			} catch (\Stripe\Exception\InvalidRequestException $e) {
+				if ($e->getStripeCode() !== 'resource_missing') {
+					throw $e;
+				}
+				$knows = false;
+			}
+		}
+		return $knows;
+	}
+
+	/**
+	 * Record $account ('' = unknown) as the keys' own, exchanging the ids in use
+	 * when they are another's: the recorded account's, or, with none recorded,
+	 * when $anothers says so. $has_unknown: the ids kept under UNKNOWN_ACCOUNT are
+	 * $account's. True when it is committed.
+	 */
+	private static function exchange(string $account, string $print, bool $test_mode, bool $anothers, bool $has_unknown): bool {
 		$db = DbConnector::get_instance()->get_db_link();
 		$own = !$db->inTransaction();
 		if ($own) {
@@ -112,9 +183,15 @@ class StripeAccountIds {
 			// One request at a time, each reading what the one before it recorded.
 			$db->query("SELECT pg_advisory_xact_lock(hashtext('store_stripe_account_ids'))");
 			list($was) = self::recorded($test_mode);
-			$changed = $account !== '' && $was !== '' && $was !== $account;
+			$changed = $account !== '' && ($was !== '' ? $was !== $account : $anothers);
 			if ($changed) {
-				self::set_aside($db, $was, $test_mode);
+				if ($has_unknown) {
+					// An id already kept for the account itself wins.
+					self::run($db->prepare('UPDATE ski_stripe_kept_ids u SET ski_account_id = ? WHERE ski_account_id = ? AND ski_is_test = ?
+						AND NOT EXISTS (SELECT 1 FROM ski_stripe_kept_ids k WHERE k.ski_account_id = ? AND k.ski_is_test = u.ski_is_test
+							AND k.ski_kind = u.ski_kind AND k.ski_row_key = u.ski_row_key)'), array($account, self::UNKNOWN_ACCOUNT, $test_mode, $account));
+				}
+				self::set_aside($db, $was !== '' ? $was : self::UNKNOWN_ACCOUNT, $test_mode);
 				self::bring_back($db, $account, $test_mode);
 			}
 			Setting::put(self::setting($test_mode), ($account !== '' ? $account : $was) . ' ' . $print);
@@ -128,7 +205,8 @@ class StripeAccountIds {
 			throw $e;
 		}
 		if ($changed) {
-			error_log('StripeAccountIds: the ' . ($test_mode ? 'test' : 'live') . " keys now belong to $account; the ids of $was are set aside.");
+			error_log('StripeAccountIds: the ' . ($test_mode ? 'test' : 'live') . " keys now belong to $account; the ids of "
+				. ($was !== '' ? $was : 'an account that was not on record') . ' are set aside.');
 		}
 		return $own;
 	}

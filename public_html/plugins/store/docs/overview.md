@@ -374,7 +374,11 @@ account is billed there, and the site reaches it only with that account's keys.
 
 The settings `store_stripe_account_live` and `_test` record the account the ids
 in use belong to and a fingerprint of the key it was read with, so Stripe is
-asked once for each key. A restricted key has to be able to read its account;
+asked once for each key. With ids in use and no account on record, Stripe is
+asked about the newest of each kind with the new key: when its account knows none
+of them, they are filed under `unknown` and the new account starts with its own
+(the account that made them has them back when its key is entered);
+otherwise they stay and that account is recorded. A restricted key has to be able to read its account;
 one that may not leaves the ids as they are and says so in the error log.
 
 ### Requirement-contributed companion lines

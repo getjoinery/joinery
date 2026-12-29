@@ -22,7 +22,10 @@
  *   - while Stripe does not say whose key it is nothing is made there, so no
  *     id is filed under the wrong account, and a kept id is still used;
  *   - a key that may not read its account changes nothing;
- *   - ids already kept under the account being set aside do not stop it.
+ *   - ids already kept under the account being set aside do not stop it;
+ *   - ids in use with no account on record are set aside when the key's account
+ *     knows none of them, and stay when it knows one, or Stripe may not or does
+ *     not say; the account that made them has them back when its key comes.
  *
  * Every write is made inside one transaction that is rolled back: the exchange
  * is of every product, version and customer on the site. StripeHelper runs as
@@ -42,8 +45,19 @@ $run_id = substr(md5(uniqid('sac', true)), 0, 8);
 
 /** A Stripe account: knows only the products it made, as Stripe does. */
 class SacAccount {
-	public $id, $made = array(), $asked = 0, $refuse = null, $customers = array();
+	public $id, $made = array(), $asked = 0, $refuse = null, $customers = array(), $looks = array(), $refuse_look = null;
 	public function __construct($id) { $this->id = $id; }
+	/** A look at one id, answered as Stripe does: an id it did not make is missing. */
+	public function look($id) {
+		$this->looks[] = $id;
+		if ($this->refuse_look) throw $this->refuse_look;
+		$own = array_merge($this->made, array('cus_' . $this->id, 'bpc_' . $this->id));
+		foreach ($this->made as $product) $own[] = 'price_of_' . $product;
+		if (!in_array($id, $own, true)) {
+			throw \Stripe\Exception\InvalidRequestException::factory('No such object: ' . $id, 404, null, null, null, 'resource_missing');
+		}
+		return (object)array('id' => $id);
+	}
 }
 
 class SacService {
@@ -60,10 +74,12 @@ class SacClient {
 			if ($a->refuse) throw $a->refuse;
 			return (object)array('id' => $a->id);
 		}));
-		$this->products = new SacService(array('create' => function ($p) use ($a) {
+		$look = function ($id) use ($a) { return $a->look($id); };
+		$this->products = new SacService(array('retrieve' => $look, 'create' => function ($p) use ($a) {
 			return array('id' => $a->made[] = 'prod_' . $a->id . '_' . count($a->made));
 		}));
 		$this->prices = new SacService(array(
+			'retrieve' => $look,
 			'all' => function ($p) use ($a) {
 				if (!in_array($p['product'], $a->made, true)) {
 					throw new \Stripe\Exception\InvalidRequestException('No such product: ' . $p['product']);
@@ -73,10 +89,12 @@ class SacClient {
 			'create' => function ($p) { return (object)array('id' => 'price_of_' . $p['product']); },
 		));
 		$this->customers = new SacService(array(
+			'retrieve' => $look,
 			'all' => function ($p) use ($a) { return array('data' => $a->customers); },
 			'create' => function ($p) use ($a) { return array('id' => 'cus_' . $a->id); },
 		));
 		$this->billingPortal = (object)array('configurations' => new SacService(array(
+			'retrieve' => $look,
 			'all' => function ($p) { return (object)array('data' => array()); },
 			'create' => function ($p) use ($a) { return (object)array('id' => 'bpc_' . $a->id); },
 		)));
@@ -251,6 +269,52 @@ try { (new SacStripe($two, 'sk_test_two'))->settle_account(); } catch (\Throwabl
 check($error === '' && $ids() === $twos, 'the exchange goes through', $error);
 (new SacStripe($one, 'sk_test_one'))->settle_account();
 check($ids() === $ones, 'and the ids that were in use are the ones kept', json_encode($ids()));
+
+section('Ids in use and no account on record');
+// As on a site whose keys were taken out before their account was recorded.
+$unrecorded = function () { Setting::put('store_stripe_account_test', ''); };
+$unrecorded();
+$one->looks = array();
+(new SacStripe($one, 'sk_test_one'))->settle_account();
+check($ids() === $ones && $recorded() === $one->id, 'the account that made them keeps them, and is recorded', json_encode($ids()) . ' ' . $recorded());
+check(count($one->looks) === 1, 'after a look at one id', implode(' ', $one->looks));
+
+$unrecorded();
+$two->refuse_look = new \Stripe\Exception\ApiConnectionException('unreachable');
+$error = '';
+try { (new SacStripe($two, 'sk_test_two'))->settle_account(); } catch (\Stripe\Exception\ApiConnectionException $e) { $error = $e->getMessage(); }
+check($error === 'unreachable' && $ids() === $ones && !$recorded(), 'nothing is exchanged or recorded while Stripe does not answer', $error . ' ' . $recorded());
+$two->refuse_look = new \Stripe\Exception\PermissionException('may not read it');
+(new SacStripe($two, 'sk_test_two'))->settle_account();
+check($ids() === $ones && $recorded() === $two->id, 'a key that may read none of them leaves them', json_encode($ids()));
+$two->refuse_look = null;
+
+$unrecorded();
+$two->made[] = $ones[0];
+(new SacStripe($two, 'sk_test_two'))->settle_account();
+array_pop($two->made);
+check($ids() === $ones && $recorded() === $two->id, 'an account that knows any of them keeps them all', json_encode($ids()));
+
+$unrecorded();
+$two->looks = array();
+$error = '';
+try { $checkout(new SacStripe($two, 'sk_test_two')); } catch (\Throwable $e) { $error = get_class($e) . ': ' . $e->getMessage(); }
+check($error === '' && $ids() === $twos, 'another account\'s checkout goes through, with that account\'s ids', $error . ' ' . json_encode($ids()));
+check(!array_diff($ones, $two->looks) && $recorded() === $two->id, 'after it knew none of them, and is recorded', implode(' ', $two->looks));
+$set_aside = array();
+foreach (new MultiStripeKeptId(array('ski_account_id' => StripeAccountIds::UNKNOWN_ACCOUNT)) as $row) {
+	$set_aside[] = $row->get('ski_stripe_id');
+}
+check(!array_diff($ones, $set_aside), 'and the ids nobody claimed are kept, not lost', implode(' ', $set_aside));
+$other = new SacAccount('acct_other' . $run_id);
+(new SacStripe($other, 'sk_test_other'))->settle_account();
+check($ids() === array('', '', '', '') && count(new MultiStripeKeptId(array('ski_account_id' => StripeAccountIds::UNKNOWN_ACCOUNT))) === count($set_aside),
+	'an account that does not know them leaves them there', json_encode($ids()));
+(new SacStripe($one, 'sk_test_one'))->settle_account();
+check($ids() === $ones && !count(new MultiStripeKeptId(array('ski_account_id' => StripeAccountIds::UNKNOWN_ACCOUNT))),
+	'and the account that made them has them back', json_encode($ids()));
+(new SacStripe($two, 'sk_test_two'))->settle_account();
+check($ids() === $twos, 'as the second account has its own', json_encode($ids()));
 
 section('A page view that is the first to use another account\'s key');
 $three = new SacAccount('acct_three');
