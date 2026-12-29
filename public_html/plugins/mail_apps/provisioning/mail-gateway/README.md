@@ -269,7 +269,7 @@ means raising `-memory-limit` and `MemoryMax` by the same amount.
 
 ### go-imap gaps
 
-Built on `github.com/emersion/go-imap/v2 v2.0.0-beta.8`. Its server cannot:
+Built on `github.com/emersion/go-imap/v2 v2.0.0-beta.10`. Its server cannot:
 
 - **`CONDSTORE`** — it parses neither `MODSEQ`/`CHANGEDSINCE` in `FETCH`,
   `UNCHANGEDSINCE` in `STORE`, `MODSEQ` in `SEARCH`, nor `(CONDSTORE)` on

@@ -1441,6 +1441,33 @@ The model suites build every row through `save()`, which runs the model's own
 rules (`prepare()`). A row the rules refuse fails the check that built it, so a
 fixture is how a model's test data meets its rules.
 
+## Outside code
+
+Two tests ask the public lists of security holes about every library this tree ships at the
+version it ships. A new entry appears without a file changing here, so the night run is where it shows.
+
+| Test | What it covers | Asks |
+|---|---|---|
+| `tests/security/composer_audit_test.php` | the PHP packages of every `composer.lock` | Packagist |
+| `tests/security/known_holes_test.php` | the Go programs and their Go release, the agent, the Rust crates of `sync/`, the Android libraries, plugins' npm packages, the browser scripts in `assets/vendor/`, the site container engine | osv.dev |
+
+Both send only the names and versions of public packages, and report a skip when the list cannot be reached.
+
+**A hole is closed by updating** to the version the failure names, whether or not our code reaches it.
+Read what the lock file gained: a package that was not there before is a new dependency, and needs the
+owner's approval like any other.
+
+**A library its makers no longer maintain is replaced.** Both tests fail for one that a list reports as
+given up (`abandoned`, `unmaintained`). The lists hear of it late, so look at the date of the last release before adding a library, and prefer one with
+several maintainers. What brings the library in often has a newer release that does without it.
+
+**What has to wait** goes in the test's accepted list with the reason, the card and, in
+`known_holes_test.php`, the last day it is accepted; after that day the test fails again.
+
+**A browser script copied into `assets/vendor/NAME/`** says what it is in that folder's `README.md`: a line
+`Source: package@1.2.3`, and `Bundles: package@1.2.3` for what is built into the file. A folder without
+them fails the test.
+
 ## Plugin tests
 
 A plugin's tests live in `plugins/{plugin}/tests/` and carry the same header.

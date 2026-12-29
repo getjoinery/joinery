@@ -1,6 +1,9 @@
 {
     "name": "Mail Apps",
-    "version": "0.9.13",
+    "version": "0.9.14",
+    "security_fixes": {
+        "0.9.14": "A signed-in mail program could make the mail gateway take memory without limit while sending a message."
+    },
     "description": "Read and send Joinery mail from a desktop or phone mail program (Thunderbird, Apple Mail, any IMAP and SMTP client) with an app password. Standard and Private mailboxes; Private ones while the vault is unlocked on the website.",
     "author": "Joinery",
     "license": "PolyForm-Noncommercial-1.0.0",

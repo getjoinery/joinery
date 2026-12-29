@@ -18,7 +18,7 @@
  *
  * Run: php tests/run.php db --filter=paired_host_rights
  *
- * @version 1.0
+ * @version 1.1 - reads its own computer's row, whatever other computers the site has
  */
 require_once(__DIR__ . '/../../../tests/lib/harness.php');
 require_once(__DIR__ . '/../../../tests/lib/http.php');
@@ -64,6 +64,11 @@ $_SESSION = array();
 section('The page, for a level 8 and a level 10');
 $run_id = bin2hex(random_bytes(3));
 $pages = '/admin/joinery_ai/computers';
+// This site may have real computers, with updates of their own: read only the test's row.
+$own_row = function (string $body): string {
+	$rows = array_values(array_filter(explode('<tr', $body), fn($r) => strpos($r, '<strong>Rights test</strong>') !== false));
+	return count($rows) === 1 ? $rows[0] : '';
+};
 harness_http_boot($argv);
 $seen = array();
 foreach (array(8, 10) as $level) {
@@ -81,7 +86,7 @@ foreach (array(8, 10) as $level) {
 			check($r['status'] === 302 && $kept && $row->offeredModels() === array() && !$row->get('aih_update_asked'), "level 8: $action changes nothing, and the computer's credential goes on working", $r['status'] . ' ' . json_encode($row->offeredModels()));
 		} elseif ($action === 'update') {
 			check($row->get('aih_update_asked') === '9.40.26', 'level 10: the update is asked for', (string)$row->get('aih_update_asked'));
-			$told = harness_request('GET', $pages, array('jar' => $jar))['body'];
+			$told = $own_row(harness_request('GET', $pages, array('jar' => $jar))['body']);
 			check(strpos($told, 'Updating to Ollama 9.40.26.') !== false && strpos($told, 'value="update"') === false, 'and the page says it is under way, with no second button');
 		} else {
 			check($row->offeredModels() === array('extra-model'), "level 10: $action is saved", json_encode($row->offeredModels()));
@@ -94,8 +99,9 @@ check($seen[8]['status'] === 200 && strpos($seen[8]['body'], 'computers?add"') !
 check($seen[10]['status'] === 200 && strpos($seen[10]['body'], 'computers?code"') !== false && strpos($seen[10]['body'], 'id="aihPairBox"') !== false
 	&& strpos($seen[10]['body'], 'are changed by level 10') === false, 'a level 10 may add either');
 foreach ($seen as $level => $page) {
-	check(strpos($page['body'], 'Ollama 9.40.26 is ready.') !== false && strpos($page['body'], 'Joinery Local AI 9.0.0 is ready. Update it on that computer.') !== false
-		&& substr_count($page['body'], 'value="update"') === ($level === 10 ? 1 : 0), "level $level: is told of the newer versions" . ($level === 10 ? ', with one button, for Ollama' : ', without a button'));
+	$shown = $own_row($page['body']);
+	check(strpos($shown, 'Ollama 9.40.26 is ready.') !== false && strpos($shown, 'Joinery Local AI 9.0.0 is ready. Update it on that computer.') !== false
+		&& substr_count($shown, 'value="update"') === ($level === 10 ? 1 : 0), "level $level: is told of the newer versions" . ($level === 10 ? ', with one button, for Ollama' : ', without a button'));
 	check(substr_count($page['body'], 'Too small to check mail for phishing.') >= 1 && strpos($page['body'], 'rights-own') !== false,
 		"level $level: the row of a computer with the smallest model names it and says what it is too small for");
 }

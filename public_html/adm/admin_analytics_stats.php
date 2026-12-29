@@ -48,7 +48,7 @@ if (!empty($page_vars['rollup_notice'])) {
 
 ?>
 <div style="position: relative; max-width: 1000px; height: 500px;">
-<script src="/assets/vendor/chart.js-2.8.0/Chart.min.js"></script>
+<script src="/assets/vendor/chart.js/chart.umd.min.js"></script>
 <canvas id="myChart" data-jy-chart="analytics-stats-chart"></canvas>
 </div>
 <?php echo PageScript::json('analytics-stats-chart', array(
@@ -58,6 +58,8 @@ if (!empty($page_vars['rollup_notice'])) {
 		'label'           => 'Daily Unique Visitors',
 		'backgroundColor' => 'rgb(51, 153, 255)',
 		'borderColor'     => 'rgb(0, 0, 204)',
+		'fill'            => true,
+		'tension'         => 0.4,
 		'data'            => $page_vars['yvals'],
 	)),
 )), PageScript::src('assets/js/admin-analytics.js'); ?>

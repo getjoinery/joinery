@@ -1,7 +1,8 @@
 # @noble/post-quantum X-Wing (vendored, hash-pinned)
 
 Source: @noble/post-quantum@0.7.1 (https://github.com/paulmillr/noble-post-quantum), MIT,
-with its dependencies @noble/curves, @noble/hashes and @noble/ciphers 2.4.0, MIT.
+with its dependencies, MIT.
+Bundles: @noble/curves@2.4.0, @noble/hashes@2.4.0, @noble/ciphers@2.4.0
 File: noble-post-quantum-xwing.min.js — one self-contained IIFE exposing
 `JoineryPQ.xwing` (noble's `ml_kem768_x25519`, which is X-Wing,
 draft-connolly-cfrg-xwing-kem: keygen from a 32-byte seed, encapsulate,

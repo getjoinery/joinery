@@ -219,7 +219,7 @@ func (s *rigSession) Copy(numSet imap.NumSet, dest string) (*imap.CopyData, erro
 }
 
 // Move is COPY + \Deleted + UID EXPUNGE of the moved UIDs. go-imap v2
-// beta.8's imapmemserver Move both queues the EXPUNGEs in the mailbox
+// beta.10's imapmemserver Move both queues the EXPUNGEs in the mailbox
 // tracker and writes them directly, so the moving client receives each
 // EXPUNGE twice (the first one renumbered) and drops a second, unrelated
 // message from its view. Here the EXPUNGEs reach the client once, from the

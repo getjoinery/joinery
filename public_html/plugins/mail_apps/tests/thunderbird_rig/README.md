@@ -8,7 +8,7 @@ Not a test-suite member: it needs a Thunderbird build and a running server, and 
 
 | File | What it is |
 |---|---|
-| `server/` | Throwaway Go server: go-imap v2 (beta.8) in-memory IMAP behind a logging shim, go-smtp submission, and a localhost control endpoint (inject mail, lock a UID, rotate the lock notice, change flags, make SMTP answer 454/550). Every protocol line goes to `imap.log` / `smtp.log`. |
+| `server/` | Throwaway Go server: go-imap v2 (beta.10) in-memory IMAP behind a logging shim, go-smtp submission, and a localhost control endpoint (inject mail, lock a UID, rotate the lock notice, change flags, make SMTP answer 454/550). Every protocol line goes to `imap.log` / `smtp.log`. |
 | `tb.py` | Launches Thunderbird headless with Marionette and protocol logging; runs chrome-context JS. |
 | `rig.py` | Command line: start/stop Thunderbird, create the account, run JS, take screenshots, read and close alerts, run scenarios, write log markers. |
 | `scenarios.py` | Scripted user actions: send, reply, forward, 454/550 sends, Send Later, Bcc, drafts, archive, move, delete, junk, tag. |

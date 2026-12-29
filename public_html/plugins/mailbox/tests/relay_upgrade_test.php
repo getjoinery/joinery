@@ -63,6 +63,9 @@ function ru_runner_source(): string {
 }
 
 class RelayUpgradeTest {
+	/** The sealer's go.mod as the shipped RELAY_VERSION builds it. */
+	const SEALER_GO_MOD = '163debcacbdbd101c03f61e0d039703a814036bd6caba9bfb941203b21c7a67f';
+
 
 	function run() {
 		section('Shipped version');
@@ -131,6 +134,14 @@ class RelayUpgradeTest {
 			PathHelper::getIncludePath('plugins/mailbox/provisioning/provision_relay.sh'));
 		check(strpos($source, 'RELAY_VERSION="' . $shipped . '"') !== false,
 			'the parsed version is the one the script declares');
+
+		// A relay is told to rebuild by RELAY_VERSION alone. The sealer's Go release
+		// and modules are pinned here, so that raising them comes with a new version;
+		// without one no running relay ever gets them.
+		$go_mod = PathHelper::getIncludePath('plugins/mailbox/provisioning/relay-sealer/go.mod');
+		check(hash_file('sha256', $go_mod) === self::SEALER_GO_MOD,
+			"the sealer's go.mod is the one RELAY_VERSION " . $shipped . ' stands for (a change needs a RELAY_VERSION bump, then this hash)',
+			(string)hash_file('sha256', $go_mod));
 
 		// The version HISTORY comments above the declaration ("# Version: 2.2 - ...")
 		// must never be mistaken for it — hence the line anchor in the pattern.

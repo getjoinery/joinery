@@ -86,7 +86,7 @@ func (g *Gateway) TLSListener(ln net.Listener, proto string) net.Listener {
 
 // imapCaps is what the gateway advertises. go-imap v2 adds SASL-IR,
 // LITERAL-, UNSELECT, ENABLE, IDLE and UTF8=ACCEPT by itself; AUTH=PLAIN comes
-// from the session. CONDSTORE and ID are not here because go-imap v2.0.0-beta.8's
+// from the session. CONDSTORE and ID are not here because go-imap v2.0.0-beta.10's
 // server cannot parse or answer them (README § go-imap gaps).
 var imapCaps = imap.CapSet{
 	imap.CapIMAP4rev1:   {},

@@ -14,6 +14,8 @@
 # comment text changed in them, no setting, so they moved no RELAY_VERSION; a
 # relay picks up the text when it is next rebuilt.
 #
+# Version: 3.24 - the sealer is built with Go 1.27.5 and newer golang.org/x modules, which close known ways to slow
+#                its web server down; a relay gets a new sealer only by being rebuilt
 # Version: 3.23 - a yes or no is asked with nothing piped into grep -q: under pipefail that now and then read as no
 # Version: 3.22 - the sealer holds no forwarding code: a pushed map that asks the relay to forward is refused (one
 #                accepted earlier still serves, its forwards told to try again), and the merge always closes outbound port 25; the sealer's outbound guard (Direct egress) refuses
@@ -140,7 +142,7 @@
 set -euo pipefail
 
 # --- shared definitions --------------------------------------------------------
-RELAY_VERSION="3.22"
+RELAY_VERSION="3.24"
 RELAY_HOME="/opt/joinery-relay"
 SEALER_BIN="${RELAY_HOME}/relay-sealer"
 SPOOL_ROOT="/var/spool/joinery-relay"

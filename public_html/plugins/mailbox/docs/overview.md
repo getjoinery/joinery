@@ -3871,7 +3871,9 @@ reports `provisioned`), compares it against `RELAY_VERSION` in
 `provision_relay.sh` with `version_compare()`, and offers an upgrade when the
 relay is **behind or silent**. A relay that has never answered reads as
 unknown, which offers the update. A relay **newer** than the deployment offers
-nothing: the deployment is the thing to update.
+nothing: the deployment is the thing to update. A change a running relay must get,
+a new Go release or module in the sealer's `go.mod` included, therefore comes with a
+`RELAY_VERSION` bump; `relay_upgrade_test.php` pins that file.
 
 **Nobody holds a shell credential to a relay, by design.** A relay has no sshd
 at all (the first-boot script removes it), no tenant accounts and no sudoers

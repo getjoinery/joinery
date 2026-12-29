@@ -88,6 +88,7 @@ foreach ($page_vars['time_series'] as $src => $points) {
 		'backgroundColor' => $palette[$i % count($palette)],
 		'borderColor'     => $palette[$i % count($palette)],
 		'fill'            => false,
+		'tension'         => 0.4,
 		'data'            => array_values($points),
 	);
 	$i++;
@@ -95,14 +96,14 @@ foreach ($page_vars['time_series'] as $src => $points) {
 ?>
 <h3>Visits over time — top sources</h3>
 <div style="position: relative; max-width: 1000px; height: 400px;">
-<script src="/assets/vendor/chart.js-2.8.0/Chart.min.js"></script>
+<script src="/assets/vendor/chart.js/chart.umd.min.js"></script>
 <canvas id="attributionChart" data-jy-chart="analytics-attribution-chart"></canvas>
 </div>
 <?php echo PageScript::json('analytics-attribution-chart', array(
 	'type'     => 'line',
 	'labels'   => $page_vars['xvals'],
 	'datasets' => $datasets,
-	'options'  => array('scales' => array('yAxes' => array(array('ticks' => array('beginAtZero' => true))))),
+	'options'  => array('scales' => array('y' => array('beginAtZero' => true))),
 )), PageScript::src('assets/js/admin-analytics.js'); ?>
 <?php
 

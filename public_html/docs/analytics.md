@@ -126,7 +126,7 @@ Filters: date range, optional source filter, optional campaign filter, include-t
 
 Sections:
 1. **Channels overview** — grouped by `vse_source` with visits, signups, list signups, cart-adds, checkouts, purchases, revenue, conversion rate
-2. **Time-series chart** — daily visits by top-5 sources (Chart.js 2.8.0)
+2. **Time-series chart** — daily visits by top-5 sources (Chart.js, `assets/vendor/chart.js`)
 3. **Campaign drilldown** — grouped by (source, campaign) to spot which campaign within a channel is producing results
 
 ### Query conventions

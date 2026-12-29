@@ -82,11 +82,14 @@ func newRelayFixture(t *testing.T) *relayFixture {
 	f.server.verdictWait = 5 * time.Second
 	f.ts = httptest.NewServer(f.server)
 
-	// The path unit, in miniature: react to the drop directory.
+	// The path unit, in miniature: react to the drop directory. It keeps the
+	// channel it started with: a test that drives the applier by hand puts a new
+	// one in f.stop, and reading that one it would never stop.
+	stop := f.stop
 	go func() {
 		for {
 			select {
-			case <-f.stop:
+			case <-stop:
 				return
 			case <-time.After(50 * time.Millisecond):
 				runApplyRequests()
