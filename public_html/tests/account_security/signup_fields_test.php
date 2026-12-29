@@ -98,7 +98,7 @@ $res = harness_call_logic('logic/register_logic.php', 'register_logic', array(
 	'usr_last_name'     => 'Fields',
 	'password'          => 'SignupFields_Passw0rd',
 	'antispam_question' => (string)Globalvars::get_instance()->get_setting('anti_spam_answer'),
-	'privacy'           => 'yes',
+	'accept_terms'      => 'yes',
 	'hts_optin'         => 'yes',
 	'_csrf_token'       => $_SESSION['csrf_tokens']['form1']['token'] ?? '',
 ), 'POST');

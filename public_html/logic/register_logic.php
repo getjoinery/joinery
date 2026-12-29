@@ -138,11 +138,13 @@ require_once(PathHelper::getIncludePath('includes/LogicResult.php'));
 			return LogicResult::error('Choose a password of at least 8 characters.', $page_vars);
 		}
 
-		// The shared sign-up form asks for agreement to the privacy policy
-		// (register_logic_form marks that it asked). An account is not made,
-		// and no agreement recorded, for a box left unticked.
-		if (!empty($input['privacy_asked']) && empty($input['privacy'])) {
-			return LogicResult::error('Please tick the box to agree to the privacy policy.', $page_vars);
+		// The shared sign-up form asks for agreement to the site's terms when
+		// it names any (register_logic_form marks that it asked). An account is
+		// not made, and no agreement recorded, for a box left unticked.
+		if (!empty($input['terms_asked']) && empty($input['accept_terms'])) {
+			$site_terms = TermsOwed::siteTerms();
+			return LogicResult::error('Please tick the box to agree to '
+				. ($site_terms ? TermsOwed::names($site_terms) : 'the terms') . '.', $page_vars);
 		}
 
 		$existing = User::GetByEmail($fixed_fields['usr_email']);
@@ -304,21 +306,24 @@ function register_logic_form($formwriter, $user = null, $input = [], string $sub
 		'value' => isset($timezone_options[$posted_timezone]) ? $posted_timezone : $settings->get_setting('default_timezone'),
 	]);
 
-	// Labels are plain text — FormWriter escapes every label, so markup in one
-	// renders as literal angle brackets (docs/formwriter.md § Labels). The
-	// policy's address rides in the help text, where it is also plain.
-	$privacy_url = trim((string)$settings->get_setting('privacy_url'));
-	$formwriter->checkboxinput('privacy', 'I have read and agree to the privacy policy'
-		. ($privacy_url !== '' ? ' (' . $privacy_url . ')' : ''), [
+	// The site's own terms and privacy policy, when it names either
+	// (terms_url, privacy_url); a site that names neither asks nothing.
+	// Labels are plain text — FormWriter escapes every label (docs/formwriter.md
+	// § Labels) — so the links are in a line above the box.
+	$site_terms = TermsOwed::siteTerms();
+	if ($site_terms) {
+		echo '<p class="jy-auth-note">Please read ' . TermsOwed::linksHtml($site_terms) . '.</p>';
+		$formwriter->checkboxinput('accept_terms', TermsOwed::labelText($site_terms), [
 			'value' => 'yes',
-			'checked' => !empty($input['privacy']),
+			'checked' => !empty($input['accept_terms']),
 			'validation' => [
 				'required' => true,
 				'messages' => ['required' => 'Please tick this box to continue'],
 			],
 		]);
-	// Tells the handler this form asked, so it can refuse an unticked box.
-	$formwriter->hiddeninput('privacy_asked', '', ['value' => '1']);
+		// Tells the handler this form asked, so it can refuse an unticked box.
+		$formwriter->hiddeninput('terms_asked', '', ['value' => '1']);
+	}
 	SignupFieldRegistry::render($formwriter, SignupFieldRegistry::CONTEXT_REGISTER, $input);
 	$formwriter->checkboxinput('setcookie', 'Keep me logged in', [
 		'value' => 'yes',

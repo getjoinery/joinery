@@ -17,6 +17,7 @@
  * Settings are overridden in memory only; the users are never saved.
  * Run: php tests/account_security/terms_owed_test.php
  *
+ * @version 1.1 - siteTerms() and names()
  * @version 1.0
  */
 
@@ -43,6 +44,8 @@ check(TermsOwed::owed($person(0, '2026-10-28 00:00:00')) === null, 'a member who
 check(strpos(TermsOwed::linksHtml($owed), 'https://example.org/privacy') !== false
 	&& strpos(TermsOwed::linksHtml($owed), "getjoinery's") === false, 'the links are the site\'s, unnamed');
 check(TermsOwed::labelText($owed) === 'I agree to the Terms of Use and Privacy Policy.', 'the checkbox names both');
+check(TermsOwed::siteTerms() == $owed, 'the sign-up form asks for the same terms', json_encode(TermsOwed::siteTerms()));
+check(TermsOwed::names($owed) === 'the Terms of Use and Privacy Policy', 'and names them the same way');
 
 harness_set_setting_mem('privacy_url', '');
 if (harness_stored_setting_is_blank('privacy_url')) {

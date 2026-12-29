@@ -452,4 +452,38 @@ ob_start();
 register_logic_form($drawn, null, array('usr_nickname' => 'Reggie'));
 check(strpos((string)ob_get_clean(), 'value="Reggie"') !== false, 'and is still on a form shown again after a refusal');
 
+// ---------------------------------------------------------------------------
+section('The site\'s terms and privacy policy, both linked');
+
+// A blank cannot be forced in memory, so this needs a box that stores none.
+if (harness_stored_setting_is_blank('terms_url') && harness_stored_setting_is_blank('privacy_url')) {
+	$drawn = new FormWriterV2HTML5('form1');
+	ob_start();
+	register_logic_form($drawn, null, array());
+	check(strpos((string)ob_get_clean(), 'accept_terms') === false, 'a site that names no terms shows no box');
+} else {
+	harness_skip('a site that names no terms shows no box', 'this box stores terms URLs, and a blank cannot be forced in memory');
+}
+
+harness_set_setting_mem('terms_url', 'https://example.org/terms');
+harness_set_setting_mem('privacy_url', 'https://example.org/privacy');
+$drawn = new FormWriterV2HTML5('form1');
+ob_start();
+register_logic_form($drawn, null, array());
+$terms_html = (string)ob_get_clean();
+check(strpos($terms_html, 'href="https://example.org/terms"') !== false && strpos($terms_html, 'href="https://example.org/privacy"') !== false,
+	'the form links both pages');
+check(strpos($terms_html, 'name="accept_terms"') !== false && strpos($terms_html, 'I agree to the Terms of Use and Privacy Policy.') !== false,
+	'above a box that names both');
+
+$terms_email = reg_email('terms');
+reg_cleanup_email($terms_email);
+$res = reg_call(reg_input(array('usr_email' => $terms_email, 'terms_asked' => '1')));
+check($res->error !== null && strpos((string)$res->error, 'the Terms of Use and Privacy Policy') !== false && !User::GetByEmail($terms_email),
+	'a box left unticked is refused, naming both, and no account is made', (string)$res->error);
+$res = reg_call(reg_input(array('usr_email' => $terms_email, 'terms_asked' => '1', 'accept_terms' => 'yes')));
+$created = User::GetByEmail($terms_email);
+check($res->error === null && $created && !empty($created->get('usr_terms_accepted_time')),
+	'a ticked box makes the account, with the agreement stamped', (string)$res->error);
+
 harness_finish();

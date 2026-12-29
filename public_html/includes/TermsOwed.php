@@ -18,6 +18,7 @@
  * usr_terms_accepted_time records that the person accepted what they were
  * asked; it is the one column every path writes.
  *
+ * @version 1.1 - siteTerms() and names(), for the sign-up form's box
  * @version 1.0 - specs/easy_signup_completion.md WP6, Q7
  */
 class TermsOwed {
@@ -40,6 +41,14 @@ class TermsOwed {
 			}
 			return array('terms' => self::JOINERY_TERMS_URL, 'privacy' => self::JOINERY_PRIVACY_URL, 'joinery' => true);
 		}
+		return self::siteTerms();
+	}
+
+	/**
+	 * The site's own terms, which its members accept: the pages it names in
+	 * terms_url and privacy_url, or null when it names neither.
+	 */
+	public static function siteTerms(): ?array {
 		$settings = Globalvars::get_instance();
 		$terms = trim((string)$settings->get_setting('terms_url'));
 		$privacy = trim((string)$settings->get_setting('privacy_url'));
@@ -74,6 +83,11 @@ class TermsOwed {
 
 	/** The same words as plain text, for a checkbox label (FormWriter escapes labels). */
 	public static function labelText(array $owed): string {
+		return 'I agree to ' . self::names($owed) . '.';
+	}
+
+	/** "the Terms of Use and Privacy Policy" as plain text, naming only what exists. */
+	public static function names(array $owed): string {
 		$parts = array();
 		if ((string)($owed['terms'] ?? '') !== '') {
 			$parts[] = 'Terms of Use';
@@ -81,6 +95,6 @@ class TermsOwed {
 		if ((string)($owed['privacy'] ?? '') !== '') {
 			$parts[] = 'Privacy Policy';
 		}
-		return 'I agree to ' . (!empty($owed['joinery']) ? "getjoinery's " : 'the ') . implode(' and ', $parts) . '.';
+		return (!empty($owed['joinery']) ? "getjoinery's " : 'the ') . implode(' and ', $parts);
 	}
 }
