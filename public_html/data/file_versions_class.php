@@ -73,6 +73,8 @@ class FileHeadMovedException extends Exception {
  * nothing. Blobs are shared (dedup), so one released twice is taken from
  * another file still pointing at it.
  *
+ * @version 1.6.1 - the level_changing refusal also refuses a copy that was handed another level or key since it
+ *                  was loaded (File::level_moved()): its bytes may be for either (card 439)
  * @version 1.6.0 - save_new_content and replace_head_content refuse (level_changing) a file whose level or key
  *                  wrapping is not what the caller's copy was loaded with, under the row hold; a sealed
  *                  version's plaintext size is written with its head (B670); fvr_plain_size_bytes: a version
@@ -392,7 +394,8 @@ class FileVersion extends SystemBase {
 	 * the hold, is not what $file was loaded with: the bytes the caller made from
 	 * that copy are for a file that is no longer there. A vault key rotation
 	 * rewraps the same key, so it refuses one save, which asked again goes
-	 * through.
+	 * through. A copy handed another level or key since it was loaded refuses
+	 * whatever the row holds: the bytes may be for either (File::level_moved()).
 	 */
 	private static function _assert_level_as_loaded($file) {
 		$q = DbConnector::get_instance()->get_db_link()->prepare(
@@ -402,7 +405,8 @@ class FileVersion extends SystemBase {
 		if (!$row) {
 			return;
 		}
-		if (ProtectionLevel::normalize($row['fil_protection_level']) !== ProtectionLevel::normalize($file->get('fil_protection_level'))
+		if ($file->level_moved()
+				|| ProtectionLevel::normalize($row['fil_protection_level']) !== ProtectionLevel::normalize($file->get('fil_protection_level'))
 				|| (string)$row['fil_sealed_key'] !== (string)$file->get('fil_sealed_key')) {
 			throw new FileHeadMovedException('level_changing', (int)$file->key);
 		}

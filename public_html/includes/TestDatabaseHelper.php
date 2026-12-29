@@ -10,6 +10,8 @@
  *   TestDatabaseHelper::copy('structure');       // Rebuild (schema + reference data)
  *   TestDatabaseHelper::hold();                  // Keep a rebuild off for the rest of this process
  *
+ * Version: 2.06 - a structure copy removes the database's Fortress anchor store (forgetAnchorStore()): its
+ *   ids start again, and the store listed files of the database it replaced (card 439)
  * Version: 2.05 - paw_plugin_area_words is reference data the copy carries: without it the copy's
  *   plugins were on and their pages at no word (/page/... named no plugin), until a sync ran there
  * Version: 2.04 - a rebuild waits for every process on the test database (hold(), which
@@ -592,12 +594,45 @@ class TestDatabaseHelper {
                 'message' => "Full copy complete: '{$test_db}' now holds every row of '{$live_db}'.");
         }
 
+        // Its content tables are empty, so their ids start again: the anchor store
+        // of the database it replaced names files that are not these.
+        try {
+            self::forgetAnchorStore($test_db);
+        } catch (RuntimeException $e) {
+            return array('success' => false, 'message' => $e->getMessage());
+        }
+
         $message = "Structure copy complete: '{$test_db}' has the schema of '{$live_db}' with no content. "
             . "Seeded reference tables: " . implode(', ', $reference_tables) . ".";
         if (!empty($notes)) {
             $message .= " " . implode(' ', $notes);
         }
         return array('success' => true, 'message' => $message);
+    }
+
+    /**
+     * Remove the Fortress anchor store of a test database just made again with
+     * no content (FortressAnchorStore::pathFor()). The store lists every file
+     * that was ever at Fortress, for good, and the new database hands the same
+     * ids out again: a plain file given one of them would be checked as a
+     * Fortress file, and a check of a copy loaded before a level change hands
+     * that copy the row's new level and key (card 439). Test databases only.
+     *
+     * @param string|null $site_root the site whose store it is; null for this one
+     */
+    public static function forgetAnchorStore(string $database, ?string $site_root = null): void {
+        $live = (string)Globalvars::get_instance()->get_setting('dbname');
+        if ($database === '' || $database === $live || strpos($database, 'test') === false) {
+            throw new RuntimeException("forgetAnchorStore: '{$database}' is not a test database.");
+        }
+        $path = ($site_root === null)
+            ? FortressAnchorStore::pathFor($database)
+            : rtrim($site_root, '/') . '/' . FortressAnchorStore::DIR . '/' . $database . '.sqlite';
+        foreach (array('', '-wal', '-shm', '-journal') as $tail) {
+            if (is_file($path . $tail) && !@unlink($path . $tail)) {
+                throw new RuntimeException("forgetAnchorStore: {$path}{$tail} could not be removed.");
+            }
+        }
     }
 
     /**

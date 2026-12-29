@@ -4,12 +4,13 @@
  * tier: safe
  * env: dev-only
  * needs: []
- * covers: [public_html/tests/run.php, public_html/tests/lib/launch.php]
+ * covers: [public_html/tests/run.php, public_html/tests/lib/launch.php, public_html/includes/TestDatabaseHelper.php]
  */
 /**
  * A database for each suite that runs beside the others
  * (tests/lib/worker_databases.php): which suites may have one, that a process
- * started for one really uses it, and the order run_batches() keeps.
+ * started for one really uses it, that no anchor store outlives the database it
+ * was for, and the order run_batches() keeps.
  */
 require_once(__DIR__ . '/../lib/harness.php');
 require_once(__DIR__ . '/../lib/discovery.php');
@@ -79,6 +80,21 @@ check($names === array() && strpos($why, 'another run') !== false, 'the names ar
 flock($taken, LOCK_UN);
 list($names, $why) = worker_databases_make(2, $shared);
 check($names === array() && $why === 'asked to rebuild', 'and once they are free it makes its own', $why);
+
+section('A test database made again takes no anchor store with it');
+// Its ids start again, and the store lists the files of the one before (card 439).
+$stores = $tmp . '/' . FortressAnchorStore::DIR;
+mkdir($stores, 0755, true);
+$live = (string)Globalvars::get_instance()->get_setting('dbname');
+foreach (array($named . '_w1', $named . '_w2', $live) as $name) foreach (array('', '-wal', '-shm') as $tail) touch($stores . '/' . $name . '.sqlite' . $tail);
+TestDatabaseHelper::forgetAnchorStore($named . '_w1', $tmp);
+check(glob($stores . '/' . $named . '_w1*') === array(), 'its store goes, with what SQLite keeps beside it', implode(' ', glob($stores . '/*')));
+foreach (array($live, '', 'getjoinery') as $name) {
+	$said = '';
+	try { TestDatabaseHelper::forgetAnchorStore($name, $tmp); } catch (RuntimeException $e) { $said = $e->getMessage(); }
+	check($said !== '', "'$name' is refused: it is no test database");
+}
+check(count(glob($stores . '/*')) === 6, 'and no other database\'s store is touched', implode(' ', glob($stores . '/*')));
 
 section('The order of a run');
 // Each suite writes when it began and ended, and on which database.

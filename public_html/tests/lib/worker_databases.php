@@ -24,6 +24,7 @@
  * empty table. One that only checks less there passes, so the runner compares each
  * pass with the suite's last one on the site's database (coverage_checked_less()).
  *
+ * @version 1.3 - each database's Fortress anchor store goes with its rows: every run hands out the same ids (card 439)
  * @version 1.2 - a suite that asks for a page stays on the site's database, where the copy's server is
  * @version 1.1 - the lock is one for the box, whichever tree the run is from
  * @version 1.0
@@ -128,6 +129,13 @@ function worker_databases_clone(array $names, $base, $settings, $root) {
 		$files = dirname($root) . WORKER_DATABASE_FILES . $name;
 		exec('rm -rf -- ' . escapeshellarg($files) . ' && mkdir -p -- ' . escapeshellarg($files . '/uploads') . ' ' . escapeshellarg($files . '/static_files/uploads'), $out, $rc);
 		if ($rc !== 0) return "$name: its upload folders could not be made";
+		// Its ids start where every run's do, so the anchor store an earlier run left
+		// names this run's files (card 439).
+		try {
+			TestDatabaseHelper::forgetAnchorStore($name, dirname($root));
+		} catch (RuntimeException $e) {
+			return "$name: " . $e->getMessage();
+		}
 		$out = array();
 		exec('psql' . $user . '-qAt -v ON_ERROR_STOP=1 -d ' . escapeshellarg($name) . ' -c ' . escapeshellarg("SELECT count(setval(format('%I.%I', schemaname, sequencename)::regclass, " . ($i + 1) * WORKER_DATABASE_IDS . ')) FROM pg_sequences WHERE max_value > ' . ($i + 2) * WORKER_DATABASE_IDS) . ' 2>&1', $out, $rc);
 		if ($rc !== 0 || (int)end($out) < 1) return "$name: its ids could not be set: " . implode(' ', $out);

@@ -23,6 +23,7 @@
  *     for itself
  *   - the rebuilt copy has the site's plugins and the words their pages answer
  *     at, one with the other (B13)
+ *   - the anchor store of the database it replaced goes with it (card 439)
  *
  * On a scratch database of this suite's own, named as dbname_test in this
  * process and in the ones it starts. The shared test database is not touched.
@@ -136,8 +137,12 @@ TestDatabaseHelper::hold();
 check(getenv('JOINERY_TEST_DB_HELD') === '1', 'a runner it starts is told the test database is held');
 if ($outside === false) putenv('JOINERY_TEST_DB_HELD');
 // Time for the late suite's process to be gone; a wait for itself would use it all up.
+$store = FortressAnchorStore::pathFor($NAME);
+harness_defer(function () use ($store) { foreach (glob($store . '*') as $left) unlink($left); });
+(new FortressAnchorStore($store))->addFile(1);
 $r = TestDatabaseHelper::copy(TestDatabaseHelper::MODE_STRUCTURE, 15);
 check($r['success'], 'it does not wait for itself', $r['message']);
+check(!file_exists($store), 'and the new copy starts with no anchor store: its files take the old one\'s ids (card 439)');
 $free = $admin->prepare("SELECT pg_try_advisory_lock_shared(hashtext('test_database'), hashtext(?)), pg_try_advisory_lock(hashtext('test_database'), hashtext(?))");
 $free->execute(array($NAME, $NAME));
 check($free->fetch(PDO::FETCH_NUM) === array(true, false), 'and holds it as before: others may join, no rebuild may start');

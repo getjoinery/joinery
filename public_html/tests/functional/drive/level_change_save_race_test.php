@@ -10,7 +10,8 @@
  * A level change and a save of the same file, landing in either order
  * (B668, B670):
  *   - a save made for a level or key the file no longer has is refused
- *     (level_changing), and the file keeps what the level change made of it;
+ *     (level_changing), and the file keeps what the level change made of it,
+ *     also when asking the caller's copy its level since gave it the new ones;
  *   - a level change whose head a save moved writes nothing over the save, in
  *     both directions, also where the old head was shared and on a resumed pass;
  *     the pass leaves that file to the next one, without the wait a failure takes;
@@ -82,6 +83,25 @@ function lcr_counted_right($blob_id) {
 	$held = (int)$db->query('SELECT (SELECT COUNT(*) FROM fil_files WHERE fil_fbb_file_blob_id = ' . (int)$blob_id . ')
 		+ (SELECT COUNT(*) FROM fvr_file_versions WHERE fvr_fbb_file_blob_id = ' . (int)$blob_id . ')')->fetchColumn();
 	return $count !== false && (int)$count === $held && $held > 0;
+}
+/**
+ * The row as stored now, or a loaded copy as it was read, for a failure to
+ * say what each step left (card 439): level, a fingerprint of the key
+ * wrapping (never the wrapping), and the head blob.
+ */
+function lcr_state($fid, ?File $as_read = null) {
+	if ($as_read !== null) {
+		$row = array('fil_protection_level' => $as_read->get('fil_protection_level'),
+			'fil_sealed_key' => $as_read->get('fil_sealed_key'), 'fil_fbb_file_blob_id' => $as_read->get('fil_fbb_file_blob_id'));
+	} else {
+		$q = DbConnector::get_instance()->get_db_link()->prepare(
+			'SELECT fil_protection_level, fil_sealed_key, fil_fbb_file_blob_id FROM fil_files WHERE fil_file_id = ?');
+		$q->execute(array((int)$fid));
+		$row = $q->fetch(PDO::FETCH_ASSOC) ?: array();
+	}
+	$key = (string)($row['fil_sealed_key'] ?? '');
+	return ($row['fil_protection_level'] ?? '?') . ' key ' . ($key === '' ? 'none' : substr(hash('sha256', $key), 0, 12))
+		. ' head ' . (int)($row['fil_fbb_file_blob_id'] ?? 0);
 }
 $sealed = function ($text) use ($uid, $opt, &$made_files) {
 	$f = DriveSealed::createSealedFile(lcr_tmp($text), 'n' . bin2hex(random_bytes(4)) . '.txt', 'text/plain', $uid, $opt);
@@ -262,6 +282,60 @@ $t4 = $uniq('a save of the file as it is');
 $refused = lcr_save($now, lcr_sealed_blob(DriveSealed::versionKeyFor($now), $t4), $uid, array('plain_size_bytes' => strlen($t4)));
 check($refused === null && lcr_opens($h->key) === $t4, 'a save made for the file as it is goes through');
 check((int)(new File((int)$h->key, true))->get('fil_plain_size_bytes') === strlen($t4), 'its plaintext size is written with it');
+
+// A file once at Fortress stays on the anchor's file set for good, and asking a
+// copy of such a file its level hands the copy the row as it is now when the
+// copy no longer checks (FortressAnchorRows::verifyModel()). Bytes made from the
+// copy before that are for the file as it was loaded (card 439). A store of
+// this test's own, so the id it lists is nobody else's.
+FortressAnchorStore::useForTest($scratch . '/anchor.sqlite');
+try {
+	$k = $sealed($tk = $uniq('on the Fortress file set'));
+	FortressAnchor::store()->addFile((int)$k->key);
+	$copy = new File((int)$k->key, true);
+	$fk = DriveSealed::versionKeyFor($copy);
+	DriveSealed::unsealExistingFile(new File((int)$k->key, true));
+	DriveSealed::sealExistingFile(new File((int)$k->key, true));
+	$kb = lcr_sealed_blob($fk, $uniq('sealed under the old key, then the level asked'));
+	$before = lcr_state($k->key, $copy);
+	$copy->protection_level();
+	check(lcr_state($k->key, $copy) === lcr_state($k->key) && $before !== lcr_state($k->key),
+		'construction: asking the copy its level gives it the row as it is now', $before . ' -> ' . lcr_state($k->key, $copy));
+	$refused = lcr_save($copy, $kb, $uid);
+	check($refused !== null && $refused->reason === 'level_changing',
+		'bytes made from the copy before that are refused all the same', $refused ? $refused->reason : 'it was stored');
+	check(lcr_opens($k->key) === $tk, 'and the file still opens', substr(lcr_opens($k->key), 0, 60));
+	$copy->load();
+	$refused = lcr_save($copy, lcr_sealed_blob(DriveSealed::versionKeyFor($copy), $tk = $uniq('made again')), $uid, array('plain_size_bytes' => strlen($tk)));
+	check($refused === null && lcr_opens($k->key) === $tk, 'made again from the copy loaded again, they are stored', $refused ? $refused->reason : '');
+
+	// The other order: the bytes are made after the copy was handed the new
+	// level, and the file then goes back to the one the copy was loaded with.
+	DriveSealed::unsealExistingFile(new File((int)$k->key, true));
+	$copy = new File((int)$k->key, true);
+	DriveSealed::sealExistingFile(new File((int)$k->key, true));
+	check($copy->get('fil_protection_level') === 'standard' && $copy->protection_level() === 'private',
+		'construction: a copy loaded Standard is handed Private', lcr_state($k->key, $copy));
+	$kb = lcr_sealed_blob(DriveSealed::versionKeyFor($copy), $uniq('sealed after the level was asked'));
+	DriveSealed::unsealExistingFile(new File((int)$k->key, true));
+	$refused = lcr_save($copy, $kb, $uid);
+	check($refused !== null && $refused->reason === 'level_changing',
+		'sealed bytes are refused by the file that is Standard again', $refused ? $refused->reason : 'it was stored');
+	check(lcr_opens($k->key) === $tk, 'and it still opens', bin2hex(substr(lcr_opens($k->key), 0, 8)));
+
+	// A copy out of a collection was never load()ed itself.
+	DriveSealed::sealExistingFile(new File((int)$k->key, true));
+	$copy = (new MultiFile(array('file_ids' => array((int)$k->key))))->first();
+	$fk = DriveSealed::fileKey($copy);
+	DriveSealed::unsealExistingFile(new File((int)$k->key, true));
+	DriveSealed::sealExistingFile(new File((int)$k->key, true));
+	$copy->protection_level();
+	$refused = lcr_save($copy, lcr_sealed_blob($fk, $uniq('from a copy out of a collection')), $uid);
+	check($refused !== null && $refused->reason === 'level_changing' && lcr_opens($k->key) === $tk,
+		'a copy out of a collection is refused the same', $refused ? $refused->reason : 'it was stored');
+} finally {
+	FortressAnchorStore::useForTest(null);
+}
 
 $e1 = $plain($uniq('edited in the document editor'));
 $copy = new File((int)$e1->key, true);

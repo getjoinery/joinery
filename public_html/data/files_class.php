@@ -62,6 +62,8 @@ interface FileRemote {
  * File — uploaded file records: storage (local/cloud), visibility, resizing,
  * serving gates, and signed URLs (docs/file_signed_urls.md).
  *
+ * @version 1.30.2 - level_moved(): whether a check of a copy handed it another level or key wrapping than it
+ *                   was loaded with (card 439)
  * @version 1.30.1 - a file's type is marked for the AI as its sender's word
  * @version 1.30.0 - commit_head(): a file takes new bytes by pointing at a new blob, under its row hold and only
  *                   while its head (and the columns the caller read) are as the caller read them (B668); a split
@@ -1149,6 +1151,34 @@ public static function get_by_name($name, $search_deleted = false) {
 			return false;
 		}
 		return self::is_inline_safe_type($this->get('fil_type'));
+	}
+
+	/** @var bool whether this copy was handed another level or key wrapping since it was loaded (level_moved()) */
+	private $_level_moved = false;
+
+	function load() {
+		$this->_level_moved = false;
+		return parent::load();
+	}
+
+	function set_as_stored($key, $value) {
+		if (($key === 'fil_protection_level' || $key === 'fil_sealed_key')
+				&& (string)$value !== (string)($this->data->$key ?? '')) {
+			$this->_level_moved = true;
+		}
+		parent::set_as_stored($key, $value);
+	}
+
+	/**
+	 * Whether this copy holds another level or key wrapping than it was loaded
+	 * with. Asking a copy its level can hand it the row's current values
+	 * (FortressAnchorRows::verifyModel() refreshes a copy that no longer
+	 * checks). Bytes a caller made from it may be for the values before that or
+	 * for those after, and nothing says which, so none are saved from it
+	 * (FileVersion's level_changing refusal, card 439). load() starts it again.
+	 */
+	function level_moved(): bool {
+		return $this->_level_moved;
 	}
 
 	/** This file's protection level, normalized (see ProtectionLevel). */
