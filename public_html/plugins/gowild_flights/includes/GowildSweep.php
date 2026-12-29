@@ -12,6 +12,7 @@
  * It stops itself, rather than trying again, when Frontier turns it away or
  * when reads keep failing: a person starts it again.
  *
+ * @version 1.1.0 - domestic answers kept an hour, international ones six
  * @version 1.0.0
  */
 class GowildSweep {
@@ -19,13 +20,15 @@ class GowildSweep {
 	const INTERNATIONAL_DAYS_AHEAD = 10;
 
 	// How old an answer may get before it is read again. Together they ask for
-	// about as many reads as one a minute gives.
-	const DOMESTIC_SECONDS = 3 * 3600;
-	const INTERNATIONAL_SECONDS = 18 * 3600;
+	// about three of the four reads a minute the task has, at the most.
+	const DOMESTIC_SECONDS = 3600;
+	const INTERNATIONAL_SECONDS = 6 * 3600;
 	// A day with no flights at all is unlikely to gain one.
 	const NO_FLIGHTS_FACTOR = 4;
 	const PLACES_SECONDS = 86400;
 	const SCHEDULE_SECONDS = 7 * 86400;
+
+	const UP_TO_DATE = 'Everything is up to date.';
 
 	const FAILURES_BEFORE_STOP = 5;
 	const FAILURES_SETTING = 'gowild_flights_failures';
@@ -44,7 +47,7 @@ class GowildSweep {
 		$this->prune();
 		$next = $this->next();
 		if ($next === null) {
-			return self::result('success', 'Everything is up to date.');
+			return self::result('success', self::UP_TO_DATE);
 		}
 		$destination = $next['destination'] ?? null;
 		$code = $destination ? (string)$destination->get('gwd_code') : '';

@@ -51,7 +51,7 @@ $frontier = function (string $url, ?string $name) use (&$asked, &$answer, &$plac
 $step = function (int $now) use ($frontier): array { return (new GowildSweep($frontier, $now))->step(); };
 $drain = function (int $now) use ($step, &$asked): array {
 	$asked = array();
-	for ($i = 0; $i < 60 && $step($now)['message'] !== 'Everything is up to date.'; $i++);
+	for ($i = 0; $i < 60 && $step($now)['message'] !== GowildSweep::UP_TO_DATE; $i++);
 	return $asked;
 };
 $check_of = function (string $code, string $date): ?GowildCheck {
@@ -76,7 +76,7 @@ check(count(new MultiGowildCheck()) === 15, 'one row for each destination and da
 
 section('Reading again');
 $later = $drain($now + 3 * $hour + 60);   // a minute past midnight: a new day
-check(in_array('ATL 2026-12-29', $later, true) && in_array('ATL 2026-12-30', $later, true), 'a domestic day after three hours, and the new tomorrow', json_encode($later));
+check(in_array('ATL 2026-12-29', $later, true) && in_array('ATL 2026-12-30', $later, true), 'a domestic day after its hour, and the new tomorrow', json_encode($later));
 check(!array_filter($later, function ($a) { return strpos($a, 'CUN') === 0 && $a !== 'CUN 2027-01-08'; }), 'an international one not yet, but for the new tenth day');
 check(count(new MultiGowildCheck(array('before_date' => '2026-12-29'))) === 0, 'and yesterday is gone');
 $evening = $drain($now + 22 * $hour + 60);   // 7 PM on the 29th, after the 6 PM flights
@@ -150,6 +150,28 @@ foreach (array('soon', 'later', 'abroad') as $list) {
 }
 check($left, 'no flight that has left is shown');
 check($page['progress']['domestic']['read'] === $page['progress']['domestic']['days'] && $page['progress']['domestic']['days'] === 6, 'and it says how far the checking is', json_encode($page['progress']));
+
+section('The pace');
+$run = function (array $answers, float $takes = 2.0) {
+	$at = 1000.0;
+	$starts = array();
+	$task = new CheckGowildFlights(
+		function () use (&$at, &$starts, &$answers, $takes) {
+			$starts[] = (int)round($at - 1000);
+			$at += $takes;
+			return (count($answers) > 1 ? array_shift($answers) : $answers[0]) + array('deactivate' => false);
+		},
+		function () use (&$at) { return $at; },
+		function (float $seconds) use (&$at) { $at += $seconds; });
+	$result = $task->run(array());
+	return array($starts, $result);
+};
+$good = array('status' => 'success', 'message' => 'read');
+check($run(array($good))[0] === array(0, 15, 30, 45), 'four reads a minute, 15 seconds apart');
+check($run(array($good), 20.0)[0] === array(0, 20, 40), 'slow ones follow each other, and none starts late in the minute');
+check(count($run(array(array('status' => 'success', 'message' => GowildSweep::UP_TO_DATE)))[0]) === 1, 'nothing due: the run is over');
+$refused = $run(array($good, array('status' => 'skipped', 'message' => 'no', 'deactivate' => true), $good));
+check($refused[0] === array(0, 15) && $refused[1]['deactivate'] === true, 'a read that did not work ends it, and its answer is the run\'s', json_encode($refused));
 
 section('The Start again button');
 $row = CheckGowildFlights::row();

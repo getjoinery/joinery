@@ -1,7 +1,7 @@
 {
     "name": "GoWild Flights",
-    "version": "0.8.0",
-    "description": "Keeps a list of Frontier GoWild fares out of Philadelphia: everywhere for the next day, and international destinations for the next ten. Reads Frontier's public search pages, signed out, one a minute, through the Persona Browser's Mac.",
+    "version": "0.8.1",
+    "description": "Keeps a list of Frontier GoWild fares out of Philadelphia: everywhere for the next day, and international destinations for the next ten. Reads Frontier's public search pages, signed out, one every 15 seconds at the most, through the Persona Browser's Mac.",
     "author": "Joinery",
     "license": "PolyForm-Noncommercial-1.0.0",
     "status": "experimental",

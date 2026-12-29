@@ -12,7 +12,7 @@ The plugin is built for one site: its manifest's `audience` names jeremytunnell.
 
 ## How it works
 
-- **One read a minute.** The scheduled task `CheckGowildFlights` runs on every cron pass. Each run is one step of `GowildSweep`, which reads whatever is most overdue: the list of destinations (daily), a domestic destination for today or tomorrow (every 3 hours), an international one for today to ten days ahead (every 18 hours), or an international schedule (weekly), whose no-flight days are never read.
+- **A read every 15 seconds at the most.** The scheduled task `CheckGowildFlights` runs on every cron pass and makes that minute's reads, up to four; it ends early when nothing is due, and after a read that did not work. Each read is one step of `GowildSweep`, which reads whatever is most overdue: the list of destinations (daily), a domestic destination for today or tomorrow (every hour), an international one for today to ten days ahead (every 6 hours), or an international schedule (weekly), whose no-flight days are never read.
 - **Frontier's site** is described in `GowildFrontier` alone: three addresses on `booking.flyfrontier.com`, and how to read each answer.
 - **The Mac** opens each address in its Google Chrome, signed in to nothing, through `PersonaBrowserClient::read_page()` and the service's `POST /read`. The service opens only the hosts its `config.json` lists: `"pageHosts": ["booking.flyfrontier.com"]`.
 - **Rows:** `gwd_gowild_destinations`, one per airport, and `gwc_gowild_checks`, one per destination and day. A new read replaces the day's flights, and a day's row is deleted when the day is over.
