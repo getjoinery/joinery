@@ -105,8 +105,9 @@ function admin_joinery_ai_edit_logic(array $input): LogicResult {
             'rcp_max_iterations',
             'rcp_max_tokens',
             'rcp_monthly_token_cap',
-            'rcp_workspace',
         ]);
+        // What the runs kept is the owner's alone; the page shows nobody else the field.
+        if (!$recipe->key || $recipe->owner_is($session->get_user_id())) $simple_fields[] = 'rcp_workspace';
         // Captured before the field loop overwrites it: the prompt-baseline
         // stamping below needs to know whether THIS save is the customization.
         $prompt_before = trim((string)$recipe->get('rcp_prompt'));

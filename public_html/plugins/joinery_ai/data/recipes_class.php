@@ -15,9 +15,9 @@ class Recipe extends SystemBase {
     // AI auto-discovery (read)
     public static $ai_readable        = true;
     public static $ai_description     = 'AI automation recipes the user has configured.';
-    public static $ai_excluded_fields = [];
-    // What a run kept for the next one, from whatever it had read.
-    public static $ai_untrusted_fields = ['rcp_workspace'];
+    // What a run kept for the next one, from whatever it had read: its owner's
+    // alone (owner_is()). The recipe itself reads it with get_workspace.
+    public static $ai_excluded_fields = ['rcp_workspace'];
 
     public static $field_specifications = array(
         'rcp_recipe_id'           => array('type'=>'int8', 'is_nullable'=>false, 'serial'=>true),
@@ -120,6 +120,15 @@ class Recipe extends SystemBase {
 
     /** What every recipe a test makes is named with. */
     const FIXTURE_NAME_PREFIX = 'HarnessTest ';
+
+    /**
+     * Whether $user_id owns this recipe, by the stored row and never by an owner
+     * a form just set on this copy. What its runs read, wrote and kept
+     * (rcp_workspace) is shown to nobody else, whatever their level.
+     */
+    public function owner_is($user_id): bool {
+        return (int)$user_id > 0 && (int)$this->access_stored('rcp_owner_user_id') === (int)$user_id;
+    }
 
     /** Is this a recipe a test made (tests/lib/harness.php), not one anyone uses? */
     public static function is_fixture_name(string $name): bool {

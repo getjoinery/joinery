@@ -5,6 +5,7 @@
  * arrival labels, the pipeline, arrival and manual mode names, the write and
  * web tools, and which models and jobs read untrusted content.
  *
+ * @version 1.3 - the workspace is on the owner's page alone; anyone else's is told whether there is one
  * @version 1.2 - says when a web page would be refused
  * @version 1.1 - one wrapper: RCP is not a global
  * @version 1.0
@@ -195,7 +196,8 @@ var RCP = (window.joineryPageData && joineryPageData('recipe-edit-config')) || {
         var models = checkedValues('rcp_allowed_models[]').filter(function (m) {
             return UNTRUSTED_MODELS.indexOf(m) !== -1; });
         var web = allTools.filter(function (t) { return WEB_TOOLS.indexOf(t) !== -1; });
-        var ws = wsEl && wsEl.value.trim() !== '';
+        // Only the owner's page has the field; anyone else's is told whether it is empty.
+        var ws = wsEl ? wsEl.value.trim() !== '' : !!RCP.has_workspace;
         var reasons = [];
         if (models.length) reasons.push('reads records holding text other people wrote: ' + models.join(', '));
         if (web.length) reasons.push('reads pages from the web (' + web.join(', ') + ')');

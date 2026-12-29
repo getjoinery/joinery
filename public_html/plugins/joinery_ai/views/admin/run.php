@@ -3,6 +3,11 @@
 /**
  * Joinery AI - Run Detail
  * URL: /admin/joinery_ai/run?rcr_recipe_run_id=N
+ *
+ * What the run did (status, times, tokens, cost) is for every admin who opens
+ * the page. What it read and wrote is its owner's alone, whatever the level: a
+ * recipe reads its owner's mail, and another person's mail is opened only
+ * deliberately, by a level 10 admin with a second factor, in the mail reader.
  */
 require_once(PathHelper::getIncludePath('includes/AdminPage.php'));
 require_once(PathHelper::getIncludePath('includes/LibraryFunctions.php'));
@@ -25,6 +30,7 @@ if (!$run->key) {
 }
 
 $recipe = new Recipe($run->get('rcr_rcp_recipe_id'), true);
+$is_owner = $run->access_owner_is($session->get_user_id());
 
 // Auto-refresh while the run is still in flight, so manual triggers from
 // the previous page transition smoothly to the final state.
@@ -55,7 +61,12 @@ require_once(PathHelper::getIncludePath('plugins/joinery_ai/includes/RecipeVault
 $waiting_for_window = $run->get('rcr_status') === 'pending'
     && $recipe->key && !RecipeVaultScope::cronRunnable($recipe);
 
-if ($waiting_for_window) {
+if ($waiting_for_window && !$is_owner) {
+    echo '<div class="alert alert-info">'
+       . '<strong>Waiting for its owner.</strong> This recipe reads mail only its owner can unlock, '
+       . 'so the run starts while they are signed in with their vault unlocked.'
+       . '</div>';
+} elseif ($waiting_for_window) {
     echo '<div class="alert alert-info">'
        . '<strong>Waiting for you.</strong> This recipe reads mail only you can unlock, so the '
        . 'run starts while you are signed in with your vault unlocked. This page refreshes every '
@@ -135,18 +146,24 @@ $page->begin_box(['title' => 'Run summary']);
 <?php
 $page->end_box();
 
-// A protected run shows what it DID from the columns above — status, timings,
-// tokens, cost — and what it READ only while the owner's vault is open. Every
-// content read below goes through contentOrNull()/toolCalls(), which return
-// empty rather than throwing, so this page always renders.
-$run_error  = $run->contentOrNull('rcr_error');
-$run_output = $run->contentOrNull('rcr_output');
-$tool_calls = $run->toolCalls();
-$content_locked = $run->rowIsSealed() && $run_output === null && $run_error === null && !count($tool_calls);
+// The columns above say what the run DID. What it READ is for its owner, and on
+// a protected run only while their vault is open. Every content read below goes
+// through contentOrNull()/toolCalls(), which return empty rather than throwing,
+// so this page always renders.
+$run_error  = $is_owner ? $run->contentOrNull('rcr_error') : null;
+$run_output = $is_owner ? $run->contentOrNull('rcr_output') : null;
+$tool_calls = $is_owner ? $run->toolCalls() : array();
+$content_locked = $is_owner && $run->rowIsSealed() && $run_output === null && $run_error === null && !count($tool_calls);
 
 if ((string)$run->get('rcr_status_note') !== '') {
     $page->begin_box(['title' => 'Status']);
     echo '<p class="mb-0">' . htmlspecialchars((string)$run->get('rcr_status_note')) . '</p>';
+    $page->end_box();
+}
+
+if (!$is_owner) {
+    $page->begin_box(['title' => 'Results']);
+    echo '<p class="mb-0">What this run read and wrote is shown only to the recipe\'s owner.</p>';
     $page->end_box();
 }
 

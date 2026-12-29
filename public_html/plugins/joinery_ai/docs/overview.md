@@ -2373,7 +2373,7 @@ The one cost concern shared across surfaces is the **plugin-wide monthly ceiling
 
 ## Tracing & debugging
 
-Every tool call appends to `rcr_tool_calls` with `name`, `input`, `output`, `started`, `completed`, `is_error`. The admin run-detail view (`/admin/joinery_ai/run`) renders the trace inline. Pipeline-mode runs reuse the same column for a different record shape — one entry per judged item (`item_key`, `label`, `status`, `verdict` or `error`) — which the run-detail view detects from the recipe's `rcp_mode` and renders as an item list instead of a tool-call trace. For ad-hoc debugging, query directly:
+Every tool call appends to `rcr_tool_calls` with `name`, `input`, `output`, `started`, `completed`, `is_error`. The admin run-detail view (`/admin/joinery_ai/run`) renders the trace inline, to the recipe's owner alone (`RecipeRun::access_owner_is()`): a run holds what it read, and a recipe reads its owner's mail. Every other admin, level 10 included, sees status, times, tokens and cost. What a recipe keeps between runs (`rcp_workspace`) is its owner's alone in the same way: the edit page shows the field to the owner (`Recipe::owner_is()`), and `query_model` never returns it. Pipeline-mode runs reuse the same column for a different record shape — one entry per judged item (`item_key`, `label`, `status`, `verdict` or `error`) — which the run-detail view detects from the recipe's `rcp_mode` and renders as an item list instead of a tool-call trace. For ad-hoc debugging, query directly:
 
 ```sql
 SELECT rcr_tool_calls FROM rcr_recipe_runs WHERE rcr_recipe_run_id = ?;

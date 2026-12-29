@@ -44,8 +44,18 @@ $_SESSION['loggedin'] = 1;
 $_SESSION['usr_user_id'] = (int)$admin->key;
 $_SESSION['permission'] = 10;
 
+// A run killed halfway leaves its record of having written the setting, and the
+// setting's value then reads as a pack's: clear those of any run, and put the
+// setting back at the end.
+$forget_setting = function () {
+	DbConnector::get_instance()->get_db_link()->prepare("DELETE FROM cpv_content_pack_values WHERE cpv_target = 'setting' AND cpv_cpa_content_pack_apply_id IN
+		(SELECT cpa_content_pack_apply_id FROM cpa_content_pack_applies WHERE cpa_pack_name LIKE 'cpt-%')")->execute();
+};
+$forget_setting();
+$setting_before = (string)get_setting_raw('store_domain_registration_product_id');
+
 /** Delete every product this run made, live or not, with its versions. */
-harness_defer(function () use ($run) {
+harness_defer(function () use ($run, $forget_setting, $setting_before) {
 	$db = DbConnector::get_instance()->get_db_link();
 	$ids = $db->query("SELECT pro_product_id FROM pro_products WHERE pro_link LIKE 'cpt-%-" . $run . "%'")->fetchAll(PDO::FETCH_COLUMN);
 	$targets = array();
@@ -62,8 +72,8 @@ harness_defer(function () use ($run) {
 		$in = implode(',', array_fill(0, count($targets), '?'));
 		$db->prepare("DELETE FROM cpv_content_pack_values WHERE cpv_target IN ($in)")->execute($targets);
 	}
-	$db->prepare("DELETE FROM cpv_content_pack_values WHERE cpv_target = 'setting' AND cpv_cpa_content_pack_apply_id IN
-		(SELECT cpa_content_pack_apply_id FROM cpa_content_pack_applies WHERE cpa_pack_name LIKE ?)")->execute(array('cpt-%' . $run . '%'));
+	$forget_setting();
+	Setting::put('store_domain_registration_product_id', $setting_before);
 });
 
 /** A pack zip's bytes from a manifest and its text files; $root_files go at the zip's root. */

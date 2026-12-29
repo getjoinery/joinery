@@ -109,6 +109,18 @@ class RecipeRun extends SystemBase {
     // it, so the sealing path is the run's, not save()'s.
     public static $seal_on_save = false;
 
+    /**
+     * A run is its recipe's: whoever owns the recipe (rcp_owner_user_id) owns
+     * the run and what it read. Read through the stored recipe id.
+     */
+    public function access_owner_is($user_id): bool {
+        if ((int)$user_id <= 0) return false;
+        $stmt = DbConnector::get_instance()->get_db_link()->prepare(
+            'SELECT rcp_owner_user_id FROM rcp_recipes WHERE rcp_recipe_id = ?');
+        $stmt->execute(array((int)$this->access_stored('rcr_rcp_recipe_id')));
+        return (int)$stmt->fetchColumn() === (int)$user_id;
+    }
+
     /** The row DEK for this run, held for the run's duration. Never persisted. */
     private $content_dek = null;
 

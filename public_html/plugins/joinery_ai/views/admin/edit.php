@@ -640,10 +640,15 @@ if (!empty($stale_actions)) {
 }
 echo '</div>';
 
-// Workspace (advanced) — LLM-curated state carried between agent-mode runs.
-$formwriter->textarea('rcp_workspace', 'Workspace (LLM-curated; edit only when debugging)', [
-    'rows' => 8,
-]);
+// Workspace (advanced) — LLM-curated state carried between agent-mode runs. It
+// holds what the runs read, so it is its owner's alone, as the run's page is.
+if ($is_new || $recipe->owner_is($session->get_user_id())) {
+    $formwriter->textarea('rcp_workspace', 'Workspace (LLM-curated; edit only when debugging)', [
+        'rows' => 8,
+    ]);
+} else {
+    echo '<p class="text-muted small">What this recipe keeps between its runs is shown only to its owner.</p>';
+}
 
 echo '</div>'; // #rcp_agent_fields_group_container
 
@@ -820,6 +825,7 @@ foreach (PipelineJobRegistry::all() as $tj_id => $tj_class) {
 	'web_tools'        => RiskHeuristic::WEB_EGRESS_TOOLS,
 	'untrusted_models' => $taint_untrusted_models,
 	'untrusted_jobs'   => (object)$taint_untrusted_jobs,
+	'has_workspace'    => trim((string)$recipe->get('rcp_workspace')) !== '',
 )), PageScript::src('plugins/joinery_ai/assets/js/recipe-edit.js'); ?>
 <?php
 
