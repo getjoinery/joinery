@@ -83,6 +83,51 @@ class PersonaBrowserClient {
     }
 
     /**
+     * Read one page in the Mac's Google Chrome, signed in to nothing. The
+     * service opens only the hosts its config.json lists under "pageHosts".
+     *
+     * @param string  $url  the page's address
+     * @param ?string $name a variable the page's script sets (name = '...');
+     *   value is then its text as written in the page, null when it has none.
+     *   Without a name, value is the whole reply.
+     * @return array{state:string, status:int, url:string, value:?string, start:string, error:?string}
+     *   state is 'ok' (the page answered, whatever its status), 'failed' (this
+     *   page could not be read), 'unreachable' (the service did not answer) or
+     *   'not_configured'. start is the head of the page's reply.
+     */
+    public function read_page(string $url, ?string $name = null): array {
+        $answer = ['state' => 'not_configured', 'status' => 0, 'url' => $url, 'value' => null, 'start' => '', 'error' => null];
+        if (!$this->is_configured()) {
+            return $answer;
+        }
+        try {
+            $response = $this->http()->post($this->endpoint . '/read', [
+                'headers' => ['Authorization' => 'Bearer ' . $this->token],
+                'json' => ['url' => $url, 'name' => $name],
+                'timeout' => 90,
+                'http_errors' => false,
+            ]);
+        } catch (\Exception $e) {
+            return ['state' => 'unreachable', 'error' => $e->getMessage()] + $answer;
+        }
+        $decoded = json_decode((string)$response->getBody(), true);
+        $code = $response->getStatusCode();
+        if ($code !== 200 || !is_array($decoded)) {
+            // 401 and 404: the service is there but has not been set up for this.
+            $words = is_array($decoded) ? trim(($decoded['error'] ?? '') . ': ' . ($decoded['detail'] ?? ''), ': ') : '';
+            return ['state' => $code === 500 ? 'failed' : 'unreachable', 'error' => "the service answered $code $words"] + $answer;
+        }
+        return [
+            'state'  => 'ok',
+            'status' => (int)($decoded['status'] ?? 0),
+            'url'    => (string)($decoded['url'] ?? $url),
+            'value'  => is_string($decoded['value'] ?? null) ? $decoded['value'] : null,
+            'start'  => (string)($decoded['start'] ?? ''),
+            'error'  => null,
+        ];
+    }
+
+    /**
      * Download one cached media file from the service to a local path.
      * Returns true on success. Skips (returns true) if the destination exists.
      */

@@ -81,10 +81,12 @@ chmod +x "$APP_DIR/login.sh"
 echo "==> Installing dependencies (this downloads Playwright's Firefox)"
 ( cd "$APP_DIR" && npm install --no-audit --no-fund && npx --yes playwright install firefox )
 
-# --- 5. config.json (keep an existing token) --------------------------------
+# --- 5. config.json (keep an existing token and page hosts) -----------------
 TOKEN=""
+PAGE_HOSTS="[]"
 if [ -f "$APP_DIR/config.json" ]; then
   TOKEN="$("$APP_DIR/node/bin/node" -e 'try{process.stdout.write(String(require(process.argv[1]).token||""))}catch(e){}' "$APP_DIR/config.json")"
+  PAGE_HOSTS="$("$APP_DIR/node/bin/node" -e 'let h=[];try{h=require(process.argv[1]).pageHosts||[]}catch(e){}process.stdout.write(JSON.stringify(h))' "$APP_DIR/config.json")"
 fi
 NEW_TOKEN=0
 if [ -z "$TOKEN" ]; then
@@ -98,6 +100,7 @@ cat > "$APP_DIR/config.json" <<JSON
   "port": $PORT,
   "token": "$TOKEN",
   "profilesDir": "$APP_DIR/profiles",
+  "pageHosts": $PAGE_HOSTS,
   "personas": {
     "facebook": { "url": "https://www.facebook.com/", "loginUrl": "https://www.facebook.com/" }
   }

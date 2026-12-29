@@ -15,6 +15,8 @@
 //   POST /content         -> { persona } : scroll the feed, return
 //                            { loggedIn, needsLogin, url, posts:[<html>], media:{src:file} }
 //   GET  /media/<file>    -> bytes of a cached post image (downloaded during a read)
+//   POST /read            -> { url, name } : open one page in Chrome, signed out,
+//                            return { status, url, value, start } (see readPage)
 //
 // Login is NOT an endpoint: it needs a headed window in the console session, so
 // it is performed by ./login.sh (run by a human). This daemon only does the
@@ -28,7 +30,7 @@ const http = require('http');
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
-const { firefox } = require('playwright');
+const { firefox, chromium } = require('playwright');
 
 const CONFIG = JSON.parse(fs.readFileSync(path.join(__dirname, 'config.json'), 'utf8'));
 const MEDIA_DIR = path.join(__dirname, 'media');
@@ -162,6 +164,45 @@ async function readFeed(persona) {
   }
 }
 
+// ---- one page, signed out ---------------------------------------------------
+// Opens one page in this Mac's Google Chrome, in a profile of its own that is
+// signed in to nothing, and hands back what the server sent. It never clicks,
+// types or signs in, and it does not hide that it is automated: a site that
+// refuses it is refusing, and the caller is told so.
+//
+// Only a host named in config.json's "pageHosts" is opened, so the token alone
+// does not make this a way to read any address from here.
+//
+// With `name`, `value` is the text a page's script gives that variable
+// (name = '...'), exactly as written in the page; without it, the whole reply.
+// `start` is the head of the reply, for telling why a value is missing.
+const PAGE_PROFILE = '_signed_out';
+
+function pageAddress(address) {
+  let u;
+  try { u = new URL(String(address)); } catch { return null; }
+  const hosts = Array.isArray(CONFIG.pageHosts) ? CONFIG.pageHosts : [];
+  return u.protocol === 'https:' && u.port === '' && hosts.includes(u.hostname) ? u.href : null;
+}
+
+async function readPage(address, name) {
+  const ctx = await chromium.launchPersistentContext(path.join(CONFIG.profilesDir, PAGE_PROFILE),
+    { channel: 'chrome', headless: true });
+  try {
+    const page = ctx.pages()[0] || await ctx.newPage();
+    const response = await page.goto(address, { waitUntil: 'domcontentloaded', timeout: 45000 });
+    const text = response ? await response.text() : '';
+    let value = text;
+    if (name) {
+      const found = text.match(new RegExp(`\\b${name}\\s*=\\s*'([^']*)'`));
+      value = found ? found[1] : null;
+    }
+    return { status: response ? response.status() : 0, url: page.url(), value, start: text.slice(0, 4000) };
+  } finally {
+    await ctx.close();
+  }
+}
+
 // ---- http ------------------------------------------------------------------
 function send(res, code, obj) {
   const body = JSON.stringify(obj);
@@ -220,6 +261,25 @@ async function handle(req, res) {
         return send(res, 200, result);
       } catch (e) {
         return send(res, 500, { error: 'read failed', detail: String(e.message || e) });
+      }
+    });
+    return;
+  }
+
+  if (req.method === 'POST' && url.pathname === '/read') {
+    let raw = '';
+    req.on('data', c => { raw += c; if (raw.length > 1e4) req.destroy(); });
+    req.on('end', async () => {
+      let body;
+      try { body = JSON.parse(raw); } catch { return send(res, 400, { error: 'bad json' }); }
+      const address = pageAddress(body && body.url);
+      if (!address) return send(res, 403, { error: 'that address is not on the list this service opens' });
+      const name = body.name === undefined || body.name === null ? '' : String(body.name);
+      if (!/^\w{0,64}$/.test(name)) return send(res, 400, { error: 'bad name' });
+      try {
+        return send(res, 200, await withPersonaLock(PAGE_PROFILE, () => readPage(address, name)));
+      } catch (e) {
+        return send(res, 500, { error: 'read failed', detail: String(e.message || e).slice(0, 500) });
       }
     });
     return;

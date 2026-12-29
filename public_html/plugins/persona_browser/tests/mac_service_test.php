@@ -9,10 +9,11 @@
 /**
  * The small service on the Mac that reads a feed (mac/server.js), run here on
  * the loopback with its browser stubbed out: what it says to a caller without
- * the token, and that no request stops it.
+ * the token, that no request stops it, and which pages it opens.
  *
  * Run: php tests/run.php safe --filter=persona_browser_mac_service
  *
+ * @version 1.1 - POST /read
  * @version 1.0
  */
 require_once(__DIR__ . '/../../../tests/lib/harness.php');
@@ -26,9 +27,20 @@ $probe = stream_socket_server('tcp://127.0.0.1:0');
 $port = (int)substr(strrchr(stream_socket_get_name($probe, false), ':'), 1);
 fclose($probe);
 copy(PathHelper::getIncludePath('plugins/persona_browser/mac/server.js'), $dir . '/server.js');
-file_put_contents($dir . '/node_modules/playwright/index.js', 'module.exports = { firefox: {} };');
+file_put_contents($dir . '/node_modules/playwright/index.js', <<<'JS'
+// Chrome, as far as POST /read uses it: it answers with a page naming what it was opened with.
+module.exports = { firefox: {}, chromium: { launchPersistentContext: async (dir, options) => {
+  let at = '';
+  const page = {
+    goto: async address => { at = address; if (/slow/.test(address)) throw new Error('Timeout 45000ms exceeded'); return {
+      status: () => 200, text: async () => `<title>T</title><script>var Data = '{&quot;a&quot;:1}'; // ${options.channel} ${options.headless} ${require('path').basename(dir)}</script>` }; },
+    url: () => at };
+  return { pages: () => [page], close: async () => {} };
+} } };
+JS
+);
 file_put_contents($dir . '/config.json', json_encode(array('bind' => '127.0.0.1', 'port' => $port, 'token' => $token,
-	'profilesDir' => $dir . '/profiles', 'personas' => array('facebook' => array('url' => 'https://example.com')))));
+	'profilesDir' => $dir . '/profiles', 'pageHosts' => array('pages.example.com'), 'personas' => array('facebook' => array('url' => 'https://example.com')))));
 file_put_contents($dir . '/media/a.png', 'picture');
 $process = proc_open(array('node', $dir . '/server.js'), array(1 => array('file', $dir . '/log', 'a'), 2 => array('file', $dir . '/log', 'a')), $pipes, $dir);
 harness_defer(function () use (&$process, $dir) {
@@ -69,4 +81,32 @@ foreach (array('/media/%' => 400, '/media/.' => 404, '/media/..%2Fconfig.json' =
 	list($status) = $ask($path, $token);
 	check($status === $expected && $ask('/health')[0] === 200, "$path is refused and the service goes on", (string)$status);
 }
+
+section('One page, signed out');
+/** POST /read with a body: [status, decoded answer]. */
+$page = function ($body, ?string $bearer) use ($port): array {
+	$c = curl_init("http://127.0.0.1:$port/read");
+	curl_setopt_array($c, array(CURLOPT_RETURNTRANSFER => true, CURLOPT_TIMEOUT => 5, CURLOPT_POSTFIELDS => is_string($body) ? $body : json_encode($body),
+		CURLOPT_HTTPHEADER => array('Content-Type: application/json', 'Authorization: Bearer ' . $bearer)));
+	$answer = curl_exec($c);
+	return array(curl_getinfo($c, CURLINFO_RESPONSE_CODE), json_decode((string)$answer, true));
+};
+$ok = 'https://pages.example.com/list?a=1';
+check($page(array('url' => $ok), 'wrong')[0] === 401, 'not without the token');
+list($status, $answer) = $page(array('url' => $ok, 'name' => 'Data'), $token);
+check($status === 200 && $answer['status'] === 200 && $answer['url'] === $ok && $answer['value'] === '{&quot;a&quot;:1}',
+	'the variable a page sets, as the page writes it', json_encode($answer));
+check(strpos($answer['start'] ?? '', 'chrome true _signed_out') !== false, 'in Chrome, without a window, in the profile that is signed in to nothing');
+check($page(array('url' => $ok, 'name' => 'Missing'), $token)[1]['value'] === null, 'a variable the page does not set is null');
+check(strpos((string)$page(array('url' => $ok), $token)[1]['value'], '<title>T</title>') === 0, 'without a name, the whole reply');
+foreach (array('http://pages.example.com/', 'https://pages.example.com:8443/', 'https://example.com/', 'https://pages.example.com.evil.test/',
+		'https://pages.example.com@evil.test/', 'file:///etc/passwd', '', null) as $address) {
+	check($page(array('url' => $address), $token)[0] === 403, 'not opened: ' . json_encode($address, JSON_UNESCAPED_SLASHES));
+}
+check($page(array('url' => $ok, 'name' => 'a.*'), $token)[0] === 400, 'a name that is not a name is refused');
+check($page('{', $token)[0] === 400, 'so is a body that is not JSON');
+list($status, $answer) = $page(array('url' => 'https://pages.example.com/slow'), $token);
+check($status === 500 && strpos($answer['detail'] ?? '', 'Timeout') === 0, 'a page that does not load is said to have failed', json_encode($answer));
+check($page(array('url' => $ok), $token)[0] === 200, 'and the next one is read');
+
 harness_finish();

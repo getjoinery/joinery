@@ -49,12 +49,26 @@ Confirm it stuck:
 cd ~/persona-browser && node read_feed.js      # prints LOGGED_IN: true/false
 ```
 
+## Reading public pages, signed out
+
+`POST /read` opens one page in this Mac's own Google Chrome, in a profile that is
+signed in to nothing, and returns what the site sent. A plugin that extends
+Persona Browser uses it (GoWild Flights does). It needs Google Chrome installed,
+and it opens only the hosts listed in `~/persona-browser/config.json`:
+
+```json
+"pageHosts": ["booking.flyfrontier.com"]
+```
+
+The list is empty until you fill it, and `install.sh` keeps it. Restart the
+service after changing it.
+
 ## Files
 
 | File            | What it is                                                        |
 |-----------------|-------------------------------------------------------------------|
 | `install.sh`    | One-shot setup: Node, deps, config, launchd agent.                |
-| `server.js`     | The service Joinery calls (`/health`, `/content`, `/media/<f>`).  |
+| `server.js`     | The service Joinery calls (`/health`, `/content`, `/media/<f>`, `/read`). |
 | `login.js`/`login.sh` | Headed login you run by hand.                               |
 | `read_feed.js`  | Manual "is my login still good?" check.                           |
 | `package.json`  | Playwright dependency.                                             |
