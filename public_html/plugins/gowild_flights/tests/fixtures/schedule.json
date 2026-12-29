@@ -1,0 +1,16 @@
+{
+ "calendarSelectableDays": {
+  "disabledDates": [
+   "1/5/2027",
+   "1/6/2027",
+   "1/9/2027",
+   "1/12/2027",
+   "1/13/2027",
+   "1/15/2027"
+  ],
+  "lastAvailableDate": "2027-08-16 00:00:00",
+  "marketNoteMessage": null,
+  "otherCarrierCodes": [],
+  "seasonalityMessage": null
+ }
+}

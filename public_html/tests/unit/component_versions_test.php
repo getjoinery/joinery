@@ -61,6 +61,7 @@ $OWNER_SET = array(
 		'messenger'       => '0.9',
 		'bookings'        => '0.8',
 		'bug_reports'     => '0.8',
+		'gowild_flights'  => '0.8',
 		'joinery_markets' => '0.8',
 		'office_editor'   => '0.8',
 		'persona_browser' => '0.8',

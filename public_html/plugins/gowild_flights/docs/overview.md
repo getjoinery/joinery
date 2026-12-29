@@ -1,0 +1,33 @@
+# GoWild Flights
+
+A list of Frontier GoWild fares out of Philadelphia, for the owner's own use: every destination for the next 24 hours, and international ones for the next ten days. It is an extension of Persona Browser, whose Mac opens the pages.
+
+## Using it
+
+**GoWild Flights** in the admin menu (`/plugins/gowild_flights/admin/admin_gowild_flights`) shows every fare found that has not left yet, by destination, cheapest first, with the seats left where Frontier says and when it was checked. A flight's link opens that search on Frontier's site, where it is booked. The page reads stored rows only.
+
+## Putting it on a site
+
+The plugin is built for one site: its manifest's `audience` names jeremytunnell.com, so no other site's Marketplace lists it (the site named by the `root_node` setting lists everything), and every upgrade of that site brings its newest version. Install it from the Marketplace, then **Activate** it on the Plugins page, which also starts the task. It needs Persona Browser 0.8.8 or later, with the Mac's address and token in its settings.
+
+## How it works
+
+- **One read a minute.** The scheduled task `CheckGowildFlights` runs on every cron pass. Each run is one step of `GowildSweep`, which reads whatever is most overdue: the list of destinations (daily), a domestic destination for today or tomorrow (every 3 hours), an international one for today to ten days ahead (every 18 hours), or an international schedule (weekly), whose no-flight days are never read.
+- **Frontier's site** is described in `GowildFrontier` alone: three addresses on `booking.flyfrontier.com`, and how to read each answer.
+- **The Mac** opens each address in its Google Chrome, signed in to nothing, through `PersonaBrowserClient::read_page()` and the service's `POST /read`. The service opens only the hosts its `config.json` lists: `"pageHosts": ["booking.flyfrontier.com"]`.
+- **Rows:** `gwd_gowild_destinations`, one per airport, and `gwc_gowild_checks`, one per destination and day. A new read replaces the day's flights, and a day's row is deleted when the day is over.
+
+## When it stops
+
+The task switches itself off, with the reason on the page and a **Start again** button, when:
+
+- Frontier turns the reader away (a bot check, or status 401, 403 or 429). It does not try to get past one.
+- five reads in a row bring nothing usable, which is what a change to Frontier's pages looks like.
+
+A Mac that does not answer stops nothing: the next run asks again.
+
+Frontier's terms of use forbid automated reading of its site. The task never signs in and never books.
+
+## Tests
+
+`gowild_flights_reader` (the three answers, from saved samples) and `gowild_flights_sweep` (what is read when, storing, stopping, the page's lists).

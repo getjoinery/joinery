@@ -1,0 +1,6 @@
+{
+    "name": "Check GoWild Flights",
+    "description": "Reads one page of Frontier's flight search every minute, through the Persona Browser's Mac, and stores the GoWild fares on it. Stops itself if Frontier turns it away; the GoWild Flights page starts it again.",
+    "activate_on_install": true,
+    "default_frequency": "every_run"
+}

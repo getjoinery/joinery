@@ -1,0 +1,70 @@
+﻿{
+ "marketDetails": [
+  {
+   "cityAndCode": "Atlanta (ATL)",
+   "countryCode": "US",
+   "countryHeader": "United States of America",
+   "state": "Georgia",
+   "stateCode": "GA",
+   "stationCode": "ATL",
+   "stationName": "Atlanta"
+  },
+  {
+   "cityAndCode": "Orlando (MCO)",
+   "countryCode": "US",
+   "countryHeader": "United States of America",
+   "state": "Florida",
+   "stateCode": "FL",
+   "stationCode": "MCO",
+   "stationName": "Orlando"
+  },
+  {
+   "cityAndCode": "Philadelphia (PHL)",
+   "countryCode": "US",
+   "countryHeader": "United States of America",
+   "state": "Pennsylvania",
+   "stateCode": "PA",
+   "stationCode": "PHL",
+   "stationName": "Philadelphia"
+  },
+  {
+   "cityAndCode": "Cancun (CUN)",
+   "countryCode": "MX",
+   "countryHeader": "Mexico, United Mexican States",
+   "state": "Mexico",
+   "stateCode": "",
+   "stationCode": "CUN",
+   "stationName": "Cancun"
+  },
+  {
+   "cityAndCode": "San Juan (SJU)",
+   "countryCode": "PR",
+   "countryHeader": "Puerto Rico",
+   "state": "Puerto Rico",
+   "stateCode": "",
+   "stationCode": "SJU",
+   "stationName": "San Juan"
+  }
+ ],
+ "marketMaxPaxCount": [],
+ "markets": [
+  {
+   "fromStation": "ATL",
+   "toStations": [
+    "CUN",
+    "MCO",
+    "PHL",
+    "SJU"
+   ]
+  },
+  {
+   "fromStation": "PHL",
+   "toStations": [
+    "ATL",
+    "CUN",
+    "MCO",
+    "SJU"
+   ]
+  }
+ ]
+}

@@ -1,0 +1,6 @@
+/* clear: on a phone the table cell's label floats beside its value. */
+.gowild-list { clear: both; list-style: none; margin: 0; padding: 0; }
+.gowild-list li { padding: .15rem 0; }
+.gowild-day { font-weight: 600; }
+.gowild-few { color: #b45309; font-weight: 600; }
+.gowild-muted { color: var(--jy-muted, #6b7280); }
