@@ -5,7 +5,7 @@
  * env: dev-only
  * slow: true
  * needs: []
- * covers: [public_html/utils/install_extension.php, public_html/includes/DeploymentHelper.php, public_html/includes/PluginManager.php]
+ * covers: [public_html/utils/install_extension.php, public_html/includes/DeploymentHelper.php, public_html/includes/PluginManager.php, public_html/includes/ForkOriginal.php]
  */
 /**
  * A plugin that has a table is replaced by an upload: the whole of
@@ -23,6 +23,8 @@
  *
  * Run: php tests/run.php --slow --only=tests/integration/package_replace_run_test.php
  *
+ * @version 1.1 - the original a fork starts from is kept beside the plugins, and Joinery's copy as shipped, replaced
+ *                by an upload, is kept as .next (fork_combine_on_deploy.md D10)
  * @version 1.0
  */
 if (php_sapi_name() !== 'cli') { echo "This test must be run from the command line.\n"; exit(1); }
@@ -138,6 +140,20 @@ check((int)$db->query('SELECT count(*) FROM zkx_kept_things')->fetchColumn() ===
 $kept = glob("$parent/.replaced/*") ?: array();
 check(count($kept) === 1 && $version_of($kept[0]) === '1.0.1' && glob("$parent/*") === array($live),
 	'one kept copy, the last one replaced, and nothing beside the plugin', json_encode(glob("$parent/{,.replaced/}*", GLOB_BRACE)));
+// The original the fork starts from (ForkOriginal): by the new copy's own
+// list, gathered from the copy just replaced and then from the new copy, so
+// every file the upload left as shipped is kept. The replaced copy was a
+// fork, so nothing becomes .next.
+$original = "$parent/" . PackageSignature::ORIGINAL_DIR . '/' . REPLACE_RUN_PLUGIN;
+check(is_dir("$original.start") && !is_link("$original.start")
+	&& file_get_contents("$original.start/" . PackageSignature::MANIFEST_NAME) === file_get_contents("$live/" . PackageSignature::MANIFEST_NAME)
+	&& is_file("$original.start/views/index.php") && is_file("$original.start/data/zz_kept_things_class.php")
+	&& ForkOriginal::whole($parent, REPLACE_RUN_PLUGIN, ForkOriginal::START),
+	'the original the fork starts from is kept beside the plugins: the new copy\'s list, and every file the upload left as shipped',
+	json_encode(glob("$original.start/{,*/}*", GLOB_BRACE)) . "\n$said");
+check(!file_exists("$original.next") && strpos($said, 'local fork: the original it started from is kept at plugins/' . PackageSignature::ORIGINAL_DIR . '/' . REPLACE_RUN_PLUGIN . '.start') !== false
+	&& strpos($said, "Joinery's copy that was installed") === false,
+	'the replaced copy was a fork, so nothing is kept as Joinery\'s copy, and the transcript says what was kept', $said);
 
 section('A kept theme copy is no theme');
 mkdir("$tree/theme/.replaced/zzkepttheme.20260101000000", 0755, true);
@@ -157,6 +173,8 @@ $cut = str_replace('$copied = install_extension_copy_tree($dir, $target);', '$co
 file_put_contents("$tree/utils/install_extension_cut.php", $cut);
 list($rc, $said) = $install($package('1.0.3', true), array('--replace'), 'install_extension_cut.php');
 check($cuts === 1 && $rc === 1 && $version_of($live) === '1.0.2', 'the version that was live is live again', "exit $rc\n$said");
+check(file_get_contents("$original.start/" . PackageSignature::MANIFEST_NAME) === file_get_contents("$live/" . PackageSignature::MANIFEST_NAME),
+	'and the kept original is still that version\'s');
 
 section('A link where the copies go is not followed');
 harness_remove_tree("$parent/.replaced");
@@ -187,5 +205,35 @@ check($rc === 0, 'the sweep passes with the broken copy kept', "exit $rc\n" . su
 file_put_contents("$live/views/index.php", "<?php if (\n");
 list($rc, $said) = $sweep();
 check($rc !== 0 && strpos($said, REPLACE_RUN_PLUGIN . '/views/index.php') !== false, 'the same error in the live plugin still fails it', "exit $rc\n" . substr($said, -600));
+
+section('Joinery\'s copy as shipped, replaced by an upload, is kept as .next');
+// The live copy put back to the bytes that were signed: what a deploy leaves
+// of a package that takes updates.
+$shipped = $package('1.0.6', true);
+$sh('cp -a ' . escapeshellarg($shipped) . '/. ' . escapeshellarg("$live/"));
+@unlink("$live/" . ForkRecord::FILE_NAME);
+harness_remove_tree("$parent/" . PackageSignature::ORIGINAL_DIR);
+clearstatcache();
+$shipped_list = (string)file_get_contents("$live/" . PackageSignature::MANIFEST_NAME);
+check(PackageSignature::verify($live, "$site/config/release_verify_keys")->signed(), 'the live copy is Joinery\'s as shipped',
+	PackageSignature::verify($live, "$site/config/release_verify_keys")->line());
+sleep(1);
+list($rc, $said) = $install($package('1.0.7', true), array('--replace'));
+clearstatcache();
+check($rc === 0 && $version_of($live) === '1.0.7', 'it is replaced by an upload', "exit $rc\n$said");
+check(is_dir("$original.next") && file_get_contents("$original.next/" . PackageSignature::MANIFEST_NAME) === $shipped_list
+	&& $version_of("$original.next") === '1.0.6' && PackageSignature::verify("$original.next", "$site/config/release_verify_keys", array('name' => REPLACE_RUN_PLUGIN))->signed(),
+	'Joinery\'s copy is kept whole as .next, and verifies as the package it is', "exit $rc\n$said");
+check(file_get_contents("$original.start/" . PackageSignature::MANIFEST_NAME) === file_get_contents("$live/" . PackageSignature::MANIFEST_NAME)
+	&& is_file("$original.start/views/index.php") && is_file("$original.start/data/zz_kept_things_class.php") && is_file("$original.start/plugin.json")
+	&& ForkOriginal::whole($parent, REPLACE_RUN_PLUGIN, ForkOriginal::START),
+	'and the fork\'s starting copy carries the new list, whole: the files the two releases share, and the rest from the new copy', json_encode(glob("$original.start/{,*/}*", GLOB_BRACE)));
+check(strpos($said, "local fork: Joinery's copy that was installed is kept at plugins/" . PackageSignature::ORIGINAL_DIR . '/' . REPLACE_RUN_PLUGIN . '.next') !== false,
+	'the transcript says so', $said);
+// A kept original is a second copy of a package, which nothing loads: the sweep passes over it.
+list($rc_clean, $said_clean) = $sweep();
+file_put_contents("$original.next/views/index.php", "<?php if (\n");
+list($rc, $said) = $sweep();
+check($rc_clean === 0 && $rc === 0, 'a parse error in a kept original does not fail the check a deploy ends with', "exit $rc_clean, $rc\n" . substr($said, -600));
 
 harness_finish();

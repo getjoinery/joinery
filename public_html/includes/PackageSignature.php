@@ -37,6 +37,8 @@
  * The rule lives in core because the reader runs on nodes where the publisher
  * plugin is not active.
  *
+ * @version 1.17 - ORIGINAL_DIR: the originals a site keeps for its local forks; packageEntries() reads each as the
+ *                package it is, as it reads a replaced copy (specs/fork_combine_on_deploy.md D10)
  * @version 1.16 - verifyTree() passes over the agent files a site writes at the top of public_html
  * @version 1.15 - packageEntries(): the folders verifyTree() judges in plugins/ and theme/, the replaced copies in
  *                REPLACED_DIR among them, each under the name of the package it was
@@ -141,6 +143,15 @@ class PackageSignature {
 	 * that lists plugins/ or theme/ takes the copy for a package: its classes are the live copy's.
 	 */
 	const REPLACED_DIR = '.replaced';
+
+	/**
+	 * Where a site keeps the originals of its local forks, inside plugins/ and theme/:
+	 * ORIGINAL_DIR/<name>.start (the original as it was when the fork started) and
+	 * ORIGINAL_DIR/<name>.next (Joinery's copy of the release the site runs, while the fork has not
+	 * taken it). ForkOriginal keeps them and a deploy carries them (DeploymentHelper). One level below
+	 * the packages and dot-prefixed, as REPLACED_DIR is and for the same reason.
+	 */
+	const ORIGINAL_DIR = '.original';
 
 	/** Where a release's version is written, relative to the site root; the core manifest lists it. */
 	const VERSION_FILE = 'public_html/VERSION';
@@ -910,8 +921,10 @@ class PackageSignature {
 	 * Everything in a plugins/ or theme/ folder: its path there => the name of
 	 * the package it is, or was. A replaced copy is REPLACED_DIR/<name>.<time>;
 	 * one named <name>.replaced.<time> beside the packages is read the same
-	 * way. A REPLACED_DIR that cannot be read, or is a link, is an entry of its
-	 * own, so a caller that judges entries judges it.
+	 * way. A fork's kept original is ORIGINAL_DIR/<name>.start or <name>.next,
+	 * and is the package <name>. A REPLACED_DIR or ORIGINAL_DIR that cannot be
+	 * read, or is a link, is an entry of its own, so a caller that judges
+	 * entries judges it.
 	 *
 	 * @return array<string, string>
 	 */
@@ -922,7 +935,8 @@ class PackageSignature {
 				continue;
 			}
 			$path = $parent . '/' . $entry;
-			$copies = ($entry === self::REPLACED_DIR && !is_link($path) && is_dir($path)) ? @scandir($path) : false;
+			$holds_copies = ($entry === self::REPLACED_DIR || $entry === self::ORIGINAL_DIR);
+			$copies = ($holds_copies && !is_link($path) && is_dir($path)) ? @scandir($path) : false;
 			if (!is_array($copies)) {
 				$out[$entry] = preg_match('/^(.+)\.replaced\.[^\/]+$/', $entry, $m) ? $m[1] : $entry;
 				continue;

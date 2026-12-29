@@ -21,6 +21,7 @@
  *
  * Run: php tests/run.php --only=tests/security/package_signature_test.php
  *
+ * @version 1.9 - the originals kept for a local fork in .original/ are checked as the package they are
  * @version 1.8 - a replaced copy in .replaced/ is checked as the package it was
  * @version 1.7 - carriesTrustedListing() and isShipped(): whose package an installed one is
  * @version 1.6 - a plugin's own vendor/ is signed whole, a vendor .gitignore and .git left out, and git ignores
@@ -348,6 +349,46 @@ $f = array_values(array_filter(PackageSignature::verifyTree($tree, $keys_file), 
 check(count($f) === 1 && $f[0]['verdict']->verdict === PackageSignature::EXTRA_FILE, 'a link where replaced copies are kept is a failure, not followed',
 	$f ? $f[0]['verdict']->line() : 'no failure');
 unlink($tree . '/public_html/plugins/.replaced');
+
+// The originals a site keeps for its local forks (ForkOriginal) are read the
+// same way: plugins/.original/<name>.start and <name>.next are each the
+// package <name>, whole or not.
+$put($tree . '/public_html/plugins/kept', array('plugin.json' => '{"name":"kept"}', 'includes/K.php' => "<?php class K {}\n", 'views/k.php' => "<?php\n"));
+TreeManifestPublisher::write($tree . '/public_html/plugins/kept', $tree, $keys);
+mkdir($tree . '/public_html/plugins/.original', 0755);
+exec('cp -a ' . escapeshellarg($tree . '/public_html/plugins/kept') . ' ' . escapeshellarg($tree . '/public_html/plugins/.original/kept.start'));
+exec('cp -a ' . escapeshellarg($tree . '/public_html/plugins/kept') . ' ' . escapeshellarg($tree . '/public_html/plugins/.original/kept.next'));
+$kept_only = function (array $f): array {
+	$got = array();
+	foreach ($f as $x) {
+		if (strpos($x['name'], PackageSignature::ORIGINAL_DIR) === 0) {
+			$got[$x['kind'] . ' ' . $x['name']] = $x['verdict']->verdict . ($x['verdict']->file ? ' ' . $x['verdict']->file : '');
+		}
+	}
+	ksort($got);
+	return $got;
+};
+check(PackageSignature::packageEntries($tree . '/public_html/plugins')['.original/kept.start'] === 'kept'
+	&& PackageSignature::packageEntries($tree . '/public_html/plugins')['.original/kept.next'] === 'kept',
+	'a kept original is an entry of its own, named for the package it is');
+$got = $kept_only(PackageSignature::verifyTree($tree, $keys_file));
+check($got === array(), 'a whole kept original verifies as the package it is', json_encode($got));
+unlink($tree . '/public_html/plugins/.original/kept.start/views/k.php');
+file_put_contents($tree . '/public_html/plugins/.original/kept.next/includes/K.php', "<?php class K { /* y */ }\n");
+file_put_contents($tree . '/public_html/plugins/.original/loose.php', "<?php\n");
+$got = $kept_only(PackageSignature::verifyTree($tree, $keys_file));
+check($got === array(
+		'plugin .original/kept.next' => 'tampered includes/K.php',
+		'plugin .original/kept.start' => 'missing_file views/k.php',
+		'plugin .original/loose.php' => 'extra_file',
+	), 'one that holds part of its list reads missing_file, a changed one tampered, and a loose file beside them is nobody\'s', json_encode($got));
+PathHelper::deleteTree($tree . '/public_html/plugins/.original');
+symlink($work, $tree . '/public_html/plugins/.original');
+$f = array_values(array_filter(PackageSignature::verifyTree($tree, $keys_file), function ($x) { return $x['name'] === '.original'; }));
+check(count($f) === 1 && $f[0]['verdict']->verdict === PackageSignature::EXTRA_FILE, 'a link where kept originals belong is a failure, not followed',
+	$f ? $f[0]['verdict']->line() : 'no failure');
+unlink($tree . '/public_html/plugins/.original');
+PathHelper::deleteTree($tree . '/public_html/plugins/kept');
 
 // A container recreated from an older image: upgraded code beside the older
 // release's signed manifest. Every file the upgrade changed fails; the answer

@@ -82,6 +82,9 @@
  * Updates from Joinery is turned on. The by-name form writes no mark: the catalog's
  * copy is ours and keeps receiving upgrades.
  *
+ * @version 1.28 - an upload keeps the original its fork starts from, and Joinery's copy it replaced, beside the
+ *                 packages (ForkOriginal::uploaded(), fork_combine_on_deploy.md D10): after the files are placed
+ *                 and before the mark
  * @version 1.27 - a replaced copy is kept in .replaced/, out of the list of plugins: beside them it was read as
  *                 another plugin with the same classes and tables, and the database half refused the new copy
  * @version 1.26 - a staged upload is refused where a local fork may not be made: the site releases come from, and a
@@ -365,6 +368,37 @@ function install_extension_register(string $type, string $name, $manager): void 
 	} else {
 		// A theme is registered by the sync that reads theme.json off disk.
 		$manager->sync();
+	}
+}
+
+/**
+ * What the site keeps of the original an uploaded fork starts from
+ * (ForkOriginal::uploaded(), fork_combine_on_deploy.md D10): the starting
+ * copy, by the new copy's own list and gathered from the copy just set aside,
+ * and Joinery's copy where that is what the upload replaced. After the new
+ * files are in place and before the mark is written. Nothing here stops an
+ * install: a fork with no kept original is a fork all the same.
+ *
+ * @param string      $parent       The plugins/ or theme/ folder
+ * @param string|null $aside        The copy the upload replaced, where it is kept; null when it replaced none
+ * @param bool        $aside_as_shipped Whether that copy verified as signed before it was set aside
+ */
+function install_extension_keep_original(string $name, string $parent, ?string $aside, bool $aside_as_shipped): void {
+	$shown = basename($parent) . '/' . PackageSignature::ORIGINAL_DIR . '/' . $name;
+	try {
+		$kept = ForkOriginal::uploaded($parent, $name, $aside, $aside_as_shipped);
+	} catch (Throwable $e) {
+		echo "local fork: the original it started from could not be kept: " . $e->getMessage() . "\n";
+		return;
+	}
+	if ($kept['start'] !== 'none') {
+		echo "local fork: the original it started from is kept at $shown." . ForkOriginal::START
+			. " ({$kept['held']} of {$kept['listed']} files)\n";
+	}
+	if ($kept['next'] === 'made') {
+		echo "local fork: Joinery's copy that was installed is kept at $shown." . ForkOriginal::NEXT . "\n";
+	} elseif ($kept['next'] === 'failed') {
+		echo "local fork: Joinery's copy that was installed could not be kept at $shown." . ForkOriginal::NEXT . "\n";
 	}
 }
 
@@ -768,6 +802,7 @@ try {
 	$replaced = null;
 	// What that copy started from (ForkRecord::of()), read before it moved.
 	$old_fork_record = null;
+	$old_as_shipped = false;
 
 	if ($staged !== '') {
 		// ---- from a directory the web side unpacked and checked ------------
@@ -989,6 +1024,17 @@ try {
 			// Read before the copy moves aside: an upload with the same signed
 			// list carries this on (install_extension_mark_fork()).
 			$old_fork_record = ForkRecord::of($target, false);
+			// Whether the copy about to be set aside is Joinery's as shipped,
+			// asked while it is still under its own name: then it is what
+			// the site keeps as the copy this fork has not taken
+			// (ForkOriginal::uploaded()). A sandboxed plugin is no fork.
+			if ($kind !== 'sandboxed') {
+				try {
+					$old_as_shipped = PackageSignature::verify($target)->signed();
+				} catch (Throwable $e) {
+					$old_as_shipped = false;
+				}
+			}
 			$kept = DeploymentHelper::setAsidePackage($dest_parent, $staged_name);
 			if ($kept === '') {
 				fwrite(STDERR, "install_extension: could not move the existing $type aside\n");
@@ -1066,6 +1112,8 @@ try {
 		// mark (its manifest admits no such key): no release ships one, so a
 		// deploy always keeps it (DeploymentHelper::preserveReason).
 		if ($kind !== 'sandboxed') {
+			install_extension_keep_original($name, $dest_parent,
+				$replaced !== null ? $dest_parent . '/' . $replaced['kept'] : null, $old_as_shipped);
 			install_extension_mark_fork($type, $name, $manager, $target, $old_fork_record);
 		}
 

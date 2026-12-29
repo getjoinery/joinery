@@ -19,6 +19,8 @@
  *
  * Run: php tests/run.php --only=tests/core/deploy_preserve_fork_test.php
  *
+ * @version 1.4 - the originals kept for local forks: a fork's incoming copy is kept as .next, .original/ is carried
+ *                for forks and dropped for the rest (fork_combine_on_deploy.md D10)
  * @version 1.3 - a replaced copy: kept out of the list of packages, one per package, and carried by a deploy
  * @version 1.2 - a mark still queued for root counts
  * @version 1.1 - a live sandboxed plugin is kept
@@ -226,6 +228,183 @@ symlink("$work/elsewhere", "$blocked/plugins/.replaced");
 $result = DeploymentHelper::copyPreservedToStaging($live, $blocked, false);
 check($result['success'] === false && in_array('Failed to copy replaced copy: plugins/.replaced/plainplug.20260101000000', $result['errors'], true),
 	'a replaced copy that cannot be carried fails the step and is named: the swap would lose it', json_encode($result['errors']));
+
+// The same run: each fork's incoming copy went to .original/<name>.next, not away.
+check($marker($stage, 'theme', '.original/forked.next') === 'incoming' && $marker($stage, 'plugins', '.original/forkplug.next') === 'incoming',
+	'the copy the release brought of each fork is kept beside the packages as .next');
+check(!file_exists("$stage/theme/.original/upgraded.next") && !file_exists("$stage/theme/.original/preserved_by_publisher.next")
+	&& !file_exists("$stage/theme/.original/uploaded_only.next") && !file_exists("$stage/plugins/.original/plainplug.next"),
+	'and of nothing else: not of a package that is upgraded, published as preserved, or not in the release');
+
+section('copyPreservedToStaging(): the originals kept for local forks');
+
+$o_live = "$work/orig/live";
+$o_stage = "$work/orig/stage";
+// A fork the release carries, holding a starting copy and an older .next.
+$put($o_live, 'plugins', 'forkplug', array('receives_upgrades' => false), 'live-fork');
+$put($o_stage, 'plugins', 'forkplug', array('receives_upgrades' => true, 'version' => '2.0.0'), 'incoming');
+$put($o_live, 'plugins', '.original/forkplug.start', array('receives_upgrades' => true, 'version' => '1.0.0'), 'fork start');
+$put($o_live, 'plugins', '.original/forkplug.next', array('receives_upgrades' => true, 'version' => '1.5.0'), 'older next');
+// A fork no release carries: nothing new arrives for it.
+$put($o_live, 'plugins', 'ownfork', array('receives_upgrades' => false), 'live-own');
+$put($o_live, 'plugins', '.original/ownfork.start', array('receives_upgrades' => true), 'own start');
+$put($o_live, 'plugins', '.original/ownfork.next', array('receives_upgrades' => true), 'own next');
+// A package that takes updates, one published as preserved, one only uploaded and unmarked, and one that is gone: none is a fork.
+$put($o_live, 'plugins', 'plainplug', array('receives_upgrades' => true), 'live');
+$put($o_stage, 'plugins', 'plainplug', array('receives_upgrades' => true), 'incoming');
+$put($o_live, 'plugins', 'preserved', array('receives_upgrades' => true), 'live');
+$put($o_stage, 'plugins', 'preserved', array('receives_upgrades' => false), 'incoming');
+$put($o_live, 'plugins', 'unmarked', array('receives_upgrades' => true), 'live');
+foreach (array('plainplug', 'preserved', 'unmarked', 'gone') as $name) {
+	$put($o_live, 'plugins', ".original/$name.start", array('receives_upgrades' => true), "$name start");
+	$put($o_live, 'plugins', ".original/$name.next", array('receives_upgrades' => true), "$name next");
+}
+// What lies in the folder and is no kept copy.
+file_put_contents("$o_live/plugins/.original/README", 'x');
+$put($o_live, 'plugins', '.original/forkplug.old', array('receives_upgrades' => true), 'not a kept copy');
+$put($o_live, 'plugins', '.original/fork.plug.start', array('receives_upgrades' => true), 'not a package name');
+@mkdir("$work/orig/private/keys", 0770, true);
+file_put_contents("$work/orig/private/keys/key", 'private');
+symlink("$work/orig/private", "$o_live/plugins/.original/ownfork.link");
+// A fork whose kept copy is a link under the right name.
+$put($o_live, 'plugins', 'linkfork', array('receives_upgrades' => false), 'live-link');
+symlink("$work/orig/private", "$o_live/plugins/.original/linkfork.start");
+// The theme half.
+$put($o_live, 'theme', 'forked', array('receives_upgrades' => false), 'live-fork');
+$put($o_stage, 'theme', 'forked', array('receives_upgrades' => true, 'version' => '3.0.0'), 'incoming');
+$put($o_live, 'theme', '.original/forked.start', array('receives_upgrades' => true), 'theme start');
+$put($o_live, 'theme', 'plain', array('receives_upgrades' => true), 'live');
+$put($o_stage, 'theme', 'plain', array('receives_upgrades' => true), 'incoming');
+$put($o_live, 'theme', '.original/plain.start', array('receives_upgrades' => true), 'plain theme start');
+
+$result = DeploymentHelper::copyPreservedToStaging($o_live, $o_stage, false);
+check($result['success'] === true && $result['errors'] === array(), 'the copy reports success', json_encode($result));
+check($marker($o_stage, 'plugins', 'forkplug') === 'live-fork' && $marker($o_stage, 'theme', 'forked') === 'live-fork',
+	'a fork is kept whole, as before');
+$kept_next = json_decode((string)@file_get_contents("$o_stage/plugins/.original/forkplug.next/plugin.json"), true);
+check($marker($o_stage, 'plugins', '.original/forkplug.next') === 'incoming' && ($kept_next['version'] ?? null) === '2.0.0'
+	&& ($kept_next['receives_upgrades'] ?? null) === true,
+	'Joinery\'s staged copy of it becomes .next, every byte as the release brought it', json_encode($kept_next));
+check($marker($o_stage, 'plugins', '.original/forkplug.start') === 'fork start', 'its starting copy is carried');
+check(glob("$o_stage/plugins/.original/forkplug.*") === array("$o_stage/plugins/.original/forkplug.next", "$o_stage/plugins/.original/forkplug.start"),
+	'the older .next gives way to the new one, and nothing else is kept under its name', json_encode(glob("$o_stage/plugins/.original/forkplug.*")));
+check($marker($o_stage, 'plugins', '.original/ownfork.start') === 'own start' && $marker($o_stage, 'plugins', '.original/ownfork.next') === 'own next',
+	'a fork no release carries keeps both its copies');
+check($marker($o_stage, 'theme', '.original/forked.next') === 'incoming' && $marker($o_stage, 'theme', '.original/forked.start') === 'theme start',
+	'a forked theme is held to the same: .next made, .start carried');
+$dropped = array();
+foreach (array('plainplug', 'preserved', 'unmarked', 'gone') as $name) {
+	foreach (array('start', 'next') as $which) {
+		if (file_exists("$o_stage/plugins/.original/$name.$which")) {
+			$dropped[] = "$name.$which";
+		}
+	}
+}
+check($dropped === array() && !file_exists("$o_stage/theme/.original/plain.start"),
+	'the kept copies of a package that is not a fork in staging are dropped: one that takes updates, one published as preserved, one never marked, one that is gone',
+	json_encode($dropped));
+check($marker($o_stage, 'plugins', 'plainplug') === 'incoming' && $marker($o_stage, 'plugins', 'preserved') === 'live' && $marker($o_stage, 'plugins', 'unmarked') === 'live',
+	'and those packages are decided as before');
+check(!file_exists("$o_stage/plugins/.original/README") && !file_exists("$o_stage/plugins/.original/forkplug.old")
+	&& !file_exists("$o_stage/plugins/.original/fork.plug.start") && !file_exists("$o_stage/plugins/.original/ownfork.link")
+	&& !is_link("$o_stage/plugins/.original/ownfork.link") && is_file("$work/orig/private/keys/key"),
+	'what is not a kept copy is not carried: a loose file, another suffix, a name no package has, a link');
+check(!file_exists("$o_stage/plugins/.original/linkfork.start") && !is_link("$o_stage/plugins/.original/linkfork.start")
+	&& $marker($o_stage, 'plugins', 'linkfork') === 'live-link',
+	'a link under a fork\'s kept name is not carried either: nothing behind it is copied into the site');
+sort($result['plugins_kept']);
+check($result['plugins_kept'] === array('forkplug', 'linkfork', 'ownfork', 'preserved', 'unmarked') && $result['plugins_copied'] === 5 && $result['plugins_skipped'] === 1
+	&& $result['themes_copied'] === 1 && $result['themes_skipped'] === 1 && !file_exists("$o_stage/plugins/.original/.original"),
+	'the folder is passed over by both loops: it is neither kept nor counted as a package', json_encode($result));
+check((fileperms("$o_stage/plugins/.original") & 0777) === 0755 && !is_link("$o_stage/plugins/.original"), 'it is a real folder, 755');
+
+// The next deploy: the fork is still a fork, so what it holds is carried again, and the newer release's copy is the .next.
+$stage2 = "$work/orig/stage2";
+$put($stage2, 'plugins', 'forkplug', array('receives_upgrades' => true, 'version' => '2.1.0'), 'incoming again');
+$result = DeploymentHelper::copyPreservedToStaging($o_stage, $stage2, false);
+check($result['success'] === true && $marker($stage2, 'plugins', '.original/forkplug.next') === 'incoming again'
+	&& $marker($stage2, 'plugins', '.original/forkplug.start') === 'fork start' && $marker($stage2, 'plugins', '.original/ownfork.next') === 'own next',
+	'a later deploy carries the starting copy on and keeps the newer release\'s copy as .next', json_encode($result));
+// A release that no longer carries the fork leaves its .next as it is.
+$stage3 = "$work/orig/stage3";
+@mkdir("$stage3/plugins", 0770, true);
+@mkdir("$stage3/theme", 0770, true);
+$result = DeploymentHelper::copyPreservedToStaging($stage2, $stage3, false);
+check($result['success'] === true && $marker($stage3, 'plugins', '.original/forkplug.next') === 'incoming again'
+	&& $marker($stage3, 'plugins', '.original/forkplug.start') === 'fork start',
+	'and where a release does not carry the fork, both its kept copies are carried as they are', json_encode($result));
+
+// A link where the live tree keeps them is not followed.
+$linked_live = "$work/orig/linked_live";
+$linked_stage = "$work/orig/linked_stage";
+foreach (array("$linked_live/plugins", "$linked_live/theme", "$linked_stage/plugins", "$linked_stage/theme") as $dir) { @mkdir($dir, 0770, true); }
+$put($linked_live, 'plugins', 'ownfork', array('receives_upgrades' => false), 'live-own');
+$put("$work/orig", 'private', 'ownfork.start', array('receives_upgrades' => true), 'behind the link');
+symlink("$work/orig/private", "$linked_live/plugins/.original");
+$result = DeploymentHelper::copyPreservedToStaging($linked_live, $linked_stage, false);
+check($result['success'] === true && !file_exists("$linked_stage/plugins/.original") && $marker($linked_stage, 'plugins', 'ownfork') === 'live-own',
+	'a link where the live tree keeps its originals is not followed: nothing beyond it is copied into the site', json_encode($result));
+
+// A link where staging would keep them: nothing is written through it, and the step fails by name.
+$blocked = "$work/orig/blocked";
+@mkdir("$blocked/plugins", 0770, true);
+@mkdir("$blocked/theme", 0770, true);
+@mkdir("$work/orig/elsewhere", 0770, true);
+$put($blocked, 'plugins', 'forkplug', array('receives_upgrades' => true, 'version' => '2.0.0'), 'incoming');
+symlink("$work/orig/elsewhere", "$blocked/plugins/.original");
+$result = DeploymentHelper::copyPreservedToStaging($o_live, $blocked, false);
+check($result['success'] === false && in_array("Failed to keep Joinery's copy of plugin: forkplug", $result['errors'], true)
+	&& in_array('Failed to copy kept original: plugins/.original/forkplug.start', $result['errors'], true),
+	'an incoming copy or a kept original that cannot be kept fails the step and is named', json_encode($result['errors']));
+check(glob("$work/orig/elsewhere/*") === array() && $marker($blocked, 'plugins', 'forkplug') === 'live-fork',
+	'nothing is written through the link, and the fork itself is still kept whole');
+
+// The incoming copy alone, with no kept original that fails beside it, of a plugin and of a theme.
+foreach (array('plugins' => 'plugin', 'theme' => 'theme') as $type_dir => $type) {
+	$put("$work/orig/alone_live_$type", $type_dir, 'forked', array('receives_upgrades' => false), 'live-fork');
+	$put("$work/orig/alone_stage_$type", $type_dir, 'forked', array('receives_upgrades' => true), 'incoming');
+	symlink("$work/orig/elsewhere", "$work/orig/alone_stage_$type/$type_dir/.original");
+	$result = DeploymentHelper::copyPreservedToStaging("$work/orig/alone_live_$type", "$work/orig/alone_stage_$type", false);
+	check($result['success'] === false && $result['errors'] === array("Failed to keep Joinery's copy of $type: forked"),
+		"the incoming copy of a $type that cannot be kept is enough to fail the step", json_encode($result));
+}
+
+// The two reasons that mean a local fork, and no other, keep the incoming copy.
+$is_fork_reason = new ReflectionMethod('DeploymentHelper', 'isForkReason');
+$by_reason = array();
+foreach (array('not in staging', 'sandboxed plugin (never shipped by a release)', 'local fork (Updates from Joinery was just turned off)',
+		'local fork (live manifest says receives_upgrades=false)', 'published as preserved (incoming manifest says receives_upgrades=false)', '') as $reason) {
+	$by_reason[$reason] = $is_fork_reason->invoke(null, $reason);
+}
+check(array_keys(array_filter($by_reason)) === array('local fork (Updates from Joinery was just turned off)', 'local fork (live manifest says receives_upgrades=false)'),
+	'a switch-off still queued for root counts as a fork here too; a sandboxed plugin, a preserved package and one not in the release do not',
+	json_encode($by_reason));
+$q_live = "$work/orig/q_live";
+$q_stage = "$work/orig/q_stage";
+$put($q_live, 'plugins', 'kept', array('receives_upgrades' => true), 'edited');
+$put($q_stage, 'plugins', 'kept', array('receives_upgrades' => true), 'incoming');
+$reason = DeploymentHelper::preserveReason("$q_live/plugins/kept", "$q_stage/plugins/kept", 'plugin.json', array('plugin/kept' => false));
+check($is_fork_reason->invoke(null, $reason) === true, 'and that is the reason preserveReason() gives for a queued switch-off', $reason);
+
+// The self-update puts DeploymentHelper and PackageSignature in place and runs
+// the upgrade again on the old core: the step may ask nothing else of core. Here
+// PathHelper is one that knows none of today's methods.
+$old_core = "$work/orig/old_core.php";
+file_put_contents($old_core, '<?php
+class PathHelper { public static function getIncludePath($p) { return ' . var_export(dirname(__DIR__, 2), true) . ' . "/" . $p; } }
+require PathHelper::getIncludePath("includes/PackageSignature.php");
+require PathHelper::getIncludePath("includes/DeploymentHelper.php");
+echo json_encode(DeploymentHelper::copyPreservedToStaging($argv[1], $argv[2], false));
+');
+$put("$work/orig/old_live", 'plugins', 'forkplug', array('receives_upgrades' => false), 'live-fork');
+$put("$work/orig/old_stage", 'plugins', 'forkplug', array('receives_upgrades' => true), 'incoming');
+$put("$work/orig/old_stage", 'plugins', '.original/forkplug.next', array('receives_upgrades' => true), 'in the way');
+$said = (string)shell_exec(escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg($old_core) . ' ' . escapeshellarg("$work/orig/old_live") . ' '
+	. escapeshellarg("$work/orig/old_stage") . ' 2>&1');
+$answer = json_decode($said, true);
+check(is_array($answer) && $answer['success'] === true && $marker("$work/orig/old_stage", 'plugins', '.original/forkplug.next') === 'incoming'
+	&& $marker("$work/orig/old_stage", 'plugins', 'forkplug') === 'live-fork',
+	'a fork is kept, and its incoming copy with it, on a core that is older than this file', substr($said, 0, 400));
 
 section('Updates turned on: a live true lets the next deploy replace the fork');
 

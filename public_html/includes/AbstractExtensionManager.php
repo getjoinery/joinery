@@ -14,6 +14,9 @@ require_once(PathHelper::getIncludePath('includes/Globalvars.php'));
  * utils/install_extension.php. refreshFromUpstream() refuses at the door when
  * called under the web server.
  *
+ * @version 1.19 - writeManifestReceivesUpgrades() keeps the original a new fork starts from, before the mark is written,
+ *                and removes a fork's kept originals when updates come back on (ForkOriginal,
+ *                specs/fork_combine_on_deploy.md D10)
  * @version 1.18 - a row marked unsigned or unlogged loses the mark when the signed copy is back on disk, as a found one does
  * @version 1.17 - refreshFromUpstream() refuses a verified package from a newer release than this site (PackageTooNewException)
  * @version 1.16 - the unsigned-package alert is plain text whatever the package calls itself (sendText())
@@ -1239,6 +1242,12 @@ abstract class AbstractExtensionManager {
      * The fork's record follows the mark (ForkRecord, fork_record.md
      * D5): written when the mark is, removed when updates come back on.
      *
+     * So do the originals the site keeps for the fork (ForkOriginal,
+     * fork_combine_on_deploy.md D10). A package that becomes a fork here has
+     * the original it starts from kept before the mark is written, so its
+     * manifest is kept as shipped even where the mark cannot be set in
+     * place; they go when updates come back on.
+     *
      * @param string $name Extension directory name
      * @param bool $receives_upgrades
      * @param string|null $keys_file The key file the record is checked against; the node's own when null
@@ -1255,6 +1264,7 @@ abstract class AbstractExtensionManager {
                 'receives_upgrades' => (bool)$receives_upgrades,
                 'included_in_publish' => true
             );
+            $this->keepOriginal($name, (bool)$receives_upgrades, $was_fork);
         } else {
             $contents = (string)file_get_contents($manifest_path);
             $manifest = json_decode($contents, true);
@@ -1262,6 +1272,7 @@ abstract class AbstractExtensionManager {
                 return false;
             }
             $was_fork = array_key_exists('receives_upgrades', $manifest) && $manifest['receives_upgrades'] === false;
+            $this->keepOriginal($name, (bool)$receives_upgrades, $was_fork);
             // The one value changed in place, every other byte kept: the
             // manifest is a signed file, so writing back the value it shipped
             // with must give back the bytes that were signed, or the package
@@ -1300,12 +1311,31 @@ abstract class AbstractExtensionManager {
     }
 
     /**
+     * The original a fork starts from, kept before its mark is written
+     * (ForkOriginal::started()): for a package that is not a fork yet and is
+     * about to be marked one. A package that already is a fork keeps what it
+     * has, and writing true keeps nothing.
+     *
+     * @param string $name Extension directory name
+     * @param bool $receives_upgrades What the mark is about to say
+     * @param bool $was_fork Whether the manifest says false now
+     */
+    protected function keepOriginal($name, $receives_upgrades, $was_fork) {
+        if (!$receives_upgrades && !$was_fork) {
+            ForkOriginal::started(dirname($this->getExtensionPath($name)), (string)$name);
+        }
+    }
+
+    /**
      * The fork's record, after the mark is written. Updates on: the record
-     * goes, so a package nothing else changed reads as shipped again. A fork
+     * goes, so a package nothing else changed reads as shipped again, and so
+     * do the originals kept for the fork. A fork
      * just made: whatever lies under the record's name is not this site's
      * word about this fork (a restore, a site copy or a failed removal left
      * it), so it goes first, and the signed list is asked about with
      * today's keys. A fork that already was one keeps a record that stands.
+     * A mark that could not be written on a package that was no fork leaves
+     * no fork, so the originals kept for one a moment ago go.
      *
      * @param string $name Extension directory name
      * @param bool $receives_upgrades What the mark now says
@@ -1314,12 +1344,16 @@ abstract class AbstractExtensionManager {
      * @param string|null $keys_file The key file; the node's own when null
      */
     protected function recordFork($name, $receives_upgrades, $was_fork, $written, $keys_file = null) {
+        $dir = $this->getExtensionPath($name);
         if (!$written) {
+            if (!$receives_upgrades && !$was_fork) {
+                ForkOriginal::forget(dirname($dir), (string)$name);
+            }
             return;
         }
-        $dir = $this->getExtensionPath($name);
         if ($receives_upgrades) {
             ForkRecord::forget($dir);
+            ForkOriginal::forget(dirname($dir), (string)$name);
             return;
         }
         if (!$was_fork) {

@@ -25,6 +25,7 @@
  * files_refusal(), already_gone() and remove() are asked for theme/ as for
  * plugins/, and what only a theme has is in ThemeRemoval.
  *
+ * @version 1.6 - remove() takes the originals kept for the package as a local fork too (ForkOriginal)
  * @version 1.5 - remove() takes the package's replaced copies too
  * @version 1.4 - is_name() and files_refusal(): the name and directory checks, shared with a theme's removal
  *                (ThemeRemoval); a name ending in a line break is not a name
@@ -146,8 +147,9 @@ class PluginRemoval {
 	}
 
 	/**
-	 * Remove plugins/<name> (or theme/<name>) and its replaced copies
-	 * (DeploymentHelper::replacedCopies()). The copies go first: a run that
+	 * Remove plugins/<name> (or theme/<name>), its replaced copies
+	 * (DeploymentHelper::replacedCopies()) and the originals kept for it as a
+	 * local fork (ForkOriginal::copies()). The copies go first: a run that
 	 * stops at one leaves the package, so the next run does the rest. Never follows a symlink: a link
 	 * inside it is unlinked, not descended, so nothing outside the directory is
 	 * touched.
@@ -159,6 +161,9 @@ class PluginRemoval {
 		$dir = rtrim($plugins_dir, '/') . '/' . $name;
 		$removed = 0;
 		foreach (DeploymentHelper::replacedCopies(rtrim($plugins_dir, '/'), $name) as $copy) {
+			self::remove_tree($copy, $removed);
+		}
+		foreach (ForkOriginal::copies(rtrim($plugins_dir, '/'), $name) as $copy) {
 			self::remove_tree($copy, $removed);
 		}
 		self::remove_tree($dir, $removed);

@@ -5,6 +5,9 @@
  * Provides validation, rollback, and theme/plugin preservation functionality
  * used by both web-based (upgrade.php) and command-line (build_dev_from_source.sh) deployment systems.
  *
+ * @version 1.33 - copyPreservedToStaging(): the copy a release brings of a local fork is kept beside the fork as
+ *                 .original/<name>.next instead of being thrown away, and the originals a site keeps for its forks
+ *                 are carried, for forks only (carryOriginals(); specs/fork_combine_on_deploy.md D10)
  * @version 1.32 - setAsidePackage() and pruneReplacedCopies(): a replaced plugin or theme is kept in .replaced/,
  *                 where nothing that lists the packages meets it, and a deploy carries it (carryReplacedCopies())
  * @version 1.31 - republishes(): a site other sites upgrade from whose publish passes on the release it received
@@ -1533,6 +1536,14 @@ class DeploymentHelper {
      * - It has receives_upgrades=false in its manifest (theme.json/plugin.json)
      * - It exists in live but not in staging (uploaded directly, not from repo)
      *
+     * A LOCAL FORK'S INCOMING COPY IS KEPT, NOT THROWN AWAY: it is Joinery's
+     * copy of the release being deployed, which the upgrade verified as signed
+     * before this step, and it goes to .original/<name>.next beside the
+     * packages. The originals a site already keeps there (ForkOriginal) are
+     * carried for the packages that are forks in staging and dropped for the
+     * rest (carryOriginals()). ForkOriginal is core's and may be older than
+     * this file, so none of this asks it for anything.
+     *
      * @param string $live_dir Current live public_html directory
      * @param string $stage_dir Staging directory with new code from tarball
      * @param bool $verbose Echo progress to screen
@@ -1551,6 +1562,10 @@ class DeploymentHelper {
             'plugins_kept' => [],
             'errors' => []
         ];
+        // The packages kept because they are local forks, and those whose
+        // incoming copy this run kept as <name>.next: 'theme'|'plugins' => [name => true].
+        $forks = ['theme' => [], 'plugins' => []];
+        $next_kept = ['theme' => [], 'plugins' => []];
 
         if ($verbose) {
             echo "Copying preserved themes/plugins from live to staging...\n";
@@ -1578,6 +1593,18 @@ class DeploymentHelper {
                 $should_copy = ($reason !== '');
 
                 if ($should_copy) {
+                    if (self::isForkReason($reason)) {
+                        $forks['theme'][$theme_name] = true;
+                        $kept_next = self::keepIncomingCopy($stage_themes_dir, $theme_name);
+                        if ($kept_next === true) {
+                            $next_kept['theme'][$theme_name] = true;
+                            if ($verbose) echo "  Kept Joinery's copy of theme: $theme_name (" . PackageSignature::ORIGINAL_DIR . "/$theme_name." . self::ORIGINAL_NEXT . ")\n";
+                        } elseif ($kept_next === false) {
+                            $result['errors'][] = "Failed to keep Joinery's copy of theme: $theme_name";
+                            $result['success'] = false;
+                            if ($verbose) echo "  ERROR: Failed to keep Joinery's copy of theme: $theme_name\n";
+                        }
+                    }
                     // Remove staged version if exists, then copy live version
                     if (is_dir($stage_path)) {
                         exec("rm -rf " . escapeshellarg($stage_path));
@@ -1623,6 +1650,18 @@ class DeploymentHelper {
                 $should_copy = ($reason !== '');
 
                 if ($should_copy) {
+                    if (self::isForkReason($reason)) {
+                        $forks['plugins'][$plugin_name] = true;
+                        $kept_next = self::keepIncomingCopy($stage_plugins_dir, $plugin_name);
+                        if ($kept_next === true) {
+                            $next_kept['plugins'][$plugin_name] = true;
+                            if ($verbose) echo "  Kept Joinery's copy of plugin: $plugin_name (" . PackageSignature::ORIGINAL_DIR . "/$plugin_name." . self::ORIGINAL_NEXT . ")\n";
+                        } elseif ($kept_next === false) {
+                            $result['errors'][] = "Failed to keep Joinery's copy of plugin: $plugin_name";
+                            $result['success'] = false;
+                            if ($verbose) echo "  ERROR: Failed to keep Joinery's copy of plugin: $plugin_name\n";
+                        }
+                    }
                     // Remove staged version if exists, then copy live version
                     if (is_dir($stage_path)) {
                         exec("rm -rf " . escapeshellarg($stage_path));
@@ -1653,6 +1692,14 @@ class DeploymentHelper {
                 $result['success'] = false;
             }
             if ($verbose) echo ($done ? "  Copied replaced copy: $carried\n" : "  ERROR: Failed to copy replaced copy: $carried\n");
+        }
+
+        foreach (self::carryOriginals($live_dir, $stage_dir, $forks, $next_kept) as $carried => $done) {
+            if (!$done) {
+                $result['errors'][] = "Failed to copy kept original: $carried";
+                $result['success'] = false;
+            }
+            if ($verbose) echo ($done ? "  Copied kept original: $carried\n" : "  ERROR: Failed to copy kept original: $carried\n");
         }
 
         if ($verbose) {
@@ -1728,12 +1775,20 @@ class DeploymentHelper {
         return is_link($kept_dir) ? array() : (glob($kept_dir . '/' . $pattern) ?: array());
     }
 
-    /** Whether an entry of plugins/ or theme/ is a replaced copy, or the folder that holds them. */
+    /**
+     * Whether an entry of plugins/ or theme/ is a replaced copy, the folder
+     * that holds them, or the folder that holds the forks' kept originals:
+     * none is a package, and each is carried by a rule of its own.
+     */
     private static function isReplacedCopy(string $entry): bool {
-        return $entry === PackageSignature::REPLACED_DIR || strpos($entry, '.replaced.') !== false;
+        return $entry === PackageSignature::REPLACED_DIR || $entry === PackageSignature::ORIGINAL_DIR
+            || strpos($entry, '.replaced.') !== false;
     }
 
-    /** The folder replaced copies are kept in: a real one, the parent's owner's, 755 whatever the umask. */
+    /**
+     * The folder replaced copies, or the forks' kept originals, are kept in: a
+     * real one, the parent's owner's, 755 whatever the umask.
+     */
     private static function makeReplacedDir(string $kept_dir, string $parent): bool {
         if (is_link($kept_dir)) {
             return false;
@@ -1776,6 +1831,100 @@ class DeploymentHelper {
                     PathHelper::deleteTree($stage . '/' . $to);
                     $output = array();
                     exec('cp -r ' . escapeshellarg($dir) . ' ' . escapeshellarg($stage . '/' . $to) . ' 2>&1', $output, $rc);
+                }
+                $done[$type_dir . '/' . $to] = ($rc === 0);
+            }
+        }
+        return $done;
+    }
+
+    /**
+     * The two names a fork's kept originals go by under ORIGINAL_DIR, as
+     * <name>.start and <name>.next. They are ForkOriginal::START and ::NEXT,
+     * written out here because this file reaches a site ahead of that class.
+     */
+    const ORIGINAL_START = 'start';
+    const ORIGINAL_NEXT = 'next';
+
+    /** Whether preserveReason()'s answer is that the live copy is a local fork. */
+    private static function isForkReason(string $reason): bool {
+        return strncmp($reason, 'local fork', 10) === 0;
+    }
+
+    /**
+     * Keep the incoming copy of a local fork: move <stage parent>/<name>, the
+     * copy the release brought, to ORIGINAL_DIR/<name>.next in the same
+     * folder. One rename. The fork's live copy then takes its place, as it
+     * always has.
+     *
+     * @param string $stage_parent The staged plugins/ or theme/ folder
+     * @param string $name         The package's folder name
+     * @return bool|null True when it was kept, false when it could not be, null when there was nothing
+     *                   to keep: no incoming copy, or a name that is not a package's (it is removed as before)
+     */
+    private static function keepIncomingCopy(string $stage_parent, string $name) {
+        $incoming = $stage_parent . '/' . $name;
+        if (preg_match('/^[a-zA-Z][a-zA-Z0-9_-]*\z/', $name) !== 1 || is_link($incoming) || !is_dir($incoming)) {
+            return null;
+        }
+        $kept_dir = $stage_parent . '/' . PackageSignature::ORIGINAL_DIR;
+        $to = $kept_dir . '/' . $name . '.' . self::ORIGINAL_NEXT;
+        if (!self::makeReplacedDir($kept_dir, $stage_parent)) {
+            return false;
+        }
+        // rm, not PathHelper::deleteTree(): this file runs ahead of the rest
+        // of a release, and a core before 0.8.746 has no such method.
+        exec('rm -rf -- ' . escapeshellarg($to));
+        clearstatcache();
+        return !file_exists($to) && !is_link($to) && @rename($incoming, $to);
+    }
+
+    /**
+     * Bring the originals a site keeps for its local forks into staging: no
+     * release holds one, so the swap would lose it. Only for a package that
+     * is a fork in staging: one this run kept as a fork, or one whose staged
+     * manifest says receives_upgrades: false (a fork no release carries). A
+     * kept original of anything else is not carried, and so is dropped. A
+     * <name>.next is not carried where this run kept the incoming copy under
+     * that name: that copy is the newer one.
+     *
+     * @param array $forks     'theme'|'plugins' => [name => true]: kept as local forks by this run
+     * @param array $next_kept 'theme'|'plugins' => [name => true]: whose incoming copy this run kept
+     * @return array<string,bool> plugins|theme/.original/<name>.<start|next> => whether it was copied
+     */
+    private static function carryOriginals(string $live_dir, string $stage_dir, array $forks, array $next_kept): array {
+        $done = array();
+        foreach (array('theme' => 'theme.json', 'plugins' => 'plugin.json') as $type_dir => $manifest_filename) {
+            $live_kept = $live_dir . '/' . $type_dir . '/' . PackageSignature::ORIGINAL_DIR;
+            $stage = $stage_dir . '/' . $type_dir;
+            // A link in its place holds nothing: root copies these to where the web user reads.
+            if (is_link($live_kept) || !is_dir($live_kept)) {
+                continue;
+            }
+            foreach (@scandir($live_kept) ?: array() as $entry) {
+                if (preg_match('/^([a-zA-Z][a-zA-Z0-9_-]*)\.(' . self::ORIGINAL_START . '|' . self::ORIGINAL_NEXT . ')\z/', $entry, $m) !== 1) {
+                    continue;
+                }
+                $from = $live_kept . '/' . $entry;
+                if (is_link($from) || !is_dir($from)) {
+                    continue;
+                }
+                $name = $m[1];
+                if (!isset($forks[$type_dir][$name])) {
+                    $staged = json_decode((string)@file_get_contents($stage . '/' . $name . '/' . $manifest_filename), true);
+                    if (!is_array($staged) || !array_key_exists('receives_upgrades', $staged) || $staged['receives_upgrades'] !== false) {
+                        continue;
+                    }
+                }
+                if ($m[2] === self::ORIGINAL_NEXT && isset($next_kept[$type_dir][$name])) {
+                    continue;
+                }
+                $to = PackageSignature::ORIGINAL_DIR . '/' . $entry;
+                $rc = 1;
+                if (self::makeReplacedDir($stage . '/' . PackageSignature::ORIGINAL_DIR, $stage)) {
+                    PathHelper::deleteTree($stage . '/' . $to);
+                    $output = array();
+                    exec('cp -r ' . escapeshellarg($from) . ' ' . escapeshellarg($stage . '/' . $to) . ' 2>&1', $output, $rc);
                 }
                 $done[$type_dir . '/' . $to] = ($rc === 0);
             }
