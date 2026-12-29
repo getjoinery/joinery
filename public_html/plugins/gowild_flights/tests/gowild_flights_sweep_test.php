@@ -12,6 +12,7 @@
  *
  * Run: php tests/run.php test-db --filter=gowild_flights_sweep
  *
+ * @version 1.1.0 - the flights back
  * @version 1.0.0
  */
 require_once(__DIR__ . '/../../../tests/lib/harness.php');
@@ -29,21 +30,24 @@ harness_defer($clear);
 
 // ---- the stand-in -----------------------------------------------------------
 $places = (string)file_get_contents(__DIR__ . '/fixtures/places.json');
+$back_leaves = '23:30:00';   // and each day's one flight back
 $schedule = (string)file_get_contents(__DIR__ . '/fixtures/schedule.json');
 $asked = array();
 $answer = null;         // set to answer every read the same way
 $leaves = '23:00:00';   // when each day's one flight leaves, UTC
-$frontier = function (string $url, ?string $name) use (&$asked, &$answer, &$places, &$leaves, &$schedule): array {
+$frontier = function (string $url, ?string $name) use (&$asked, &$answer, &$places, &$leaves, &$back_leaves, &$schedule): array {
 	parse_str((string)parse_url($url, PHP_URL_QUERY), $q);
 	$page = array('state' => 'ok', 'status' => 200, 'url' => $url, 'value' => null, 'start' => '', 'error' => null);
 	if (strpos($url, 'GetMarkets')) { $asked[] = 'places'; $page['value'] = $places; }
 	elseif (strpos($url, 'RetrieveSchedule')) { $asked[] = 'schedule'; $page['value'] = $schedule; }
 	else {
 		$date = gmdate('Y-m-d', strtotime($q['dd1'] . ' UTC'));
-		$asked[] = $q['d1'] . ' ' . $date;
-		$leg = array('departureDateUtc' => "{$date}T{$leaves}Z", 'departureDateFormatted' => '6:00 PM', 'arrivalDate' => "{$date}T21:00:00",
+		$home = $q['d1'] === 'PHL';
+		$asked[] = ($home ? $q['o1'] . ' back' : $q['d1']) . ' ' . $date;
+		$off = strtotime($date . ' ' . ($home ? $back_leaves : $leaves) . ' UTC');
+		$leg = array('departureDateUtc' => gmdate('Y-m-d\TH:i:s\Z', $off), 'arrivalDateUtc' => gmdate('Y-m-d\TH:i:s\Z', $off + 7200), 'departureDateFormatted' => '6:00 PM', 'arrivalDate' => "{$date}T21:00:00",
 			'arrivalDateFormatted' => '9:00 PM', 'arrivalStation' => $q['d1'], 'flightNumber' => 1);
-		$page['value'] = htmlspecialchars(json_encode(array('journeys' => array(array('departureStation' => 'PHL', 'arrivalStation' => $q['d1'],
+		$page['value'] = htmlspecialchars(json_encode(array('journeys' => array(array('departureStation' => $q['o1'], 'arrivalStation' => $q['d1'],
 			'departureDate' => "{$date}T00:00:00", 'flights' => array(array('isGoWildFareEnabled' => true, 'goWildFare' => $q['d1'] === 'ATL' ? 15.41 : 40, 'legs' => array($leg))))))));
 	}
 	return $answer === null ? $page : $answer + $page;
@@ -81,6 +85,29 @@ check(!array_filter($later, function ($a) { return strpos($a, 'CUN') === 0 && $a
 check(count(new MultiGowildCheck(array('before_date' => '2026-12-29'))) === 0, 'and yesterday is gone');
 $evening = $drain($now + 22 * $hour + 60);   // 7 PM on the 29th, after the 6 PM flights
 check(!in_array('ATL 2026-12-29', $evening, true) && in_array('ATL 2026-12-30', $evening, true), 'a day whose last flight has left is not read again', json_encode($evening));
+
+section('The flights back, when asked for');
+$at = $now + 23 * $hour;   // 8 PM on the 29th
+$drain($at);
+$ask = function (string $code, string $from, int $when) use ($frontier) {
+	(new GowildSweep($frontier, $when))->ask_for_way_back(GowildDestination::GetByColumn('gwd_code', $code), $from);
+};
+$ask('CUN', '2027-01-03', $at + 60);
+$ask('MCO', '2026-12-29', $at + 30);
+$order = $drain($at + 7 * $hour);   // much else is due by now
+check(array_slice($order, 0, 1) === array('MCO back 2026-12-30'), 'come before everything else, the first asked for first; a day already over is left out', json_encode(array_slice($order, 0, 9)));
+check(array_slice($order, 1, 6) === array('CUN back 2027-01-03', 'CUN back 2027-01-04', 'CUN back 2027-01-05', 'CUN back 2027-01-06', 'CUN back 2027-01-07', 'CUN back 2027-01-08'),
+	'from the day asked for to ten days from the asking, the days with no flights out included');
+$row = $check_of('CUN', '2027-01-05');
+check(count((array)$row->get_json_decoded('gwc_back_flights')) === 1 && $row->get('gwc_read_time') === null, 'stored beside the flights out, which are left as they were');
+$reads_back = function (array $order): int { return count(array_filter($order, function ($a) { return strpos($a, ' back ') !== false; })); };
+check($reads_back($drain($at + 14 * $hour)) === 0, 'and read once');
+$ask('MCO', '2026-12-30', $at + 14 * $hour);
+$answer = array('value' => 'changed');
+$asked = array();
+$step($at + 14 * $hour + 1);
+$answer = null;
+check($asked === array('MCO back 2026-12-30') && $reads_back($drain($at + 14 * $hour + 2)) === 1, 'asking again reads them again; one that brought nothing is not tried twice');
 
 section('When Frontier turns it away');
 $at = $now + 60 * $hour;
@@ -150,6 +177,59 @@ foreach (array('soon', 'later', 'abroad') as $list) {
 }
 check($left, 'no flight that has left is shown');
 check($page['progress']['domestic']['read'] === $page['progress']['domestic']['days'] && $page['progress']['domestic']['days'] === 6, 'and it says how far the checking is', json_encode($page['progress']));
+
+section('The page: the flights back');
+$press = function (array $input) {
+	$method = $_SERVER['REQUEST_METHOD'] ?? null;
+	$_SERVER['REQUEST_METHOD'] = 'POST';
+	$result = admin_gowild_flights_logic($input);
+	$_SERVER['REQUEST_METHOD'] = $method;
+	return $result;
+};
+check($page['soon']['ATL']['back'] === null && $page['chosen'] === null, 'nothing is said before anybody asks');
+admin_gowild_flights_logic(array('action' => 'find_back', 'to' => 'ATL'));
+check(GowildDestination::GetByColumn('gwd_code', 'ATL')->get('gwd_back_asked_time') === null, 'opening an address asks for nothing');
+$pressed = $press(array('action' => 'find_back', 'to' => 'ATL'));
+check(substr((string)$pressed->redirect, -7) === '?to=ATL', 'the button opens that destination', (string)$pressed->redirect);
+check($press(array('action' => 'find_back', 'to' => 'nowhere'))->redirect === '/plugins/gowild_flights/admin/admin_gowild_flights', 'one that does not exist opens the list');
+$trip = function (string $code): array { return admin_gowild_flights_logic(array('to' => $code))->data['chosen']; };
+$back = $trip('ATL')['back'];
+check($back['left'] === $back['days'] && $back['count'] === 0, 'it says it is looking', json_encode($back));
+$press(array('action' => 'find_back', 'to' => 'CUN'));
+$back_leaves = gmdate('H:i:s', $real + 6 * $hour);   // six hours from now, by the clock
+$drain(time());
+foreach (array('ATL' => false, 'CUN' => true) as $code => $international) {
+	$back = $trip($code)['back'];
+	$right = $back['left'] === 0 && $back['failed'] === 0 && $back['count'] > 0;
+	foreach ($back['trips'] as $one) {
+		foreach ($one['back'] as $flight) {
+			$right = $right && $flight['leaves'] > $one['out']['lands'] && ($international || $flight['leaves'] <= $one['out']['leaves'] + 86400);
+		}
+	}
+	check($right, $international ? 'abroad: every flight back after landing' : 'domestic: every flight back after landing and within 24 hours of setting out', json_encode($back));
+	if ($international) {
+		check(count($back['trips'][0]['back']) > 5 && count($back['trips'][0]['back']) > count(end($back['trips'])['back']), 'up to the tenth day');
+	}
+}
+$out = array('leaves' => 1000, 'lands' => 8200);
+check(!gowild_flights_go_together($out, array('leaves' => 8200), true) && gowild_flights_go_together($out, array('leaves' => 8201), false), 'a flight that leaves before the other lands is no way back');
+check(gowild_flights_go_together($out, array('leaves' => 87400), false) && !gowild_flights_go_together($out, array('leaves' => 87401), false)
+	&& gowild_flights_go_together($out, array('leaves' => 87401), true), '24 hours is the limit for a domestic trip only');
+$known = array();
+foreach (new MultiGowildCheck(array('gwd_gowild_destination_id' => GowildDestination::GetByColumn('gwd_code', 'ATL')->key)) as $row) {
+	$known[$row->key] = $row->get_json_decoded('gwc_flights');
+	$row->set('gwc_flights', json_encode(array_map(function ($flight) { unset($flight['lands']); return $flight; }, $known[$row->key])));
+	$row->save();
+}
+$back = $trip('ATL')['back'];
+check($back['count'] === 0 && $back['unknown'] === count($back['trips']) && $back['trips'][0]['back'] === null, 'a flight out with no landing time is matched with none', json_encode($back));
+foreach ($known as $key => $flights) {
+	$row = new GowildCheck($key, true);
+	$row->set('gwc_flights', json_encode($flights));
+	$row->save();
+}
+$list = admin_gowild_flights_logic(array())->data;
+check($list['soon']['ATL']['back']['count'] > 0 && $list['soon']['MCO']['back'] === null, 'the list says what was found, for the ones asked about');
 
 section('The pace');
 $run = function (array $answers, float $takes = 2.0) {

@@ -1,8 +1,11 @@
 <?php
 /**
  * GoWild Flights page logic: the stored fares, by destination, and whether the
- * checking is running. Reads stored rows only; the page never asks Frontier.
+ * checking is running. With ?to=CODE, one destination: each flight out with the
+ * flights back that go with it. Reads stored rows only; the page never asks
+ * Frontier, and its buttons only leave a request for the task.
  *
+ * @version 1.1.0 - the flights back
  * @version 1.0.0
  */
 function admin_gowild_flights_logic(array $input): LogicResult {
@@ -21,6 +24,17 @@ function admin_gowild_flights_logic(array $input): LogicResult {
 	$now = time();
 	$sweep = new GowildSweep(null, $now);
 	$checks = GowildSweep::checks_by_day();
+	$chosen = is_string($input['to'] ?? null) ? GowildDestination::GetByColumn('gwd_code', $input['to']) : null;
+
+	if (LibraryFunctions::isFormSubmission() && ($input['action'] ?? '') === 'find_back') {
+		if ($chosen === null) {
+			return LogicResult::redirect('/plugins/gowild_flights/admin/admin_gowild_flights');
+		}
+		$out = gowild_flights_out($sweep, $chosen, $checks[$chosen->key] ?? array(), $now);
+		$sweep->ask_for_way_back($chosen, $out ? $out[0]['date'] : GowildFrontier::today($now));
+		return LogicResult::redirect('/plugins/gowild_flights/admin/admin_gowild_flights?to=' . $chosen->get('gwd_code'));
+	}
+
 	$soon = array();
 	$later = array();
 	$abroad = array();
@@ -29,6 +43,7 @@ function admin_gowild_flights_logic(array $input): LogicResult {
 
 	foreach (new MultiGowildDestination(array(), array('gwd_city' => 'ASC')) as $destination) {
 		$international = (bool)$destination->get('gwd_is_international');
+		$back = gowild_flights_way_back($sweep, $destination, $checks[$destination->key] ?? array(), $now);
 		$count = &$progress[$international ? 'international' : 'domestic'];
 		foreach ($sweep->dates($international) as $date) {
 			if ($international && !$destination->flies_on($date)) {
@@ -42,19 +57,14 @@ function admin_gowild_flights_logic(array $input): LogicResult {
 			}
 			$count['read']++;
 			$newest = max($newest, $read);
-			foreach ((array)$check->get_json_decoded('gwc_flights') as $flight) {
-				if (!is_array($flight) || $flight['leaves'] <= $now) {
-					continue;
-				}
-				$flight['date'] = $date;
-				$flight['read'] = $read;
+			foreach (gowild_flights_on_day($check, $date, $now) as $flight) {
 				if ($flight['leaves'] <= $now + 86400) {
-					gowild_flights_add($soon, $destination, $flight);
+					gowild_flights_add($soon, $destination, $flight, $back);
 				} elseif (!$international) {
-					gowild_flights_add($later, $destination, $flight);
+					gowild_flights_add($later, $destination, $flight, $back);
 				}
 				if ($international) {
-					gowild_flights_add($abroad, $destination, $flight);
+					gowild_flights_add($abroad, $destination, $flight, $back);
 				}
 			}
 		}
@@ -62,6 +72,13 @@ function admin_gowild_flights_logic(array $input): LogicResult {
 	}
 
 	return LogicResult::render(array(
+		'chosen'     => $chosen === null ? null : array(
+			'code' => (string)$chosen->get('gwd_code'),
+			'city' => (string)$chosen->get('gwd_city'),
+			'international' => (bool)$chosen->get('gwd_is_international'),
+			'out' => gowild_flights_out($sweep, $chosen, $checks[$chosen->key] ?? array(), $now),
+			'back' => gowild_flights_way_back($sweep, $chosen, $checks[$chosen->key] ?? array(), $now),
+		),
 		'session'    => $session,
 		'soon'       => gowild_flights_cheapest_first($soon),
 		'later'      => gowild_flights_cheapest_first($later),
@@ -73,8 +90,86 @@ function admin_gowild_flights_logic(array $input): LogicResult {
 	));
 }
 
+/** One day's stored flights that have not left yet, out or back, each with its day and when it was read. */
+function gowild_flights_on_day(?GowildCheck $check, string $date, int $now, bool $back = false): array {
+	$which = $back ? 'gwc_back_' : 'gwc_';
+	$flights = array();
+	foreach ($check === null ? array() : (array)$check->get_json_decoded($which . 'flights') as $flight) {
+		if (is_array($flight) && $flight['leaves'] > $now) {
+			$flights[] = array('date' => $date, 'read' => GowildSweep::seconds($check->get($which . 'read_time'))) + $flight;
+		}
+	}
+	return $flights;
+}
+
+/** Every flight out to a destination that has not left yet, soonest first. @param array $checks its rows, by day */
+function gowild_flights_out(GowildSweep $sweep, GowildDestination $destination, array $checks, int $now): array {
+	$flights = array();
+	foreach ($sweep->dates((bool)$destination->get('gwd_is_international')) as $date) {
+		array_push($flights, ...gowild_flights_on_day($checks[$date] ?? null, $date, $now));
+	}
+	return $flights;
+}
+
+/**
+ * What the last asking for the flights back brought, or null when nobody asked
+ * lately.
+ *
+ * @return ?array {asked: Unix time, first, last: the days asked for, days: how
+ *   many, left: still to be read, failed: could not be read, trips: [{out:
+ *   flight, back: flights, or null while its landing time is not known}],
+ *   unknown: how many of those, count: how many flights back go with any
+ *   flight out, price: the cheapest of those or null}
+ */
+function gowild_flights_way_back(GowildSweep $sweep, GowildDestination $destination, array $checks, int $now): ?array {
+	$dates = $sweep->back_dates($destination);
+	if (!$dates) {
+		return null;
+	}
+	$asked = GowildSweep::seconds($destination->get('gwd_back_asked_time'));
+	$left = 0;
+	$failed = 0;
+	$back = array();
+	foreach ($dates as $date) {
+		$check = $checks[$date] ?? null;
+		if (GowildSweep::back_is_due($destination, $check)) {
+			$left++;
+		} elseif (GowildSweep::seconds($check->get('gwc_back_read_time')) < $asked) {
+			$failed++;
+		} else {
+			array_push($back, ...gowild_flights_on_day($check, $date, $now, true));
+		}
+	}
+	$trips = array();
+	$unknown = 0;
+	$prices = array();
+	foreach (gowild_flights_out($sweep, $destination, $checks, $now) as $out) {
+		if (!isset($out['lands'])) {
+			$trips[] = array('out' => $out, 'back' => null);
+			$unknown++;
+			continue;
+		}
+		$fits = array_filter($back, function ($flight) use ($out, $destination) {
+			return gowild_flights_go_together($out, $flight, (bool)$destination->get('gwd_is_international'));
+		});
+		$trips[] = array('out' => $out, 'back' => array_values($fits));
+		$prices += array_map(function ($flight) { return $flight['price']; }, $fits);   // by flight, so each counts once
+	}
+	return array('asked' => $asked, 'first' => $dates[0], 'last' => end($dates), 'days' => count($dates), 'left' => $left, 'failed' => $failed,
+		'trips' => $trips, 'unknown' => $unknown, 'count' => count($prices), 'price' => $prices ? min($prices) : null);
+}
+
+/**
+ * Whether a flight back can follow a flight out: it leaves after the other has
+ * landed and, for a domestic trip, within 24 hours of setting out.
+ */
+function gowild_flights_go_together(array $out, array $back, bool $international): bool {
+	return $back['leaves'] > $out['lands']
+		&& ($international || $back['leaves'] <= $out['leaves'] + 86400);
+}
+
 /** Put a flight under its destination in one of the page's lists. */
-function gowild_flights_add(array &$list, GowildDestination $destination, array $flight): void {
+function gowild_flights_add(array &$list, GowildDestination $destination, array $flight, ?array $back): void {
 	$code = (string)$destination->get('gwd_code');
 	if (!isset($list[$code])) {
 		$list[$code] = array(
@@ -84,6 +179,7 @@ function gowild_flights_add(array &$list, GowildDestination $destination, array 
 			'from' => $flight['price'],
 			'read' => $flight['read'],
 			'flights' => array(),
+			'back' => $back,
 		);
 	}
 	$list[$code]['from'] = min($list[$code]['from'], $flight['price']);

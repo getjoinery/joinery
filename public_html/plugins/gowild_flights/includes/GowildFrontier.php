@@ -10,6 +10,7 @@
  *
  * A reader throws GowildUnreadable when the answer is not what it expects.
  *
+ * @version 1.1.0 - the flights back to Philadelphia, and when a flight lands
  * @version 1.0.0
  */
 class GowildUnreadable extends RuntimeException {}
@@ -34,11 +35,11 @@ class GowildFrontier {
 		), '', '&', PHP_QUERY_RFC3986);
 	}
 
-	/** The search page itself, which a person can open to book. */
-	public static function flights_url(string $code, string $date): string {
+	/** The search page itself, which a person can open to book. $back is the way to Philadelphia. */
+	public static function flights_url(string $code, string $date, bool $back = false): string {
 		return self::SITE . '/Flight/InternalSelect?' . http_build_query(array(
-			'o1' => self::ORIGIN,
-			'd1' => $code,
+			'o1' => $back ? $code : self::ORIGIN,
+			'd1' => $back ? self::ORIGIN : $code,
 			'dd1' => gmdate('M d, Y', (int)strtotime($date . ' UTC')),
 			'ADT' => 1,
 			'mon' => 'true',
@@ -113,22 +114,23 @@ class GowildFrontier {
 	}
 
 	/**
-	 * One day's flights.
+	 * One day's flights to a destination or, with $back, from it.
 	 *
 	 * @param ?string $written FlightData as the page writes it: JSON, HTML-encoded
 	 * @return array {sold: int, last_leaves: ?int, flights: array[]}, where
-	 *   flights are the ones with a GoWild seat, each {leaves (Unix time),
-	 *   leaves_at, arrives_at, days_later, stops: codes, numbers, price, seats:
+	 *   flights are the ones with a GoWild seat, each {leaves, lands (Unix
+	 *   times; lands is null when not given), leaves_at, arrives_at, days_later, stops: codes, numbers, price, seats:
 	 *   ?int}; seats is null when Frontier gives no count.
 	 */
-	public static function flights(?string $written, string $code, string $date): array {
+	public static function flights(?string $written, string $code, string $date, bool $back = false): array {
+		list($from, $to) = $back ? array($code, self::ORIGIN) : array(self::ORIGIN, $code);
 		$data = self::json($written === null ? null : html_entity_decode($written, ENT_QUOTES | ENT_HTML5, 'UTF-8'));
 		$out = array('sold' => 0, 'last_leaves' => null, 'flights' => array());
 		$answered = false;
 		foreach ((array)($data['journeys'] ?? array()) as $journey) {
 			// Frontier may answer for another day when it has nothing on this one.
-			if (!is_array($journey) || ($journey['departureStation'] ?? null) !== self::ORIGIN
-					|| ($journey['arrivalStation'] ?? null) !== $code
+			if (!is_array($journey) || ($journey['departureStation'] ?? null) !== $from
+					|| ($journey['arrivalStation'] ?? null) !== $to
 					|| substr((string)($journey['departureDate'] ?? ''), 0, 10) !== $date) {
 				continue;
 			}
@@ -146,8 +148,10 @@ class GowildFrontier {
 					continue;
 				}
 				$arrival = end($legs);
+				$lands = strtotime((string)($arrival['arrivalDateUtc'] ?? ''));
 				$out['flights'][] = array(
 					'leaves' => $leaves,
+					'lands' => $lands === false ? null : $lands,
 					'leaves_at' => mb_substr((string)($legs[0]['departureDateFormatted'] ?? ''), 0, 10),
 					'arrives_at' => mb_substr((string)($arrival['arrivalDateFormatted'] ?? ''), 0, 10),
 					'days_later' => self::days_between($date, substr((string)($arrival['arrivalDate'] ?? ''), 0, 10)),

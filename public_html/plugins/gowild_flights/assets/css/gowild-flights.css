@@ -4,3 +4,7 @@
 .gowild-day { font-weight: 600; }
 .gowild-few { color: #b45309; font-weight: 600; }
 .gowild-muted { color: var(--jy-muted, #6b7280); }
+.gowild-back { clear: both; }
+.gowild-back summary { cursor: pointer; font-weight: 600; }
+.gowild-back summary::before { content: "\25B8\00a0"; }
+.gowild-back[open] > summary::before { content: "\25BE\00a0"; }

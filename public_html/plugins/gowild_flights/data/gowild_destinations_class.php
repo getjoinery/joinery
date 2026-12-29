@@ -3,6 +3,7 @@
  * GowildDestination - one airport Frontier sells flights to from Philadelphia,
  * and, for an international one, the days it has no flights.
  *
+ * @version 1.1.0 - asking for the flights back
  * @version 1.0.0
  */
 class GowildDestination extends SystemBase {
@@ -23,6 +24,9 @@ class GowildDestination extends SystemBase {
 		'gwd_schedule_time'    => array('type'=>'timestamp(6)', 'is_nullable'=>true),
 		// When Frontier's list of destinations last named it.
 		'gwd_listed_time'      => array('type'=>'timestamp(6)', 'is_nullable'=>true),
+		// When somebody last asked for the flights back, and the first day wanted.
+		'gwd_back_asked_time'  => array('type'=>'timestamp(6)', 'is_nullable'=>true),
+		'gwd_back_from'        => array('type'=>'date', 'is_nullable'=>true),
 		'gwd_create_time'      => array('type'=>'timestamp(6)', 'default'=>'now()'),
 	);
 

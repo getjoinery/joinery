@@ -1,8 +1,10 @@
 <?php
 /**
- * GowildCheck - what Frontier last said about one destination on one day. Each
- * read replaces the one before it, and the row goes when its day is past.
+ * GowildCheck - what Frontier last said about one destination on one day: the
+ * flights out, and the flights back when somebody asked for them. Each read
+ * replaces the one before it, and the row goes when its day is past.
  *
+ * @version 1.1.0 - the flights back
  * @version 1.0.0
  */
 class GowildCheck extends SystemBase {
@@ -14,9 +16,9 @@ class GowildCheck extends SystemBase {
 	public static $field_specifications = array(
 		'gwc_gowild_check_id' => array('type'=>'int8', 'is_nullable'=>false, 'serial'=>true, 'is_primary_key'=>true),
 		'gwc_gwd_gowild_destination_id' => array('type'=>'int8', 'is_nullable'=>false, 'required'=>true, 'unique_with'=>array('gwc_travel_date')),
-		// The day the flight leaves, in Philadelphia.
+		// The day the flight leaves, where it leaves from.
 		'gwc_travel_date'     => array('type'=>'date', 'is_nullable'=>false, 'required'=>true),
-		// The last try, and the last one that brought an answer.
+		// Flights out: the last try, and the last one that brought an answer.
 		'gwc_tried_time'      => array('type'=>'timestamp(6)', 'is_nullable'=>true),
 		'gwc_read_time'       => array('type'=>'timestamp(6)', 'is_nullable'=>true),
 		// The flights with a GoWild seat, as GowildFrontier::flights() lists them.
@@ -24,6 +26,10 @@ class GowildCheck extends SystemBase {
 		// Every flight Frontier sold that day, GoWild or not, and when the last one leaves.
 		'gwc_flights_sold'    => array('type'=>'int4', 'is_nullable'=>false, 'default'=>'0'),
 		'gwc_last_leaves_time' => array('type'=>'timestamp(6)', 'is_nullable'=>true),
+		// Flights back to Philadelphia, the same way; null unless asked for.
+		'gwc_back_tried_time' => array('type'=>'timestamp(6)', 'is_nullable'=>true),
+		'gwc_back_read_time'  => array('type'=>'timestamp(6)', 'is_nullable'=>true),
+		'gwc_back_flights'    => array('type'=>'jsonb', 'is_nullable'=>true),
 		'gwc_create_time'     => array('type'=>'timestamp(6)', 'default'=>'now()'),
 	);
 

@@ -9,9 +9,13 @@
  *   - every international destination, today and the ten days after it, leaving
  *     out the days its schedule says it does not fly.
  *
+ * Flights back to Philadelphia are read only when somebody asks for them
+ * (ask_for_way_back()), once for each asking, ahead of the rest.
+ *
  * It stops itself, rather than trying again, when Frontier turns it away or
  * when reads keep failing: a person starts it again.
  *
+ * @version 1.2.0 - the flights back, when asked for
  * @version 1.1.0 - domestic answers kept an hour, international ones six
  * @version 1.0.0
  */
@@ -27,6 +31,9 @@ class GowildSweep {
 	const NO_FLIGHTS_FACTOR = 4;
 	const PLACES_SECONDS = 86400;
 	const SCHEDULE_SECONDS = 7 * 86400;
+
+	// How long an asking for the flights back, and its answers, hold.
+	const BACK_SECONDS = 86400;
 
 	const UP_TO_DATE = 'Everything is up to date.';
 
@@ -58,6 +65,9 @@ class GowildSweep {
 		} elseif ($next['read'] === 'schedule') {
 			$what = "the schedule for $code";
 			$page = ($this->read)(GowildFrontier::schedule_url($code), null);
+		} elseif ($next['read'] === 'back') {
+			$what = "the way back from $code on $date";
+			$page = ($this->read)(GowildFrontier::flights_url($code, $date, true), GowildFrontier::FLIGHTS_VARIABLE);
 		} else {
 			$what = "$code on $date";
 			$page = ($this->read)(GowildFrontier::flights_url($code, $date), GowildFrontier::FLIGHTS_VARIABLE);
@@ -84,8 +94,9 @@ class GowildSweep {
 				$this->store_schedule($destination, GowildFrontier::schedule($page['value']));
 				$found = 'read';
 			} else {
-				$day = GowildFrontier::flights($page['value'], $code, $date);
-				$this->store_flights($destination, $date, $day);
+				$back = $next['read'] === 'back';
+				$day = GowildFrontier::flights($page['value'], $code, $date, $back);
+				$this->store_flights($destination, $date, $day, $back);
 				$found = count($day['flights']) . ' of ' . $day['sold'] . ' flights have GoWild seats';
 			}
 		} catch (GowildUnreadable $e) {
@@ -95,19 +106,63 @@ class GowildSweep {
 		return self::result('success', ucfirst($what) . ": $found.");
 	}
 
-	/** The days wanted for a destination, soonest first. */
-	public function dates(bool $international): array {
+	/** The days wanted for a destination, soonest first, as they are now or were at $at. */
+	public function dates(bool $international, ?int $at = null): array {
 		$dates = array();
-		$today = (int)strtotime(GowildFrontier::today($this->now) . ' UTC');
+		$today = (int)strtotime(GowildFrontier::today($at ?? $this->now) . ' UTC');
 		for ($i = 0; $i <= ($international ? self::INTERNATIONAL_DAYS_AHEAD : self::DOMESTIC_DAYS_AHEAD); $i++) {
 			$dates[] = gmdate('Y-m-d', $today + $i * 86400);
 		}
 		return $dates;
 	}
 
+	/**
+	 * Ask for the flights back from a destination, from the day $from to the
+	 * last day Frontier sells GoWild seats on. Asking again reads them again.
+	 */
+	public function ask_for_way_back(GowildDestination $destination, string $from): void {
+		$destination->set('gwd_back_asked_time', $this->stamp());
+		$destination->set('gwd_back_from', $from);
+		$destination->save();
+	}
+
+	/** The days whose flights back were asked for, soonest first; none when nobody asked lately. */
+	public function back_dates(GowildDestination $destination): array {
+		$asked = self::seconds($destination->get('gwd_back_asked_time'));
+		if ($this->now - $asked >= self::BACK_SECONDS) {
+			return array();
+		}
+		$from = max((string)$destination->get('gwd_back_from'), GowildFrontier::today($this->now));
+		$dates = $this->dates((bool)$destination->get('gwd_is_international'), $asked);
+		return array_values(array_filter($dates, function ($date) use ($from) { return $date >= $from; }));
+	}
+
+	/** Whether a day's flights back are still to be read for the last asking. */
+	public static function back_is_due(GowildDestination $destination, ?GowildCheck $check): bool {
+		return $check === null
+			|| self::seconds($check->get('gwc_back_tried_time')) < self::seconds($destination->get('gwd_back_asked_time'));
+	}
+
 	/** What to read now, or null when nothing is due. */
 	private function next(): ?array {
 		$destinations = iterator_to_array(new MultiGowildDestination(array(), array('gwd_code' => 'ASC')), false);
+		$checks = self::checks_by_day();
+		$back = null;
+		$first_asked = PHP_INT_MAX;
+		foreach ($destinations as $destination) {
+			$asked = self::seconds($destination->get('gwd_back_asked_time'));
+			foreach ($asked < $first_asked ? $this->back_dates($destination) : array() as $date) {
+				if (self::back_is_due($destination, $checks[$destination->key][$date] ?? null)) {
+					$back = array('read' => 'back', 'destination' => $destination, 'date' => $date);
+					$first_asked = $asked;
+					break;
+				}
+			}
+		}
+		if ($back !== null) {
+			return $back;
+		}
+
 		$listed = 0;
 		foreach ($destinations as $destination) {
 			$listed = max($listed, self::seconds($destination->get('gwd_listed_time')));
@@ -116,7 +171,6 @@ class GowildSweep {
 			return array('read' => 'places');
 		}
 
-		$checks = self::checks_by_day();
 		$best = null;
 		$best_due = 1.0;
 		foreach ($destinations as $destination) {
@@ -202,6 +256,8 @@ class GowildSweep {
 	}
 
 	private function store_schedule(GowildDestination $destination, ?array $schedule): void {
+		// Loaded again: somebody may have asked for the flights back during the read.
+		$destination = new GowildDestination($destination->key, true);
 		if ($schedule !== null) {
 			$destination->set('gwd_schedule', json_encode($schedule));
 		}
@@ -210,17 +266,20 @@ class GowildSweep {
 	}
 
 	/** @param ?array $day GowildFrontier::flights()'s answer; null records only the try */
-	private function store_flights(GowildDestination $destination, string $date, ?array $day): void {
+	private function store_flights(GowildDestination $destination, string $date, ?array $day, bool $back = false): void {
 		$check = (new MultiGowildCheck(array('gwd_gowild_destination_id' => $destination->key, 'travel_date' => $date)))->first();
 		if ($check === null) {
 			$check = new GowildCheck(NULL);
 			$check->set('gwc_gwd_gowild_destination_id', $destination->key);
 			$check->set('gwc_travel_date', $date);
 		}
-		$check->set('gwc_tried_time', $this->stamp());
+		$which = $back ? 'gwc_back_' : 'gwc_';
+		$check->set($which . 'tried_time', $this->stamp());
 		if ($day !== null) {
-			$check->set('gwc_read_time', $this->stamp());
-			$check->set('gwc_flights', json_encode($day['flights']));
+			$check->set($which . 'read_time', $this->stamp());
+			$check->set($which . 'flights', json_encode($day['flights']));
+		}
+		if ($day !== null && !$back) {
 			$check->set('gwc_flights_sold', $day['sold']);
 			$check->set('gwc_last_leaves_time', $day['last_leaves'] === null ? null : gmdate('Y-m-d H:i:s', $day['last_leaves']));
 		}
@@ -235,8 +294,8 @@ class GowildSweep {
 	private function failed(array $next, string $what, string $why): array {
 		if ($next['read'] === 'schedule') {
 			$this->store_schedule($next['destination'], null);
-		} elseif ($next['read'] === 'flights') {
-			$this->store_flights($next['destination'], $next['date'], null);
+		} elseif ($next['read'] !== 'places') {
+			$this->store_flights($next['destination'], $next['date'], null, $next['read'] === 'back');
 		}
 		$failures = 1 + (int)Globalvars::get_instance()->get_setting(self::FAILURES_SETTING, true, true);
 		$stop = $failures >= self::FAILURES_BEFORE_STOP;
