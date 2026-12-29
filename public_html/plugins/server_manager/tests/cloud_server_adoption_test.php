@@ -234,6 +234,36 @@ try {
 check(strpos($threw, 'already records the server') !== false, 'a server another node\'s record holds is refused: ' . $threw);
 
 // ---------------------------------------------------------------------------
+section('An address this management node knows as another machine\'s is never taken from a report (card 415)');
+
+$mover = $make_node('Mover', '198.51.100.40', array('mgn_web_root' => '/var/www/html/mover/public_html',
+	'mgn_addresses' => json_encode(array('192.0.2.34'))));
+check($mover->moved_address() === '192.0.2.34' && $mover->address_is_anothers('192.0.2.34'), 'another node\'s address is another\'s');
+check($mover->address_is_anothers('2001:0db8:0::32'), 'in any spelling');
+check($solo->address_is_anothers('192.0.2.31') && $mover->address_is_anothers('192.0.2.31'), 'as is one another node\'s record is at');
+check(!$mover->address_is_anothers('198.51.100.40'), 'its own is not');
+check(!$mover->address_is_anothers('198.51.100.41'), 'nor one nobody here holds');
+$record = new ManagedHost(NULL);
+$record->set('mgh_slug', 'harnesstest-adopt-host-' . $suffix);
+$record->set('mgh_name', harness_fixture_name('adopt host'));
+$record->set('mgh_host', '198.51.100.42');
+$record->save();
+harness_register_row('mgh_managed_hosts', 'mgh_managed_host_id', $record->key);
+check($mover->address_is_anothers('198.51.100.42'), 'a host record\'s address is another\'s too');
+$served = array('subject' => array('CN' => 'www.twice.example'), 'extensions' => array('subjectAltName' => 'DNS:twice.example, DNS:www.twice.example'));
+require_once(PathHelper::getIncludePath('plugins/server_manager/tasks/RunNodeUptimeChecks.php'));
+RunNodeUptimeChecks::$peer_cert_for = function (string $ip, string $sni, bool $trusted) use ($served) {
+	return $ip === '198.51.100.40' ? null : $served;
+};
+$follow = new ReflectionMethod('RunNodeUptimeChecks', 'follow_moved_address');
+check($follow->invoke(new RunNodeUptimeChecks(), $mover, 'www.twice.example') === false && $mover->get('mgn_host') === '198.51.100.40',
+	'a server that names www.<another site> and that site\'s address does not get its record, though the certificate there passes');
+$mover->set('mgn_addresses', json_encode(array('198.51.100.41')));
+check($follow->invoke(new RunNodeUptimeChecks(), $mover, 'www.twice.example') === true && $mover->get('mgn_host') === '198.51.100.41',
+	'and at an address nobody here holds the same certificate moves it');
+RunNodeUptimeChecks::$peer_cert_for = null;
+
+// ---------------------------------------------------------------------------
 section('The record rules');
 
 $bad = new CustomerCloudProvision(NULL);

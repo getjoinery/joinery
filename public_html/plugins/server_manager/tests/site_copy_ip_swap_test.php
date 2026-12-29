@@ -281,6 +281,7 @@ $census = function (int $rows) {
 
 $src = $mk_node('src', array('mgn_web_root' => '/var/www/html/scisite/public_html', 'mgn_site_url' => 'https://sci.example.org',
 	'mgn_host' => $S4, 'mgn_agent_public_key' => $source_key, 'mgn_agent_version' => JobCommandBuilder::QUIET_TRANSFER_MIN_AGENT_VERSION, 'mgn_agent_last_poll' => gmdate('Y-m-d H:i:s'),
+	'mgn_addresses' => json_encode(array($S4, '2600:3c03::1')),
 	'mgn_agent_primitives' => 'copy_export,copy_vouch,site_census,site_quiet,backup_run,check_status',
 	'mgn_joinery_version' => JobCommandBuilder::COPY_SOURCE_MIN_VERSION, 'mgn_last_status_data' => json_encode(array('backup_recovery_state' => 'proven')),
 	'mgn_backup_recovery_fpr' => str_repeat('ab', 32), 'mgn_agent_server_manager' => 'inactive',
@@ -289,6 +290,7 @@ $src = $mk_node('src', array('mgn_web_root' => '/var/www/html/scisite/public_htm
 sm_test_node_space($src);
 $cnode = $mk_node('copy', array('mgn_web_root' => '/var/www/html/scisite/public_html', 'mgn_site_url' => 'https://sci.example.org',
 	'mgn_host' => $T4, 'mgn_agent_public_key' => $copy_key, 'mgn_agent_version' => JobCommandBuilder::QUIET_TRANSFER_MIN_AGENT_VERSION,
+	'mgn_addresses' => json_encode(array($T4, '2600:3c03::2')),
 	'mgn_agent_primitives' => 'host_report,copy_import,copy_take_vouch,copy_stage,copy_restore,site_census,take_node_id,site_quiet',
 	'mgn_install_state' => 'copy', 'mgn_copy_of_node_id' => (int)$src->key));
 $sprov = $mk_prov('s', $src, '11', $S4);
@@ -482,6 +484,9 @@ check($src->get('mgn_host') === $S4 && $src->get('mgn_agent_public_key') === $co
 	'the node is the copy\'s machine, at the site\'s address');
 check($cnode->get('mgn_host') === $T4 && trim((string)$cnode->get('mgn_install_state')) === 'retired',
 	'the retired row is the old machine, at the address it holds now');
+check($src->reported_addresses() === array($S4, '2600:3c03::2') && $cnode->reported_addresses() === array($T4, '2600:3c03::1'),
+	'and each row lists the addresses its own machine holds now, before either has reported again',
+	json_encode(array($src->reported_addresses(), $cnode->reported_addresses())));
 
 // ---------------------------------------------------------------------------
 section('The way back after the switch');
@@ -517,6 +522,7 @@ check($fake->status['11'] === 'running', 'the old server runs again');
 check($src->get('mgn_agent_public_key') === $source_key && $src->get('mgn_host') === $S4
 	&& $sprov->get('cvp_instance_ip') === $S4 && $cprov->get('cvp_instance_ip') === $T4,
 	'the node is the old machine at its own address, and the provisions say so');
+check($src->reported_addresses() === array($S4, '2600:3c03::1'), 'with the addresses that machine reported', json_encode($src->reported_addresses()));
 check(trim((string)$src->get('mgn_install_state')) === '', 'the site is no longer switching');
 $ended = SiteCopy::recently_ended_for_source((int)$src->key);
 $notes = $ended ? implode(' ', SiteCopyRunner::went_back_notes($ended->switch_record())) : '';

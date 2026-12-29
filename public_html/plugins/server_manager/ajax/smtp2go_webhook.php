@@ -24,13 +24,12 @@
  * Always answers 200 once authenticated: a provider that gets an error retries,
  * and a retry of an event already counted would count it twice.
  *
- * THE URL IS /ajax/smtp2go_webhook (this file overrides the core ajax route),
- * and the webhook itself is created BY HAND in the SMTP2GO console against the
- * master account: JSON output, the 'Email processed' event, and Basic
- * authorization with this deployment's webhook secret as the password.
- * Nothing here registers it: the provider's webhook is account-wide
- * rather than per-subaccount, so it is one piece of operator setup, not a step
- * of every customer's provisioning.
+ * THE URL IS /ajax/smtp2go_webhook (this file overrides the core ajax route).
+ * Each customer's subaccount carries its own webhook to it, made when the
+ * customer's mail is set up (Smtp2GoLeg::ensureWebhook): JSON output, the
+ * 'Email processed' event, and Basic authorization with this deployment's
+ * webhook secret as the password. A webhook on the master account does not see
+ * a subaccount's sends, so nothing is set up by hand at SMTP2GO.
  *
  * @version 1.7 - a header with no scheme word is read as the value alone
  * @version 1.6 - the secret is read from the header itself: base64 or unencoded Basic, or Bearer,

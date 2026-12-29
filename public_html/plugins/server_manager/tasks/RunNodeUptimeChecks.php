@@ -23,6 +23,9 @@
  * still answers with its placeholder, as the certificate incident's evidence
  * (mgn_cert_problem). See check_cert_expiry().
  *
+ * @version 2.25 - a site's record follows its machine to the address it reports, once the address on record no longer
+ *                serves the site and that one serves its trusted certificate and is no other machine's here: a
+ *                machine moved by hand was asked for its certificate at its old address
  * @version 2.24.2 - an api check that cannot run says why
  * @version 2.24.1 - a node that cannot be saved is logged and named in the result, and the rest are still checked
  * @version 2.24 - the certificate of a node reached by an IPv6 address is read, so its expiry is watched
@@ -104,6 +107,9 @@
 require_once(PathHelper::getIncludePath('includes/ScheduledTaskInterface.php'));
 
 class RunNodeUptimeChecks implements ScheduledTaskInterface {
+
+	/** Test seam: function (string $ip, string $sni, bool $trusted): ?array in place of the connection. */
+	public static $peer_cert_for = null;
 
 	const TIMEOUT_SECONDS         = 10;
 	const FAILURE_THRESHOLD       = 2;
@@ -660,6 +666,12 @@ class RunNodeUptimeChecks implements ScheduledTaskInterface {
 			return $out; // need an FQDN that can carry a cert
 		}
 
+		// A machine moved to another address is asked there, and its record follows.
+		if ($this->follow_moved_address($node, $hostname)) {
+			$host = trim((string)$node->get('mgn_host'));
+			$out['modified'] = true;
+		}
+
 		// The node's own address is probed with the site's name as SNI. Whether the
 		// name publicly resolves here or to an edge in front is irrelevant: the
 		// node holds and renews its own certificate either way, and that is the
@@ -905,17 +917,56 @@ class RunNodeUptimeChecks implements ScheduledTaskInterface {
 	}
 
 	/**
+	 * Point the node's record at the address its machine reports now
+	 * (ManagedNode::moved_address()), when all of this holds:
+	 *
+	 *  - this management node knows the address as no other machine's. The
+	 *    certificate below does not say that by itself: a node's site name can
+	 *    be its machine's own word too (adopt_reported_site_domain()), and
+	 *    www.<another site> passes at that site's server;
+	 *  - the address on record no longer answers with a certificate naming the
+	 *    site. While it does, the record is right, or an operator's choice, or
+	 *    newer than the report (a switch-over);
+	 *  - the reported address answers for the site with a certificate this
+	 *    server trusts.
+	 *
+	 * Sets the field; the caller saves. Returns whether it changed.
+	 */
+	private function follow_moved_address($node, string $hostname): bool {
+		$to = $node->moved_address();
+		if ($to === null || $node->address_is_anothers($to)) {
+			return false;
+		}
+		$at_record = $this->fetch_peer_cert(trim((string)$node->get('mgn_host')), $hostname);
+		if ($at_record !== null && $this->cert_covers_host($at_record, $hostname)) {
+			return false;
+		}
+		$cert = $this->fetch_peer_cert($to, $hostname, 443, true);
+		if ($cert === null || !$this->cert_covers_host($cert, $hostname)) {
+			return false;
+		}
+		error_log('RunNodeUptimeChecks: ' . $node->get('mgn_slug') . ' moved from ' . $node->get('mgn_host') . ' to ' . $to
+			. ': its machine reports that address, and it serves the certificate of ' . $hostname);
+		$node->set('mgn_host', $to);
+		return true;
+	}
+
+	/**
 	 * Read the peer certificate served at $ip:$port for SNI $sni, or null on a
 	 * connection/handshake failure. Validity is deliberately NOT verified — we
-	 * must be able to read the notAfter of an expired or near-expiry cert.
+	 * must be able to read the notAfter of an expired or near-expiry cert —
+	 * unless $trusted, which reads only one this server trusts for $sni.
 	 *
 	 * @return array|null Parsed cert (openssl_x509_parse shape) or null.
 	 */
-	private function fetch_peer_cert(string $ip, string $sni, int $port = 443) {
+	private function fetch_peer_cert(string $ip, string $sni, int $port = 443, bool $trusted = false) {
+		if (self::$peer_cert_for) {
+			return (self::$peer_cert_for)($ip, $sni, $trusted);
+		}
 		$ctx = stream_context_create(['ssl' => [
 			'capture_peer_cert' => true,
-			'verify_peer'       => false,
-			'verify_peer_name'  => false,
+			'verify_peer'       => $trusted,
+			'verify_peer_name'  => $trusted,
 			'SNI_enabled'       => true,
 			'peer_name'         => $sni,
 		]]);

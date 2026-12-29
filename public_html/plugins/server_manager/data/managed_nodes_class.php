@@ -2,6 +2,8 @@
 /**
  * ManagedNode - A remote Joinery server or container managed by the management node.
  *
+ * @version 1.100 - moved_address(): the address a site's own machine reports now when the recorded one is not its any
+ *                more; address_is_anothers(): whether this management node knows an address as another machine's
  * @version 1.99 - mgn_agent_update_since: since when the node's agent has been trying to take an update
  * @version 1.98 - while an API key is stored, where it is sent changes only at the key's level (authenticate_columns)
  * @version 1.97.1 - a slug is judged among live nodes only: a hidden node whose name a newer one took can still be saved
@@ -684,10 +686,10 @@ class ManagedNode extends SystemBase {
 	 *
 	 * Three callers write it: the join and the escrow report, with every
 	 * address the agent holds (a private or tunnel one among them), and each
-	 * host report, with public ones only. The one reader, the edge probe,
-	 * keeps only what IpAddress::isPublic passes, so the looser lists do no
-	 * harm; on a host with an escrowed data root the stored list can go
-	 * back and forth between the two.
+	 * host report, with public ones only. Its readers, the edge probe and
+	 * moved_address(), keep only what IpAddress::isPublic passes, so the
+	 * looser lists do no harm; on a host with an escrowed data root the
+	 * stored list can go back and forth between the two.
 	 */
 	public function record_reported_addresses($list): bool {
 		if (!is_array($list)) {
@@ -717,6 +719,59 @@ class ManagedNode extends SystemBase {
 	public function reported_addresses(): array {
 		$list = json_decode((string)$this->get('mgn_addresses'), true);
 		return is_array($list) ? array_values(array_filter($list, 'is_string')) : array();
+	}
+
+	/**
+	 * The address this site's own machine reports now, when the one on record
+	 * is a public address the machine no longer has (moved at the provider by
+	 * hand): the first public one of the same family. Null otherwise: for a
+	 * host name, a machine that reports no public address (behind NAT), a
+	 * container or a bare host, whose address is their host record's too, and
+	 * a server a member added from their account: that one is kept at the
+	 * address its join came from, and what its machine says of itself never
+	 * moves it (AgentChannelEndpoint::node_address_for_join()).
+	 *
+	 * It is only what the machine says. An address decides which jobs, records
+	 * and joins belong to a machine, so whoever writes this one proves it first
+	 * (RunNodeUptimeChecks::follow_moved_address()).
+	 */
+	public function moved_address(): ?string {
+		$host = trim((string)$this->get('mgn_host'));
+		if (trim((string)$this->get('mgn_web_root')) === '' || trim((string)$this->get('mgn_container_name')) !== ''
+				|| (int)$this->get('mgn_mgh_managed_host_id') > 0 || (int)$this->get('mgn_owner_usr_user_id') > 0
+				|| !IpAddress::isPublic($host)) {
+			return null;
+		}
+		$public = array_values(array_filter($this->reported_addresses(), array('IpAddress', 'isPublic')));
+		if (IpAddress::in($host, $public)) {
+			return null;
+		}
+		foreach ($public as $a) {
+			if (IpAddress::family($a) === IpAddress::family($host)) {
+				return $a;
+			}
+		}
+		return null;
+	}
+
+	/**
+	 * Whether this management node knows $address as another machine's: the
+	 * address of another live node, of a host record, or of a server a
+	 * provision of another node made.
+	 */
+	public function address_is_anothers(string $address): bool {
+		foreach (new MultiManagedNode(array('deleted' => false)) as $other) {
+			if ((int)$other->key !== (int)$this->key && IpAddress::same($address, trim((string)$other->get('mgn_host')))) {
+				return true;
+			}
+		}
+		foreach (new MultiManagedHost(array('deleted' => false)) as $host) {
+			if (IpAddress::same($address, trim((string)$host->get('mgh_host')))) {
+				return true;
+			}
+		}
+		$made = CustomerCloudProvision::for_machine_address($address);
+		return $made !== null && (int)$made->get('cvp_mgn_managed_node_id') !== (int)$this->key;
 	}
 
 	/** Where the node's API secret lives, as declared in plugin.json sealed_secrets. */

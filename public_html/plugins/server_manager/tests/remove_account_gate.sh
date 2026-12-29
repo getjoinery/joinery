@@ -292,6 +292,19 @@ out="$(run_nodocker foo)"
 chk "D: and a run that finds nothing of the site clears it too" "$(echo "$out" | grep -c '^REMOVE_ACCOUNT_NOTHING foo$')|$(there /etc/joinery/new-site/foo)" "1|no"
 chk "D: both databases dropped, never prompting, their connections ended" "$(grep -cE '^dropdb -w --force --if-exists -U postgres foo(_test)? ' "$D/log")" "2"
 
+# --- D2: run from the site's own tree, as on a site's own machine: the script's
+# --- folder goes with the site, and the certificate still goes after the vhost.
+reset
+OWN="$T/fs/var/www/html/own/maintenance_scripts/sysadmin_tools"
+mkdir -p "$OWN" "$T/fs/var/www/html/own/public_html"
+cp "$RUN"/*.sh "$OWN/"
+printf 'ServerName own.example\nDocumentRoot /var/www/html/own/public_html\nSSLCertificateFile /etc/letsencrypt/live/own.example/fullchain.pem\n' \
+    > "$T/fs/etc/apache2/sites-available/own.conf"
+out="$(PATH="$NOD:$SYS" REMOVE_ACCOUNT_ROOT="$T/fs" bash "$OWN/remove_account.sh" own -y 2>&1)"; rc=$?
+chk "D2: verifies, its own folder gone" "$(echo "$out" | grep -c '^DECOMMISSION_VERIFIED own$')|$rc|$(there /var/www/html/own)" "1|0|no"
+chk "D2: its certificate handed to remove_site_certificate.sh, none kept" \
+    "$(echo "$out" | grep -c '"own.example","letsencrypt":"removed"')|$(echo "$out" | grep -c 'WARNING: certificate')" "1|0"
+
 # --- E: a bare-metal site whose <site>_test and <site>-le-ssl are sites of their own.
 reset
 mkdir -p "$T/fs/var/www/html/bar/public_html" "$T/fs/var/www/html/bar_test/public_html" "$T/fs/var/www/html/bar-le-ssl/public_html"

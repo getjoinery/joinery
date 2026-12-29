@@ -218,12 +218,14 @@ chk "on the site's vhost and its certbot-made SSL vhost" "$both" "yes"
 read_line=$(grep -n 'CERT_NAMES="\$CERT_NAMES"' "$ACCOUNT" | head -1 | cut -d: -f1)
 rm_line=$(grep -n 'rm -f "\${VIRTUALHOST_FILE:?}"' "$ACCOUNT" | head -1 | cut -d: -f1)
 bak_line=$(grep -n 'for backup in "\$VIRTUALHOST_FILE"\.\* ' "$ACCOUNT" | head -1 | cut -d: -f1)
-call_line=$(grep -n 'bash "\$CERT_SCRIPT" "\$cert"' "$ACCOUNT" | head -1 | cut -d: -f1)
+call_line=$(grep -n 'bash -c "\$CERT_TOOL" remove_site_certificate.sh "\$cert"' "$ACCOUNT" | head -1 | cut -d: -f1)
 chk "it reads the names before the vhost is removed" "$([ "$read_line" -lt "$rm_line" ] && echo yes || echo no)" "yes"
 chk "it removes the vhost's backups" "$([ -n "$bak_line" ] && echo yes || echo no)" "yes"
 chk "and removes the certificates after both" "$([ "$call_line" -gt "$rm_line" ] && [ "$call_line" -gt "${bak_line:-999999}" ] && echo yes || echo no)" "yes"
-grep -q 'CERT_SCRIPT="\$(dirname "\$0")/remove_site_certificate.sh"' "$ACCOUNT" && sib=yes || sib=no
-chk "the script it calls is its sibling" "$sib" "yes"
+tool_line=$(grep -n 'CERT_TOOL="\$(cat "\$HERE/remove_site_certificate.sh")"' "$ACCOUNT" | head -1 | cut -d: -f1)
+tree_line=$(grep -n 'rm -rf "\${SITE_ROOT:?}"' "$ACCOUNT" | head -1 | cut -d: -f1)
+chk "the script it runs is its sibling, read before the site's folder (which may hold both) goes" \
+    "$([ -n "$tool_line" ] && [ -n "$tree_line" ] && [ "$tool_line" -lt "$tree_line" ] && echo yes || echo no)" "yes"
 
 echo "RESULT: $passed passed, $failed failed"
 [ "$failed" -eq 0 ]

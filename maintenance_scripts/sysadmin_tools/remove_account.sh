@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+#VERSION 2.31 - A site's certificates go with it when the script is run from the site's own tree too: the sibling
+#               that removes them is read before the tree goes
 #VERSION 2.30 - PostgreSQL that does not answer is no longer read as a site with no database: with nothing else left of
 #               the site, a run on a machine that has a PostgreSQL server says it could not ask, removes nothing
 #               and does not verify
@@ -617,6 +619,12 @@ for vh in $SITE_VHOSTS; do
                     grep -oE '/etc/ssl/joinery/[a-z0-9.-]+' "$vh" | cut -d/ -f5; } 2>/dev/null )
 done
 CERT_NAMES=$(printf '%s\n' "$CERT_NAMES" | grep -v '^$' | sort -u)
+# The sibling is read now: a site's own machine runs this from the tree it
+# removes, and the certificates go only after the vhost, when that tree is gone.
+CERT_TOOL=""
+if [ -n "$CERT_NAMES" ] && [ -f "$HERE/remove_site_certificate.sh" ]; then
+    CERT_TOOL="$(cat "$HERE/remove_site_certificate.sh")"
+fi
 # Every name the vhost served, for the certificate retry each may have armed.
 SERVED_NAMES=""
 for vh in $SITE_VHOSTS; do
@@ -999,10 +1007,9 @@ if [ "$IS_BAREMETAL" = true ]; then
     # them: certbot stops renewing a domain that has left this machine.
     if [ -n "$CERT_NAMES" ]; then
         echo "Removing HTTPS certificates..."
-        CERT_SCRIPT="$(dirname "$0")/remove_site_certificate.sh"
         for cert in $CERT_NAMES; do
-            if [ -f "$CERT_SCRIPT" ]; then
-                if ! result=$(bash "$CERT_SCRIPT" "$cert" 2>&1); then
+            if [ -n "$CERT_TOOL" ]; then
+                if ! result=$(bash -c "$CERT_TOOL" remove_site_certificate.sh "$cert" 2>&1); then
                     echo "  WARNING: certificate $cert kept: $result"
                 else
                     echo "  $result"

@@ -34,6 +34,7 @@
  * A swap made anywhere else would leave the copy signing as itself against a
  * row that no longer holds its key.
  *
+ * @version 1.14 - mgn_addresses, the addresses the machine reported, moves with the machine
  * @version 1.13 - mgn_agent_update_since moves with the machine
  * @version 1.12 - no root password column moves with a machine: none is stored (specs/remove_emergency_root_access.md)
  * @version 1.11 - a sold provision stays with the site: only its machine columns move (PROVISION_MACHINE_COLUMNS),
@@ -62,7 +63,7 @@ class SiteCopySwap {
 	 * they move with the agent key.
 	 */
 	const MACHINE_COLUMNS = array(
-		'mgn_host', 'mgn_ssh_user', 'mgn_ssh_key_path', 'mgn_ssh_port',
+		'mgn_host', 'mgn_addresses', 'mgn_ssh_user', 'mgn_ssh_key_path', 'mgn_ssh_port',
 		// A container's machine is its container on its host, reached on its
 		// own published port: each side's moves with it, whether the copy is
 		// bare metal or a container on another host.

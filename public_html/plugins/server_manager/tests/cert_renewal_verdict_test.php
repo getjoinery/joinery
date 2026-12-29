@@ -214,4 +214,61 @@ $ph_at    = strpos($fn, 'is_self_signed');
 check($ph_at !== false && $store_at !== false && $ph_at < $store_at,
 	'the placeholder is recorded before, and instead of, storing its ten-year expiry');
 
+section('A site whose machine moved is asked at its new address, and its record follows only on proof (card 415)');
+// Addresses kept for documentation: no server holds one, and whose an address is gets looked up.
+$moved = function (array $over = []) {
+	$n = new ManagedNode();
+	foreach ($over + ['mgn_slug' => 'moved', 'mgn_host' => '198.51.100.14', 'mgn_web_root' => '/var/www/html/moved/public_html',
+			'mgn_addresses' => json_encode(['10.0.0.5', '2600:3c03::2000:a7ff:fe3f:a8c5', '203.0.113.12'])] as $k => $v) {
+		$n->set($k, $v);
+	}
+	return $n;
+};
+check($moved()->moved_address() === '203.0.113.12', 'the first public address of the same family is the one to try');
+check($moved(['mgn_host' => '2600:3c02::1'])->moved_address() === '2600:3c03::2000:a7ff:fe3f:a8c5', 'and an IPv6 record looks for an IPv6 one');
+foreach ([
+	'the address on record is still the machine\'s'          => ['mgn_host' => '203.0.113.12'],
+	'the same IPv6 address in another spelling'              => ['mgn_host' => '2600:3c03:0:0:2000:a7ff:fe3f:a8c5'],
+	'the record is a host name'                              => ['mgn_host' => 'moved.example'],
+	'the record is a private address'                        => ['mgn_host' => '10.1.1.1'],
+	'the machine reports no public address (behind NAT)'     => ['mgn_addresses' => json_encode(['10.0.0.5'])],
+	'it reports none of the same family'                     => ['mgn_addresses' => json_encode(['2600:3c03::1'])],
+	'it has reported nothing'                                => ['mgn_addresses' => null],
+	'the site is a container, whose address is its host\'s' => ['mgn_container_name' => 'moved'],
+	'it is placed on a host record'                          => ['mgn_mgh_managed_host_id' => 7],
+	'it is a machine with no site of its own'                => ['mgn_web_root' => ''],
+	'a member added it, and its word never moves it'         => ['mgn_owner_usr_user_id' => 5],
+] as $why => $over) {
+	check($moved($over)->moved_address() === null, 'nothing to follow: ' . $why, json_encode($moved($over)->moved_address()));
+}
+
+$follow = new ReflectionMethod('RunNodeUptimeChecks', 'follow_moved_address');
+$asked = [];
+$served = null;
+$at_record = null;
+RunNodeUptimeChecks::$peer_cert_for = function (string $ip, string $sni, bool $trusted) use (&$asked, &$served, &$at_record) {
+	$asked[] = [$ip, $sni, $trusted];
+	return $ip === '198.51.100.14' ? $at_record : $served;
+};
+$n = $moved();
+check($follow->invoke($task, $n, 'moved.example') === false && $n->get('mgn_host') === '198.51.100.14',
+	'an address that serves no trusted certificate changes nothing: a server may name another\'s');
+check($asked === [['198.51.100.14', 'moved.example', false], ['203.0.113.12', 'moved.example', true]],
+	'the address on record is asked first, then the reported one, for a certificate this server trusts', json_encode($asked));
+$served = ['subject' => ['CN' => 'other.example'], 'extensions' => ['subjectAltName' => 'DNS:other.example']];
+check($follow->invoke($task, $n, 'moved.example') === false && $n->get('mgn_host') === '198.51.100.14', 'nor does another site\'s certificate');
+$served = ['subject' => ['CN' => 'moved.example'], 'extensions' => ['subjectAltName' => 'DNS:moved.example, DNS:www.moved.example']];
+$at_record = $served;
+$asked = [];
+check($follow->invoke($task, $n, 'moved.example') === false && $n->get('mgn_host') === '198.51.100.14' && count($asked) === 1,
+	'while the address on record still serves the site it stays: the report may be older than the record (a switch-over)', json_encode($asked));
+$at_record = ['subject' => ['CN' => 'someone.example'], 'extensions' => ['subjectAltName' => 'DNS:someone.example']];
+check($follow->invoke($task, $n, 'moved.example') === true && $n->get('mgn_host') === '203.0.113.12', 'the site\'s own certificate moves the record');
+$asked = [];
+check($follow->invoke($task, $n, 'moved.example') === false && $asked === [], 'after which nothing more is asked');
+RunNodeUptimeChecks::$peer_cert_for = null;
+$follow_at = strpos($fn, 'follow_moved_address');
+$fetch_at  = strpos($fn, 'fetch_peer_cert($host');
+check($follow_at !== false && $fetch_at !== false && $follow_at < $fetch_at, 'the check follows the move before it reads the certificate');
+
 harness_finish();

@@ -36,6 +36,7 @@
  * management node (the operator's token, or the connected account's grant):
  * the same one that created the servers and sets their reverse DNS.
  *
+ * @version 1.12 - the addresses a machine reported follow a swap with its host
  * @version 1.11 - a kept swap whose copy's IPv6 is not named sends the owner to Set Reverse DNS for that address only,
  *                 and a provider refusing it says what to fix (NodeReverseDns::refused), not only the provider's words
  *                 (NodeReverseDns 1.7, B70)
@@ -540,6 +541,11 @@ class IpSwapMove {
 			foreach ($old as $a) {
 				if ($packed !== false && $packed === @inet_pton($a) && $host !== (string)$ip_of[$inst]) {
 					$node->set('mgn_host', (string)$ip_of[$inst]);
+					// What its machine reported before the swap names the
+					// address it gave up until its next report.
+					$node->record_reported_addresses(array_map(function ($a) use ($gave_up, $ip_of, $inst) {
+						return IpAddress::same($a, $gave_up) ? (string)$ip_of[$inst] : $a;
+					}, $node->reported_addresses()));
 					$node->save();
 					break;
 				}
