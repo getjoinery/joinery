@@ -17,6 +17,7 @@
  * the signed-in admin's (boot.me), and the button goes to the page where they
  * sign it (admin_sign_alone). An admin with a passkey can have it sign too.
  *
+ * @version 1.4.0 - no passkey tick on the people a request is sent to
  * @version 1.3.0 - Confirm with my passkey; the date and time box
  * @version 1.2.0 - I am the only signer
  */
@@ -292,10 +293,6 @@
 			row.appendChild(top);
 			row.appendChild(name);
 			row.appendChild(email);
-			if (isSigner) {
-				// Their passkey on this site signs what they sign; sending checks they have one.
-				row.appendChild(check('Confirm with a passkey', s.passkey, function (v) { s.passkey = v; changed(); }));
-			}
 			if (S.in_order && isSigner) {
 				var order = input(s.order, { type: 'number', min: 1, max: limits.people, 'aria-label': 'Order' }, function (v) {
 					s.order = Math.max(1, Math.min(limits.people, parseInt(v, 10) || 1));

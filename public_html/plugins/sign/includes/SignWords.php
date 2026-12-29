@@ -61,7 +61,8 @@ class SignWords {
 				return $who . ' agreed to sign electronically';
 			case 'signed':
 				return $who . ' signed' . (isset($detail['how'], self::HOW[$detail['how']]) ? ' (signature ' . self::HOW[$detail['how']] . ')' : '')
-					. (!empty($detail['passkey_credential']) ? ', confirmed with their passkey' : '');
+					. (!empty($detail['passkey_credential']) ? ', confirmed with their passkey' : '')
+					. (array('skipped' => ', without their passkey', 'unavailable' => ', their passkey no longer available')[$detail['passkey'] ?? ''] ?? '');
 			case 'declined':
 				return $who . ' declined to sign' . (($detail['reason'] ?? '') !== '' ? ': ' . $detail['reason'] : '');
 			case 'reminded':

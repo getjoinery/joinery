@@ -72,8 +72,8 @@ class SignMail {
 		}
 		$body .= self::button($url, 'Review and sign')
 			. '<p>This link is yours alone. Anyone who has it can sign as you, so do not forward this email.</p>';
-		if ($signer->needsPasskey()) {
-			$body .= '<p>You will confirm with the passkey on your ' . self::e(SignPasskey::host()) . ' account.</p>';
+		if (SignPasskey::offered($signer)) {
+			$body .= '<p>When you sign, you can confirm with the passkey on your ' . self::e(SignPasskey::host()) . ' account.</p>';
 		}
 		$expires = (string)$request->get('snr_expires_time');
 		if ($expires !== '') {

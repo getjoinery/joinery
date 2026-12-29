@@ -5,7 +5,10 @@
  * A signer's call: no session, the link's token in the body is the
  * credential. Answers `state`, where the link stands now (SignSigning::state()).
  *
- * @version 1.1.0
+ * A signer whose state says `passkey` sends either `passkey`, their passkey's
+ * answer to sign/signer_passkey_options, or `skip_passkey`.
+ *
+ * @version 1.2.0 - skip_passkey
  */
 
 function signer_finish_logic(array $input): LogicResult {
@@ -27,7 +30,8 @@ function signer_finish_logic_descriptor(): array {
 			'signature_png' => array('type' => 'string', 'required' => false, 'label' => 'Signature, a 600 x 200 PNG as base64'),
 			'initials_png'  => array('type' => 'string', 'required' => false, 'label' => 'Initials, a 300 x 200 PNG as base64'),
 			'how'           => array('type' => 'string', 'required' => false, 'enum' => array('drawn', 'typed', 'uploaded'), 'label' => 'How the signature was made'),
-			'passkey'       => array('type' => 'string', 'required' => false, 'max_length' => 20000, 'label' => 'A passkey signer\'s assertion, as JSON (after sign/signer_passkey_options)'),
+			'passkey'       => array('type' => 'string', 'required' => false, 'max_length' => 20000, 'label' => 'The passkey\'s answer to sign/signer_passkey_options, as JSON'),
+			'skip_passkey'  => array('type' => 'bool', 'required' => false, 'label' => 'Sign without the passkey they were offered'),
 		),
 	);
 }

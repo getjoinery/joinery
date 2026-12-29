@@ -2,21 +2,27 @@
 /**
  * SignPasskey - a signer who confirms with a passkey.
  *
- * The sender marks a signer (sns_passkey_required). At send the signer's
- * email must belong to a live account with a passkey on this domain, and
- * that account is bound to the signer (sns_usr_user_id). At Finish the
- * account's passkey signs the statement: a short text naming the site, the
+ * Added proof where it is to be had, never a condition of signing. At send, a
+ * signer whose email belongs to a live account with a passkey on this domain
+ * is bound to that account (sns_usr_user_id). At Finish they are offered
+ * their passkey, and may sign without it; the log says which. Someone who had
+ * none at send is not offered one made later, so whoever got hold of the link
+ * cannot open an account to confirm with.
+ *
+ * The passkey signs the statement: a short text naming the site, the
  * request, the signer, the document's fingerprint and fingerprints of
  * everything the signer entered, with a nonce kept on the link. The WebAuthn
  * challenge is the statement's SHA-256, so the passkey's signature binds it.
  *
  * An admin who is a draft's only signer confirms the same way with their own
- * passkey (SignAlone). There is no link, so the nonce is kept on the signer.
+ * passkey (SignAlone) when they ticked it. There is no link, so the nonce is
+ * kept on the signer.
  *
  * The proof kept on the signer (sns_passkey_proof) holds the statement, the
  * public key and the raw assertion: enough for anyone to check it with
  * openssl, without this site (check()).
  *
+ * @version 1.2.0 - offered to a signer who has one, never required of them
  * @version 1.1.0 - the only signer: usable(), keep(), and a nonce kept on the signer
  */
 class SignPasskey {
@@ -32,25 +38,25 @@ class SignPasskey {
 	// ------------------------------------------------------------------
 
 	/**
-	 * Why the person at $email cannot confirm with a passkey here, as a
-	 * sentence naming them as $who, or null when they can: the account is
-	 * live and has a passkey that works on this domain.
+	 * Bind a signer to the account their email belongs to, when it can
+	 * confirm with a passkey here; otherwise to none. The caller saves.
 	 */
-	public static function accountProblem(string $email, string $who): ?string {
-		if (!Globalvars::get_instance()->get_setting('passkeys_enabled')) {
-			return 'Passkeys are switched off on this site, so ' . $who . ' cannot confirm with one.';
-		}
-		$user = self::accountFor($email);
-		if ($user === null) return $who . ' has no account on this site.';
-		if (!self::hasPasskey($user)) return $who . ' has no passkey on their account on this site.';
-		return null;
+	public static function bind(SignSigner $signer): void {
+		$user = User::GetByEmail((string)$signer->get('sns_email'));
+		$signer->set('sns_usr_user_id', $user !== null && self::usable((int)$user->key) ? (int)$user->key : null);
 	}
 
-	/** The live account $email belongs to, or null. */
-	public static function accountFor(string $email): ?User {
-		$user = User::GetByEmail($email);
-		if ($user === null || !self::isLive($user)) return null;
-		return $user;
+	/** Whether a signer who was sent a link is offered their passkey at Finish. */
+	public static function offered(SignSigner $signer): bool {
+		return $signer->isSigner() && self::usable((int)$signer->get('sns_usr_user_id'));
+	}
+
+	/** What the status page says of a sent signer's passkey, after "Signer"; '' for one with none. */
+	public static function standing(SignRequest $request, SignSigner $signer): string {
+		if (self::decode($signer) !== null) return ', confirmed with a passkey';
+		if ($request->onlySigner() || (int)$signer->get('sns_usr_user_id') <= 0) return '';
+		if ($signer->get('sns_status') === SignSigner::SIGNED) return ', without their passkey';
+		return $request->status() === SignRequest::SENT && self::offered($signer) ? ', can confirm with a passkey' : '';
 	}
 
 	private static function isLive(User $user): bool {
@@ -70,23 +76,16 @@ class SignPasskey {
 		return self::isLive($user) && self::hasPasskey($user);
 	}
 
-	/** The account bound to a signer, live, or a refusal the signer can act on. */
-	private static function boundAccount(SignSigner $signer): User {
-		$user_id = (int)$signer->get('sns_usr_user_id');
-		if ($user_id <= 0 || !User::check_if_exists($user_id)) {
-			throw new SignRefusal('This document needs your passkey on ' . self::host() . ', and that account is not available. Ask the sender.');
-		}
-		$user = new User($user_id, true);
-		if (!self::isLive($user)) {
-			throw new SignRefusal('This document needs your passkey on ' . self::host() . ', and that account is not available. Ask the sender.');
-		}
-		if (!Globalvars::get_instance()->get_setting('passkeys_enabled')) {
-			throw new SignRefusal('This site cannot take passkey signatures right now. Try again later; nothing was lost.');
-		}
-		if (!self::hasPasskey($user)) {
-			throw new SignRefusal('Your account has no passkey on this site. Add one on your security page, then open this link again.');
-		}
-		return $user;
+	/** The account bound to a signer, or a refusal that says how to go on without it. */
+	private static function boundAccount(array $ctx): User {
+		$user_id = (int)$ctx['signer']->get('sns_usr_user_id');
+		if (!self::usable($user_id)) throw self::notUsable($ctx);
+		return new User($user_id, true);
+	}
+
+	private static function notUsable(array $ctx): SignRefusal {
+		return new SignRefusal('Your passkey on ' . self::host() . ' cannot be used right now. ' . (isset($ctx['link'])
+			? 'Press "Sign without my passkey" to go on.' : 'Go back to editing and untick "Confirm with my passkey".'));
 	}
 
 	// ------------------------------------------------------------------
@@ -142,7 +141,7 @@ class SignPasskey {
 	public static function options(array $ctx, array $prepared): array {
 		$signer = $ctx['signer'];
 		$holder = $ctx['link'] ?? $signer;
-		$user = self::boundAccount($signer);
+		$user = self::boundAccount($ctx);
 
 		$key = (isset($ctx['link']) ? 'sign_link:' : 'sign_signer:') . (int)$holder->key;
 		$limit = RequestLogger::rate_limit_state('sign_passkey', self::OPTIONS_LIMIT, 3600, null, null, $key);
@@ -166,7 +165,7 @@ class SignPasskey {
 		try {
 			return (new PasskeyService())->getSigningOptions($user, hash('sha256', $statement, true));
 		} catch (PasskeyException $e) {
-			throw new SignRefusal('Your account has no passkey on this site. Add one on your security page, then open this link again.');
+			throw self::notUsable($ctx);
 		}
 	}
 
@@ -206,7 +205,7 @@ class SignPasskey {
 	 */
 	public static function confirm(array $ctx, array $prepared, $assertion): array {
 		$signer = $ctx['signer'];
-		$user = self::boundAccount($signer);
+		$user = self::boundAccount($ctx);
 		$stale = 'Your entries changed after your passkey confirmed them, or it took too long. Press Finish again.';
 		if (!is_string($assertion) || $assertion === '') {
 			throw new SignRefusal('This document needs your passkey. Press Finish again.');
@@ -284,25 +283,27 @@ class SignPasskey {
 	}
 
 	/**
-	 * Every passkey signer's proof on a request, checked again: the proof
-	 * itself (check()), its statement against the signed log entry, and the
-	 * log entry's fingerprint of the proof. Null when all hold; otherwise
-	 * what does not fit, naming the signer.
+	 * Every passkey proof on a request, checked again: the proof itself
+	 * (check()), its statement against the signed log entry, and the log
+	 * entry's fingerprint of the proof. A proof the log speaks of and the
+	 * signer lacks does not fit either. Null when all hold; otherwise what
+	 * does not fit, naming the signer.
 	 */
 	public static function verifyRequest(SignRequest $request): ?string {
 		$document = (string)$request->get('snr_source_sha256');
 		foreach (SignTurns::signers((int)$request->key) as $signer) {
-			if (!$signer->needsPasskey() || $signer->get('sns_status') !== SignSigner::SIGNED) continue;
+			if ($signer->get('sns_status') !== SignSigner::SIGNED) continue;
 			$who = (string)$signer->get('sns_name');
 			$raw = (string)$signer->get('sns_passkey_proof');
-			$proof = self::decode($signer);
-			if ($proof === null) return $who . ' signed with no passkey proof on record.';
-			$problem = self::check($proof, $document);
-			if ($problem !== null) return $who . '\'s passkey proof does not hold: ' . $problem . '.';
 			$entry = null;
 			foreach (new MultiSignEvent(array('sne_snr_sign_request_id' => (int)$request->key, 'sne_sns_sign_signer_id' => (int)$signer->key, 'sne_kind' => 'signed')) as $event) {
 				$entry = $event->detail();
 			}
+			if ($raw === '' && empty($entry['passkey_proof_sha256'])) continue;     // signed without one
+			$proof = self::decode($signer);
+			if ($proof === null) return $who . ' confirmed with a passkey, and the proof is not on record.';
+			$problem = self::check($proof, $document);
+			if ($problem !== null) return $who . '\'s passkey proof does not hold: ' . $problem . '.';
 			if ($entry === null) return $who . ' has a passkey proof but no signed entry in the log.';
 			if (!hash_equals((string)($entry['passkey_proof_sha256'] ?? ''), hash('sha256', $raw))) {
 				return $who . '\'s passkey proof is not the one the log recorded.';

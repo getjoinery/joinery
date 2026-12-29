@@ -260,7 +260,7 @@ class SignRequests {
 					'sns_name'  => self::line((string)($person['name'] ?? ''), 120),
 					'sns_email' => mb_substr(strtolower(trim(mb_scrub((string)($person['email'] ?? ''), 'UTF-8'))), 0, 254, 'UTF-8'),
 					'sns_order' => max(1, min(Sign::MAX_PEOPLE, (int)($person['order'] ?? 1))),
-					'sns_passkey_required' => $role === SignSigner::ROLE_SIGNER && !empty($person['passkey']),
+					'sns_passkey_required' => $request->onlySigner() && !empty($person['passkey']),
 				));
 				if ($signer->key === NULL || $signer->has_unsaved_changes()) $signer->save();
 				$ids[$key !== '' ? $key : 'n' . $n] = (int)$signer->key;
@@ -463,10 +463,6 @@ class SignRequests {
 			if ($person->isSigner()) {
 				$signers++;
 				if (empty($signature_boxes[(int)$person->key])) $problems[] = $who . ' has no signature box. Place one, or make them a copy recipient.';
-				if ($person->needsPasskey() && $email !== '') {
-					$why = SignPasskey::accountProblem($email, $who);
-					if ($why !== null) $problems[] = $why . ' Untick Confirm with a passkey, or ask them to add one.';
-				}
 			}
 			if ($name !== '') $names[] = $name;
 		}
@@ -521,13 +517,11 @@ class SignRequests {
 			$request->set('snr_expires_time', gmdate('Y-m-d H:i:s', $now + $days * 86400));
 			$request->set('snr_last_remind_time', gmdate('Y-m-d H:i:s', $now));
 			$request->save();
-			// A passkey signer is bound to the account their email belongs to now.
+			// Whoever has a passkey here now is offered it when they sign.
 			foreach (SignTurns::signers($id, true) as $person) {
-				if (!$person->needsPasskey()) continue;
-				$account = SignPasskey::accountFor((string)$person->get('sns_email'));
-				if ($account === null) throw new SignRefusal((string)$person->get('sns_name') . ' has no account on this site.');
-				$person->set('sns_usr_user_id', (int)$account->key);
-				$person->save();
+				if (!$person->isSigner()) continue;
+				SignPasskey::bind($person);
+				if ($person->has_unsaved_changes()) $person->save();
 			}
 			SignLog::append($id, null, 'sent', array(
 				'pages'         => count($request->pages()),
@@ -619,16 +613,11 @@ class SignRequests {
 			if ($signer->get('sns_status') === SignSigner::SIGNED) throw new SignRefusal('That signer has already signed.');
 			$old = (string)$signer->get('sns_email');
 			if ($old === $email) throw new SignRefusal('That is the address already on the request.');
-			if ($signer->needsPasskey()) {
-				$why = SignPasskey::accountProblem($email, $email);
-				if ($why !== null) throw new SignRefusal($why . ' This signer confirms with a passkey.');
-				$signer->set('sns_usr_user_id', (int)SignPasskey::accountFor($email)->key);
-			}
-
 			$now = gmdate('Y-m-d H:i:s');
 			$db->prepare('UPDATE snl_sign_links SET snl_revoked_time = ? WHERE snl_sns_sign_signer_id = ? AND snl_revoked_time IS NULL')
 				->execute(array($now, $signer_id));
 			$signer->set('sns_email', $email);
+			SignPasskey::bind($signer);
 			$signer->set('sns_status', SignSigner::WAITING);
 			$signer->set('sns_viewed_time', null);
 			$signer->set('sns_invited_time', null);

@@ -11,10 +11,11 @@
  * A signer comes off a draft with a permanent delete, which this model puts
  * at level 8 and refuses once the request has been sent.
  *
- * A signer marked to confirm with a passkey is bound at send to the account
- * their email belongs to (sns_usr_user_id); their passkey signs a statement
- * of what they sign (SignPasskey), kept in sns_passkey_proof. For an only
- * signer (SignAlone) sns_usr_user_id is the account they were signed in to.
+ * A signer whose email belongs to an account here with a passkey is bound to
+ * that account at send (sns_usr_user_id) and may confirm with the passkey: it
+ * signs a statement of what they sign (SignPasskey), kept in
+ * sns_passkey_proof. For an only signer (SignAlone) sns_usr_user_id is the
+ * account they were signed in to.
  *
  * @version 1.2.0 - sns_passkey_nonce
  */
@@ -65,7 +66,7 @@ class SignSigner extends SystemBase {
 		'sns_decline_reason'      => array('type' => 'text', 'is_nullable' => true),
 		'sns_signed_ip'           => array('type' => 'varchar(45)', 'is_nullable' => true),
 		'sns_signed_agent'        => array('type' => 'varchar(400)', 'is_nullable' => true),
-		// Confirm with a passkey: set on a draft; the account is bound at send.
+		// An only signer's tick: their own passkey confirms. Nobody else is ever required to.
 		'sns_passkey_required'    => array('type' => 'bool', 'is_nullable' => false, 'default' => false),
 		'sns_usr_user_id'         => array('type' => 'int8', 'is_nullable' => true),
 		// JSON, written once at signing by the signer's own call, like the images (SignPasskey).
@@ -86,6 +87,7 @@ class SignSigner extends SystemBase {
 		'sns_usr_user_id'         => array('action' => 'set_value', 'value' => User::USER_DELETED),
 	);
 
+	/** An only signer who ticked Confirm with my passkey. */
 	public function needsPasskey(): bool {
 		return $this->isSigner() && (bool)$this->get('sns_passkey_required');
 	}

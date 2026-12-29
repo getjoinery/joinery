@@ -1,6 +1,6 @@
 <?php
 /**
- * API action: sign/signer_passkey_options - A passkey signer's first press of Finish.
+ * API action: sign/signer_passkey_options - The first press of Finish by a signer who confirms with their passkey.
  *
  * A signer's call: no session, the link's token in the body is the
  * credential. Takes the same body as sign/signer_finish, checks it the same
@@ -20,7 +20,7 @@ function signer_passkey_options_logic(array $input): LogicResult {
 
 function signer_passkey_options_logic_descriptor(): array {
 	return array(
-		'description'      => 'A passkey signer\'s first press of Finish: check what they sign and answer the options for their passkey.',
+		'description'      => 'The first press of Finish by a signer who confirms with their passkey: check what they sign and answer the options for it.',
 		'requires_session' => false,
 		'requires_setting' => 'sign_active',
 		'auth'             => array('min_user_permission' => 0),

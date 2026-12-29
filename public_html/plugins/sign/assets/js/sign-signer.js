@@ -14,10 +14,12 @@
  * (600 x 200, or 300 x 200 for initials), so the server only ever receives
  * that.
  *
- * A signer the sender marked to confirm with a passkey presses Finish once
+ * A signer with a passkey on this site (state.passkey) presses Finish once
  * and sees their device's passkey prompt: the page asks for the options
  * (sign/signer_passkey_options, the same body as Finish), hands them to
- * JoineryPasskeys.authenticate(), and sends Finish with the answer.
+ * JoineryPasskeys.authenticate(), and sends Finish with the answer. It never
+ * stands in their way: "Sign without my passkey" is beside Finish, and a
+ * browser that cannot use passkeys signs without.
  *
  * An admin who is a draft's only signer gets the document step alone
  * (admin_sign_alone, boot.alone): their session is the credential, Finish is
@@ -25,6 +27,7 @@
  * with their own passkey goes the same way as a signer's, through
  * sign/request_passkey_options.
  *
+ * @version 1.4.0 - Sign without my passkey
  * @version 1.3.0 - an only signer's passkey; the date and time box
  * @version 1.2.0 - boot.alone
  */
@@ -282,7 +285,7 @@
 
 	// ---- the document ------------------------------------------------------
 
-	var progressEl, finishBtn, nextBtn;
+	var progressEl, finishBtn, skipBtn, nextBtn;
 
 	function isImage(f) {
 		return f.kind === 'signature' || f.kind === 'initials';
@@ -315,10 +318,11 @@
 
 		progressEl = el('span', { class: 'jy-sign-progress', role: 'status' });
 		nextBtn = el('button', { type: 'button', class: 'btn btn-secondary', text: 'Next', on: { click: goNext } });
-		finishBtn = el('button', { type: 'button', class: 'btn btn-primary', text: finishWords(), on: { click: finish } });
+		finishBtn = el('button', { type: 'button', class: 'btn btn-primary', text: finishWords(), on: { click: function () { finish(false); } } });
+		skipBtn = state.passkey && !alone && el('button', { type: 'button', class: 'btn btn-ghost btn-sm', text: 'Sign without my passkey', on: { click: function () { finish(true); } } });
 		var bar = el('div', { class: 'jy-sign-bar' }, [
 			el('strong', { class: 'jy-sign-bar-title', text: state.title }),
-			progressEl, nextBtn, finishBtn,
+			progressEl, nextBtn, finishBtn, skipBtn,
 			alone ? el('a', { class: 'btn btn-ghost btn-sm', href: alone.edit_url, text: 'Back to editing' })
 				: el('button', { type: 'button', class: 'btn btn-ghost btn-sm', text: 'Decline', on: { click: askDecline } }),
 			alone && el('p', { class: 'jy-sign-muted jy-sign-agreement', text: alone.agreement })
@@ -668,7 +672,8 @@
 
 	// ---- finish ------------------------------------------------------------
 
-	function finish() {
+	/** @param {boolean} skip sign without the passkey they were offered */
+	function finish(skip) {
 		var missing = state.fields.filter(mustFill);
 		if (missing.length) {
 			say(missing.length === 1 ? 'One box still needs you.' : missing.length + ' boxes still need you.');
@@ -688,17 +693,21 @@
 		if (adopted.initials) {
 			body.initials_png = adopted.initials;
 		}
-		finishBtn.textContent = 'Signing…';
 		var sign = alone ? 'request_sign_alone' : 'signer_finish';
-		if (!state.passkey) {
-			call(sign, body, finishBtn).then(signed, function () { finishBtn.textContent = finishWords(); });
+		var supported = !!window.JoineryPasskeys && window.JoineryPasskeys.isSupported();
+		if (state.passkey && alone && !supported) {
+			say('This browser cannot use passkeys. Use an up-to-date browser on the device that holds your passkey, or go back to editing and untick Confirm with my passkey.');
 			return;
 		}
-		if (!window.JoineryPasskeys || !window.JoineryPasskeys.isSupported()) {
-			say('Signing this document needs a passkey, and this browser cannot use one. ' + (alone
-				? 'Use an up-to-date browser on the device that holds your passkey, or go back to editing and untick Confirm with my passkey.'
-				: 'Open the link in an up-to-date browser on the device that holds your passkey.'));
-			finishBtn.textContent = finishWords();
+		finishBtn.textContent = 'Signing…';
+		if (skipBtn) {
+			skipBtn.disabled = true;
+		}
+		if (!state.passkey || skip || !supported) {
+			if (!alone) {
+				body.skip_passkey = 1;      // said even when none was offered here, so a passkey made usable since cannot stop them
+			}
+			call(sign, body, finishBtn).then(signed, ready);
 			return;
 		}
 		// The passkey signs a statement of exactly this body; Finish sends it again with the answer.
@@ -710,10 +719,18 @@
 				return call(sign, Object.assign({ passkey: JSON.stringify(assertion) }, body), finishBtn).then(signed);
 			}, function () {
 				finishBtn.disabled = false;
-				say('Your passkey did not confirm, so nothing was signed. Everything you filled in is still here. Press the button to try again.');
+				say('Your passkey did not confirm, so nothing was signed. Everything you filled in is still here. Press the button to try again' + (alone ? '.' : ', or sign without it.'));
 				throw new Error('cancelled');
 			});
-		}).catch(function () { finishBtn.textContent = finishWords(); });
+		}).catch(ready);
+	}
+
+	/** The buttons as they stood before Finish was pressed. */
+	function ready() {
+		finishBtn.textContent = finishWords();
+		if (skipBtn) {
+			skipBtn.disabled = false;
+		}
 	}
 
 	/** Finish went through: draw what comes next. */

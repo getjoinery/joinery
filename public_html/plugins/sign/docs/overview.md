@@ -9,7 +9,7 @@ A site where `PdfWriter::available()` does not answer `ok`, `sources` and `seal`
 ## Who does what
 
 - **Senders are the site's admins**, level 8 and up (`Sign::SENDER_LEVEL`). A request belongs to the site, not to the admin who sent it: every admin sees and can act on every request. `snr_usr_user_id` records who sent it.
-- **Signers** are outside people with no account and no session. Their page is anonymous, and their API calls carry the link's token as the credential. A signer the sender marks **Confirm with a passkey** must also have an account here with a passkey, which signs what they sign ([Passkey signers](#passkey-signers)).
+- **Signers** are outside people with no account and no session. Their page is anonymous, and their API calls carry the link's token as the credential. One who happens to have an account here with a passkey is offered it when they finish, as added proof they may leave out ([Passkey signers](#passkey-signers)).
 - **Copy recipients** sign nothing; they receive the finished PDF.
 - **An only signer** is an admin signing a document themselves, through their own session ([The only signer](#the-only-signer)).
 
@@ -30,7 +30,7 @@ Five models in `data/`. Each is access class `personal` with `$read_permission =
 | Model | Table | What it is |
 |---|---|---|
 | `SignRequest` | `snr_sign_requests` | The request: title, note, status, options, the two documents, the fingerprints, the finishing bookkeeping. Soft delete |
-| `SignSigner` | `sns_sign_signers` | A signer or copy recipient: name, email, order, status, the adopted signature and initials images; for a passkey signer, the account bound at send and the passkey's proof; for an only signer, the account they signed in to |
+| `SignSigner` | `sns_sign_signers` | A signer or copy recipient: name, email, order, status, the adopted signature and initials images; for a signer with a passkey here, the account bound at send, and the passkey's proof when they confirmed with it; for an only signer, the account they signed in to |
 | `SignField` | `snf_sign_fields` | A box: kind, page, position and size in points from the page's top-left corner as displayed, and the value entered |
 | `SignEvent` | `sne_sign_events` | One log entry, hash-chained. Written once |
 | `SignLink` | `snl_sign_links` | A signer's link: the token's SHA-256, when it was opened, when it consented, when it was revoked, a passkey signer's pending nonce |
@@ -140,7 +140,7 @@ Opening the page logs nothing and changes nothing, because mail scanners open ev
 | Consent | `sign/signer_consent` | The disclosure as it stood at send, a tick box, Continue. Logged once per link. Nothing of the document is served before it |
 | Document | | The pages, this signer's boxes, and what earlier signers filled. A date box holds today's date in the sender's zone; a date and time box says it is set at Finish ([Date boxes](#date-boxes)); a name box starts with the signer's name |
 | Adopt a signature | | Draw, type (a handwriting-style font the device has) or upload a picture. The browser always produces one PNG, 600 x 200 (initials 300 x 200) |
-| Finish | `sign/signer_finish` | Every value and the images in one call. A passkey signer's page first calls `sign/signer_passkey_options` with the same body ([Passkey signers](#passkey-signers)) |
+| Finish | `sign/signer_finish` | Every value and the images in one call. A signer who confirms with a passkey first calls `sign/signer_passkey_options` with the same body ([Passkey signers](#passkey-signers)) |
 | Decline | `sign/signer_decline` | With a reason. Signing stops for everyone; the sender and those who had signed are told |
 | Status | `sign/signer_state`, `sign/signer_download` | Once a link is no longer for signing it opens a plain status. A completed request's link downloads the finished PDF for `sign_copy_days` |
 
@@ -177,15 +177,26 @@ Void, decline, expiry, reminding and correcting an email take the same lock and 
 
 ## Passkey signers
 
-A sender can tick **Confirm with a passkey** on a signer in the editor (`sns_passkey_required`; a copy recipient is never marked). The signer's passkey then signs a statement of exactly what they sign: a real digital signature anyone can check with `openssl` from what the certificate prints. It shows that the holder of that account's passkey, after their device checked a fingerprint, face or PIN, approved this document with these entries. That the passkey is the named person's rests on the site's record of who enrolled it; the certificate shows when it was enrolled.
+A signer who has a passkey on this site is offered it when they finish, and it signs a statement of exactly what they sign: a real digital signature anyone can check with `openssl` from what the certificate prints. It shows that the holder of that account's passkey, after their device checked a fingerprint, face or PIN, approved this document with these entries. That the passkey is the named person's rests on the site's record of who enrolled it; the certificate shows when it was enrolled.
 
-**At send** (`SignRequests::sendCheck()`, `SignPasskey::accountProblem()`): a marked signer's email must belong to a live account (`User::GetByEmail()`, not deleted or disabled) with a passkey that works on this domain, and passkeys must be on (`passkeys_enabled`); otherwise the send is refused naming them. `send()` records that account on the signer (`sns_usr_user_id`): the passkey must be that account's, whatever its email later becomes. Correcting a marked signer's email runs the same check and binds the new account. Copy as new draft keeps the mark, not the account. The invitation says a passkey will be asked for.
+**It is added proof, never a condition of signing.** The sender sets nothing and is told nothing at send; most signers have no account here and never hear of it. **Sign without my passkey** stands beside Finish, and a browser that cannot use passkeys signs without. The private link is what every signer signs with; the record says what was added to it.
 
-**At Finish** the page makes two calls with the passkey prompt between them:
+| At signing | The `signed` log entry | The log and certificate read | The status page |
+|---|---|---|---|
+| Confirmed | `passkey_credential`, `passkey_proof_sha256` | confirmed with their passkey | confirmed with a passkey |
+| Left out | `passkey: skipped` | without their passkey | without their passkey |
+| Had one at send, not usable at signing | `passkey: unavailable` | their passkey no longer available | without their passkey |
+| None at send | nothing | nothing | nothing |
+
+**At send** (`SignPasskey::bind()`) a signer whose email belongs to a live account (`User::GetByEmail()`, not deleted or disabled) with a passkey that works on this domain is bound to that account (`sns_usr_user_id`), while passkeys are on (`passkeys_enabled`). The passkey must be that account's, whatever its email later becomes. Someone who had none at send is not offered one made later, so whoever got hold of a link cannot open an account to confirm with. The invitation says they can confirm with a passkey. Correcting a signer's email binds again, to the new address's account or to none. Copy as new draft carries neither the account nor the proof.
+
+**At Finish** the page of a signer who is offered it (`SignPasskey::offered()`, `passkey` in the state) makes two calls with the passkey prompt between them:
 
 1. `sign/signer_passkey_options` takes the same body as `signer_finish`, runs the same checks (`SignSigning::prepare()`), keeps a fresh nonce on the link (`snl_passkey_nonce`, `snl_passkey_nonce_time`), and answers WebAuthn request options (`PasskeyService::getSigningOptions()`) whose challenge is the SHA-256 of the statement. Only the bound account's passkeys are offered; user verification is required.
 2. The page hands them to `JoineryPasskeys.authenticate()`; `passkeys.js` is loaded on the signer page only for such a signer.
 3. `sign/signer_finish` with the same body and `passkey` (the assertion as JSON). The statement is rebuilt from what was sent and the link's nonce, and `PasskeyService::verifySigning()` checks the assertion against it. Inside the signing transaction the nonce must still be the link's and is cleared, so an answer counts once. A nonce older than five minutes, or entries changed since the options, are refused with "Press Finish again".
+
+To sign without it, `sign/signer_finish` takes `skip_passkey`. A Finish that has neither, from someone who is offered it, is refused, so a page cannot leave the passkey out unsaid.
 
 The plugin holds the challenge itself because `PasskeyService` keeps its own challenges per browser session, and a signer has none.
 
@@ -213,14 +224,12 @@ nonce: {64 hex}
 
 **What is kept.** `sns_passkey_proof`, JSON written once at signing (`SignPasskey::encode()`): the statement, the passkey's id, when it was enrolled, its public key as PEM, and the raw authenticator data, client data and signature in base64url. The `signed` log entry adds `passkey_credential` and `passkey_proof_sha256`, so the chain covers the proof.
 
-**Checking it.** `SignPasskey::check()` needs nothing but the proof and the document's fingerprint: the client data is `webauthn.get` from this site and its challenge is the statement's SHA-256, the authenticator data is for this site and says the person was verified, the statement names this document, and `openssl_verify()` accepts the signature over the authenticator data and the client data's SHA-256 with the stored key. `sign/request_verify` runs it for every passkey signer after the chain (`SignPasskey::verifyRequest()`), and compares the statement's values, signature and initials fingerprints with the `signed` entry and the proof's fingerprint with the log.
+**Checking it.** `SignPasskey::check()` needs nothing but the proof and the document's fingerprint: the client data is `webauthn.get` from this site and its challenge is the statement's SHA-256, the authenticator data is for this site and says the person was verified, the statement names this document, and `openssl_verify()` accepts the signature over the authenticator data and the client data's SHA-256 with the stored key. `sign/request_verify` runs it for every proof after the chain (`SignPasskey::verifyRequest()`), reports a proof the log speaks of and the signer lacks, and compares the statement's values, signature and initials fingerprints with the `signed` entry and the proof's fingerprint with the log.
 
 | At signing | The signer is told |
 |---|---|
-| The bound account is gone or disabled | This document needs your passkey on {site}, and that account is not available. Ask the sender. |
-| The account has no passkey left | Your account has no passkey on this site. Add one on your security page, then open this link again. |
+| The account is gone or disabled, it has no passkey left, or passkeys are off on the site | Your passkey on {site} cannot be used right now. Press "Sign without my passkey" to go on. |
 | Another account's passkey answers | That passkey is not on the account this document was sent to. |
-| Passkeys are off on the site | This site cannot take passkey signatures right now. Try again later; nothing was lost. |
 | No user verification, another challenge, another origin, a stale or used nonce, entries changed | Your entries changed after your passkey confirmed them, or it took too long. Press Finish again. |
 
 Declining needs no passkey.
@@ -232,7 +241,7 @@ Declining needs no passkey.
 - **The signer is the admin's own account.** `SignRequests::save()` on such a draft does not read the people the browser sent: it keeps one signer, named from the account of the admin saving (`SignAlone::identity()`), and gives them every box. Signing names the signer again, from the account that signs, so an admin who signs a colleague's draft signs as themselves. The account is kept in `sns_usr_user_id` and printed on the certificate.
 - **It stays a draft until it is signed.** `/plugins/sign/admin/admin_sign_alone` draws the document step with the signer page's own script (`sign-signer.js`, `boot.alone`), and looking at it changes nothing: **Back to editing** returns to the editor. `sign/request_send` without `confirm` answers what stops the signing (`SignAlone::problems()`: the site cannot prepare PDFs, a box outside its page, no signature box) and `sign_url`; with `confirm` it is refused.
 - **`sign/request_sign_alone`** does everything in one call, under the request's lock: the checks a signer's Finish makes on the entries and images (`SignSigning::entries()`, `proofRun()`), then `only_signer`, `consented`, `signed` and `all_signed` in the log, and the move from `draft` to `finishing`. The page sends back the fingerprint of the title and boxes it was drawn from (`layout`); a draft changed since is refused, so what was looked at is what is signed.
-- **Confirm with my passkey** is a second tick, shown to an admin who has a passkey here (`SignPasskey::usable()`) and ticked unless they take it off. It is `sns_passkey_required`, as for any signer, and their passkey signs the same statement ([Passkey signers](#passkey-signers)): `sign/request_passkey_options` takes the body `request_sign_alone` takes, runs the same checks (`SignAlone::ready()`) and answers the options; `request_sign_alone` then takes the passkey's answer as `passkey`. There is no link, so the nonce is kept on the signer (`sns_passkey_nonce`, `sns_passkey_nonce_time`). The proof, the certificate and Check the log are the same. The tick is an admin's choice about their own passkey: at a draft another admin ticked, an admin with no passkey is not asked for one, and the record claims none. Whether a passkey signs is part of `layout`, so a page that said it would is never signed without it.
+- **Confirm with my passkey** is a second tick, shown to an admin who has a passkey here (`SignPasskey::usable()`) and ticked unless they take it off. It is `sns_passkey_required`, which only an only signer can have: having ticked it, they sign with the passkey or go back and untick it. Their passkey signs the same statement ([Passkey signers](#passkey-signers)): `sign/request_passkey_options` takes the body `request_sign_alone` takes, runs the same checks (`SignAlone::ready()`) and answers the options; `request_sign_alone` then takes the passkey's answer as `passkey`. There is no link, so the nonce is kept on the signer (`sns_passkey_nonce`, `sns_passkey_nonce_time`). The proof, the certificate and Check the log are the same. The tick is an admin's choice about their own passkey: at a draft another admin ticked, an admin with no passkey is not asked for one, and the record claims none. Whether a passkey signs is part of `layout`, so a page that said it would is never signed without it.
 - **The consent text** is `SignAlone::AGREEMENT`, shown beside the button and kept in `snr_disclosure`. The `sign_disclosure` setting speaks to people who were sent something, and is not used.
 - **The finished PDF** is made in the same call (`SignFinisher::finish()`), and the answer carries its `/uploads` address. When it cannot be made then, the page goes to the status page and the task makes it: `snr_finish_after_time` keeps the task away for the first two minutes. The admin gets the on-site notification only in that case. `sign.signed` and `sign.completed` are dispatched; `sign.sent` is not.
 
@@ -334,4 +343,4 @@ In `tests/`, test-db tier, sharing `sign_test_support.php` (which runs every act
 | `sign_delete_test` | The trash, `prevent` on the documents, nothing left after a purge, the deleted-sender rule |
 | `sign_check_test` | The Check a document page: the page's own script run under Node on a finished PDF, changed, added-to and padded copies, a seal by another key, our seal pasted into another file, a PDF with none; what is sent and what is told; an earlier certificate, a request in the trash, the limit |
 | `sign_alone_test` | An only signer: named from the account and never the browser, the send checks that do not apply, every refusal leaving a draft, the PDF in the same call, no mail and no link, a second admin signing as themselves, a PDF the task makes later |
-| `sign_passkey_test` | Passkey signers, with the software authenticator in `tests/lib/soft_authenticator.php` (ES256 and RS256): the send checks, the statement byte for byte, every refused confirmation, a genuine one stored, logged and checked again by `openssl` alone, the certificate, Verify catching a changed proof, an email correction, a copy; and an only signer confirming with their own passkey, with every refusal leaving a draft |
+| `sign_passkey_test` | Passkey signers, with the software authenticator in `tests/lib/soft_authenticator.php` (ES256 and RS256): nobody asked for one they do not have, signing without one and what the log then says, the statement byte for byte, every refused confirmation, a genuine one stored, logged and checked again by `openssl` alone, the certificate, Verify catching a changed proof, an email correction, a copy; and an only signer confirming with their own passkey, with every refusal leaving a draft |

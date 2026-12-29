@@ -47,7 +47,7 @@ function request_save_logic_descriptor(): array {
 					'name'  => array('type' => 'string', 'required' => false, 'label' => 'Name'),
 					'email' => array('type' => 'string', 'required' => false, 'label' => 'Email'),
 					'order' => array('type' => 'int', 'required' => false, 'label' => 'Order'),
-					'passkey' => array('type' => 'bool', 'required' => false, 'label' => 'Confirm with a passkey: their passkey on this site signs what they sign'),
+					'passkey' => array('type' => 'bool', 'required' => false, 'label' => 'Confirm with my passkey: only for an only signer, whose own passkey signs what they sign'),
 				)),
 			'fields'      => array('type' => 'array', 'required' => false, 'label' => 'Boxes', 'max_items' => Sign::MAX_BOXES + 1,
 				'items' => array(

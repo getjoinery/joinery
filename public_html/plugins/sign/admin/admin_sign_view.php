@@ -118,7 +118,7 @@ foreach ($people as $person) {
 		$person->get('sns_name'),
 		$person->get('sns_email'),
 		$person->isSigner() ? 'Signer' . ($request->get('snr_in_order') ? ', group ' . (int)$person->get('sns_order') : '')
-			. ($person->needsPasskey() ? ', with a passkey' : '') : 'Copy',
+			. SignPasskey::standing($request, $person) : 'Copy',
 		Markup::format('%s%s', $stands, $person->get('sns_decline_reason') ? Markup::format('<br><small>%s</small>', $person->get('sns_decline_reason')) : ''),
 		Markup::of($when($person->get('sns_viewed_time'))),
 		Markup::of($when($person->get('sns_signed_time'))),

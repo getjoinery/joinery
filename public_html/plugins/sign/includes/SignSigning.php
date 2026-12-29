@@ -28,6 +28,7 @@
  * allSigned(), documentState()) is shared with SignAlone, where the only
  * signer is a signed-in admin.
  *
+ * @version 1.4.0 - a passkey is offered to a signer who has one, who may sign without it
  * @version 1.3.0 - the date and time box; the date boxes say the moment a passkey was asked
  * @version 1.2.0 - entries(), record() and allSigned() split out for SignAlone
  */
@@ -87,7 +88,7 @@ class SignSigning {
 			'step'   => 'revoked',
 			// A passkey signer's Finish asks for their passkey first; the page
 			// loads the passkey helper from the first step, as it never reloads.
-			'passkey' => $signer->needsPasskey(),
+			'passkey' => SignPasskey::offered($signer),
 		);
 
 		if ($link->isRevoked()) return $out;
@@ -363,13 +364,13 @@ class SignSigning {
 	}
 
 	/**
-	 * A passkey signer's first press of Finish: check everything as Finish
-	 * would, then answer the options for their passkey to sign the statement.
+	 * The first press of Finish by a signer who confirms with their passkey:
+	 * check everything as Finish would, then answer the options for the
+	 * passkey to sign the statement.
 	 *
 	 * @return array{passkey_options: array}
 	 */
 	public static function passkeyOptions(array $ctx, array $input): array {
-		if (!$ctx['signer']->needsPasskey()) throw new SignRefusal('This signer does not confirm with a passkey.');
 		$prepared = self::prepare($ctx, $input, time());
 		return array('passkey_options' => SignPasskey::options($ctx, $prepared));
 	}
@@ -377,7 +378,12 @@ class SignSigning {
 	/**
 	 * Finish and sign: one call carrying every value and the images.
 	 *
-	 * @param array $input values: box id => text ('1' for a ticked checkbox); signature_png, initials_png: base64; how
+	 * A signer who has a passkey here sends its answer, or says they sign
+	 * without it. Saying neither is refused, so a page that never offered it
+	 * cannot leave it out unsaid.
+	 *
+	 * @param array $input values: box id => text ('1' for a ticked checkbox); signature_png, initials_png: base64; how;
+	 *                     passkey: the passkey's answer to passkeyOptions(); skip_passkey: sign without it
 	 * @return array{all_signed: bool}
 	 * @throws SignRefusal
 	 */
@@ -385,7 +391,13 @@ class SignSigning {
 		$link = $ctx['link'];
 		$signer = $ctx['signer'];
 		$request = $ctx['request'];
-		$p = self::prepare($ctx, $input, $signer->needsPasskey() ? SignPasskey::askedAt($link) : time());
+		$bound = (int)$signer->get('sns_usr_user_id') > 0;
+		$offered = SignPasskey::offered($signer);
+		$answered = $bound && empty($input['skip_passkey']) && (string)($input['passkey'] ?? '') !== '';
+		$p = self::prepare($ctx, $input, $answered ? SignPasskey::askedAt($link) : time());
+		if ($offered && !$answered && empty($input['skip_passkey'])) {
+			throw new SignRefusal('You can confirm with your passkey. Press Finish again, or press "Sign without my passkey".');
+		}
 
 		// The proof run starts a subprocess, so the tries that reach it are
 		// counted per link. A finish refused above cost nothing and is not.
@@ -396,14 +408,14 @@ class SignSigning {
 		}
 		RequestLogger::log('sign_finish', 'finish', true, array('key' => $link_key));
 
-		// A passkey signer's passkey signs the statement of exactly this.
-		$passkey = $signer->needsPasskey() ? SignPasskey::confirm($ctx, $p, $input['passkey'] ?? null) : null;
+		// The passkey signs the statement of exactly this.
+		$passkey = $answered ? SignPasskey::confirm($ctx, $p, $input['passkey']) : null;
 		self::proofRun($p);
 
 		$request_id = (int)$request->key;
 		$signer_id = (int)$signer->key;
 		$link_id = (int)$link->key;
-		$result = DbConnector::transaction(function ($db) use ($request_id, $signer_id, $link_id, $p, $passkey) {
+		$result = DbConnector::transaction(function ($db) use ($request_id, $signer_id, $link_id, $p, $passkey, $bound, $offered) {
 			// The checks above ran before the lock. Read it all again.
 			$request = SignRequests::lock($db, $request_id);
 			$signer = new SignSigner($signer_id, true);
@@ -413,9 +425,11 @@ class SignSigning {
 					? 'You have already signed this document.' : 'This document can no longer be signed with this link.');
 			}
 			$entry = array('link' => $link_id);
-			if ($signer->needsPasskey()) {
+			if ($passkey === null) {
+				if ($bound) $entry['passkey'] = $offered ? 'skipped' : 'unavailable';
+			} else {
 				// Used once: the nonce the passkey signed must still be the link's, and goes now.
-				if ($passkey === null || !hash_equals((string)$link->get('snl_passkey_nonce'), $passkey['nonce'])) {
+				if (!hash_equals((string)$link->get('snl_passkey_nonce'), $passkey['nonce'])) {
 					throw new SignRefusal('Your entries changed after your passkey confirmed them, or it took too long. Press Finish again.');
 				}
 				$link->set('snl_passkey_nonce', null);
