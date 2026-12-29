@@ -67,6 +67,7 @@ $actions = array(
 	'request_void'        => array('request_id' => $rid, 'reason' => 'x'),
 	'request_sign_myself' => array('request_id' => $rid, 'signer' => $signer_id),
 	'request_sign_alone'  => array('request_id' => $did, 'layout' => 'x'),
+	'request_passkey_options' => array('request_id' => $did, 'layout' => 'x'),
 	'request_retry'       => array('request_id' => $rid),
 	'request_delete'      => array('request_id' => $rid),
 );

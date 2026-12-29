@@ -18,7 +18,7 @@
  *     uploads never turned into a request, a final file from a run that
  *     died).
  *
- * @version 1.0.0
+ * @version 1.1.0 - a run stops at the first request that cannot be finished for what is missing
  */
 
 require_once(PathHelper::getIncludePath('includes/ScheduledTaskInterface.php'));
@@ -62,7 +62,11 @@ class SignSweep implements ScheduledTaskInterface {
 			ORDER BY snr_finish_after_time NULLS FIRST, snr_sign_request_id LIMIT " . (int)$per_run, array(SignFinisher::MAX_ATTEMPTS));
 		foreach ($ids as $id) {
 			try {
-				$count[SignFinisher::finish(new SignRequest($id, true))]++;
+				$result = SignFinisher::finish(new SignRequest($id, true));
+				$count[$result]++;
+				// What is missing is missing for every request: a timestamp service
+				// that is away would hold the task up again for each one.
+				if ($result === 'unavailable') break;
 			} catch (Throwable $e) {
 				error_log('[sign] finishing request ' . $id . ' threw: ' . $e->getMessage());
 				$count['failed']++;

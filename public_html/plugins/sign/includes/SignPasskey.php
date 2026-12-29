@@ -10,18 +10,21 @@
  * everything the signer entered, with a nonce kept on the link. The WebAuthn
  * challenge is the statement's SHA-256, so the passkey's signature binds it.
  *
+ * An admin who is a draft's only signer confirms the same way with their own
+ * passkey (SignAlone). There is no link, so the nonce is kept on the signer.
+ *
  * The proof kept on the signer (sns_passkey_proof) holds the statement, the
  * public key and the raw assertion: enough for anyone to check it with
  * openssl, without this site (check()).
  *
- * @version 1.0.0
+ * @version 1.1.0 - the only signer: usable(), keep(), and a nonce kept on the signer
  */
 class SignPasskey {
 
 	const STATEMENT_HEADER = 'Joinery Sign passkey statement 1';
 	/** How long a nonce from the options call stays good. */
 	const NONCE_SECONDS = 300;
-	/** Options calls per link per hour. */
+	/** Options calls per link, or per only signer, per hour. */
 	const OPTIONS_LIMIT = 20;
 
 	// ------------------------------------------------------------------
@@ -57,6 +60,14 @@ class SignPasskey {
 	private static function hasPasskey(User $user): bool {
 		// MultiPasskey answers only passkeys made for this domain.
 		return count(new MultiPasskey(array('user_id' => (int)$user->key))) > 0;
+	}
+
+	/** Whether this account can confirm with a passkey here. */
+	public static function usable(int $user_id): bool {
+		if (!Globalvars::get_instance()->get_setting('passkeys_enabled')) return false;
+		if ($user_id <= 0 || !User::check_if_exists($user_id)) return false;
+		$user = new User($user_id, true);
+		return self::isLive($user) && self::hasPasskey($user);
 	}
 
 	/** The account bound to a signer, live, or a refusal the signer can act on. */
@@ -124,26 +135,30 @@ class SignPasskey {
 	 * The options call: a fresh nonce on the link, and WebAuthn options whose
 	 * challenge is the statement's SHA-256. $prepared is what the signer is
 	 * about to sign, already checked.
+	 *
+	 * $ctx is SignSigning::resolve()'s; an only signer's has no `link`, and
+	 * the nonce goes on the signer.
 	 */
 	public static function options(array $ctx, array $prepared): array {
 		$signer = $ctx['signer'];
-		$link = $ctx['link'];
+		$holder = $ctx['link'] ?? $signer;
 		$user = self::boundAccount($signer);
 
-		$key = 'sign_link:' . (int)$link->key;
+		$key = (isset($ctx['link']) ? 'sign_link:' : 'sign_signer:') . (int)$holder->key;
 		$limit = RequestLogger::rate_limit_state('sign_passkey', self::OPTIONS_LIMIT, 3600, null, null, $key);
 		if (!$limit['allowed']) {
-			throw new SignRefusal('Too many tries from this link. Try again in ' . max(1, (int)ceil($limit['retry_after'] / 60)) . ' minutes.');
+			throw new SignRefusal('Too many tries' . (isset($ctx['link']) ? ' from this link' : '') . '. Try again in ' . max(1, (int)ceil($limit['retry_after'] / 60)) . ' minutes.');
 		}
 		RequestLogger::log('sign_passkey', 'options', true, array('key' => $key));
 
 		$nonce = bin2hex(random_bytes(32));
-		$link_id = (int)$link->key;
-		DbConnector::transaction(function ($db) use ($ctx, $link_id, $nonce) {
+		DbConnector::transaction(function ($db) use ($ctx, $holder, $nonce, $prepared) {
 			SignRequests::lock($db, (int)$ctx['request']->key);
-			$fresh = new SignLink($link_id, true);
-			$fresh->set('snl_passkey_nonce', $nonce);
-			$fresh->set('snl_passkey_nonce_time', gmdate('Y-m-d H:i:s'));
+			// Read again: what the caller set on its own copy is not saved here.
+			$class = get_class($holder);
+			$fresh = new $class((int)$holder->key, true);
+			$fresh->set($class::$prefix . '_passkey_nonce', $nonce);
+			$fresh->set($class::$prefix . '_passkey_nonce_time', gmdate('Y-m-d H:i:s', $prepared['at']));
 			$fresh->save();
 		});
 
@@ -153,6 +168,32 @@ class SignPasskey {
 		} catch (PasskeyException $e) {
 			throw new SignRefusal('Your account has no passkey on this site. Add one on your security page, then open this link again.');
 		}
+	}
+
+	/**
+	 * What the last options call left on a link or an only signer, or null
+	 * when there is none or it is too old.
+	 *
+	 * @param SignLink|SignSigner $holder
+	 * @return array{nonce: string, at: int}|null
+	 */
+	private static function asked($holder): ?array {
+		$class = get_class($holder);
+		$fresh = new $class((int)$holder->key, true);
+		$nonce = (string)$fresh->get($class::$prefix . '_passkey_nonce');
+		$at = strtotime((string)$fresh->get($class::$prefix . '_passkey_nonce_time') . ' UTC');
+		if ($nonce === '' || $at === false || time() - $at > self::NONCE_SECONDS) return null;
+		return array('nonce' => $nonce, 'at' => $at);
+	}
+
+	/**
+	 * When the passkey was asked: the moment the date boxes it signs say.
+	 * With nothing asked, now; confirm() then refuses.
+	 *
+	 * @param SignLink|SignSigner $holder
+	 */
+	public static function askedAt($holder): int {
+		return self::asked($holder)['at'] ?? time();
 	}
 
 	/**
@@ -170,17 +211,16 @@ class SignPasskey {
 		if (!is_string($assertion) || $assertion === '') {
 			throw new SignRefusal('This document needs your passkey. Press Finish again.');
 		}
-		$link = new SignLink((int)$ctx['link']->key, true);
-		$nonce = (string)$link->get('snl_passkey_nonce');
-		$made = strtotime((string)$link->get('snl_passkey_nonce_time') . ' UTC');
-		if ($nonce === '' || $made === false || time() - $made > self::NONCE_SECONDS) throw new SignRefusal($stale);
+		$asked = self::asked($ctx['link'] ?? $signer);
+		if ($asked === null) throw new SignRefusal($stale);
+		$nonce = $asked['nonce'];
 
 		$statement = self::statement($ctx['request'], $signer, $prepared, $nonce);
 		try {
 			$checked = (new PasskeyService())->verifySigning($assertion, $user, hash('sha256', $statement, true));
 		} catch (PasskeyException $e) {
 			if (strpos($e->getMessage(), 'does not belong') !== false) {
-				throw new SignRefusal('That passkey is not on the account this document was sent to.');
+				throw new SignRefusal(isset($ctx['link']) ? 'That passkey is not on the account this document was sent to.' : 'That passkey is not on your account.');
 			}
 			throw new SignRefusal($stale);
 		} catch (\Throwable $e) {
@@ -188,6 +228,22 @@ class SignPasskey {
 			throw new SignRefusal($stale);
 		}
 		return array('proof' => array('statement' => $statement) + $checked, 'nonce' => $nonce);
+	}
+
+	/**
+	 * Keep a confirmation's proof on the signer. The caller saves the signer,
+	 * and clears the nonce, inside the signing transaction.
+	 *
+	 * @param array $passkey confirm()'s answer
+	 * @return array<string,string> what the `signed` log entry says of it
+	 */
+	public static function keep(SignSigner $signer, array $passkey): array {
+		$json = self::encode($passkey['proof']);
+		$signer->set('sns_passkey_proof', $json);
+		return array(
+			'passkey_credential'   => (string)$passkey['proof']['credential_id'],
+			'passkey_proof_sha256' => hash('sha256', $json),
+		);
 	}
 
 	// ------------------------------------------------------------------

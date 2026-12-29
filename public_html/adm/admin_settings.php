@@ -395,6 +395,7 @@
 			'dns',
 			'joinery_direct',
 			'mobile_apps',
+			'pdf_seal',
 		), array('heading_level' => 'h5'));
 
 		// The figure sits beside what this server has sent so far, and the

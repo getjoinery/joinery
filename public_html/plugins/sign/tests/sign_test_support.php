@@ -25,6 +25,11 @@ require_once(__DIR__ . '/../tasks/SignSweep.php');
 	$p->setValue(null, $identity);
 })();
 
+// No suite asks a real timestamp service. One that needs timestamps names a
+// stand-in (tests/lib/fake_timestamp_service.php). A space, because a blank
+// override would read the stored setting.
+harness_set_setting_mem(PdfSeal::TIMESTAMP_SETTING, ' ');
+
 /** The first column of the first row of a query (or null). */
 function sign_scalar(string $sql, array $params = array()) {
 	$q = DbConnector::get_instance()->get_db_link()->prepare($sql);

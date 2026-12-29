@@ -21,8 +21,11 @@
  *
  * An admin who is a draft's only signer gets the document step alone
  * (admin_sign_alone, boot.alone): their session is the credential, Finish is
- * sign/request_sign_alone, and the finished PDF downloads at once.
+ * sign/request_sign_alone, and the finished PDF downloads at once. Confirming
+ * with their own passkey goes the same way as a signer's, through
+ * sign/request_passkey_options.
  *
+ * @version 1.3.0 - an only signer's passkey; the date and time box
  * @version 1.2.0 - boot.alone
  */
 (function () {
@@ -285,7 +288,15 @@
 		return f.kind === 'signature' || f.kind === 'initials';
 	}
 
+	/** The site fills these in, whatever the page sends. */
+	function isDated(f) {
+		return f.kind === 'date' || f.kind === 'datetime';
+	}
+
 	function filled(f) {
+		if (isDated(f)) {
+			return true;
+		}
 		if (isImage(f)) {
 			return !!placed[f.id] && !!adopted[f.kind];
 		}
@@ -403,6 +414,10 @@
 			node.textContent = done ? '✓' : '';
 			node.setAttribute('aria-label', (done ? 'Ticked' : 'Not ticked') + ' checkbox' + (f.required ? ', required' : ''));
 			node.setAttribute('aria-pressed', done ? 'true' : 'false');
+		} else if (f.kind === 'datetime') {
+			// The time printed is when Finish is pressed, so none is shown before.
+			node.appendChild(el('span', { class: 'jy-sign-mine-hint', text: 'Set when you finish' }));
+			node.setAttribute('aria-label', 'Date and time signed: set when you finish');
 		} else if (done) {
 			node.textContent = values[f.id];
 			node.setAttribute('aria-label', f.kind + ': ' + values[f.id]);
@@ -442,7 +457,7 @@
 	}
 
 	function pressBox(f) {
-		if (f.kind === 'date') {
+		if (isDated(f)) {
 			return;
 		}
 		if (f.kind === 'checkbox') {
@@ -662,7 +677,7 @@
 		}
 		var sent = {};
 		state.fields.forEach(function (f) {
-			if (!isImage(f) && f.kind !== 'date') {
+			if (!isImage(f) && !isDated(f)) {
 				sent[f.id] = values[f.id] || '';
 			}
 		});
@@ -674,39 +689,43 @@
 			body.initials_png = adopted.initials;
 		}
 		finishBtn.textContent = 'Signing…';
-		if (alone) {
-			call('request_sign_alone', body, finishBtn).then(function (data) {
-				if (!data.download) {
-					window.location.href = data.view_url;     // signed; that page says why the PDF is not made yet
-					return;
-				}
-				state = { step: 'downloaded', title: state.title, download: data.download, view_url: data.view_url };
-				render();
-			}, function () { finishBtn.textContent = finishWords(); });
-			return;
-		}
+		var sign = alone ? 'request_sign_alone' : 'signer_finish';
 		if (!state.passkey) {
-			call('signer_finish', body, finishBtn).then(render, function () { finishBtn.textContent = finishWords(); });
+			call(sign, body, finishBtn).then(signed, function () { finishBtn.textContent = finishWords(); });
 			return;
 		}
 		if (!window.JoineryPasskeys || !window.JoineryPasskeys.isSupported()) {
-			say('Signing this document needs a passkey, and this browser cannot use one. Open the link in an up-to-date browser on the device that holds your passkey.');
+			say('Signing this document needs a passkey, and this browser cannot use one. ' + (alone
+				? 'Use an up-to-date browser on the device that holds your passkey, or go back to editing and untick Confirm with my passkey.'
+				: 'Open the link in an up-to-date browser on the device that holds your passkey.'));
 			finishBtn.textContent = finishWords();
 			return;
 		}
 		// The passkey signs a statement of exactly this body; Finish sends it again with the answer.
-		call('signer_passkey_options', body, finishBtn).then(function (data) {
+		call(alone ? 'request_passkey_options' : 'signer_passkey_options', body, finishBtn).then(function (data) {
 			finishBtn.disabled = true;
 			finishBtn.textContent = 'Waiting for your passkey…';
 			return window.JoineryPasskeys.authenticate(data.passkey_options).then(function (assertion) {
 				finishBtn.textContent = 'Signing…';
-				return call('signer_finish', Object.assign({ passkey: JSON.stringify(assertion) }, body), finishBtn).then(render);
+				return call(sign, Object.assign({ passkey: JSON.stringify(assertion) }, body), finishBtn).then(signed);
 			}, function () {
 				finishBtn.disabled = false;
 				say('Your passkey did not confirm, so nothing was signed. Everything you filled in is still here. Press the button to try again.');
 				throw new Error('cancelled');
 			});
 		}).catch(function () { finishBtn.textContent = finishWords(); });
+	}
+
+	/** Finish went through: draw what comes next. */
+	function signed(data) {
+		if (alone) {
+			if (!data.download) {
+				window.location.href = data.view_url;     // signed; that page says why the PDF is not made yet
+				return;
+			}
+			state = { step: 'downloaded', title: state.title, download: data.download, view_url: data.view_url };
+		}
+		render();
 	}
 
 	function finishWords() {

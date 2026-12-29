@@ -15,8 +15,9 @@
  * "I am the only signer" (S.only_signer) leaves the document, its title and
  * its boxes: everything about other people and sending is hidden, every box is
  * the signed-in admin's (boot.me), and the button goes to the page where they
- * sign it (admin_sign_alone).
+ * sign it (admin_sign_alone). An admin with a passkey can have it sign too.
  *
+ * @version 1.3.0 - Confirm with my passkey; the date and time box
  * @version 1.2.0 - I am the only signer
  */
 (function () {
@@ -37,6 +38,7 @@
 		{ kind: 'signature', label: 'Signature', w: 150, h: 50 },
 		{ kind: 'initials', label: 'Initials', w: 60, h: 40 },
 		{ kind: 'date', label: 'Date signed', w: 90, h: 16 },
+		{ kind: 'datetime', label: 'Date and time signed', w: 170, h: 16 },
 		{ kind: 'name', label: 'Name', w: 150, h: 16 },
 		{ kind: 'text', label: 'Text', w: 150, h: 16 },
 		{ kind: 'checkbox', label: 'Checkbox', w: 14, h: 14 }
@@ -125,7 +127,7 @@
 				return KINDS[i];
 			}
 		}
-		return KINDS[4];
+		return kindInfo('text');
 	}
 
 	// ---- saving ------------------------------------------------------------
@@ -389,13 +391,14 @@
 			pick.addEventListener('change', function () { f.signer = pick.value; changed(); paintBoxes(); renderBoxPanel(); });
 			boxPanel.appendChild(labelled('Filled by', pick));
 		}
-		if (f.kind !== 'signature' && f.kind !== 'initials') {
+		var dated = f.kind === 'date' || f.kind === 'datetime';      // the site fills these in, always
+		if (f.kind !== 'signature' && f.kind !== 'initials' && !dated) {
 			boxPanel.appendChild(check('Required', f.required, function (v) { f.required = v; changed(); paintBoxes(); }));
 		}
 		if (f.kind === 'text') {
 			boxPanel.appendChild(labelled('Hint shown in the empty box', input(f.label, { maxlength: 80 }, function (v) { f.label = v; changed(); paintBoxes(); })));
 		}
-		if (f.kind === 'text' || f.kind === 'name' || f.kind === 'date') {
+		if (f.kind === 'text' || f.kind === 'name' || dated) {
 			boxPanel.appendChild(labelled('Text size (points)', input(f.size, { type: 'number', min: limits.size_min, max: limits.size_max }, function (v) {
 				f.size = Math.max(limits.size_min, Math.min(limits.size_max, parseInt(v, 10) || 10));
 				changed();
@@ -607,14 +610,20 @@
 
 	// ---- the only signer ---------------------------------------------------
 
-	/** Everyone else comes off the draft, and every box becomes the signed-in admin's. */
+	/**
+	 * Everyone else comes off the draft, and every box becomes the signed-in
+	 * admin's. Their passkey confirms unless they have none, or unticked it
+	 * on this draft before.
+	 */
 	function takeAllBoxes() {
-		var mine = S.signers.filter(isMe)[0] || S.signers[0] || { key: newKey('s'), status: 'waiting' };
+		var me = S.signers.filter(isMe)[0];
+		var mine = me || S.signers[0] || { key: newKey('s'), status: 'waiting' };
+		var unticked = S.only_signer && me && !me.passkey;
 		mine.role = 'signer';
 		mine.name = boot.me.name;
 		mine.email = boot.me.email;
 		mine.order = 1;
-		mine.passkey = false;
+		mine.passkey = boot.me.passkey && !unticked;
 		S.signers = [mine];
 		S.fields.forEach(function (f) { f.signer = mine.key; });
 		activeSigner = mine.key;
@@ -641,10 +650,21 @@
 		renderBoxPanel();
 	}
 
+	/** Whether the only signer's own passkey signs too: asked only of an admin who has one. */
+	function renderMyPasskey() {
+		clear(myPasskey);
+		if (!S.only_signer || !boot.me.passkey) {
+			return;
+		}
+		myPasskey.appendChild(check('Confirm with my passkey', S.signers[0].passkey, function (v) { S.signers[0].passkey = v; changed(); }));
+		myPasskey.appendChild(el('p', { class: 'jy-sign-hint', text: 'Your fingerprint, face or PIN signs this exact document, with a key this site never holds.' }));
+	}
+
 	/** Show what the draft needs: everything for sending, or only the boxes for an only signer. */
 	function showMode() {
 		peopleSection.hidden = S.only_signer;
 		optionsSection.hidden = S.only_signer;
+		renderMyPasskey();
 		titleWords.textContent = S.only_signer ? 'Title' : 'Title, shown to signers';
 		goButton.textContent = S.only_signer ? 'Sign now' : 'Send…';
 		clear(sendPanel);
@@ -655,6 +675,9 @@
 	function openSend() {
 		clear(sendPanel);
 		sendPanel.appendChild(el('p', { class: 'jy-sign-hint', text: 'Checking…' }));
+		if (S.only_signer) {
+			dirty = true;      // the draft may be another admin's: what is on this screen is what gets signed
+		}
 		save().then(function (saved) {
 			if (!saved) {
 				clear(sendPanel);
@@ -708,6 +731,8 @@
 	var onlySigner = check('I am the only signer', S.only_signer, setOnlySigner);
 	var onlySignerBox = onlySigner.firstChild;
 	side.appendChild(onlySigner);
+	var myPasskey = el('div', { class: 'jy-sign-mypasskey' });
+	side.appendChild(myPasskey);
 	var peopleSection = el('div');
 	var note = el('textarea', { class: 'form-control', rows: 3, maxlength: 2000 });
 	note.value = S.message;

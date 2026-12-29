@@ -20,13 +20,14 @@
  *   secured      the PDF needs a password to open
  *   too_large    over a limit below; where the limit can be told beforehand, never parsed
  *   failed       damaged file, timeout, out of memory, or a refusal; `detail` says which
- *   unavailable  a piece is missing on this box; `detail` names it
+ *   unavailable  a piece is missing on this box, or the timestamp service
+ *                asked for gave no timestamp; `detail` names it
  *
  * The only file that names the `qpdf` program.
  *
  * See docs/pdf_writer.md.
  *
- * @version 1.1
+ * @version 1.2 - a seal's timestamp
  */
 class PdfWriter {
 
@@ -182,6 +183,8 @@ class PdfWriter {
 	 *   title        the document's title
 	 *   seal         true to seal the result with this site's certificate
 	 *   seal_reason  the reason the seal states
+	 *   timestamp    the timestamp service the seal must carry a timestamp from
+	 *                (PdfSeal::timestampUrl()), or '' for none
 	 *
 	 * `pages` in the answer is the finished file's pages; `recipe_pages` is, for
 	 * each page of the recipe in order, the finished page it became (from 1).
@@ -225,6 +228,7 @@ class PdfWriter {
 			if ($source === null && !is_array($pages)) return $answer(self::FAILED, 'a recipe needs a source or pages');
 
 			$seal = !empty($recipe['seal']);
+			$timestamp_url = $seal ? trim((string)($recipe['timestamp'] ?? '')) : '';
 			$identity = null;
 			if ($seal) {
 				$identity = PdfSeal::identity();
@@ -253,6 +257,7 @@ class PdfWriter {
 				'seal' => $seal,
 				'seal_name' => $seal ? (string)$identity['name'] : '',
 				'seal_reason' => (string)($recipe['seal_reason'] ?? ''),
+				'seal_timestamp' => $timestamp_url !== '',
 			);
 			if (is_array($pages)) $plan['pages'] = array_values($pages);
 			unset($marks, $recipe);
@@ -275,11 +280,14 @@ class PdfWriter {
 				return $out;
 			}
 			// What came back parsed a stranger's file. PdfSeal checks it before signing.
-			$sealed = PdfSeal::apply((string)$built['bytes'], (array)$built['range'], $identity);
+			$sealed = PdfSeal::apply((string)$built['bytes'], (array)$built['range'], $identity, $timestamp_url);
 			unset($built);
-			if (!$sealed['ok']) return $answer(self::FAILED, 'the seal could not be applied: ' . $sealed['detail']);
+			if (!$sealed['ok']) {
+				return $sealed['later'] ? $answer(self::UNAVAILABLE, $sealed['detail'])
+					: $answer(self::FAILED, 'the seal could not be applied: ' . $sealed['detail']);
+			}
 			$out['bytes'] = $sealed['bytes'];
-			$out['seal'] = array('fingerprint' => $sealed['fingerprint']);
+			$out['seal'] = array('fingerprint' => $sealed['fingerprint'], 'timestamp' => $sealed['timestamp']);
 			return $out;
 		} catch (Throwable $e) {
 			return $answer(self::FAILED, self::words($e));

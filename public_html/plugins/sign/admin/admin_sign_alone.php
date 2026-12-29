@@ -8,7 +8,7 @@
  * from the JSON below; `alone` in it is what makes the script sign through the
  * admin's session instead of a link.
  *
- * @version 1.0.0
+ * @version 1.1.0 - passkeys.js, when their passkey confirms
  */
 
 require_once(PathHelper::getIncludePath('includes/AdminPage.php'));
@@ -33,6 +33,9 @@ echo '<script id="sign-boot" type="application/json">'
 	. json_encode($boot, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE)
 	. '</script>';
 echo '<script src="' . $asset('/assets/js/joinery-pdf-pages.js') . '"></script>';
+if (!empty($boot['state']['passkey'])) {
+	echo '<script src="' . $asset('/assets/js/passkeys.js') . '"></script>';
+}
 echo '<script src="' . $asset('/plugins/sign/assets/js/sign-signer.js') . '"></script>';
 
 $page->admin_footer();

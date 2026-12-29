@@ -23,7 +23,7 @@ None of them throws. `status` is one of:
 | `failed` | Damaged file, timeout, out of memory, or a refusal; `detail` says which |
 | `unavailable` | A piece is missing on this box; `detail` names it |
 
-`unavailable` is decided from what is installed, before anything runs: the library, the fonts, the `qpdf` program, a parser-jail launcher that can hand `qpdf` a file, the sealing identity. `available()` reports the same: `sources` is whether an outside PDF can be taken, `seal` whether a result can be sealed. A recipe with no outside PDF and no seal needs neither.
+`unavailable` is decided from what is installed, before anything runs: the library, the fonts, the `qpdf` program, a parser-jail launcher that can hand `qpdf` a file, the sealing identity. `available()` reports the same: `sources` is whether an outside PDF can be taken, `seal` whether a result can be sealed. A recipe with no outside PDF and no seal needs neither. One case comes later: a timestamp that was asked for and not given ([The timestamp](#the-timestamp)).
 
 ### `normalize()`
 
@@ -63,6 +63,7 @@ $result = PdfWriter::compose(array(
     'title' => 'Service agreement',
     'seal'  => true,
     'seal_reason' => 'Document completed',
+    'timestamp'   => PdfSeal::timestampUrl(),   // the outside clock the seal must carry, or '' for none
 ));
 ```
 
@@ -75,13 +76,28 @@ $result = PdfWriter::compose(array(
 - A page's HTML marks are drawn after its other marks, in the order listed, each starting on the recipe's own page. A second one that runs over continues on the pages the first added.
 - `pages` in the answer is the finished file's pages, added ones included. `recipe_pages` holds, for each page of the recipe in order, the number of the finished page it became. A mark's `page` is always a recipe page.
 - Text is drawn in Helvetica when every character is in it and in DejaVu Sans otherwise. DejaVu Sans covers Latin, Greek and Cyrillic; it has no Chinese, Japanese or Korean. A character neither font has is drawn as `?`, with the warning above.
-- With `seal`, the result carries `'seal' => ['fingerprint' => <SHA-256 of the certificate>]`.
+- With `seal`, the result carries `'seal' => ['fingerprint' => <SHA-256 of the certificate>, 'timestamp' => ['time' => <UTC>, 'by' => <the service's name>]]`; `timestamp` is null for a seal with none.
 
 Limits, each a constant on `PdfWriter`: a source of 15 MB (`MAX_SOURCE_BYTES`), 500 pages (`MAX_PAGES`), images of 4 MB together (`MAX_IMAGE_BYTES`), 2,000 marks (`MAX_MARKS`). The finished PDF has a ceiling of about 23 MB, which is `DocumentText::MAX_ANSWER_BYTES` once it is base64. A limit that can be told from the recipe is `too_large` before anything is opened; the page count of a source, the pages an HTML mark adds and the size of the result are found while composing. Added pages count toward the 500.
 
 ## The seal
 
-A sealed PDF carries a signature over every byte of the file (PAdES B-B). A PDF reader shows it as valid and **its issuer as not trusted**: the certificate is the site's own, not one a certificate authority issued. There is no trusted timestamp, so a seal reads as expired once its certificate's ten years are over. The seal shows that the file has not changed since this site wrote it, and nothing more.
+A sealed PDF carries a signature over every byte of the file (PAdES B-B). A PDF reader shows it as valid and **its issuer as not trusted**: the certificate is the site's own, not one a certificate authority issued. The seal shows that the file has not changed since this site wrote it, and nothing more. With no timestamp it reads as expired once its certificate's ten years are over.
+
+### The timestamp
+
+A seal can carry the time from an outside clock (PAdES B-T). An RFC 3161 timestamp service signs the SHA-256 of the seal's signature together with its own time, so the sealed file is shown to have existed then by somebody other than this site, and the seal does not expire with this site's certificate. The setting `pdf_seal_timestamp_url` (admin settings, **Sealed PDFs**) names the service; its default is DigiCert's, which is free and needs no account, and blank means none. A recipe asks for it by passing `timestamp`.
+
+- **What is sent** is that one hash and a random number, about 60 bytes. The document is never sent.
+- **What is believed.** Most services answer over plain http, so the answer proves itself: the library checks that it is over this hash, answers this request, gives a time near this server's, and is signed by a certificate made only for timestamping. `PdfSeal::stamp()` then checks that the certificate traces to an authority in this server's own trust store.
+- **Never a seal without it.** When the service does not answer (two tries of up to 8 seconds each) or its answer does not hold, `compose()` answers `unavailable` and no file: the caller tries again later. A caller that would rather have a seal with no timestamp passes `''`.
+- The time is known only once the file is sealed, so nothing printed in the document can state it. A caller keeps it from the answer.
+
+### Reading a seal back
+
+`PdfSeal::check($cms, $content_sha256)` says what a signature taken from a PDF is: `ours` (this site's own key made it, with a certificate used now or once), `holds` (and it is over exactly those bytes), `fingerprint` and `timestamp`. It is handed the signature and the hash of the bytes it covers, never the PDF, so no parser is involved. The key decides: our certificate copied beside somebody else's signature is not ours. `PdfSeal::certificates()` lists every certificate this site has sealed with. Joinery Sign's public [Check a document](../plugins/sign/docs/overview.md#checking-a-finished-pdf) page is built on both.
+
+### The identity
 
 `PdfSeal` (`includes/PdfSeal.php`) holds the identity:
 
@@ -97,7 +113,7 @@ Every step that opens an outside PDF or an outside image runs in the parser jail
 
 1. **Classify and normalize** (only with a `source`): two runs of the `qpdf` program through `DocumentText::runTool()`, which hands it the PDF as a file. `qpdf --requires-password` answers by exit code: 0 needs a password (`secured`), 3 is owner-restricted (`restrictions_removed`), 2 is a plain file. Then `qpdf --decrypt --generate-appearances --flatten-annotations=all`.
 2. **Build**: `DocumentText::parseWith('PdfComposer', …)`. `PdfComposer` (`includes/PdfComposer.php`) is a `SandboxParserInterface` class and the only file that names the PDF library's document classes (`tecnickcom/tc-lib-pdf`). It imports the pages, draws the marks, and, for a seal, leaves room for the signature. It is given no key.
-3. **Seal** (only when asked), in the caller's process: `PdfSeal::apply()`. The subprocess answered the document with the signature's room closed up, and the byte range of the finished file. That answer came from a process that parsed a stranger's file, so the range is checked before anything is signed: four non-negative whole numbers, starting at the first byte, covering exactly the bytes answered, with room of an even size between 4 and 65,536 bytes. The signature is over every byte answered and is written into the room. No PDF is parsed in this step.
+3. **Seal** (only when asked), in the caller's process: `PdfSeal::apply()`. The subprocess answered the document with the signature's room closed up, and the byte range of the finished file. That answer came from a process that parsed a stranger's file, so the range is checked before anything is signed: four non-negative whole numbers, starting at the first byte, covering exactly the bytes answered, with room of an even size between 4 and 65,536 bytes. The signature is over every byte answered and is written into the room, with its timestamp when one is asked for (`PdfComposer` leaves more room then). No PDF is parsed in this step.
 
 The subprocess runs with `DocumentText::PARSER_EXTENSIONS` and nothing else. The library's file package names twelve `CURLOPT_*` and `CURLPROTO_*` constants when it loads; `PdfComposer` defines them, and the `curl` extension is not loaded.
 
@@ -118,6 +134,7 @@ The library ships no fonts. `includes/pdf_fonts/` holds the definitions `PdfComp
 ## Tests
 
 - `tests/unit/pdf_writer_test.php` (safe tier): marks, fonts and replaced characters, HTML reading no file or URL, an HTML mark that runs past its page (the finished page list, the map from recipe pages, order, the page limit, a second mark on the same page, the clear space), the limits, the seal verified by `openssl`, every refused byte range, the key staying out of the subprocess, the subprocess's extensions, typed form values, locked and password-protected files, an earlier signature, a rotated page, every limit at once in 128 MB, and the font folder left unchanged. Checks that start from an outside PDF are skipped where `qpdf` is absent.
+- `tests/unit/pdf_seal_timestamp_test.php` (safe tier): the timestamp's time and name, what the service is sent, every answer that is refused with no file made, and a seal read back: changed bytes, another key's seal, our certificate beside another key's signature. The service is a stand-in with its own authority (`tests/lib/fake_timestamp_service.php`), so no suite asks a real one.
 - `tests/functional/pdf_seal_identity_test.php` (test-db tier): the first mint, a mint and a renewal that lose a race, a value that cannot be opened, and old certificates staying known.
 - `tests/unit/document_text_test.php` covers a handler's declared folders and `runTool()` handing a program a file.
 - `tests/security/parser_surfaces_test.php` pins where the library and `qpdf` may be named.

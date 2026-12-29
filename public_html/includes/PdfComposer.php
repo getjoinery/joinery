@@ -31,6 +31,7 @@
  *
  * See docs/pdf_writer.md.
  *
+ * @version 1.4 - leaves room for a timestamp when the seal is to carry one
  * @version 1.3 - a source page comes out as a reader shows it, wherever its boxes start and whichever way they are written
  * @version 1.2 - the images are dropped once drawn and the answer is encoded a piece at a time
  * @version 1.1
@@ -263,6 +264,12 @@ class PdfComposer implements SandboxParserInterface {
 						'ContactInfo' => '',
 					),
 				));
+				// A timestamp makes the signature larger. The library takes its
+				// being switched on as the word to leave more room; nothing is
+				// asked of the address here, and nothing here could ask.
+				if (!empty($plan['seal_timestamp'])) {
+					$pdf->setSignTimeStamp(array('enabled' => true, 'host' => 'https://timestamp.invalid'));
+				}
 				$prepared = $pdf->signature()->external()->prepare('sha256');
 				$answer['range'] = array_map('intval', array_values((array)$prepared['byte_range']));
 				$out = (string)$prepared['prepared_pdf'];

@@ -4,12 +4,13 @@
  *
  * The signer's name and email come from the admin's account. `layout` is the
  * fingerprint the signing page was drawn from; a draft changed since then is
- * refused. Answers `view_url`, and, when the finished PDF was made at once,
+ * refused. With "Confirm with my passkey" on, `passkey` is the passkey's answer
+ * to sign/request_passkey_options, given for the same body. Answers `view_url`, and, when the finished PDF was made at once,
  * `download` with its address and the name to save it under.
  *
  * Needs an admin (level 8).
  *
- * @version 1.0.0
+ * @version 1.1.0 - passkey
  */
 
 function request_sign_alone_logic(array $input): LogicResult {
@@ -39,6 +40,7 @@ function request_sign_alone_logic_descriptor(): array {
 			'signature_png' => array('type' => 'string', 'required' => false, 'label' => 'Signature, a 600 x 200 PNG as base64'),
 			'initials_png'  => array('type' => 'string', 'required' => false, 'label' => 'Initials, a 300 x 200 PNG as base64'),
 			'how'           => array('type' => 'string', 'required' => false, 'enum' => array('drawn', 'typed', 'uploaded'), 'label' => 'How the signature was made'),
+			'passkey'       => array('type' => 'string', 'required' => false, 'max_length' => 20000, 'label' => 'The passkey\'s answer to sign/request_passkey_options, as JSON'),
 		),
 		'auth'             => array('min_user_permission' => 8, 'capability' => 'write', 'requires_browser_session' => true),
 	);

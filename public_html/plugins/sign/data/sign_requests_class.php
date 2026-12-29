@@ -13,6 +13,7 @@
  *
  * See plugins/sign/docs/overview.md.
  *
+ * @version 1.2.0 - snr_timestamp_time, snr_timestamp_by
  * @version 1.1.0 - snr_only_signer
  */
 class SignRequest extends SystemBase {
@@ -51,6 +52,9 @@ class SignRequest extends SystemBase {
 		'snr_upload_sha256'      => array('type' => 'varchar(64)', 'is_nullable' => true),
 		'snr_final_sha256'       => array('type' => 'varchar(64)', 'is_nullable' => true),
 		'snr_seal_fingerprint'   => array('type' => 'varchar(64)', 'is_nullable' => true),
+		// The timestamp in the seal: an outside service's clock, and its name. Null when the seal carries none.
+		'snr_timestamp_time'     => array('type' => 'timestamp(6)', 'is_nullable' => true),
+		'snr_timestamp_by'       => array('type' => 'varchar(120)', 'is_nullable' => true),
 		// Each page's width and height in points, from PdfWriter::describe().
 		'snr_pages'              => array('type' => 'jsonb', 'is_nullable' => true),
 		'snr_upload_warnings'    => array('type' => 'jsonb', 'is_nullable' => true),

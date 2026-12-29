@@ -5,6 +5,7 @@
  * A request that has been sent has no editor; its address goes to the status
  * page instead.
  *
+ * @version 1.2.0 - whether they have a passkey
  * @version 1.1.0 - who the signed-in admin is, for "I am the only signer"
  */
 
@@ -35,8 +36,9 @@ function admin_sign_edit_logic(array $input): LogicResult {
 				'size_max'    => SignField::SIZE_MAX,
 			),
 			'not_for'  => Sign::NOT_FOR,
-			// Who signs when "I am the only signer" is ticked.
-			'me'       => SignAlone::identity((int)$session->get_user_id()),
+			// Who signs when "I am the only signer" is ticked, and whether they have a passkey to confirm with.
+			'me'       => SignAlone::identity((int)$session->get_user_id())
+				+ array('passkey' => SignPasskey::usable((int)$session->get_user_id())),
 		),
 	));
 }

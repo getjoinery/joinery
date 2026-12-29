@@ -14,6 +14,8 @@
  * failure that loses what signers did or retries forever, a missing piece on
  * the box counted as a failure, the finished document mailed twice.
  *
+ * The timestamp in the seal is sign_timestamp_test.php.
+ *
  * Needs the `qpdf` program; skipped where it is absent.
  *
  * Run: php tests/run.php test-db --filter=sign_finish

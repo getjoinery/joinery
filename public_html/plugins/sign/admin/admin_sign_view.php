@@ -7,7 +7,7 @@
  * Every action is a button that calls an API action
  * (plugins/sign/assets/js/sign-view.js) and reloads the page.
  *
- * @version 1.2.0 - a request signed by its only signer
+ * @version 1.3.0 - the seal's timestamp, and where anyone can check the PDF
  */
 
 require_once(PathHelper::getIncludePath('includes/AdminPage.php'));
@@ -66,6 +66,11 @@ if ($status === SignRequest::COMPLETED) {
 	echo ' Completed ' . $when($request->get('snr_completed_time')) . '.';
 }
 echo '</p>';
+if ($status === SignRequest::COMPLETED) {
+	echo '<p>' . ($request->get('snr_timestamp_time')
+			? 'Timestamped ' . $when($request->get('snr_timestamp_time')) . ' by ' . $e($request->get('snr_timestamp_by')) . ', a clock this site does not run. ' : '')
+		. 'Anyone with the finished PDF can check it at <a href="/sign/check">' . $e(SignCheck::address()) . '</a>.</p>';
+}
 
 echo '<p class="jy-sign-add">';
 if (isset($files['final'])) {

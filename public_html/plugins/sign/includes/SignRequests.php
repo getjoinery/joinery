@@ -9,6 +9,7 @@
  *
  * A draft marked "I am the only signer" is never sent; SignAlone signs it.
  *
+ * @version 1.3.0 - the only signer's passkey tick
  * @version 1.2.0 - the only-signer mark; layoutProblems()
  */
 class SignRequests {
@@ -195,8 +196,9 @@ class SignRequests {
 	 * browser's signer and box keys became.
 	 *
 	 * On a draft marked for an only signer, that signer is the admin saving
-	 * it, by their account: the people the browser sent are not read, and
-	 * every box is theirs.
+	 * it, by their account: of the people the browser sent only the first
+	 * one's passkey tick is read, which holds when the admin has a passkey,
+	 * and every box is theirs.
 	 *
 	 * @param int $user_id the admin saving it
 	 * @throws SignRefusal
@@ -230,7 +232,12 @@ class SignRequests {
 			if ($request->has_unsaved_changes()) $request->save();
 
 			if ($request->onlySigner()) {
-				$me = array('key' => (string)($people[0]['key'] ?? 'me'), 'role' => SignSigner::ROLE_SIGNER, 'order' => 1) + SignAlone::identity($user_id);
+				$me = array(
+					'key'     => (string)($people[0]['key'] ?? 'me'),
+					'role'    => SignSigner::ROLE_SIGNER,
+					'order'   => 1,
+					'passkey' => !empty($people[0]['passkey']) && SignPasskey::usable($user_id),
+				) + SignAlone::identity($user_id);
 				$people = array($me);
 				foreach ($boxes as $n => $unused) $boxes[$n]['signer'] = $me['key'];
 			}

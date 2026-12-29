@@ -9,6 +9,12 @@
  * when, and a seal that makes any later change detectable. It all goes through
  * PdfWriter; nothing here touches a PDF.
  *
+ * With a timestamp service set (PdfSeal::timestampUrl()), the seal carries that
+ * service's timestamp, and a document is never finished without it: while the
+ * service does not answer, the request waits like one whose box is missing a
+ * piece. The certificate names the service and cannot name the time, which is
+ * only known once the file it is printed in is sealed.
+ *
  * The certificate is bounded, so no signer and no long-running request can
  * make it too big to finish: it lists at most MAX_EVENTS entries.
  *
@@ -18,7 +24,7 @@
  * the task stops and an admin's "Try again" starts it over. Nothing a signer
  * did is lost either way: the values, the images and the log are all stored.
  *
- * @version 1.2.0 - $waiting, and the certificate of a request that was never sent
+ * @version 1.3.0 - the timestamp, and where to check the file
  */
 class SignFinisher {
 
@@ -72,21 +78,25 @@ class SignFinisher {
 		}
 		$sha = hash('sha256', $made['bytes']);
 		$fingerprint = (string)$made['seal']['fingerprint'];
+		$stamp = $made['seal']['timestamp'] ?? null;
 		$final_id = (int)$final->key;
 
 		// A final file stored by a run that dies before this commits is an
 		// orphan, and the task's last step removes it.
-		$done = DbConnector::transaction(function ($db) use ($id, $final_id, $sha, $fingerprint) {
+		$done = DbConnector::transaction(function ($db) use ($id, $final_id, $sha, $fingerprint, $stamp) {
 			$request = SignRequests::lock($db, $id);
 			if ($request->status() !== SignRequest::FINISHING) return false;
 			$request->set('snr_fil_file_id_final', $final_id);
 			$request->set('snr_final_sha256', $sha);
 			$request->set('snr_seal_fingerprint', $fingerprint);
+			$request->set('snr_timestamp_time', $stamp['time'] ?? null);
+			$request->set('snr_timestamp_by', $stamp['by'] ?? null);
 			$request->set('snr_completed_time', gmdate('Y-m-d H:i:s'));
 			$request->set('snr_finish_error', null);
 			$request->set('snr_status', SignRequest::COMPLETED);
 			$request->save();
-			SignLog::append($id, null, 'completed', array('final_sha256' => $sha, 'seal_fingerprint' => $fingerprint), false);
+			SignLog::append($id, null, 'completed', array('final_sha256' => $sha, 'seal_fingerprint' => $fingerprint)
+				+ ($stamp !== null ? array('timestamp_time' => $stamp['time'], 'timestamp_by' => $stamp['by']) : array()), false);
 			return true;
 		});
 		if (!$done) return 'skipped';
@@ -212,8 +222,9 @@ class SignFinisher {
 			// One line, at the box's left edge, baseline at three quarters of its height.
 			$marks[] = array('page' => $page, 'kind' => 'text', 'text' => $value, 'x' => $x, 'y' => $y + $h * 0.75, 'size' => (int)$field->get('snf_size'));
 		}
+		$timestamp_url = PdfSeal::timestampUrl();
 		$marks[] = array(
-			'page' => $page_count + 1, 'kind' => 'html', 'html' => self::certificate($request, $signers),
+			'page' => $page_count + 1, 'kind' => 'html', 'html' => self::certificate($request, $signers, $timestamp_url),
 			'x' => self::CERT_MARGIN, 'y' => self::CERT_MARGIN, 'w' => self::CERT_PAGE[0] - 2 * self::CERT_MARGIN,
 			'top' => self::CERT_MARGIN, 'bottom' => self::CERT_MARGIN, 'size' => 9,
 		);
@@ -226,6 +237,7 @@ class SignFinisher {
 			'title'  => (string)$request->get('snr_title'),
 			'seal'   => true,
 			'seal_reason' => $request->onlySigner() ? 'Signed by the only signer' : 'Signed by all parties',
+			'timestamp' => $timestamp_url,
 		);
 	}
 
@@ -234,8 +246,9 @@ class SignFinisher {
 	 * Every value put into it is escaped.
 	 *
 	 * @param SignSigner[] $signers
+	 * @param string $timestamp_url the service whose timestamp the seal will carry, or ''
 	 */
-	public static function certificate(SignRequest $request, array $signers): string {
+	public static function certificate(SignRequest $request, array $signers, string $timestamp_url = ''): string {
 		$id = (int)$request->key;
 		$e = function ($text): string { return htmlspecialchars((string)$text, ENT_QUOTES, 'UTF-8'); };
 		$host = (string)parse_url(LibraryFunctions::get_absolute_url('/'), PHP_URL_HOST);
@@ -258,7 +271,7 @@ class SignFinisher {
 		}
 
 		$h = '<h1>Certificate of completion</h1>'
-			. '<p><b>' . $e($request->get('snr_title')) . '</b><br>Request ' . $id . ' at ' . $e($host) . '</p>';
+			. '<p><b>' . $e($request->get('snr_title')) . '</b><br>Request ' . $id . ' at ' . $e($host) . '. All times are UTC.</p>';
 
 		$h .= '<h3>The document</h3><table border="1" cellpadding="3">'
 			. '<tr><td width="30%">Fingerprint ' . ($alone ? 'before signing' : 'as sent') . ' (SHA-256)</td><td width="70%">' . $e($request->get('snr_source_sha256')) . '</td></tr>'
@@ -308,8 +321,10 @@ class SignFinisher {
 			. '<p>The log\'s last entry when everyone had signed has the fingerprint<br>' . $e($request->get('snr_all_signed_hash')) . '</p>'
 			. '<p>This file is sealed with the certificate whose SHA-256 fingerprint is<br>' . $e($identity['fingerprint'] ?? '') . '</p>'
 			. '<p>The seal shows that the file has not changed since ' . $e($host) . ' wrote it. A PDF reader will show the seal\'s issuer '
-			. 'as not trusted, because the certificate is this site\'s own and not one a certificate authority issued.</p>'
-			. '<p>All times are UTC.</p>';
+			. 'as not trusted, because the certificate is this site\'s own and not one a certificate authority issued. '
+			. 'Anyone can check this file at ' . $e(SignCheck::address()) . ': the page says whether ' . $e($host) . ' sealed it and whether it has changed since.</p>'
+			. ($timestamp_url !== '' ? '<p>Inside the seal is a timestamp from ' . $e(PdfSeal::timestampHost($timestamp_url)) . ', a service this site does not run, '
+				. 'saying when the sealed file existed. A PDF reader shows it with the seal.</p>' : '');
 		return $h;
 	}
 

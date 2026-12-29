@@ -6,7 +6,7 @@
  * One place, so the admin's page, the signer's page and the finished PDF use
  * the same words for the same thing.
  *
- * @version 1.2.0 - the only_signer entry
+ * @version 1.3.0 - the timestamp in the completed entry
  */
 class SignWords {
 
@@ -77,7 +77,8 @@ class SignWords {
 			case 'all_signed':
 				return 'Everyone has signed';
 			case 'completed':
-				return 'Finished PDF made and sealed';
+				return 'Finished PDF made and sealed' . (($detail['timestamp_time'] ?? '') !== ''
+					? ', timestamped ' . $detail['timestamp_time'] . ' UTC by ' . ($detail['timestamp_by'] ?? 'an outside service') : '');
 			case 'finish_failed':
 				return 'The finished PDF could not be made' . (($detail['detail'] ?? '') !== '' ? ': ' . $detail['detail'] : '');
 			case 'copy_downloaded':

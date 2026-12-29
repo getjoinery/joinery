@@ -16,7 +16,7 @@
  * of what they sign (SignPasskey), kept in sns_passkey_proof. For an only
  * signer (SignAlone) sns_usr_user_id is the account they were signed in to.
  *
- * @version 1.1.0
+ * @version 1.2.0 - sns_passkey_nonce
  */
 class SignSigner extends SystemBase {
 
@@ -70,6 +70,9 @@ class SignSigner extends SystemBase {
 		'sns_usr_user_id'         => array('type' => 'int8', 'is_nullable' => true),
 		// JSON, written once at signing by the signer's own call, like the images (SignPasskey).
 		'sns_passkey_proof'       => array('access_class' => 'restricted', 'type' => 'text', 'is_nullable' => true),
+		// An only signer's pending confirmation, there being no link to keep it on: 64 hex, used once.
+		'sns_passkey_nonce'       => array('access_class' => 'restricted', 'type' => 'varchar(64)', 'is_nullable' => true),
+		'sns_passkey_nonce_time'  => array('type' => 'timestamp(6)', 'is_nullable' => true),
 	);
 
 	// Never exported, whatever a future caller asks: the images are the signature.

@@ -1,0 +1,77 @@
+/**
+ * Joinery Sign - the Check a document page (/sign/check).
+ *
+ * @version 1.0.0
+ */
+.jy-sign-check {
+	max-width: 42rem;
+	margin: 0 auto;
+	padding: 2rem 1rem 3rem;
+}
+.jy-ui.jy-sign-check h1 {
+	margin: 0 0 .75rem;
+	font-size: 1.75rem;
+	line-height: 1.25;
+}
+.jy-ui.jy-sign-check h2 {
+	margin: 2.5rem 0 .5rem;
+	font-size: 1.2rem;
+}
+.jy-sign-check-quiet {
+	color: var(--jy-color-text-muted, #5b6472);
+	font-size: .95rem;
+}
+.jy-sign-check-drop {
+	display: block;
+	margin: 1.25rem 0 .75rem;
+	padding: 2rem 1rem;
+	border: 2px dashed var(--jy-color-border, #b9c0cb);
+	border-radius: 10px;
+	background: var(--jy-color-surface-alt, #f5f6f8);
+	text-align: center;
+	cursor: pointer;
+}
+.jy-sign-check-drop.is-over,
+.jy-sign-check-drop:focus-within {
+	border-color: var(--jy-color-primary, #2457c5);
+}
+.jy-sign-check-drop input {
+	position: absolute;
+	width: 1px;
+	height: 1px;
+	opacity: 0;
+}
+.jy-sign-check-drop strong {
+	display: block;
+	font-size: 1.1rem;
+}
+.jy-sign-check-answer {
+	margin: 1.25rem 0;
+	padding: 1.25rem;
+	border: 1px solid var(--jy-color-border, #d5d9e0);
+	border-left: 6px solid var(--jy-color-text-muted, #5b6472);
+	border-radius: 8px;
+	background: var(--jy-color-surface, #fff);
+}
+.jy-sign-check-answer.is-genuine { border-left-color: var(--jy-color-success, #1c7c3c); }
+.jy-sign-check-answer.is-added   { border-left-color: var(--jy-color-warning, #b26a00); }
+.jy-sign-check-answer.is-changed { border-left-color: var(--jy-color-danger, #b3261e); }
+.jy-ui.jy-sign-check .jy-sign-check-answer h2 { margin: 0 0 .5rem; font-size: 1.35rem; }
+.jy-sign-check-answer p { margin: 0 0 .75rem; }
+.jy-sign-check-answer dl { margin: 0; }
+.jy-sign-check-answer dt {
+	margin-top: .6rem;
+	color: var(--jy-color-text-muted, #5b6472);
+	font-size: .9rem;
+}
+.jy-sign-check-answer dd { margin: 0; }
+.jy-sign-check-answer dd,
+.jy-sign-check code {
+	overflow-wrap: anywhere;
+}
+.jy-sign-check-certs {
+	margin: 0;
+	padding: 0;
+	list-style: none;
+}
+.jy-sign-check-certs li { margin: .75rem 0; }

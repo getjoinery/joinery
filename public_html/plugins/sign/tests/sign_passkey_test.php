@@ -23,7 +23,7 @@
  *
  * Run: php tests/run.php test-db --filter=sign_passkey
  *
- * @version 1.0
+ * @version 1.1 - the only signer
  */
 
 require_once(__DIR__ . '/../../../tests/lib/harness.php');
@@ -98,6 +98,7 @@ $draft = function (string $name, string $mail, bool $passkey) use ($aid): array 
 			array('key' => 'as', 'signer' => 'a', 'kind' => 'signature', 'page' => 1, 'x' => 72, 'y' => 500, 'w' => 150, 'h' => 50),
 			array('key' => 'at', 'signer' => 'a', 'kind' => 'text', 'page' => 1, 'x' => 72, 'y' => 620, 'w' => 100, 'h' => 16, 'required' => true),
 			array('key' => 'ad', 'signer' => 'a', 'kind' => 'date', 'page' => 1, 'x' => 300, 'y' => 620, 'w' => 100, 'h' => 16),
+			array('key' => 'aw', 'signer' => 'a', 'kind' => 'datetime', 'page' => 1, 'x' => 300, 'y' => 650, 'w' => 170, 'h' => 16),
 		))), 'fixture: a draft for ' . $name);
 	$request->load();
 	return array('request' => $request, 'state' => $state);
@@ -166,9 +167,12 @@ $link = SignLink::byToken($token);
 $nonce = (string)$link->get('snl_passkey_nonce');
 check(preg_match('/^[0-9a-f]{64}$/', $nonce) === 1 && (bool)$link->get('snl_passkey_nonce_time'), 'keeps a fresh nonce on the link');
 $ctx = SignSigning::resolve($token);
-$prepared = SignSigning::prepare($ctx, $body);
+$asked = SignPasskey::askedAt($link);
+$prepared = SignSigning::prepare($ctx, $body, $asked);
 $statement = SignPasskey::statement($ctx['request'], $ctx['signer'], $prepared, $nonce);
-$today = SignSigning::today($request);
+$dated = function (int $at) use ($box, $request): string {
+	return $box['ad'] . "\t" . SignSigning::today($request, $at) . "\n" . $box['aw'] . "\t" . SignSigning::dateAndTime($request, $at);
+};
 $expected = implode("\n", array(
 	'Joinery Sign passkey statement 1',
 	'site: ' . $rp_id,
@@ -180,7 +184,7 @@ $expected = implode("\n", array(
 	'account: ' . (int)$alice->key,
 	'document_sha256: ' . (string)$request->get('snr_source_sha256'),
 	'disclosure_sha256: ' . hash('sha256', (string)$request->get('snr_disclosure')),
-	'values_sha256: ' . hash('sha256', $box['at'] . "\tDirector\n" . $box['ad'] . "\t" . $today),
+	'values_sha256: ' . hash('sha256', $box['at'] . "\tDirector\n" . $dated($asked)),
 	'signature_sha256: ' . hash('sha256', base64_decode($body['signature_png'])),
 	'initials_sha256: -',
 	'how: typed',
@@ -213,12 +217,16 @@ check($signer_row($sid)->get('sns_status') !== SignSigner::SIGNED, 'nothing was 
 // =====================================================================
 section('a genuine confirmation');
 
-$r = sign_ok(sign_signer_call('signer_passkey_options', $token, $body), 'a fresh options call');
-$options = $r['passkey_options'];
+// Asked two minutes ago, so the minute has changed since: what signer_passkey_options does, then.
+$asked = time() - 120;
+$ctx = SignSigning::resolve($token);
+$options = SystemBase::rule_checked_write(function () use ($ctx, $body, $asked) { return SignPasskey::options($ctx, SignSigning::prepare($ctx, $body, $asked)); });
 $answer = $assert($alice_key, $options);
 $r = sign_ok(sign_signer_call('signer_finish', $token, array('passkey' => $answer) + $body), 'Finish with her passkey\'s answer');
 $signer = $signer_row($sid);
 check($signer->get('sns_status') === SignSigner::SIGNED, 'she has signed');
+check((string)(new SignField((int)$box['aw'], true))->get('snf_value') === SignSigning::dateAndTime($request, $asked), 'the date and time box says when her passkey was asked, which is what it signed',
+	(string)(new SignField((int)$box['aw'], true))->get('snf_value'));
 $proof = SignPasskey::decode($signer);
 check(is_array($proof) && strpos((string)$proof['statement'], 'Joinery Sign passkey statement 1') === 0 && strpos((string)$proof['public_key_pem'], 'BEGIN PUBLIC KEY') !== false,
 	'the proof is kept: the statement and the public key', json_encode($proof));
@@ -253,7 +261,7 @@ $words = (string)DocumentText::extractBytes($pdf, 'application/pdf', 400000)['te
 $flat = preg_replace('/\s+/', '', $words);
 check(strpos($words, 'Confirmed with a passkey') !== false && strpos($words, 'Passkey signatures') !== false, 'the certificate has the passkey row and section');
 check(strpos($flat, SignPasskey::keyFingerprint($proof['public_key_pem'])) !== false, 'with the key\'s fingerprint');
-check(strpos($flat, 'nonce:' . $nonce) === false && strpos($flat, preg_replace('/\s+/', '', 'values_sha256: ' . hash('sha256', $box['at'] . "\tDirector\n" . $box['ad'] . "\t" . $today))) !== false,
+check(strpos($flat, 'nonce:' . $nonce) === false && strpos($flat, preg_replace('/\s+/', '', 'values_sha256: ' . hash('sha256', $box['at'] . "\tDirector\n" . $dated($asked)))) !== false,
 	'and the statement the passkey signed');
 check(strpos($flat, substr($proof['signature'], 0, 40)) !== false, 'and the signature');
 check(strpos($words, 'confirmed with their passkey') !== false, 'the log line for her signing says so');
@@ -299,5 +307,100 @@ $copy = sign_ok(sign_call('request_copy', $aid, array('request_id' => $rid)), 'C
 $copy_id = (int)($copy['id'] ?? $copy['request_id'] ?? 0);
 $marked = sign_scalar("SELECT COUNT(*) FROM sns_sign_signers WHERE sns_snr_sign_request_id = ? AND sns_passkey_required AND sns_usr_user_id IS NULL AND sns_passkey_proof IS NULL", array($copy_id));
 check((int)$marked === 1, 'keeps the mark, and neither the account nor the proof', json_encode($copy));
+
+// =====================================================================
+section('an admin who is the only signer confirms with their own passkey');
+
+/** A draft for an only signer, saved by $user with the passkey tick as given. */
+$alone = function (int $user, bool $tick) use ($aid): array {
+	$request = sign_draft($aid, 'Only signer passkey words');
+	$state = sign_ok(sign_call('request_save', $user, array('request_id' => (int)$request->key, 'only_signer' => true,
+		'signers' => array(array('key' => 'me', 'role' => 'signer', 'name' => 'x', 'email' => 'x@example.test', 'order' => 1, 'passkey' => $tick ? 1 : 0)),
+		'fields' => array(
+			array('key' => 's', 'signer' => 'me', 'kind' => 'signature', 'page' => 1, 'x' => 72, 'y' => 500, 'w' => 150, 'h' => 50),
+			array('key' => 't', 'signer' => 'me', 'kind' => 'text', 'page' => 1, 'x' => 72, 'y' => 620, 'w' => 100, 'h' => 16, 'required' => true),
+			array('key' => 'w', 'signer' => 'me', 'kind' => 'datetime', 'page' => 1, 'x' => 300, 'y' => 620, 'w' => 170, 'h' => 16)))), 'fixture: a draft for an only signer');
+	return array('id' => (int)$request->key, 'state' => $state, 'box' => (int)$state['field_keys']['t'], 'when' => (int)$state['field_keys']['w']);
+};
+$page = function (int $user, int $id): array {
+	$session = SessionControl::get_instance();
+	$session->set_api_user($user, null);
+	try { return SignAlone::page(new SignRequest($id, true), $user); } finally { $session->clear_api_user(); }
+};
+$fill = function (array $d, string $layout, string $text = 'Director'): array {
+	return array('request_id' => $d['id'], 'layout' => $layout, 'values' => array($d['box'] => $text), 'signature_png' => sign_png(600, 200), 'how' => 'drawn');
+};
+$drafted = function (int $id): bool { return (new SignRequest($id, true))->status() === SignRequest::DRAFT && SignLog::count($id, 'signed') === 0; };
+
+$none = $alone($aid, true);
+check($none['state']['signers'][0]['passkey'] === false && $page($aid, $none['id'])['state']['passkey'] === false, 'the tick does not hold for an admin with no passkey');
+sign_refused(sign_call('request_passkey_options', $aid, $fill($none, $page($aid, $none['id'])['layout'])), 'and there are no options to ask for', 'not set to be confirmed');
+
+$admin_key = new SoftKey(-7);
+$register($admin, $admin_key);
+$_SESSION = array('loggedin' => false);
+$other = make_user('SgnPkOther' . $suffix, 8);
+
+$off = $alone($aid, false);
+check($off['state']['signers'][0]['passkey'] === false, 'an admin with one can leave it unticked');
+$done = sign_ok(sign_call('request_sign_alone', $aid, $fill($off, $page($aid, $off['id'])['layout'])), 'and signs with no passkey, as before');
+
+$d = $alone($aid, true);
+$shown = $page($aid, $d['id']);
+check($d['state']['signers'][0]['passkey'] === true && $shown['state']['passkey'] === true, 'ticked, it is saved and the signing page asks for the passkey');
+$body = $fill($d, $shown['layout']);
+sign_refused(sign_call('request_sign_alone', $aid, $body), 'signing with no passkey answer is refused', 'needs your passkey');
+sign_refused(sign_call('request_passkey_options', $aid, array('layout' => str_repeat('0', 64)) + $body), 'the options call checks the layout as signing does', 'was changed after you opened it');
+sign_refused(sign_call('request_passkey_options', $aid, array('values' => array()) + $body), 'and the entries', 'is empty');
+
+$r = sign_ok(sign_call('request_passkey_options', $aid, $body), 'the options call');
+$options = $r['passkey_options'];
+$row = $signer_row((int)$d['state']['signers'][0]['key']);
+$nonce = (string)$row->get('sns_passkey_nonce');
+check(preg_match('/^[0-9a-f]{64}$/', $nonce) === 1 && (int)$row->get('sns_usr_user_id') === 0 && $drafted($d['id']), 'keeps a nonce on the signer, and the draft is still a draft');
+check(count($options['allowCredentials']) === 1 && $options['allowCredentials'][0]['id'] === pkt_b64u($admin_key->id) && ($options['userVerification'] ?? '') === 'required',
+	'only the admin\'s own passkey is asked, with their fingerprint, face or PIN');
+
+sign_refused(sign_call('request_sign_alone', $aid, array('passkey' => $assert($alice_key, $options)) + $body), 'another account\'s passkey is refused', 'not on your account');
+sign_refused(sign_call('request_sign_alone', $aid, array('passkey' => $assert($admin_key, $options, array('flags' => FLAG_UP))) + $body), 'their passkey without the person verified', 'Press Finish again');
+sign_refused(sign_call('request_sign_alone', $aid, array('passkey' => $assert($admin_key, $options)) + $fill($d, $shown['layout'], 'Chairman')), 'entries changed after the passkey', 'Your entries changed');
+check($drafted($d['id']), 'after each refusal it is an unsigned draft');
+$db->prepare('UPDATE sns_sign_signers SET sns_passkey_nonce_time = ? WHERE sns_sign_signer_id = ?')->execute(array(gmdate('Y-m-d H:i:s', time() - 400), (int)$row->key));
+sign_refused(sign_call('request_sign_alone', $aid, array('passkey' => $assert($admin_key, $options)) + $body), 'an answer after five minutes', 'took too long');
+
+// Asked two minutes ago, as above: what request_passkey_options does, then.
+$asked = time() - 120;
+$session = SessionControl::get_instance();
+$session->set_api_user($aid, null);
+$options = SystemBase::rule_checked_write(function () use ($d, $body, $aid, $asked) {
+	$request = new SignRequest($d['id'], true);
+	$ready = (new ReflectionMethod('SignAlone', 'ready'))->invoke(null, $request, $body, $aid, false);
+	return SignPasskey::options(array('request' => $request, 'signer' => $ready['signer']), SignSigning::entries($request, $ready['signer'], $body, $asked));
+});
+$session->clear_api_user();
+$answer = $assert($admin_key, $options);
+$done = sign_ok(sign_call('request_sign_alone', $aid, array('passkey' => $answer) + $body), 'their passkey confirms, and it is signed');
+$request = new SignRequest($d['id'], true);
+$row = $signer_row((int)$d['state']['signers'][0]['key']);
+$proof = SignPasskey::decode($row);
+check($request->status() === SignRequest::COMPLETED && !empty($done['download']['url']), 'the finished PDF is ready in the same call');
+check(is_array($proof) && SignPasskey::check($proof, (string)$request->get('snr_source_sha256')) === null, 'the proof is kept and holds');
+check((string)(new SignField($d['when'], true))->get('snf_value') === SignSigning::dateAndTime($request, $asked), 'the date and time box says when their passkey was asked', (string)(new SignField($d['when'], true))->get('snf_value'));
+check(strpos($proof['statement'], "\naccount: " . $aid . "\n") !== false && strpos($proof['statement'], "\nrequest: " . $d['id'] . "\n") !== false
+	&& strpos($proof['statement'], "\ndisclosure_sha256: " . hash('sha256', SignAlone::AGREEMENT) . "\n") !== false, 'the statement names the account, the request and what they agreed to', $proof['statement']);
+check((string)$row->get('sns_passkey_nonce') === '' && !$row->get('sns_passkey_nonce_time'), 'the nonce is used up');
+$r = sign_ok(sign_call('request_verify', $aid, array('request_id' => $d['id'])), 'Verify');
+check($r['ok'] === true, 'says the log and the proof hold', $r['message']);
+$words = (string)DocumentText::extractBytes((string)(new File((int)$request->get('snr_fil_file_id_final'), true))->read_bytes(), 'application/pdf', 400000)['text'];
+check(strpos($words, 'Passkey signatures') !== false && strpos(preg_replace('/\s+/', '', $words), substr($proof['signature'], 0, 40)) !== false, 'and the certificate prints it');
+sign_refused(sign_call('request_sign_alone', $aid, array('passkey' => $answer) + $body), 'the same answer a second time', 'already been signed');
+
+$d = $alone($aid, true);
+$shown = $page((int)$other->key, $d['id']);
+check($shown['state']['passkey'] === false, 'an admin with no passkey, at a draft another admin ticked, is not asked for one');
+sign_refused(sign_call('request_sign_alone', (int)$other->key, $fill($d, $page($aid, $d['id'])['layout'])), 'a page that said a passkey would sign is not signed without one', 'was changed after you opened it');
+sign_ok(sign_call('request_sign_alone', (int)$other->key, $fill($d, $shown['layout'])), 'they sign it as themselves');
+$row = $signer_row((int)$d['state']['signers'][0]['key']);
+check(!$row->needsPasskey() && SignPasskey::decode($row) === null && (int)$row->get('sns_usr_user_id') === (int)$other->key, 'and the record claims no passkey');
 
 harness_finish();

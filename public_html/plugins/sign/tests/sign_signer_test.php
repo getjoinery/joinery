@@ -57,6 +57,7 @@ $state = sign_ok(sign_call('request_save', $aid, array('request_id' => $rid, 'in
 		array('key' => 'as', 'signer' => 'a', 'kind' => 'signature', 'page' => 1, 'x' => 72, 'y' => 500, 'w' => 150, 'h' => 50),
 		array('key' => 'ai', 'signer' => 'a', 'kind' => 'initials', 'page' => 1, 'x' => 300, 'y' => 500, 'w' => 60, 'h' => 40),
 		array('key' => 'ad', 'signer' => 'a', 'kind' => 'date', 'page' => 1, 'x' => 72, 'y' => 580, 'w' => 110, 'h' => 16),
+		array('key' => 'aw', 'signer' => 'a', 'kind' => 'datetime', 'page' => 1, 'x' => 360, 'y' => 580, 'w' => 170, 'h' => 16),
 		array('key' => 'an', 'signer' => 'a', 'kind' => 'name', 'page' => 1, 'x' => 200, 'y' => 580, 'w' => 150, 'h' => 16),
 		array('key' => 'at', 'signer' => 'a', 'kind' => 'text', 'page' => 1, 'x' => 72, 'y' => 620, 'w' => 100, 'h' => 16, 'required' => true, 'label' => 'Title'),
 		array('key' => 'ac', 'signer' => 'a', 'kind' => 'checkbox', 'page' => 1, 'x' => 72, 'y' => 650, 'w' => 14, 'h' => 14, 'required' => false),
@@ -70,7 +71,7 @@ $ada = sign_token_in($mail[0]);
 check(count($mail) === 1 && $mail[0]['to'] === 'ada@example.test' && $ada !== '', 'fixture: Ada, who is first, has her link');
 $ada_id = (int)$state['keys']['a'];
 $bob_id = (int)$state['keys']['b'];
-$good = array('values' => array($box['at'] => 'Director', $box['an'] => 'Ada Lovelace', $box['ac'] => '1'),
+$good = array('values' => array($box['at'] => 'Director', $box['an'] => 'Ada Lovelace', $box['ac'] => '1', $box['aw'] => 'January 1, 2020 1:00 AM UTC'),
 	'signature_png' => sign_png(600, 200), 'initials_png' => sign_png(300, 200), 'how' => 'drawn');
 
 // =====================================================================
@@ -109,12 +110,13 @@ check($count($rid, 'consented') === 1 && strpos((string)$consent, hash('sha256',
 	'consent is logged once, with the fingerprint of the text agreed to', (string)$consent);
 
 $doc = $r['state'];
-check(count($doc['fields']) === 6 && $doc['others'] === array() && preg_match('~^/.+\?expires=\d+&sig=[0-9a-f]+$~', $doc['file_url']) === 1,
-	'the document step carries her six boxes, nobody else\'s, and a signed address for the pages', count($doc['fields']) . ' ' . $doc['file_url']);
+check(count($doc['fields']) === 7 && $doc['others'] === array() && preg_match('~^/.+\?expires=\d+&sig=[0-9a-f]+$~', $doc['file_url']) === 1,
+	'the document step carries her seven boxes, nobody else\'s, and a signed address for the pages', count($doc['fields']) . ' ' . $doc['file_url']);
 $by_kind = array();
 foreach ($doc['fields'] as $f) $by_kind[$f['kind']] = $f;
 check($by_kind['date']['value'] === SignSigning::today(new SignRequest($rid, true)) && $by_kind['name']['value'] === 'Ada Lovelace',
 	'a date box holds today in the sender\'s zone and a name box starts with her name', $by_kind['date']['value']);
+check($by_kind['datetime']['value'] === '', 'a date and time box is empty: the time is set at Finish', $by_kind['datetime']['value']);
 check($by_kind['text']['max'] === 20 && $by_kind['text']['label'] === 'Title', 'a text box says how many characters fit: floor(w / (0.5 x size))', (string)$by_kind['text']['max']);
 check(strpos(json_encode($doc), 'png') === false || $doc['images'] === array(), 'no signature image is in it');
 
@@ -177,6 +179,16 @@ $stored = array();
 foreach (SignRequests::fields($rid) as $f) $stored[(int)$f->key] = (string)$f->get('snf_value');
 check($stored[(int)$box['at']] === 'Director' && $stored[(int)$box['ac']] === '1' && $stored[(int)$box['ad']] === SignSigning::today(new SignRequest($rid, true)),
 	'her values are stored, and the date is the server\'s, not the browser\'s', json_encode($stored));
+$signed_at = (int)strtotime($row->get('sns_signed_time') . ' UTC');
+$times = array_map(function (int $back) use ($rid, $signed_at): string { return SignSigning::dateAndTime(new SignRequest($rid, true), $signed_at - $back); }, range(0, 20));
+check(in_array($stored[(int)$box['aw']], $times, true), 'so is the date and time: when she finished, whatever the browser sent', $stored[(int)$box['aw']]);
+$zoned = new SignRequest($rid, true);
+$said = array();
+foreach (array('America/New_York', 'Asia/Kathmandu', '') as $zone) {
+	$zoned->set('snr_timezone', $zone);
+	$said[] = SignSigning::dateAndTime($zoned, gmmktime(17, 5, 0, 7, 4, 2026));
+}
+check($said === array('July 4, 2026 1:05 PM EDT', 'July 4, 2026 10:50 PM UTC+0545', 'July 4, 2026 5:05 PM UTC'), 'it names its zone, summer time included, by offset where the zone has no letters', json_encode($said));
 check($stored[(int)$box['as']] === '' && $stored[(int)$box['bt']] === '', 'a signature box holds no text, and Bob\'s box is untouched');
 $detail = json_decode((string)sign_scalar("SELECT sne_detail FROM sne_sign_events WHERE sne_snr_sign_request_id = ? AND sne_kind = 'signed'", array($rid)), true);
 check($detail['signature_sha256'] === hash('sha256', base64_decode($good['signature_png'])) && $detail['initials_sha256'] === hash('sha256', base64_decode($good['initials_png']))
@@ -195,7 +207,7 @@ sign_refused(sign_signer_call('signer_decline', $ada, array('reason' => 'changed
 check(sign_step($bob) === 'cover' && sign_step($bob_invited) === 'cover', 'now it is Bob\'s turn, on either of his links');
 sign_signer_call('signer_open', $bob_invited);
 $r = sign_ok(sign_signer_call('signer_consent', $bob_invited, array('agree' => true)), 'Bob consents');
-check(count($r['state']['others']) === 6 && count($r['state']['images']) === 2, 'and sees what Ada filled, her signature and initials included',
+check(count($r['state']['others']) === 7 && count($r['state']['images']) === 2, 'and sees what Ada filled, her signature and initials included',
 	count($r['state']['others']) . ' ' . count($r['state']['images']));
 $r = sign_ok(sign_signer_call('signer_finish', $bob_invited, array('values' => array(), 'signature_png' => sign_png(600, 200), 'how' => 'typed')), 'Bob signs, leaving his optional box empty');
 $request = new SignRequest($rid, true);

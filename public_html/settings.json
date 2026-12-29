@@ -38,6 +38,7 @@
     "dns": "DNS",
     "joinery_direct": "Joinery Direct",
     "outbound": "Outbound transfer",
+    "pdf_seal": "Sealed PDFs",
     "email_identity": "Sender identity",
     "email_delivery": "Email delivery",
     "email_module": "Email module",
@@ -2865,6 +2866,20 @@
       "managed": true,
       "secret": true,
       "helptext": "This site's browser-push key pair (VAPID), minted by update_database through WebPushDriver::provisionKeys(). Never entered by hand; a new pair retires every browser that turned push on."
+    },
+    {
+      "name": "pdf_seal_timestamp_url",
+      "default": "http://timestamp.digicert.com",
+      "group": "pdf_seal",
+      "label": "Timestamp service",
+      "type": "text",
+      "helptext": "An outside service that signs the time onto every PDF this site seals, so the date does not rest on this site's own clock. It is sent a fingerprint of the seal, never the document. While it does not answer, a finished document waits and is tried again. DigiCert's is free and needs no account. Blank seals with no timestamp.",
+      "validation": {
+        "pattern": "#^https?://[^\\s]+$#i",
+        "messages": {
+          "pattern": "A web address starting with http:// or https://, or blank for no timestamp."
+        }
+      }
     },
     {
       "name": "pdf_seal_identity",

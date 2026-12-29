@@ -28,6 +28,7 @@
  * allSigned(), documentState()) is shared with SignAlone, where the only
  * signer is a signed-in admin.
  *
+ * @version 1.3.0 - the date and time box; the date boxes say the moment a passkey was asked
  * @version 1.2.0 - entries(), record() and allSigned() split out for SignAlone
  */
 class SignSigning {
@@ -142,7 +143,6 @@ class SignSigning {
 	/** The document step: the pages, this signer's boxes, and what others have already filled. */
 	public static function documentState(SignRequest $request, SignSigner $signer): array {
 		$source = new File((int)$request->get('snr_fil_file_id_source'), true);
-		$today = self::today($request);
 		$mine = array();
 		$others = array();
 		$images = array();
@@ -166,7 +166,9 @@ class SignSigning {
 				$box['required'] = (bool)$field->get('snf_required');
 				$box['label'] = (string)$field->get('snf_label');
 				$box['max'] = $field->maxLength();
-				$box['value'] = $kind === SignField::DATE ? $today : ($kind === SignField::NAME ? mb_substr((string)$signer->get('sns_name'), 0, $box['max']) : '');
+				// A date and time box is empty until Finish: a time shown now would not be the one printed.
+				$box['value'] = $kind === SignField::DATE ? self::today($request)
+					: ($kind === SignField::NAME ? mb_substr((string)$signer->get('sns_name'), 0, $box['max']) : '');
 				$mine[] = $box;
 				continue;
 			}
@@ -199,6 +201,16 @@ class SignSigning {
 	public static function today(SignRequest $request, ?int $at = null): string {
 		$zone = (string)$request->get('snr_timezone');
 		return LibraryFunctions::convert_time(gmdate('Y-m-d H:i:s', $at ?? time()), 'UTC', $zone !== '' ? $zone : 'UTC', 'F j, Y');
+	}
+
+	/** The moment in the sender's zone, which it names, as a date and time box stamps it. */
+	public static function dateAndTime(SignRequest $request, int $at): string {
+		$zone = (string)$request->get('snr_timezone') ?: 'UTC';
+		$utc = gmdate('Y-m-d H:i:s', $at);
+		$name = LibraryFunctions::convert_time($utc, 'UTC', $zone, 'T');
+		// A zone with no letters of its own answers its offset: "-03".
+		if (preg_match('/^[+-]/', $name)) $name = 'UTC' . $name;
+		return LibraryFunctions::convert_time($utc, 'UTC', $zone, 'F j, Y g:i A') . ' ' . $name;
 	}
 
 	// ------------------------------------------------------------------
@@ -275,16 +287,17 @@ class SignSigning {
 	 * passkey signer's options call run it, so what the passkey signs is what
 	 * Finish then writes.
 	 *
+	 * @param int $at as entries()
 	 * @return array as entries()
 	 * @throws SignRefusal
 	 */
-	public static function prepare(array $ctx, array $input): array {
+	public static function prepare(array $ctx, array $input, int $at): array {
 		$link = $ctx['link'];
 		$signer = $ctx['signer'];
 		$request = $ctx['request'];
 		if (!self::canSign($request, $signer, $link)) throw new SignRefusal('This document can no longer be signed with this link.');
 		if (!$link->get('snl_consent_time')) throw new SignRefusal('Agree to sign electronically first.');
-		return self::entries($request, $signer, $input);
+		return self::entries($request, $signer, $input, $at);
 	}
 
 	/**
@@ -292,10 +305,13 @@ class SignSigning {
 	 * Writes nothing.
 	 *
 	 * @param array $input values, signature_png, initials_png, how: as finish()
-	 * @return array{fields: array, values: array, signature: ?string, initials: ?string, how: string, values_sha256: string}
+	 * @param int $at the moment the date boxes say. A passkey signs what they
+	 *                say, so for its answer this is when it was asked
+	 *                (SignPasskey::askedAt()).
+	 * @return array{fields: array, values: array, signature: ?string, initials: ?string, how: string, values_sha256: string, at: int}
 	 * @throws SignRefusal
 	 */
-	public static function entries(SignRequest $request, SignSigner $signer, array $input): array {
+	public static function entries(SignRequest $request, SignSigner $signer, array $input, int $at): array {
 		$fields = array();
 		foreach (SignRequests::fields((int)$request->key) as $field) {
 			if ((int)$field->get('snf_sns_sign_signer_id') === (int)$signer->key) $fields[(int)$field->key] = $field;
@@ -306,12 +322,12 @@ class SignSigning {
 		}
 		$needs = array('s' => false, 'i' => false);
 		$values = array();
-		$today = self::today($request);
 		foreach ($fields as $id => $field) {
 			$kind = (string)$field->get('snf_kind');
 			if ($kind === SignField::SIGNATURE) { $needs['s'] = true; continue; }
 			if ($kind === SignField::INITIALS) { $needs['i'] = true; continue; }
-			if ($kind === SignField::DATE) { $values[$id] = $today; continue; }
+			if ($kind === SignField::DATE) { $values[$id] = self::today($request, $at); continue; }
+			if ($kind === SignField::DATETIME) { $values[$id] = self::dateAndTime($request, $at); continue; }
 			$raw = $sent[$id] ?? '';
 			if ($raw !== null && !is_scalar($raw)) throw new SignRefusal('A box was sent something that is not text. Reload the page and try again.');
 			$value = SignRequests::line((string)$raw, 2000);
@@ -342,6 +358,7 @@ class SignSigning {
 			'initials'      => $initials,
 			'how'           => $how,
 			'values_sha256' => hash('sha256', implode("\n", $digest)),
+			'at'            => $at,
 		);
 	}
 
@@ -353,7 +370,7 @@ class SignSigning {
 	 */
 	public static function passkeyOptions(array $ctx, array $input): array {
 		if (!$ctx['signer']->needsPasskey()) throw new SignRefusal('This signer does not confirm with a passkey.');
-		$prepared = self::prepare($ctx, $input);
+		$prepared = self::prepare($ctx, $input, time());
 		return array('passkey_options' => SignPasskey::options($ctx, $prepared));
 	}
 
@@ -368,7 +385,7 @@ class SignSigning {
 		$link = $ctx['link'];
 		$signer = $ctx['signer'];
 		$request = $ctx['request'];
-		$p = self::prepare($ctx, $input);
+		$p = self::prepare($ctx, $input, $signer->needsPasskey() ? SignPasskey::askedAt($link) : time());
 
 		// The proof run starts a subprocess, so the tries that reach it are
 		// counted per link. A finish refused above cost nothing and is not.
@@ -404,10 +421,7 @@ class SignSigning {
 				$link->set('snl_passkey_nonce', null);
 				$link->set('snl_passkey_nonce_time', null);
 				$link->save();
-				$proof_json = SignPasskey::encode($passkey['proof']);
-				$signer->set('sns_passkey_proof', $proof_json);
-				$entry['passkey_credential'] = (string)$passkey['proof']['credential_id'];
-				$entry['passkey_proof_sha256'] = hash('sha256', $proof_json);
+				$entry += SignPasskey::keep($signer, $passkey);
 			}
 			self::record($request, $signer, $p, (string)$link->get('snl_consent_time'), $entry);
 

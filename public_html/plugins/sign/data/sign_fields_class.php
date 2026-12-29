@@ -9,17 +9,18 @@
  * A box comes off a draft with a permanent delete, which this model puts at
  * level 8 and refuses once the request has been sent.
  *
- * @version 1.0.0
+ * @version 1.1.0 - the date and time box
  */
 class SignField extends SystemBase {
 
 	const SIGNATURE = 'signature';
 	const INITIALS  = 'initials';
 	const DATE      = 'date';
+	const DATETIME  = 'datetime';
 	const NAME      = 'name';
 	const TEXT      = 'text';
 	const CHECKBOX  = 'checkbox';
-	const KINDS     = array(self::SIGNATURE, self::INITIALS, self::DATE, self::NAME, self::TEXT, self::CHECKBOX);
+	const KINDS     = array(self::SIGNATURE, self::INITIALS, self::DATE, self::DATETIME, self::NAME, self::TEXT, self::CHECKBOX);
 
 	const SIZE_MIN = 8;
 	const SIZE_MAX = 14;

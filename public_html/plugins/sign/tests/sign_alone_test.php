@@ -72,14 +72,14 @@ $state = sign_ok(sign_call('request_save', $aid, array('request_id' => $id, 'onl
 	'signers' => array(
 		array('key' => 'x', 'role' => 'signer', 'name' => 'Somebody Else', 'email' => 'else@example.test', 'order' => 4, 'passkey' => true),
 		array('key' => 'y', 'role' => 'copy', 'name' => 'Carol', 'email' => 'carol@example.test')),
-	'fields' => array($box('s', 'signature', array('signer' => 'x')), $box('n', 'name', array('signer' => 'nobody', 'y' => 600, 'h' => 16)), $box('d', 'date', array('y' => 640, 'h' => 16))))),
+	'fields' => array($box('s', 'signature', array('signer' => 'x')), $box('n', 'name', array('signer' => 'nobody', 'y' => 600, 'h' => 16)), $box('d', 'date', array('y' => 640, 'h' => 16)), $box('w', 'datetime', array('y' => 670, 'w' => 170, 'h' => 16))))),
 	'a draft is saved with "I am the only signer"');
 check($state['only_signer'] === true && count($state['signers']) === 1, 'it has one signer, whoever the browser listed', json_encode($state['signers']));
 $one = $state['signers'][0];
 $me = SignAlone::identity($aid);
 check($one['email'] === strtolower((string)$admin->get('usr_email')) && $one['name'] === $me['name'] && $me['name'] !== '' && $one['passkey'] === false,
 	'named from the admin\'s account, never from the browser', json_encode($one));
-check(count($state['fields']) === 3 && array_unique(array_column($state['fields'], 'signer')) === array($one['key']), 'every box is theirs, none dropped');
+check(count($state['fields']) === 4 && array_column($state['fields'], 'kind') === array('signature', 'name', 'date', 'datetime') && array_unique(array_column($state['fields'], 'signer')) === array($one['key']), 'every box is theirs, none dropped');
 check($state['keys'] === array('x' => $one['key']), 'and the browser\'s key for the signer became the row\'s', json_encode($state['keys']));
 
 $again = sign_ok(sign_call('request_save', $aid, array('request_id' => $id, 'signers' => $state['signers'], 'fields' => $state['fields'])), 'a save that does not say keeps the mark');
@@ -108,7 +108,7 @@ sign_refused($sign($aid, (int)$normal['request']->key, 'x'), 'and cannot be sign
 section('signing');
 
 $shown = $page($aid, $id)->data['boot'];
-check($shown['state']['step'] === 'document' && count($shown['state']['fields']) === 3 && $shown['state']['name'] === $me['name'], 'the page opens on the document, with the boxes');
+check($shown['state']['step'] === 'document' && count($shown['state']['fields']) === 4 && $shown['state']['name'] === $me['name'], 'the page opens on the document, with the boxes');
 $name_box = 0;
 foreach ($shown['state']['fields'] as $f) if ($f['kind'] === 'name') { $name_box = $f['id']; check($f['value'] === $me['name'], 'the name box holds their name', $f['value']); }
 $layout = $shown['alone']['layout'];
@@ -135,6 +135,8 @@ $words = (string)DocumentText::extractBytes((string)$final->read_bytes(), 'appli
 check(strpos($words, 'Only signer words') !== false && strpos($words, 'Certificate of completion') !== false, 'it is the document, with the certificate');
 check(strpos($words, 'Not sent') !== false && strpos($words, 'Signed in as') !== false && strpos($words, 'Opened the document') === false && strpos($words, 'as sent') === false,
 	'which says it was signed here by its only signer, and claims no sending');
+$stamped = (string)(new SignField((int)$state['field_keys']['w'], true))->get('snf_value');
+check($stamped !== '' && strpos($words, $stamped) !== false, 'the date and time box is stamped on the page', $stamped);
 check(strpos($words, strtolower((string)$admin->get('usr_email'))) !== false, 'and names them');
 
 $kinds = array();
