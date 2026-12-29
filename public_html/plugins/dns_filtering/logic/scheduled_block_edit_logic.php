@@ -24,11 +24,6 @@ function scheduled_block_edit_logic(array $input): LogicResult{
 	$user = new User($session->get_user_id(), TRUE);
 	$page_vars['user'] = $user;
 
-	$tier = SubscriptionTier::GetUserTier($user->key);
-	$page_vars['tier'] = $tier;
-
-	$has_advanced = ScrollDaddyHelper::hasAdvancedFilters((int)$user->key);
-
 	if(isset($_POST['action']) && $_POST['action'] == 'delete'){
 		// DELETE A SCHEDULED BLOCK (always-on blocks can't be deleted from the UI)
 		$block_id = LibraryFunctions::fetch_variable_local($input, 'block_id', NULL, 'required', 'Block id is required.', 'safemode', 'int');
@@ -69,6 +64,11 @@ function scheduled_block_edit_logic(array $input): LogicResult{
 		$is_save ? $record->assert_can_write($session) : $record->assert_can_read($session);
 	}
 
+	// A device follows its owner's plan, whoever is signed in.
+	$owner_id = (int)$device->get('sdd_usr_user_id');
+	$page_vars['tier'] = SubscriptionTier::GetUserTier($owner_id);
+	$has_advanced = ScrollDaddyHelper::hasAdvancedFilters($owner_id);
+
 	// A schedule may still hold another time zone than its device: the save moves its hours to the device's.
 	$device_zone = array('timezone' => (string)$device->get('sdd_timezone'));
 	$stored_zone = $block->get('sdb_is_always_on') ? '' : (string)$block->get('sdb_schedule_timezone');
@@ -79,10 +79,12 @@ function scheduled_block_edit_logic(array $input): LogicResult{
 	if($is_save){
 		if(!$block_id){
 			// Check the limit against non-always-on blocks only.
-			$max_blocks = SubscriptionTier::getUserFeature($user->key, 'dns_filtering_scrolldaddy_max_scheduled_blocks', 1);
+			$max_blocks = SubscriptionTier::getUserFeature($owner_id, 'dns_filtering_scrolldaddy_max_scheduled_blocks', 1);
 			$existing_blocks = new MultiSdScheduledBlock(['device_id' => $device->key, 'is_always_on' => false]);
 			if($existing_blocks->count_all() >= $max_blocks){
-				return LogicResult::error("Your plan allows {$max_blocks} scheduled filter(s) per device. Upgrade to add more.");
+				return LogicResult::error($owner_id === (int)$user->key
+					? "Your plan allows {$max_blocks} scheduled filter(s) per device. Upgrade to add more."
+					: "The member's plan allows {$max_blocks} scheduled filter(s) per device.");
 			}
 
 			$block->set('sdb_sdd_device_id', $device->key);

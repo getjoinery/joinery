@@ -397,6 +397,15 @@ check($ask('admin_user_login_as_logic', array('usr_user_id' => $somebody->key), 
 $session->stamp_second_factor();
 $went = $ask('admin_user_login_as_logic', array('usr_user_id' => $somebody->key), true);
 check($went === '/' && (int)$_SESSION['usr_user_id'] === (int)$somebody->key && $as_rows() === 1, 'confirmed, it goes through', $went);
+check((int)$session->get_user_id() === (int)$somebody->key && (int)$session->get_user_id(TRUE) === (int)$with_factor->key
+	&& ProblemReport::reporter($session)['logged_in_as'] === true, 'the session is theirs, and still says which administrator is in it');
+$session->set_api_user((int)$somebody->key);
+check((int)$session->get_user_id(TRUE) === (int)$with_factor->key, 'an API call the page makes as them says so too');
+$session->clear_api_user();
+$session->set_api_user((int)$no_factor->key);
+check((int)$session->get_user_id(TRUE) === (int)$no_factor->key, 'a call with somebody else\'s key is that person\'s');
+$session->clear_api_user();
+check((int)$session->get_user_id(TRUE) === (int)$with_factor->key, 'and the browser is given back as it was');
 
 $clear->execute(array($sid));
 su_cleanup_session(session_id());

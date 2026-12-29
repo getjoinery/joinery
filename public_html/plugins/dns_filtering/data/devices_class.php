@@ -28,6 +28,12 @@ class SdDevice extends SystemBase {
 		'sdd_usr_user_id' => ['action' => 'permanent_delete'],
 	];
 
+	/** What anybody but its owner needs to read a device's query log: it lists every site a person visits, so more than the device's own personal:read. */
+	const LOG_READ = 'restricted:read';
+
+	/** The event-log row of a query log somebody asked to empty: who asked, and in the note whose device. */
+	const LOG_ERASE_EVENT = 'dns_query_log_erase';
+
 	public static $field_specifications = array(
 	    'sdd_device_id' => array('type'=>'int8', 'is_nullable'=>false, 'serial'=>true),
 	    'sdd_device_name' => array('type'=>'varchar(64)'),
@@ -102,6 +108,11 @@ class SdDevice extends SystemBase {
 	// No external activation needed - devices are always active once created
 	function check_activate(){
 		return true;
+	}
+
+	/** Whether the session may read this device's query log: its owner, or LOG_READ. */
+	function can_read_log($session): bool {
+		return $this->access_owner_is($session->get_user_id()) || Access::decide(self::LOG_READ, $session);
 	}
 
 	function get_readable_name(){

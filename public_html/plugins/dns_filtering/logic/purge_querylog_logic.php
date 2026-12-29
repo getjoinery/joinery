@@ -7,6 +7,7 @@
  * The web editor's page JS calls
  * POST /api/v1/action/dns_filtering/purge_querylog.
  *
+ * @version 1.2 - writes down who emptied whose log
  * @version 1.1 - asks for the right to change the device
  * @version 1.0
  */
@@ -52,6 +53,16 @@ function purge_querylog_logic(array $input): LogicResult{
 		return LogicResult::error('DNS server not configured');
 	}
 
+	// Written down before the log is emptied and marked done when the DNS server
+	// says so, so no log is emptied without its row. An admin signed in as the
+	// member is the one named.
+	$record = new EventLog(NULL);
+	$record->set('evl_event', SdDevice::LOG_ERASE_EVENT);
+	$record->set('evl_usr_user_id', (int)$session->get_user_id(TRUE));
+	$record->set('evl_was_success', false);
+	$record->set('evl_note', 'user=' . (int)$device->get('sdd_usr_user_id') . ' device=' . (int)$device->key);
+	SystemBase::rule_checked_write(function () use ($record) { $record->save(); });
+
 	$purge_url = rtrim($dns_url, '/') . '/device/' . urlencode($resolver_uid) . '/log/purge';
 
 	$ch      = curl_init($purge_url);
@@ -72,6 +83,9 @@ function purge_querylog_logic(array $input): LogicResult{
 	if ($response === false || $http_code < 200 || $http_code >= 300) {
 		return LogicResult::error('DNS server did not respond. Please try again.');
 	}
+
+	$record->set('evl_was_success', true);
+	SystemBase::rule_checked_write(function () use ($record) { $record->save(); });
 
 	return LogicResult::render(array());
 }

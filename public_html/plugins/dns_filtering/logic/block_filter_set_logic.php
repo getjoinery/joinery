@@ -11,6 +11,7 @@
  * The web editor's page JS calls
  * POST /api/v1/action/dns_filtering/block_filter_set.
  *
+ * @version 1.2 - the plan asked is the device's owner's
  * @version 1.1 - taking a filter away or allowing it waits for Sunday on a device locked to Sundays (DeviceLock)
  * @version 1.0.1 - clearing a toggle removes the owner's row under rule_checked_write()
  */
@@ -60,10 +61,10 @@ function block_filter_set_logic(array $input): LogicResult{
 		if (!isset(ScrollDaddyHelper::$filters[$key])) {
 			return LogicResult::error('Unknown filter key.');
 		}
-		// Tier-gate advanced filters: only writes/changes are blocked. Removing a row
+		// Tier-gate advanced filters by the plan of the device's owner: only writes/changes are blocked. Removing a row
 		// is allowed (option-C escape hatch for downgraded users — see editor docs).
 		if (in_array($key, ScrollDaddyHelper::getRestrictedFilters(), true) && $action !== '') {
-			if (!SubscriptionTier::getUserFeature($session->get_user_id(), 'dns_filtering_scrolldaddy_advanced_filters', false)) {
+			if (!SubscriptionTier::getUserFeature((int)$device->get('sdd_usr_user_id'), 'dns_filtering_scrolldaddy_advanced_filters', false)) {
 				return LogicResult::error('Advanced filters require Premium or Pro.');
 			}
 		}

@@ -22,9 +22,21 @@ function device_edit_logic(array $input): LogicResult{
 	$user = new User($session->get_user_id(), TRUE);
 	$page_vars['user'] = $user;
 
-	$tier = SubscriptionTier::GetUserTier($user->key);
+	$device = null;
+	if(!empty($input['device_id'])){
+		$device = new SdDevice($input['device_id'], TRUE);
+		$device->assert_can_read($session);
+		$page_vars['device'] = $device;
+	}
+
+	// A device follows its owner's plan, whoever is signed in; a new one is
+	// the signed-in user's.
+	$owner_id = $device ? (int)$device->get('sdd_usr_user_id') : (int)$user->key;
+	$tier = SubscriptionTier::GetUserTier($owner_id);
 	if(!$tier){
-		return LogicResult::error("You do not have an active subscription.");
+		return LogicResult::error($owner_id === (int)$user->key
+			? "You do not have an active subscription."
+			: "The device's owner does not have an active subscription.");
 	}
 	$page_vars['tier'] = $tier;
 
@@ -37,13 +49,6 @@ function device_edit_logic(array $input): LogicResult{
 	$num_devices = $devices->count_all();
 	$page_vars['num_devices'] = $num_devices;
 
-	$device = null;
-	if(!empty($input['device_id'])){
-		$device = new SdDevice($input['device_id'], TRUE);
-		$device->assert_can_read($session);
-		$page_vars['device'] = $device;
-	}
-
 	if(isset($_POST['device_name'])){
 
 		if($device){
@@ -52,7 +57,7 @@ function device_edit_logic(array $input): LogicResult{
 
 			// Add user prefix if not already present
 			if(!preg_match('/^user\d+-/', $device_name)){
-				$device_name = 'user'.$user->key . '-' . $device_name;
+				$device_name = 'user'.$owner_id . '-' . $device_name;
 			}
 
 			// What was not sent stays as it is: the form leaves out what the member
@@ -73,7 +78,7 @@ function device_edit_logic(array $input): LogicResult{
 			if(isset($_POST['sdd_allow_device_edits'])){
 				$device->set('sdd_allow_device_edits', $_POST['sdd_allow_device_edits']);
 			}
-			if(!SubscriptionTier::getUserFeature($user->key, 'dns_filtering_scrolldaddy_query_logging', false)){
+			if(!SubscriptionTier::getUserFeature($owner_id, 'dns_filtering_scrolldaddy_query_logging', false)){
 				$device->set('sdd_log_queries', false);
 			}
 			elseif(isset($_POST['sdd_log_queries'])){

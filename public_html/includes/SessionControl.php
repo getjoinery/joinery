@@ -110,6 +110,7 @@ class DisplayMessage {
 }
 
 /**
+ * @version 1.49 - set_api_user() moves the person behind the request (get_user_id(TRUE)) with the account it runs as
  * @version 1.48 - a staff session used from another network is signed out before it answers (end_staff_session_elsewhere())
  * @version 1.47 - a step-up marker counts only for the account that confirmed (pks_purpose); set_api_user() keeps the
  *                state its first call stored and puts it back when the request ends
@@ -1364,6 +1365,7 @@ class SessionControl{
 			$this->_api_original_session = [
 				'loggedin' => $_SESSION['loggedin'] ?? null,
 				'usr_user_id' => $_SESSION['usr_user_id'] ?? null,
+				'initial_usr_user_id' => $_SESSION['initial_usr_user_id'] ?? null,
 				'permission' => $_SESSION['permission'] ?? null,
 				'timezone' => $_SESSION['timezone'] ?? null,
 				'api_key_id' => $_SESSION['api_key_id'] ?? null,
@@ -1375,6 +1377,11 @@ class SessionControl{
 		}
 		$this->_api_context = true;
 
+		// The person behind the request (get_user_id(TRUE)) is this browser's
+		// own only when the request runs as the account the browser is in.
+		if ((int)($_SESSION['usr_user_id'] ?? 0) !== (int)$user->key) {
+			$_SESSION['initial_usr_user_id'] = $user->key;
+		}
 		$_SESSION['loggedin'] = TRUE;
 		$_SESSION['usr_user_id'] = $user->key;
 		// The level the request was authorized at (ApiLogicEndpoint::actingPermission()),
@@ -1709,6 +1716,11 @@ class SessionControl{
 		$this->sync_api_csrf_cookie();
 	}
 
+	/**
+	 * The signed-in user's id, or null. With $initial_user, the person who is
+	 * really there: the administrator, in a session that Log in as user moved
+	 * into somebody else's account.
+	 */
 	function get_user_id($initial_user=FALSE) {
 		$this->ensure_session_valid();
 

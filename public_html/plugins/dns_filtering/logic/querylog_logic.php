@@ -21,7 +21,9 @@ function querylog_logic(array $input): LogicResult {
 
 	try {
 		$device = new SdDevice($device_id, TRUE);
-		$device->assert_can_read($session);
+		if (!$device->can_read_log($session)) {
+			throw new SystemAuthenticationError('This device\'s query log is its owner\'s.');
+		}
 	} catch (Exception $e) {
 		return $session->is_api_context()
 			? LogicResult::error('Device not found or access denied.')

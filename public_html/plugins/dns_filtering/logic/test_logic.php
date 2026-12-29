@@ -34,7 +34,8 @@ function test_logic(array $input): LogicResult {
 
 	$page_vars['device'] = $device;
 
-	$tier = SubscriptionTier::GetUserTier($session->get_user_id());
+	// The device's owner's plan, whoever is signed in.
+	$tier = SubscriptionTier::GetUserTier((int)$device->get('sdd_usr_user_id'));
 	$page_vars['tier'] = $tier;
 	$page_vars['can_add_rules'] = $tier
 		&& $tier->getFeature('dns_filtering_scrolldaddy_custom_rules', false);

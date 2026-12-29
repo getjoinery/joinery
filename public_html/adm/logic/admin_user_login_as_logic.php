@@ -33,8 +33,10 @@ function admin_user_login_as_logic(array $input): LogicResult {
 		return LogicResult::error('A machine account has no website sign-in.');
 	}
 
-	// Capture admin ID before switching session
+	// Capture admin ID before switching session, and the person using it, who
+	// may already be in another administrator's account.
 	$admin_user_id = $session->get_user_id();
+	$person_id = $session->get_user_id(TRUE);
 
 	// An account recovered through DNS in the last 30 days acts as nobody
 	// else: in another administrator's session none of its 30-day refusals
@@ -55,14 +57,15 @@ function admin_user_login_as_logic(array $input): LogicResult {
 	// Audit log
 	RequestLogger::log('admin', 'login_as', true, [
 		'user_id' => $usr_user_id,
-		'note'    => 'Admin #' . $admin_user_id . ' logged in as user #' . $usr_user_id,
+		'note'    => 'Admin #' . $person_id . ' logged in as user #' . $usr_user_id,
 	]);
 
 	// Switch session to target user (includes session_regenerate_id)
 	$session->store_session_variables($user);
 
-	// Preserve original admin ID in session for reference
-	$_SESSION['login_as_admin_id'] = $admin_user_id;
+	// The person stays on the session: what is recorded from here names them
+	// (get_user_id(TRUE)), and a problem report says an administrator is acting.
+	$session->set_initial_user_id($person_id);
 
 	return LogicResult::redirect('/');
 }

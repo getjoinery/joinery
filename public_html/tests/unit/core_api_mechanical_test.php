@@ -419,6 +419,7 @@ $rule_permitted = array(
 	'plugins/dns_filtering/logic/block_filter_set_logic.php' => 'the owner clearing a toggle',
 	'plugins/dns_filtering/logic/block_rule_delete_logic.php' => 'the owner deleting their rule',
 	'plugins/dns_filtering/logic/device_delete_logic.php' => 'the owner deleting their device',
+	'plugins/dns_filtering/logic/purge_querylog_logic.php' => 'the event-log row of a device\'s query log emptied: who and whose, behind assert_can_write',
 	'plugins/dns_filtering/logic/scheduled_block_edit_logic.php' => 'the owner\'s block delete and toggle removals behind assert_can_write',
 	'plugins/forum/includes/ForumPosting.php' => 'topic, counter and change-log writes behind mayPost and the author or moderator checks',
 	'plugins/joinery_ai/includes/ChatAttachmentIngest.php' => 'dropping a broken upload in the member\'s own chat',

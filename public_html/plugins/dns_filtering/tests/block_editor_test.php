@@ -17,11 +17,13 @@
  *   - a rule row carries its own id, so its Delete button removes it;
  *   - a custom rule is stored as the bare host in lower case, and the migration
  *     puts right the stored ones that are not;
+ *   - staff who edit a member's device get the member's plan, not their own;
  *   - a device's new time zone reaches its schedules in the same save;
  *   - the 24 hours after a device is created or activated are 24 real hours.
  *
  * Run: php tests/run.php --filter=dns_block_editor
  *
+ * @version 1.2 - a member's device follows the member's plan when staff edit it
  * @version 1.1 - the Sunday lock, a schedule without days or times, ads on every plan
  * @version 1.0
  */
@@ -35,17 +37,34 @@ $member = make_user('SdEditor' . $run_id, 0);
 $staff = make_user('SdStaff' . $run_id, 10);
 $member_id = (int)$member->key;
 
-$tier = new SubscriptionTier(NULL);
-$tier->set('sbt_name', 'SdEditor ' . $run_id);
-$tier->set('sbt_display_name', 'SdEditor ' . $run_id);
-$tier->set('sbt_tier_level', 1);
-$tier->set('sbt_features', json_encode(array()));
-$tier->set('sbt_is_active', true);
-$tier->save();
-$tier->load();
-$group_id = (int)$tier->get('sbt_grp_group_id');
-$tier_id  = (int)$tier->key;
-harness_defer(function () use ($group_id, $tier_id, $member_id) {
+/** A plan of this test's own, with one person on it; its tier id. */
+function be_tier(string $name, int $user_id, array $features): int {
+	$tier = new SubscriptionTier(NULL);
+	$tier->set('sbt_name', $name);
+	$tier->set('sbt_display_name', $name);
+	$tier->set('sbt_tier_level', 1);
+	$tier->set('sbt_features', json_encode($features));
+	$tier->set('sbt_is_active', true);
+	$tier->save();
+	$tier->load();
+	$group_id = (int)$tier->get('sbt_grp_group_id');
+	$tier_id  = (int)$tier->key;
+	harness_defer(function () use ($group_id, $tier_id) {
+		$db = DbConnector::get_instance()->get_db_link();
+		$db->prepare('DELETE FROM grm_group_members WHERE grm_grp_group_id=?')->execute(array($group_id));
+		$db->prepare('DELETE FROM sbt_subscription_tiers WHERE sbt_subscription_tier_id=?')->execute(array($tier_id));
+		$db->prepare("DELETE FROM cht_change_tracking WHERE cht_entity_type='subscription_tier' AND cht_entity_id=?")->execute(array($tier_id));
+		$db->prepare('DELETE FROM grp_groups WHERE grp_group_id=?')->execute(array($group_id));
+	});
+	$gm = new GroupMember(NULL);
+	$gm->set('grm_grp_group_id', $group_id);
+	$gm->set('grm_foreign_key_id', $user_id);
+	$gm->save();
+	SubscriptionTier::clearUserCache($user_id);
+	return $tier_id;
+}
+$tier_id = be_tier('SdEditor ' . $run_id, $member_id, array());
+harness_defer(function () use ($member_id) {
 	$db = DbConnector::get_instance()->get_db_link();
 	$blocks = 'SELECT sdb_scheduled_block_id FROM sdb_scheduled_blocks JOIN sdd_devices ON sdd_device_id = sdb_sdd_device_id WHERE sdd_usr_user_id = ' . $member_id;
 	$db->exec("DELETE FROM sbf_scheduled_block_filters WHERE sbf_sdb_scheduled_block_id IN ($blocks)");
@@ -54,15 +73,7 @@ harness_defer(function () use ($group_id, $tier_id, $member_id) {
 	$db->exec("DELETE FROM sdb_scheduled_blocks WHERE sdb_scheduled_block_id IN ($blocks)");
 	$db->exec("DELETE FROM sdd_devices WHERE sdd_usr_user_id = $member_id");
 	$db->exec("DELETE FROM sbk_device_backups WHERE sbk_usr_user_id = $member_id");
-	$db->prepare('DELETE FROM grm_group_members WHERE grm_grp_group_id=?')->execute(array($group_id));
-	$db->prepare('DELETE FROM sbt_subscription_tiers WHERE sbt_subscription_tier_id=?')->execute(array($tier_id));
-	$db->prepare("DELETE FROM cht_change_tracking WHERE cht_entity_type='subscription_tier' AND cht_entity_id=?")->execute(array($tier_id));
-	$db->prepare('DELETE FROM grp_groups WHERE grp_group_id=?')->execute(array($group_id));
 });
-$gm = new GroupMember(NULL);
-$gm->set('grm_grp_group_id', $group_id);
-$gm->set('grm_foreign_key_id', $member_id);
-$gm->save();
 
 /** The member's plan, with or without the advanced (malware) filters. */
 function be_plan(bool $advanced): void {
@@ -73,6 +84,7 @@ function be_plan(bool $advanced): void {
 			'dns_filtering_scrolldaddy_max_scheduled_blocks' => 5,
 			'dns_filtering_scrolldaddy_custom_rules' => true,
 			'dns_filtering_scrolldaddy_advanced_filters' => $advanced,
+			'dns_filtering_scrolldaddy_query_logging' => true,
 		)), $tier_id));
 	SubscriptionTier::clearUserCache($member_id);
 }
@@ -90,7 +102,7 @@ harness_defer(function () use ($previous_method, $session) {
 	$session->clear_api_user();
 	$_POST = array();
 });
-foreach (array('device_edit', 'device_delete', 'device_soft_delete', 'scheduled_block_edit', 'block_rule_add', 'block_rule_delete', 'block_filter_set') as $action) {
+foreach (array('device_edit', 'device_delete', 'device_soft_delete', 'scheduled_block_edit', 'block_rule_add', 'block_rule_delete', 'block_filter_set', 'test') as $action) {
 	require_once(PathHelper::getIncludePath('plugins/dns_filtering/logic/' . $action . '_logic.php'));
 }
 
@@ -458,5 +470,42 @@ $zones = function () use ($db, $device_id) {
 check($zones() === array($locked_zone, '-'), 'fixture: the schedule carries the device\'s zone, the always-on block none', json_encode($zones()));
 $result = be_post('device_edit_logic', array('device_id' => $device_id, 'device_name' => 'Phone', 'sdd_timezone' => 'Europe/Lisbon', 'sdd_allow_device_edits' => 1));
 check($zones() === array('Europe/Lisbon', '-'), 'after the device moves, its schedule runs in the new zone', json_encode($zones()) . (is_string($result) ? $result : ''));
+
+section('staff who edit a member\'s device get the member\'s plan');
+$db->exec("UPDATE sdd_devices SET sdd_log_queries = TRUE WHERE sdd_device_id = $device_id");
+$said = function ($result): string { return $result instanceof LogicResult ? (string)$result->error : (string)$result; };
+$as_staff = function (callable $do) use ($session, $staff, $member_id) {
+	$session->clear_api_user();
+	$session->set_api_user((int)$staff->key, null, 10);
+	try { return $do(); } finally { $session->clear_api_user(); $session->set_api_user($member_id, null, 0); }
+};
+$as_staff(function () use ($db, $said, $device_id, $block_id, $schedule, $staff, $member_id, $run_id) {
+	// Theirs has the malware filters, and no query logging, custom rules or second schedule.
+	be_tier('SdStaff ' . $run_id, (int)$staff->key, array('dns_filtering_scrolldaddy_advanced_filters' => true, 'dns_filtering_scrolldaddy_max_scheduled_blocks' => 1));
+	$result = be_post('device_edit_logic', array('device_id' => $device_id, 'device_name' => 'Renamed'));
+	$device = new SdDevice($device_id, TRUE);
+	check($device->get('sdd_log_queries') === true, 'saving the device leaves its query logging on', $said($result));
+	check($device->get('sdd_device_name') === 'user' . $member_id . '-Renamed', 'and its name keeps the member\'s number', (string)$device->get('sdd_device_name'));
+
+	$result = be_post('block_rule_add_logic', array('block_id' => $block_id, 'hostname' => 'staff.example', 'action' => 0));
+	$rule_id = $result instanceof LogicResult ? (int)($result->data['rule_id'] ?? 0) : 0;
+	check($rule_id > 0, 'a custom rule is added', $said($result));
+	$result = be_post('block_rule_delete_logic', array('rule_id' => $rule_id));
+	check($said($result) === '' && !$db->query("SELECT 1 FROM sbr_scheduled_block_rules WHERE sbr_scheduled_block_rule_id = $rule_id")->fetchColumn(), 'and removed', $said($result));
+	check((bool)test_logic(array('device_id' => $device_id))->data['can_add_rules'], 'the test page offers to add one');
+	$count = (int)$db->query("SELECT count(*) FROM sdb_scheduled_blocks WHERE sdb_sdd_device_id = $device_id AND sdb_is_always_on = FALSE")->fetchColumn();
+	$result = be_post('scheduled_block_edit_logic', array_diff_key($schedule, array('block_id' => 1)));
+	check($count >= 1 && (int)$db->query("SELECT count(*) FROM sdb_scheduled_blocks WHERE sdb_sdd_device_id = $device_id AND sdb_is_always_on = FALSE")->fetchColumn() === $count + 1,
+		'and another schedule fits', $said($result));
+
+	be_plan(false);
+	be_set_rules($block_id, array('malware'), array());
+	$result = be_post('block_filter_set_logic', array('block_id' => $block_id, 'type' => 'filter', 'key' => 'typo', 'action' => '0'));
+	check($said($result) === 'Advanced filters require Premium or Pro.', 'a filter the member\'s plan lacks is refused, though the staff member\'s has it', $said($result));
+	be_post('scheduled_block_edit_logic', $schedule + array('rule_porn' => '0', 'rule_typo' => '0'));
+	$rules = be_rules($block_id);
+	check(isset($rules['malware'], $rules['porn']) && !isset($rules['typo']), 'and the schedule\'s save keeps the one it had and adds none', json_encode($rules));
+	be_plan(true);
+});
 
 harness_finish();

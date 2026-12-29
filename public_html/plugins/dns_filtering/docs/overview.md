@@ -39,6 +39,8 @@ Three subscription tiers, set via `sbt_subscription_tiers.sbt_features` JSON on 
 
 **`scrolldaddy_max_scheduled_blocks`** counts only scheduled blocks (`sdb_is_always_on = false`). The always-on block is exempt — it always exists, one per device.
 
+**Whose plan.** A device follows its owner's plan, whoever is signed in: staff who edit a member's device get the member's limits and features, not their own. A check about an existing device asks `getUserFeature()` for `sdd_usr_user_id`; only making a new device asks the signed-in user's plan.
+
 ### Free-tier principle
 
 Content-category filtering on the always-on block is intentionally ungated. ScrollDaddy's free tier supports people who need full-time category blocking (especially adult content) as a recovery aid — putting that behind a paywall is off-limits. See `specs/implemented/scrolldaddy_unified_blocks.md` for the full rationale.
@@ -94,14 +96,21 @@ The plugin exposes its logic layer as REST API actions under the `dns_filtering/
 | `block_filter_set` | Set/clear one filter or service toggle (save-on-change editors) |
 | `catalog` | Filter/service catalog with `advanced` flags; static per deployment — cache client-side |
 | `account_summary` | Tier name, the five `scrolldaddy_*` feature flags, device count vs. limit |
-| `querylog` | Fetch a device's query log from the DNS server |
-| `purge_querylog` | Truncate a device's query log |
+| `querylog` | Fetch a device's query log from the DNS server (Query log, below) |
+| `purge_querylog` | Truncate a device's query log (Query log, below) |
 | `test_domain` | Test one domain against a device's filter |
 | `scan_url` | Fetch a page and test its external domains; heavy (seconds). SSRF-guarded — see below |
 
 The site's own pages call the same actions, with the browser-session credential.
 
 `scan_url` fetches the page with the platform's [SafeHttpClient](../../../docs/safe_http_client.md), with `allowed_ports => null` so the page scanner can reach dev sites on non-standard ports: every hop is checked and pinned, and the first 5 MB of the page (unpacked) are read, never more. What a page names is a stranger's text, so only plain host names go into the answer (`UrlSafetyValidator::isPlainHostName()`).
+
+### Query log
+
+A device's query log lists every site it looked up, so it is guarded more tightly than the device's own row:
+
+- **Reading it** takes the device's owner, or staff at `restricted:read` (level 8), as for another person's messages. `SdDevice::can_read_log()` is that rule, and anything that shows the log asks it. Staff at levels 6 and 7 see the device and its rules, not the log.
+- **Emptying it** takes the owner, or staff who may change the device (`personal:write`, level 8). Each time is written to the event log as `dns_query_log_erase`: who did it (the administrator, when one is logged in as the member), and in the note `user=` and `device=` for whose log it was. The row is written before the DNS server is asked and marked successful when it confirms, so an emptied log always has its row.
 
 ### Hard-block rules
 

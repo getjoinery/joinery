@@ -15,6 +15,7 @@
  * The web editor's page JS calls
  * POST /api/v1/action/dns_filtering/block_rule_add.
  *
+ * @version 1.3 - the plan asked is the device's owner's
  * @version 1.2 - the device's owner is checked before its always-on block is asked for
  * @version 1.1 - an Allow rule waits for Sunday on a device locked to Sundays (DeviceLock)
  * @version 1.0
@@ -78,8 +79,8 @@ function block_rule_add_logic(array $input): LogicResult{
 		$block = SdScheduledBlock::getOrCreateAlwaysOnBlock((int)$device->key);
 	}
 
-	// Feature gate
-	if (!SubscriptionTier::getUserFeature($session->get_user_id(), 'dns_filtering_scrolldaddy_custom_rules', false)) {
+	// Feature gate: the plan of the device's owner, whoever is signed in
+	if (!SubscriptionTier::getUserFeature((int)$device->get('sdd_usr_user_id'), 'dns_filtering_scrolldaddy_custom_rules', false)) {
 		return LogicResult::error('Custom rules are available on Premium and Pro plans.');
 	}
 
