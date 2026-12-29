@@ -24,7 +24,11 @@
  * statement of what they are signing (SignPasskey), and finish() checks
  * that signature before writing anything.
  *
- * @version 1.1.0
+ * What does not depend on a link (entries(), proofRun(), record(),
+ * allSigned(), documentState()) is shared with SignAlone, where the only
+ * signer is a signed-in admin.
+ *
+ * @version 1.2.0 - entries(), record() and allSigned() split out for SignAlone
  */
 class SignSigning {
 
@@ -136,7 +140,7 @@ class SignSigning {
 	}
 
 	/** The document step: the pages, this signer's boxes, and what others have already filled. */
-	private static function documentState(SignRequest $request, SignSigner $signer): array {
+	public static function documentState(SignRequest $request, SignSigner $signer): array {
 		$source = new File((int)$request->get('snr_fil_file_id_source'), true);
 		$today = self::today($request);
 		$mine = array();
@@ -267,11 +271,11 @@ class SignSigning {
 
 	/**
 	 * Everything Finish checks before the proof run, without writing: the
-	 * link may sign, the values against this signer's own boxes, the images.
-	 * Both Finish and a passkey signer's options call run it, so what the
-	 * passkey signs is what Finish then writes.
+	 * link may sign, and what was entered (entries()). Both Finish and a
+	 * passkey signer's options call run it, so what the passkey signs is what
+	 * Finish then writes.
 	 *
-	 * @return array{fields: array, values: array, signature: ?string, initials: ?string, how: string, values_sha256: string}
+	 * @return array as entries()
 	 * @throws SignRefusal
 	 */
 	public static function prepare(array $ctx, array $input): array {
@@ -280,8 +284,18 @@ class SignSigning {
 		$request = $ctx['request'];
 		if (!self::canSign($request, $signer, $link)) throw new SignRefusal('This document can no longer be signed with this link.');
 		if (!$link->get('snl_consent_time')) throw new SignRefusal('Agree to sign electronically first.');
+		return self::entries($request, $signer, $input);
+	}
 
-		// What was sent, against this signer's own boxes.
+	/**
+	 * What a signer entered, checked against their own boxes, and the images.
+	 * Writes nothing.
+	 *
+	 * @param array $input values, signature_png, initials_png, how: as finish()
+	 * @return array{fields: array, values: array, signature: ?string, initials: ?string, how: string, values_sha256: string}
+	 * @throws SignRefusal
+	 */
+	public static function entries(SignRequest $request, SignSigner $signer, array $input): array {
 		$fields = array();
 		foreach (SignRequests::fields((int)$request->key) as $field) {
 			if ((int)$field->get('snf_sns_sign_signer_id') === (int)$signer->key) $fields[(int)$field->key] = $field;
@@ -355,11 +369,6 @@ class SignSigning {
 		$signer = $ctx['signer'];
 		$request = $ctx['request'];
 		$p = self::prepare($ctx, $input);
-		$fields = $p['fields'];
-		$values = $p['values'];
-		$signature = $p['signature'];
-		$initials = $p['initials'];
-		$how = $p['how'];
 
 		// The proof run starts a subprocess, so the tries that reach it are
 		// counted per link. A finish refused above cost nothing and is not.
@@ -372,13 +381,12 @@ class SignSigning {
 
 		// A passkey signer's passkey signs the statement of exactly this.
 		$passkey = $signer->needsPasskey() ? SignPasskey::confirm($ctx, $p, $input['passkey'] ?? null) : null;
-		self::proofRun($fields, $values, $signature, $initials);
+		self::proofRun($p);
 
 		$request_id = (int)$request->key;
 		$signer_id = (int)$signer->key;
 		$link_id = (int)$link->key;
-		$values_sha256 = $p['values_sha256'];
-		$result = DbConnector::transaction(function ($db) use ($request_id, $signer_id, $link_id, $fields, $values, $signature, $initials, $how, $values_sha256, $passkey) {
+		$result = DbConnector::transaction(function ($db) use ($request_id, $signer_id, $link_id, $p, $passkey) {
 			// The checks above ran before the lock. Read it all again.
 			$request = SignRequests::lock($db, $request_id);
 			$signer = new SignSigner($signer_id, true);
@@ -387,7 +395,7 @@ class SignSigning {
 				throw new SignRefusal($signer->get('sns_status') === SignSigner::SIGNED
 					? 'You have already signed this document.' : 'This document can no longer be signed with this link.');
 			}
-			$proof_json = null;
+			$entry = array('link' => $link_id);
 			if ($signer->needsPasskey()) {
 				// Used once: the nonce the passkey signed must still be the link's, and goes now.
 				if ($passkey === null || !hash_equals((string)$link->get('snl_passkey_nonce'), $passkey['nonce'])) {
@@ -397,44 +405,14 @@ class SignSigning {
 				$link->set('snl_passkey_nonce_time', null);
 				$link->save();
 				$proof_json = SignPasskey::encode($passkey['proof']);
-			}
-			foreach ($fields as $id => $field) {
-				if (!array_key_exists($id, $values)) continue;
-				$field->set('snf_value', $values[$id]);
-				$field->save();
-			}
-			$now = gmdate('Y-m-d H:i:s');
-			$signer->set('sns_status', SignSigner::SIGNED);
-			$signer->set('sns_signed_time', $now);
-			$signer->set('sns_consent_time', (string)$link->get('snl_consent_time'));
-			if ($signature !== null) $signer->set('sns_signature_png', base64_encode($signature));
-			if ($initials !== null) $signer->set('sns_initials_png', base64_encode($initials));
-			$signer->set('sns_signature_how', $how);
-			$signer->set('sns_signed_ip', Sign::ip());
-			$signer->set('sns_signed_agent', Sign::agent());
-			if ($proof_json !== null) $signer->set('sns_passkey_proof', $proof_json);
-			$signer->save();
-			$entry = array(
-				'how'              => $how,
-				'initials_sha256'  => $initials !== null ? hash('sha256', $initials) : null,
-				'link'             => $link_id,
-				'signature_sha256' => $signature !== null ? hash('sha256', $signature) : null,
-				'values_sha256'    => $values_sha256,
-			);
-			if ($proof_json !== null) {
+				$signer->set('sns_passkey_proof', $proof_json);
 				$entry['passkey_credential'] = (string)$passkey['proof']['credential_id'];
 				$entry['passkey_proof_sha256'] = hash('sha256', $proof_json);
 			}
-			SignLog::append($request_id, $signer_id, 'signed', $entry);
+			self::record($request, $signer, $p, (string)$link->get('snl_consent_time'), $entry);
 
-			$left = SignTurns::current($request);
-			if (!$left) {
-				$all = SignLog::append($request_id, null, 'all_signed', array(), false);
-				$request->set('snr_all_signed_hash', (string)$all->get('sne_hash'));
-				$request->set('snr_status', SignRequest::FINISHING);
-				$request->set('snr_finish_attempts', 0);
-				$request->set('snr_finish_after_time', $now);
-				$request->save();
+			if (!SignTurns::current($request)) {
+				self::allSigned($request, time());
 				return array('all_signed' => true, 'due' => array());
 			}
 			return array('all_signed' => false, 'due' => SignTurns::inviteDue($request));
@@ -445,6 +423,52 @@ class SignSigning {
 		SignMail::invitations($request, $result['due']);
 		SignalBus::dispatch('sign.signed', SignRequests::signal($request));
 		return array('all_signed' => $result['all_signed']);
+	}
+
+	/**
+	 * Write a signer's entries and images, mark them signed and log it.
+	 * Inside the caller's transaction, with the request locked and $p checked
+	 * (entries(), proofRun()).
+	 *
+	 * @param array $p entries()'s answer
+	 * @param array $entry what else the `signed` log entry says
+	 */
+	public static function record(SignRequest $request, SignSigner $signer, array $p, string $consent_time, array $entry): void {
+		foreach ($p['fields'] as $id => $field) {
+			if (!array_key_exists($id, $p['values'])) continue;
+			$field->set('snf_value', $p['values'][$id]);
+			$field->save();
+		}
+		$signer->set('sns_status', SignSigner::SIGNED);
+		$signer->set('sns_signed_time', gmdate('Y-m-d H:i:s'));
+		$signer->set('sns_consent_time', $consent_time);
+		if ($p['signature'] !== null) $signer->set('sns_signature_png', base64_encode($p['signature']));
+		if ($p['initials'] !== null) $signer->set('sns_initials_png', base64_encode($p['initials']));
+		$signer->set('sns_signature_how', $p['how']);
+		$signer->set('sns_signed_ip', Sign::ip());
+		$signer->set('sns_signed_agent', Sign::agent());
+		$signer->save();
+		SignLog::append((int)$request->key, (int)$signer->key, 'signed', $entry + array(
+			'how'              => $p['how'],
+			'initials_sha256'  => $p['initials'] !== null ? hash('sha256', $p['initials']) : null,
+			'signature_sha256' => $p['signature'] !== null ? hash('sha256', $p['signature']) : null,
+			'values_sha256'    => $p['values_sha256'],
+		));
+	}
+
+	/**
+	 * Nobody is left to sign: log it and hand the request to the finisher.
+	 * Inside the caller's transaction, with the request locked.
+	 *
+	 * @param int $finish_from the moment from which the task may make the finished PDF
+	 */
+	public static function allSigned(SignRequest $request, int $finish_from): void {
+		$all = SignLog::append((int)$request->key, null, 'all_signed', array(), false);
+		$request->set('snr_all_signed_hash', (string)$all->get('sne_hash'));
+		$request->set('snr_status', SignRequest::FINISHING);
+		$request->set('snr_finish_attempts', 0);
+		$request->set('snr_finish_after_time', gmdate('Y-m-d H:i:s', $finish_from));
+		$request->save();
 	}
 
 	/**
@@ -474,8 +498,13 @@ class SignSigning {
 	 * this signer's images and texts. A picture the writer cannot read, or a
 	 * character it cannot print, is refused to the person who can fix it, and
 	 * never breaks the finished document for everyone later.
+	 *
+	 * @param array $p entries()'s answer
+	 * @throws SignRefusal
 	 */
-	private static function proofRun(array $fields, array $values, ?string $signature, ?string $initials): void {
+	public static function proofRun(array $p): void {
+		$signature = $p['signature'];
+		$initials = $p['initials'];
 		$images = array();
 		$marks = array();
 		if ($signature !== null) {
@@ -489,8 +518,8 @@ class SignSigning {
 		// Every value is proofed: 70 to a page, as many pages as that takes.
 		$page = 1;
 		$y = 120;
-		foreach ($values as $id => $value) {
-			if ($value === '' || $fields[$id]->get('snf_kind') === SignField::CHECKBOX) continue;
+		foreach ($p['values'] as $id => $value) {
+			if ($value === '' || $p['fields'][$id]->get('snf_kind') === SignField::CHECKBOX) continue;
 			if ($y > 750) { $page++; $y = 40; }
 			$marks[] = array('page' => $page, 'kind' => 'text', 'text' => $value, 'x' => 36, 'y' => $y, 'size' => 8);
 			$y += 10;

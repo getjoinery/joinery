@@ -8,6 +8,7 @@
  *
  * See plugins/sign/docs/overview.md.
  *
+ * @version 1.2.0 - NOT_FOR
  * @version 1.1.0 - authorizeUpload(), maxUploadBytes() and uploadRestrictions(), named in plugin.json (contract upload_purpose)
  * @version 1.0.0
  */
@@ -30,6 +31,9 @@ class Sign {
 	const SIGNATURE_SIZE = array(600, 200);
 	const INITIALS_SIZE = array(300, 200);
 	const MAX_EXPIRE_DAYS = 365;
+
+	/** Said before a document is sent, and before an only signer signs. */
+	const NOT_FOR = 'Not for wills, family law papers, court documents, or eviction and foreclosure notices. Some documents must be signed on paper.';
 
 	const STORED_SOURCE_NAME = 'sign-source.pdf';
 	const STORED_FINAL_NAME = 'sign-final.pdf';

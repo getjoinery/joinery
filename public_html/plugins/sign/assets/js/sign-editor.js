@@ -12,7 +12,12 @@
  * whole layout). A person or box made here carries a key of the browser's own
  * until the save answers with its row id.
  *
- * @version 1.1.0
+ * "I am the only signer" (S.only_signer) leaves the document, its title and
+ * its boxes: everything about other people and sending is hidden, every box is
+ * the signed-in admin's (boot.me), and the button goes to the page where they
+ * sign it (admin_sign_alone).
+ *
+ * @version 1.2.0 - I am the only signer
  */
 (function () {
 	'use strict';
@@ -134,6 +139,7 @@
 
 	function changed() {
 		dirty = true;
+		clear(sendPanel);      // what it said was about the draft before this change
 		say('Saving…');
 		clearTimeout(saveTimer);
 		saveTimer = setTimeout(save, 700);
@@ -145,6 +151,7 @@
 			title: S.title,
 			message: S.message,
 			in_order: S.in_order ? 1 : 0,
+			only_signer: S.only_signer ? 1 : 0,
 			expire_days: S.expire_days,
 			remind_days: S.remind_days,
 			signers: S.signers.map(function (s) {
@@ -344,7 +351,7 @@
 			showHint();
 			return;
 		}
-		toolsEl.appendChild(el('p', { class: 'jy-sign-hint', text: 'Boxes for ' + (person.name || 'this signer') + ':' }));
+		toolsEl.appendChild(el('p', { class: 'jy-sign-hint', text: S.only_signer ? 'Pick a box, then click the document where it goes:' : 'Boxes for ' + (person.name || 'this signer') + ':' }));
 		var bar = el('div', { class: 'jy-sign-toolbar' });
 		KINDS.forEach(function (k) {
 			bar.appendChild(el('button', {
@@ -370,7 +377,7 @@
 		}
 		var person = signerByKey(f.signer);
 		boxPanel.appendChild(el('h3', { text: kindInfo(f.kind).label + ' box' }));
-		boxPanel.appendChild(el('p', { class: 'jy-sign-hint', text: 'For ' + ((person && person.name) || 'a signer') + ', page ' + f.page + '.' }));
+		boxPanel.appendChild(el('p', { class: 'jy-sign-hint', text: S.only_signer ? 'Page ' + f.page + '.' : 'For ' + ((person && person.name) || 'a signer') + ', page ' + f.page + '.' }));
 		var signers = S.signers.filter(function (s) { return s.role === 'signer'; });
 		if (signers.length > 1) {
 			var pick = el('select', { class: 'form-control', 'aria-label': 'Signer' });
@@ -598,6 +605,51 @@
 		}
 	});
 
+	// ---- the only signer ---------------------------------------------------
+
+	/** Everyone else comes off the draft, and every box becomes the signed-in admin's. */
+	function takeAllBoxes() {
+		var mine = S.signers.filter(isMe)[0] || S.signers[0] || { key: newKey('s'), status: 'waiting' };
+		mine.role = 'signer';
+		mine.name = boot.me.name;
+		mine.email = boot.me.email;
+		mine.order = 1;
+		mine.passkey = false;
+		S.signers = [mine];
+		S.fields.forEach(function (f) { f.signer = mine.key; });
+		activeSigner = mine.key;
+	}
+
+	function isMe(person) {
+		return person.role === 'signer' && person.email.trim().toLowerCase() === boot.me.email;
+	}
+
+	function setOnlySigner(on) {
+		if (on) {
+			var others = S.signers.filter(function (s) { return !isMe(s) && (s.name || s.email); });
+			if (others.length && !window.confirm('Take ' + others.map(function (s) { return s.name || s.email; }).join(', ') + ' off this document? Their boxes stay, and become yours.')) {
+				onlySignerBox.checked = false;
+				return;
+			}
+			takeAllBoxes();
+		}
+		S.only_signer = on;
+		changed();
+		showMode();
+		renderPeople();
+		renderTools();
+		renderBoxPanel();
+	}
+
+	/** Show what the draft needs: everything for sending, or only the boxes for an only signer. */
+	function showMode() {
+		peopleSection.hidden = S.only_signer;
+		optionsSection.hidden = S.only_signer;
+		titleWords.textContent = S.only_signer ? 'Title' : 'Title, shown to signers';
+		goButton.textContent = S.only_signer ? 'Sign now' : 'Send…';
+		clear(sendPanel);
+	}
+
 	// ---- sending -----------------------------------------------------------
 
 	function openSend() {
@@ -615,8 +667,12 @@
 			}
 			clear(sendPanel);
 			if (answer.problems.length) {
-				sendPanel.appendChild(el('p', { class: 'jy-sign-problem', text: 'Before this can be sent:' }));
+				sendPanel.appendChild(el('p', { class: 'jy-sign-problem', text: S.only_signer ? 'Before you can sign:' : 'Before this can be sent:' }));
 				sendPanel.appendChild(el('ul', { class: 'jy-sign-problems' }, answer.problems.map(function (text) { return el('li', { text: text }); })));
+				return;
+			}
+			if (answer.sign_url) {
+				window.location.href = answer.sign_url;
 				return;
 			}
 			var signers = S.signers.filter(function (s) { return s.role === 'signer'; });
@@ -646,36 +702,46 @@
 
 	var side = el('div', { class: 'jy-sign-side' });
 	S.warnings.forEach(function (text) { side.appendChild(el('p', { class: 'jy-sign-note', text: text })); });
-	side.appendChild(labelled('Title, shown to signers', input(S.title, { maxlength: 200 }, function (v) { S.title = v; changed(); })));
+	var titleField = labelled('Title', input(S.title, { maxlength: 200 }, function (v) { S.title = v; changed(); }));
+	var titleWords = titleField.firstChild;
+	side.appendChild(titleField);
+	var onlySigner = check('I am the only signer', S.only_signer, setOnlySigner);
+	var onlySignerBox = onlySigner.firstChild;
+	side.appendChild(onlySigner);
+	var peopleSection = el('div');
 	var note = el('textarea', { class: 'form-control', rows: 3, maxlength: 2000 });
 	note.value = S.message;
 	note.addEventListener('input', function () { S.message = note.value; changed(); });
-	side.appendChild(labelled('Note in the invitation (optional)', note));
-	side.appendChild(el('h3', { text: 'Who signs' }));
-	side.appendChild(peopleEl);
-	side.appendChild(check('Sign in order, one group at a time', S.in_order, function (v) { S.in_order = v; changed(); renderPeople(); }));
+	peopleSection.appendChild(labelled('Note in the invitation (optional)', note));
+	peopleSection.appendChild(el('h3', { text: 'Who signs' }));
+	peopleSection.appendChild(peopleEl);
+	peopleSection.appendChild(check('Sign in order, one group at a time', S.in_order, function (v) { S.in_order = v; changed(); renderPeople(); }));
+	side.appendChild(peopleSection);
 	side.appendChild(el('h3', { text: 'Boxes' }));
 	side.appendChild(toolsEl);
 	side.appendChild(boxPanel);
-	side.appendChild(el('h3', { text: 'Options' }));
-	side.appendChild(labelled('Days until it expires', input(S.expire_days, { type: 'number', min: 1, max: limits.expire_days }, function (v) {
+	var optionsSection = el('div', {}, [el('h3', { text: 'Options' })]);
+	optionsSection.appendChild(labelled('Days until it expires', input(S.expire_days, { type: 'number', min: 1, max: limits.expire_days }, function (v) {
 		S.expire_days = Math.max(1, Math.min(limits.expire_days, parseInt(v, 10) || 1));
 		changed();
 	})));
-	side.appendChild(labelled('Remind every (days, 0 for never)', input(S.remind_days, { type: 'number', min: 0, max: limits.expire_days }, function (v) {
+	optionsSection.appendChild(labelled('Remind every (days, 0 for never)', input(S.remind_days, { type: 'number', min: 0, max: limits.expire_days }, function (v) {
 		S.remind_days = Math.max(0, Math.min(limits.expire_days, parseInt(v, 10) || 0));
 		changed();
 	})));
-	side.appendChild(el('div', { class: 'jy-sign-actions' }, [
-		el('button', { type: 'button', class: 'btn btn-primary', text: 'Send…', on: { click: openSend } }),
-		statusEl
-	]));
+	side.appendChild(optionsSection);
+	var goButton = el('button', { type: 'button', class: 'btn btn-primary', on: { click: openSend } });
+	side.appendChild(el('div', { class: 'jy-sign-actions' }, [goButton, statusEl]));
 	side.appendChild(sendPanel);
 
 	var main = el('div', { class: 'jy-sign-main' }, [hintEl, pagesEl]);
 	root.appendChild(main);
 	root.appendChild(side);
 
+	if (S.only_signer) {
+		takeAllBoxes();      // whoever opens the draft is the one who signs it
+	}
+	showMode();
 	renderPeople();
 	renderTools();
 	say('All changes saved');

@@ -7,9 +7,12 @@
  * the editor fills its send step. With `confirm` the request is frozen and
  * the first signers are invited.
  *
+ * For a draft whose only signer is the admin, the check also answers
+ * `sign_url`, where they sign it, and `confirm` is refused: nothing is sent.
+ *
  * Needs an admin (level 8).
  *
- * @version 1.0.0
+ * @version 1.1.0 - sign_url for an only signer
  */
 
 function request_send_logic(array $input): LogicResult {
@@ -19,6 +22,10 @@ function request_send_logic(array $input): LogicResult {
 			throw new SignRefusal('This request has already been sent.');
 		}
 		if (empty($input['confirm'])) {
+			if ($request->onlySigner()) {
+				return array('problems' => SignAlone::problems($request), 'notes' => array(), 'sent' => false,
+					'sign_url' => '/plugins/sign/admin/admin_sign_alone?id=' . (int)$request->key);
+			}
 			return SignRequests::sendCheck($request) + array('sent' => false);
 		}
 		$request = SignRequests::send($request, $user_id);

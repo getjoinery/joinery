@@ -2,11 +2,12 @@
 /**
  * SignFinisher - makes the finished PDF once everyone has signed.
  *
- * Called only by the task (SignSweep), never in a signer's request. The
- * finished PDF is the document as sent with each filled box stamped onto it,
- * then a certificate page that says who did what and when, and a seal that
- * makes any later change detectable. It all goes through PdfWriter; nothing
- * here touches a PDF.
+ * Called by the task (SignSweep), never in a signer's request; and by
+ * SignAlone, for the admin who has just signed as the only signer and is
+ * waiting for it. The finished PDF is the document as sent with each filled
+ * box stamped onto it, then a certificate page that says who did what and
+ * when, and a seal that makes any later change detectable. It all goes through
+ * PdfWriter; nothing here touches a PDF.
  *
  * The certificate is bounded, so no signer and no long-running request can
  * make it too big to finish: it lists at most MAX_EVENTS entries.
@@ -17,7 +18,7 @@
  * the task stops and an admin's "Try again" starts it over. Nothing a signer
  * did is lost either way: the values, the images and the log are all stored.
  *
- * @version 1.1.0
+ * @version 1.2.0 - $waiting, and the certificate of a request that was never sent
  */
 class SignFinisher {
 
@@ -35,9 +36,10 @@ class SignFinisher {
 	/**
 	 * Try to finish one request.
 	 *
+	 * @param bool $waiting the person to tell is waiting for this very answer
 	 * @return string 'completed', 'unavailable', 'failed', or 'skipped' (not due, or no longer finishing)
 	 */
-	public static function finish(SignRequest $request): string {
+	public static function finish(SignRequest $request, bool $waiting = false): string {
 		$id = (int)$request->key;
 		if ($request->status() !== SignRequest::FINISHING || (int)$request->get('snr_finish_attempts') >= self::MAX_ATTEMPTS) return 'skipped';
 
@@ -90,7 +92,7 @@ class SignFinisher {
 		if (!$done) return 'skipped';
 
 		$request->load();
-		self::announce($request, $made['bytes']);
+		self::announce($request, $made['bytes'], $waiting);
 		return 'completed';
 	}
 
@@ -99,28 +101,36 @@ class SignFinisher {
 	 * not had them. Each mail carries a send-once key, so a run that died
 	 * part-way repeats none of them; the task calls this again for any
 	 * completed request still owed.
+	 *
+	 * A request with an only signer is never mailed: they download it. They
+	 * get the on-site notification unless they are waiting for the answer.
 	 */
-	public static function announce(SignRequest $request, ?string $pdf = null): void {
-		$id = (int)$request->key;
+	public static function announce(SignRequest $request, ?string $pdf = null, bool $waiting = false): void {
 		if ($request->status() !== SignRequest::COMPLETED || $request->get('snr_completed_mail_time')) return;
-		if ($pdf === null) {
-			$file = new File((int)$request->get('snr_fil_file_id_final'), true);
-			$pdf = $file->read_bytes();
-			if (!is_string($pdf) || $pdf === '') return;   // storage is away; the next run tries again
-		}
-		$tokens = array();
-		foreach (SignTurns::signers($id, true) as $person) {
-			$minted = SignLink::mint($person);
-			$tokens[(int)$person->key] = $minted['token'];
-		}
-		SignMail::completed($request, $pdf, $tokens);
+		if (!$request->onlySigner() && !self::mailFinished($request, $pdf)) return;
 		$request->set('snr_completed_mail_time', gmdate('Y-m-d H:i:s'));
 		$request->save();
 
 		$payload = SignRequests::signal($request);
-		$sender = SignPeople::liveSender($request);
+		$sender = $waiting ? null : SignPeople::liveSender($request);
 		if ($sender !== null) $payload['recipients'] = array((int)$sender->key);
 		SignalBus::dispatch('sign.completed', $payload);
+	}
+
+	/** Mail the finished PDF to everyone. False when it could not be read; the next run tries again. */
+	private static function mailFinished(SignRequest $request, ?string $pdf): bool {
+		if ($pdf === null) {
+			$file = new File((int)$request->get('snr_fil_file_id_final'), true);
+			$pdf = $file->read_bytes();
+			if (!is_string($pdf) || $pdf === '') return false;   // storage is away
+		}
+		$tokens = array();
+		foreach (SignTurns::signers((int)$request->key, true) as $person) {
+			$minted = SignLink::mint($person);
+			$tokens[(int)$person->key] = $minted['token'];
+		}
+		SignMail::completed($request, $pdf, $tokens);
+		return true;
 	}
 
 	/** A failed try: logged, counted, and the next one put off. */
@@ -215,7 +225,7 @@ class SignFinisher {
 			'marks'  => $marks,
 			'title'  => (string)$request->get('snr_title'),
 			'seal'   => true,
-			'seal_reason' => 'Signed by all parties',
+			'seal_reason' => $request->onlySigner() ? 'Signed by the only signer' : 'Signed by all parties',
 		);
 	}
 
@@ -229,6 +239,7 @@ class SignFinisher {
 		$id = (int)$request->key;
 		$e = function ($text): string { return htmlspecialchars((string)$text, ENT_QUOTES, 'UTF-8'); };
 		$host = (string)parse_url(LibraryFunctions::get_absolute_url('/'), PHP_URL_HOST);
+		$alone = $request->onlySigner();
 
 		$events = array();
 		foreach (new MultiSignEvent(array('sne_snr_sign_request_id' => $id), array('sne_sign_event_id' => 'ASC')) as $event) $events[] = $event;
@@ -250,10 +261,11 @@ class SignFinisher {
 			. '<p><b>' . $e($request->get('snr_title')) . '</b><br>Request ' . $id . ' at ' . $e($host) . '</p>';
 
 		$h .= '<h3>The document</h3><table border="1" cellpadding="3">'
-			. '<tr><td width="30%">Fingerprint as sent (SHA-256)</td><td width="70%">' . $e($request->get('snr_source_sha256')) . '</td></tr>'
+			. '<tr><td width="30%">Fingerprint ' . ($alone ? 'before signing' : 'as sent') . ' (SHA-256)</td><td width="70%">' . $e($request->get('snr_source_sha256')) . '</td></tr>'
 			. '<tr><td>Pages</td><td>' . count($request->pages()) . '</td></tr>'
-			. '<tr><td>Sent</td><td>' . $e($request->get('snr_sent_time') ? gmdate('Y-m-d H:i:s', strtotime($request->get('snr_sent_time') . ' UTC')) : '')
-			. ' by ' . $e($sent['sender_name'] ?? 'an admin') . (isset($sent['sender_email']) ? ' (' . $e($sent['sender_email']) . ')' : '') . '</td></tr>'
+			. '<tr><td>Sent</td><td>' . ($alone ? 'Not sent: signed on ' . $e($host) . ' by its only signer'
+				: $e($request->get('snr_sent_time') ? gmdate('Y-m-d H:i:s', strtotime($request->get('snr_sent_time') . ' UTC')) : '')
+					. ' by ' . $e($sent['sender_name'] ?? 'an admin') . (isset($sent['sender_email']) ? ' (' . $e($sent['sender_email']) . ')' : '')) . '</td></tr>'
 			. '</table>';
 
 		$h .= '<h3>Signers</h3>';
@@ -264,7 +276,8 @@ class SignFinisher {
 			$h .= '<table border="1" cellpadding="3">'
 				. '<tr><td width="30%"><b>' . $e($signer->get('sns_name')) . '</b></td><td width="70%">' . $e($signer->get('sns_email')) . '</td></tr>'
 				. '<tr><td>Signature</td><td>' . $e($how) . '</td></tr>'
-				. '<tr><td>Opened the document</td><td>' . $e($acts[$sid]['link_opened'] ?? 'not recorded') . '</td></tr>'
+				. ($alone ? '<tr><td>Signed in as</td><td>Account ' . (int)$signer->get('sns_usr_user_id') . ' on ' . $e($host) . '</td></tr>'
+					: '<tr><td>Opened the document</td><td>' . $e($acts[$sid]['link_opened'] ?? 'not recorded') . '</td></tr>')
 				. '<tr><td>Agreed to sign electronically</td><td>' . $e($acts[$sid]['consented'] ?? 'not recorded') . '</td></tr>'
 				. '<tr><td>Signed</td><td>' . $e($acts[$sid]['signed'] ?? 'not recorded') . '</td></tr>';
 			$proof = SignPasskey::decode($signer);

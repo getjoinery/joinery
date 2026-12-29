@@ -9,15 +9,18 @@
  * Returns the saved state, with `keys` and `field_keys`: the row id each of
  * the browser's own signer and box keys became.
  *
+ * With `only_signer` on, the one signer is the admin saving it, by their
+ * account, and every box is theirs; `signers` is not read.
+ *
  * Draft only. Needs an admin (level 8).
  *
- * @version 1.1.0
+ * @version 1.2.0 - only_signer
  */
 
 function request_save_logic(array $input): LogicResult {
 	return SignAction::sender(function (int $user_id) use ($input) {
 		$request = Sign::request($input['request_id'] ?? 0);
-		return SignRequests::save($request, $input);
+		return SignRequests::save($request, $input, $user_id);
 	});
 }
 
@@ -32,6 +35,7 @@ function request_save_logic_descriptor(): array {
 			'title'       => array('type' => 'string', 'required' => false, 'label' => 'Title'),
 			'message'     => array('type' => 'text', 'required' => false, 'label' => 'Note to signers'),
 			'in_order'    => array('type' => 'bool', 'required' => false, 'label' => 'Sign in order'),
+			'only_signer' => array('type' => 'bool', 'required' => false, 'label' => 'I am the only signer'),
 			'expire_days' => array('type' => 'int', 'required' => false, 'label' => 'Days until it expires'),
 			'remind_days' => array('type' => 'int', 'required' => false, 'label' => 'Remind every (days)'),
 			// Each item's shape is declared: an item's undeclared keys do not

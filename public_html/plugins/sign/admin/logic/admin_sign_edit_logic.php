@@ -5,7 +5,7 @@
  * A request that has been sent has no editor; its address goes to the status
  * page instead.
  *
- * @version 1.0.0
+ * @version 1.1.0 - who the signed-in admin is, for "I am the only signer"
  */
 
 function admin_sign_edit_logic(array $input): LogicResult {
@@ -34,7 +34,9 @@ function admin_sign_edit_logic(array $input): LogicResult {
 				'size_min'    => SignField::SIZE_MIN,
 				'size_max'    => SignField::SIZE_MAX,
 			),
-			'not_for'  => 'Not for wills, family law papers, court documents, or eviction and foreclosure notices. Some documents must be signed on paper.',
+			'not_for'  => Sign::NOT_FOR,
+			// Who signs when "I am the only signer" is ticked.
+			'me'       => SignAlone::identity((int)$session->get_user_id()),
 		),
 	));
 }

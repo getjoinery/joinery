@@ -102,6 +102,7 @@
         "/plugins/mailbox/admin/admin_mailbox_imap_edit",
         "/plugins/mailbox/admin/admin_mailbox_message",
         "/plugins/mailbox/admin/admin_mailbox_reader",
+        "/plugins/sign/admin/admin_sign_alone",
         "/plugins/sign/admin/admin_sign_edit",
         "/plugins/sign/admin/admin_sign_view",
         "/plugins/store/admin/admin_coupon_code",

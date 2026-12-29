@@ -13,7 +13,7 @@
  *
  * See plugins/sign/docs/overview.md.
  *
- * @version 1.0.0
+ * @version 1.1.0 - snr_only_signer
  */
 class SignRequest extends SystemBase {
 
@@ -42,6 +42,8 @@ class SignRequest extends SystemBase {
 		'snr_status'             => array('type' => 'varchar(16)', 'is_nullable' => false, 'default' => self::DRAFT, 'index' => true,
 			'allowed_values' => self::STATUSES),
 		'snr_in_order'           => array('type' => 'bool', 'is_nullable' => false, 'default' => false),
+		// Never sent: the admin at the editor signs it there and then (SignAlone).
+		'snr_only_signer'        => array('type' => 'bool', 'is_nullable' => false, 'default' => false),
 		// The normalized PDF, and the finished one.
 		'snr_fil_file_id_source' => array('type' => 'int8', 'is_nullable' => true),
 		'snr_fil_file_id_final'  => array('type' => 'int8', 'is_nullable' => true),
@@ -84,6 +86,11 @@ class SignRequest extends SystemBase {
 
 	function prepare() {
 		if (mb_strlen((string)$this->get('snr_message')) > 2000) throw new DisplayableUserException('The note is at most 2,000 characters.');
+	}
+
+	/** Whether the admin who signs is the only signer, so nothing is ever sent (SignAlone). */
+	public function onlySigner(): bool {
+		return (bool)$this->get('snr_only_signer');
 	}
 
 	public function status(): string {

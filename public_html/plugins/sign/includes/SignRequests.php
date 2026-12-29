@@ -7,7 +7,9 @@
  * which has already checked the session's level; each save is checked again
  * by its model.
  *
- * @version 1.1.0
+ * A draft marked "I am the only signer" is never sent; SignAlone signs it.
+ *
+ * @version 1.2.0 - the only-signer mark; layoutProblems()
  */
 class SignRequests {
 
@@ -173,6 +175,7 @@ class SignRequests {
 			'title'       => (string)$request->get('snr_title'),
 			'message'     => (string)$request->get('snr_message'),
 			'in_order'    => (bool)$request->get('snr_in_order'),
+			'only_signer' => $request->onlySigner(),
 			'expire_days' => (int)$request->get('snr_expire_days'),
 			'remind_days' => (int)$request->get('snr_remind_days'),
 			'pages'       => $request->pages(),
@@ -191,16 +194,21 @@ class SignRequests {
 	 * with real ids, plus `keys` and `field_keys`: the row id each of the
 	 * browser's signer and box keys became.
 	 *
+	 * On a draft marked for an only signer, that signer is the admin saving
+	 * it, by their account: the people the browser sent are not read, and
+	 * every box is theirs.
+	 *
+	 * @param int $user_id the admin saving it
 	 * @throws SignRefusal
 	 */
-	public static function save(SignRequest $request, array $input): array {
+	public static function save(SignRequest $request, array $input, int $user_id): array {
 		$people = array_values(array_filter((array)($input['signers'] ?? array()), 'is_array'));
 		$boxes = array_values(array_filter((array)($input['fields'] ?? array()), 'is_array'));
 		if (count($people) > Sign::MAX_PEOPLE) throw new SignRefusal('A request has at most ' . Sign::MAX_PEOPLE . ' signers and copy recipients together.');
 		if (count($boxes) > Sign::MAX_BOXES) throw new SignRefusal('A request has at most ' . number_format(Sign::MAX_BOXES) . ' boxes.');
 		$id = (int)$request->key;
 
-		return DbConnector::transaction(function ($db) use ($id, $input, $people, $boxes) {
+		return DbConnector::transaction(function ($db) use ($id, $input, $people, $boxes, $user_id) {
 			$request = self::lockDraft($db, $id);
 			$pages = $request->pages();
 
@@ -218,7 +226,14 @@ class SignRequests {
 			if (array_key_exists('remind_days', $input)) {
 				$request->set('snr_remind_days', max(0, min(Sign::MAX_EXPIRE_DAYS, (int)$input['remind_days'])));
 			}
+			if (array_key_exists('only_signer', $input)) $request->set('snr_only_signer', !empty($input['only_signer']));
 			if ($request->has_unsaved_changes()) $request->save();
+
+			if ($request->onlySigner()) {
+				$me = array('key' => (string)($people[0]['key'] ?? 'me'), 'role' => SignSigner::ROLE_SIGNER, 'order' => 1) + SignAlone::identity($user_id);
+				$people = array($me);
+				foreach ($boxes as $n => $unused) $boxes[$n]['signer'] = $me['key'];
+			}
 
 			// People first: a box names its signer.
 			$have = array();
@@ -371,6 +386,32 @@ class SignRequests {
 	// ------------------------------------------------------------------
 
 	/**
+	 * What is wrong with the document's pages and boxes, whoever signs it:
+	 * past a limit, or a box that is not inside its page.
+	 *
+	 * @param SignField[] $fields
+	 * @return string[]
+	 */
+	public static function layoutProblems(SignRequest $request, array $fields): array {
+		$problems = array();
+		$pages = $request->pages();
+		if (count($fields) > Sign::MAX_BOXES) $problems[] = 'There are more than ' . number_format(Sign::MAX_BOXES) . ' boxes.';
+		if (count($pages) < 1 || count($pages) > Sign::MAX_PAGES) $problems[] = 'The document has ' . count($pages) . ' pages; the most is ' . Sign::MAX_PAGES . '.';
+		foreach ($fields as $field) {
+			$page = (int)$field->get('snf_page');
+			$size = $pages[$page - 1] ?? null;
+			$x = (float)$field->get('snf_x'); $y = (float)$field->get('snf_y');
+			$w = (float)$field->get('snf_w'); $h = (float)$field->get('snf_h');
+			if ($size === null || $w <= 0 || $h <= 0 || $x < 0 || $y < 0
+				|| $x + $w > (float)$size['width'] + 0.01 || $y + $h > (float)$size['height'] + 0.01) {
+				$problems[] = 'A box on page ' . $page . ' is not inside its page. Move it or remove it.';
+				break;
+			}
+		}
+		return $problems;
+	}
+
+	/**
 	 * What stops a draft being sent, and what the sender should know first.
 	 *
 	 * @return array{problems: string[], notes: string[]}
@@ -388,24 +429,13 @@ class SignRequests {
 		}
 
 		$id = (int)$request->key;
-		$pages = $request->pages();
 		$people = SignTurns::signers($id, true);
 		$fields = self::fields($id);
 		if (count($people) > Sign::MAX_PEOPLE) $problems[] = 'There are more than ' . Sign::MAX_PEOPLE . ' signers and copy recipients.';
-		if (count($fields) > Sign::MAX_BOXES) $problems[] = 'There are more than ' . number_format(Sign::MAX_BOXES) . ' boxes.';
-		if (count($pages) < 1 || count($pages) > Sign::MAX_PAGES) $problems[] = 'The document has ' . count($pages) . ' pages; the most is ' . Sign::MAX_PAGES . '.';
+		$problems = array_merge($problems, self::layoutProblems($request, $fields));
 
 		$signature_boxes = array();
 		foreach ($fields as $field) {
-			$page = (int)$field->get('snf_page');
-			$size = $pages[$page - 1] ?? null;
-			$x = (float)$field->get('snf_x'); $y = (float)$field->get('snf_y');
-			$w = (float)$field->get('snf_w'); $h = (float)$field->get('snf_h');
-			if ($size === null || $w <= 0 || $h <= 0 || $x < 0 || $y < 0
-				|| $x + $w > (float)$size['width'] + 0.01 || $y + $h > (float)$size['height'] + 0.01) {
-				$problems[] = 'A box on page ' . $page . ' is not inside its page. Move it or remove it.';
-				break;
-			}
 			if ($field->get('snf_kind') === SignField::SIGNATURE) $signature_boxes[(int)$field->get('snf_sns_sign_signer_id')] = true;
 		}
 
@@ -463,6 +493,7 @@ class SignRequests {
 
 		$due = DbConnector::transaction(function ($db) use ($id, $user_id, $zone, $sender) {
 			$request = self::lockDraft($db, $id);
+			if ($request->onlySigner()) throw new SignRefusal('You are the only signer, so there is nobody to send this to. Sign it, or untick "I am the only signer".');
 			$check = self::sendCheck($request);
 			if ($check['problems']) throw new SignRefusal(implode(' ', $check['problems']));
 
@@ -687,6 +718,7 @@ class SignRequests {
 			$copy->set('snr_title', (string)$from->get('snr_title'));
 			$copy->set('snr_message', (string)$from->get('snr_message'));
 			$copy->set('snr_in_order', (bool)$from->get('snr_in_order'));
+			$copy->set('snr_only_signer', $from->onlySigner());
 			$copy->set('snr_fil_file_id_source', (int)$file->key);
 			$copy->set('snr_upload_sha256', (string)$from->get('snr_upload_sha256'));
 			$copy->set('snr_pages', $from->pages());

@@ -439,6 +439,7 @@ $rule_permitted = array(
 	'plugins/mailbox/logic/mail_import_select_logic.php' => 'writing an import selection after maySteer checked the caller started the run, or may change it',
 	'plugins/sign/data/sign_requests_class.php' => 'a request\'s permanent delete removes its two stored documents, after the request\'s own permanent-delete rule admitted the caller',
 	'plugins/sign/includes/SignAction.php' => 'a signer with no account opens, consents, signs, declines or downloads: the link\'s token was looked up and checked first (SignSigning::resolve)',
+	'plugins/sign/includes/SignAlone.php' => 'an admin signs a draft whose only signer they are: the session\'s level was checked, the signature is the caller\'s own, and the finished PDF is made from it',
 	'plugins/mailbox/logic/mail_import_undo_logic.php' => 'reversing an import after maySteer checked the caller started the run, or may change it',
 	'plugins/joinery_calls/includes/Calls.php' => 'a call\'s rooms, participants and handshake messages, after the link\'s code, the tab\'s token or the room\'s starter was checked; a guest has no identity for the model check to read',
 	'plugins/messenger/includes/MessengerUploads.php' => 'a member\'s own upload that no message carries, deleted as they take it out of the composer (owner, source and use checked)',

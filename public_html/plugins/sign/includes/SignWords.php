@@ -6,7 +6,7 @@
  * One place, so the admin's page, the signer's page and the finished PDF use
  * the same words for the same thing.
  *
- * @version 1.1.0
+ * @version 1.2.0 - the only_signer entry
  */
 class SignWords {
 
@@ -51,6 +51,8 @@ class SignWords {
 				return isset($detail['copied_from']) ? 'Draft copied from request ' . $detail['copied_from'] : 'Draft made from an uploaded PDF';
 			case 'sent':
 				return 'Sent by ' . ($detail['sender_name'] ?? 'an admin') . (isset($detail['sender_email']) ? ' (' . $detail['sender_email'] . ')' : '');
+			case 'only_signer':
+				return 'Not sent: ' . ($detail['name'] ?? $who) . (isset($detail['email']) ? ' (' . $detail['email'] . ')' : '') . ' signs it as the only signer';
 			case 'invited':
 				return $who . ' was emailed a link' . (isset($detail['email']) ? ' at ' . $detail['email'] : '');
 			case 'link_opened':

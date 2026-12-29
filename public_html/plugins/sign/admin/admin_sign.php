@@ -4,7 +4,7 @@
  * Signatures - every document sent out to be signed, and the place a new one
  * starts.
  *
- * @version 1.0.1
+ * @version 1.1.0 - says a document can be signed alone
  */
 
 require_once(PathHelper::getIncludePath('includes/AdminPage.php'));
@@ -21,10 +21,10 @@ $page->admin_header(array(
 ));
 
 if (!$availability['ok']) {
-	echo '<div class="alert alert-warning">' . htmlspecialchars($availability['problem']) . ' Documents cannot be sent until that is fixed.</div>';
+	echo '<div class="alert alert-warning">' . htmlspecialchars($availability['problem']) . ' Documents cannot be signed or sent until that is fixed.</div>';
 }
 if ($mail_blocker !== null) {
-	echo '<div class="alert alert-warning">This site cannot send email yet, so invitations would not go out: ' . htmlspecialchars($mail_blocker) . '</div>';
+	echo '<div class="alert alert-warning">This site cannot send email yet, so invitations would not go out: ' . htmlspecialchars($mail_blocker) . ' You can still sign a document yourself.</div>';
 }
 
 $js = '/plugins/sign/assets/js/sign-admin.js';
@@ -32,8 +32,8 @@ $css = '/plugins/sign/assets/css/sign-admin.css';
 echo '<link rel="stylesheet" href="' . $css . '?v=' . (@filemtime(PathHelper::getIncludePath(ltrim($css, '/'))) ?: '1') . '">';
 
 echo '<div class="jy-ui jy-sign-new" id="sign-new" data-max-bytes="' . (int)PdfWriter::MAX_SOURCE_BYTES . '" data-ready="' . ($availability['ok'] ? '1' : '0') . '">';
-echo '<h2>Send a document</h2>';
-echo '<p>Choose a PDF. On the next page you place the boxes to be signed and name the signers. Up to 15 MB and ' . (int)Sign::MAX_PAGES . ' pages.</p>';
+echo '<h2>Sign or send a document</h2>';
+echo '<p>Choose a PDF. On the next page you place the boxes to be signed, then name the signers, or sign it yourself if you are the only one. Up to 15 MB and ' . (int)Sign::MAX_PAGES . ' pages.</p>';
 echo '<noscript><p>This page needs JavaScript.</p></noscript>';
 echo '</div>';
 echo '<script src="' . $js . '?v=' . (@filemtime(PathHelper::getIncludePath(ltrim($js, '/'))) ?: '1') . '"></script>';

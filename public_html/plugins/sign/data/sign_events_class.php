@@ -15,12 +15,12 @@
  *
  * Rows are written only by SignLog::append().
  *
- * @version 1.0.0
+ * @version 1.1.0 - the only_signer kind
  */
 class SignEvent extends SystemBase {
 
 	const KINDS = array('created', 'sent', 'invited', 'link_opened', 'consented', 'signed', 'declined', 'reminded',
-		'email_changed', 'voided', 'expired', 'all_signed', 'completed', 'finish_failed', 'copy_downloaded');
+		'email_changed', 'voided', 'expired', 'all_signed', 'completed', 'finish_failed', 'copy_downloaded', 'only_signer');
 
 	public static $prefix = 'sne';
 	public static $tablename = 'sne_sign_events';

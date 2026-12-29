@@ -13,7 +13,8 @@
  *
  * A signer marked to confirm with a passkey is bound at send to the account
  * their email belongs to (sns_usr_user_id); their passkey signs a statement
- * of what they sign (SignPasskey), kept in sns_passkey_proof.
+ * of what they sign (SignPasskey), kept in sns_passkey_proof. For an only
+ * signer (SignAlone) sns_usr_user_id is the account they were signed in to.
  *
  * @version 1.1.0
  */

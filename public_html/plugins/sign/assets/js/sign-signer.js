@@ -19,7 +19,11 @@
  * (sign/signer_passkey_options, the same body as Finish), hands them to
  * JoineryPasskeys.authenticate(), and sends Finish with the answer.
  *
- * @version 1.1.0
+ * An admin who is a draft's only signer gets the document step alone
+ * (admin_sign_alone, boot.alone): their session is the credential, Finish is
+ * sign/request_sign_alone, and the finished PDF downloads at once.
+ *
+ * @version 1.2.0 - boot.alone
  */
 (function () {
 	'use strict';
@@ -31,7 +35,9 @@
 	}
 	var api = window.joineryApi;
 	var boot = JSON.parse(bootEl.textContent);
-	var token = boot.token;
+	var alone = boot.alone || null;
+	// What every call carries to say who is asking.
+	var credential = alone ? { request_id: alone.request_id, layout: alone.layout } : { token: boot.token };
 	var state = boot.state;
 
 	var INK = '#0b1f5c';
@@ -93,7 +99,7 @@
 			button.disabled = true;
 		}
 		say('');
-		return api.post('sign/' + action, Object.assign({ token: token }, body || {})).then(function (data) {
+		return api.post('sign/' + action, Object.assign({}, credential, body || {})).then(function (data) {
 			if (button) {
 				button.disabled = false;
 			}
@@ -145,7 +151,7 @@
 		clear(root);
 		root.classList.toggle('is-document', state.step === 'document');
 		var steps = {
-			cover: renderCover, consent: renderConsent, document: renderDocument
+			cover: renderCover, consent: renderConsent, document: renderDocument, downloaded: renderDownloaded
 		};
 		(steps[state.step] || renderStatus)();
 		root.appendChild(notice);
@@ -210,24 +216,51 @@
 
 	function download(button) {
 		call('signer_download', {}, button).then(function (data) {
-			// Fetched and handed over under the document's own name: the stored
-			// file is named for what it is, not for its title.
-			return fetch(data.download.url, { credentials: 'same-origin' }).then(function (response) {
-				if (!response.ok) {
-					throw new Error('The document could not be downloaded (' + response.status + ').');
-				}
-				return response.blob();
-			}).then(function (blob) {
-				var url = URL.createObjectURL(blob);
-				var link = el('a', { href: url, download: data.download.name });
-				document.body.appendChild(link);
-				link.click();
-				document.body.removeChild(link);
-				setTimeout(function () { URL.revokeObjectURL(url); }, 60000);
-			});
+			return saveFile(data.download);
 		}).catch(function (error) {
 			say((error && error.message) || 'The document could not be downloaded.');
 		});
+	}
+
+	/**
+	 * Fetched and handed over under the document's own name: the stored file
+	 * is named for what it is, not for its title.
+	 */
+	function saveFile(file) {
+		return fetch(file.url, { credentials: 'same-origin' }).then(function (response) {
+			if (!response.ok) {
+				throw new Error('The document could not be downloaded (' + response.status + ').');
+			}
+			return response.blob();
+		}).then(function (blob) {
+			var url = URL.createObjectURL(blob);
+			var link = el('a', { href: url, download: file.name });
+			document.body.appendChild(link);
+			link.click();
+			document.body.removeChild(link);
+			setTimeout(function () { URL.revokeObjectURL(url); }, 60000);
+		});
+	}
+
+	/** The only signer has signed: the finished PDF downloads by itself, and again on a press. */
+	function renderDownloaded() {
+		function get() {
+			say('');
+			saveFile(state.download).catch(function (error) {
+				say((error && error.message) || 'The document could not be downloaded.');
+			});
+		}
+		root.appendChild(card([
+			el('h1', { text: 'Signed' }),
+			el('p', { class: 'jy-sign-muted', text: state.title }),
+			el('p', { text: 'Your signed document is downloading. If it does not start, use the button.' }),
+			el('div', { class: 'jy-sign-row' }, [
+				el('button', { type: 'button', class: 'btn btn-primary', text: 'Download', on: { click: get } }),
+				el('a', { class: 'btn btn-secondary', href: state.view_url, text: 'View the record' }),
+				el('a', { class: 'btn btn-ghost', href: alone.list_url, text: 'All signatures' })
+			])
+		]));
+		get();
 	}
 
 	function askDecline() {
@@ -275,12 +308,17 @@
 		var bar = el('div', { class: 'jy-sign-bar' }, [
 			el('strong', { class: 'jy-sign-bar-title', text: state.title }),
 			progressEl, nextBtn, finishBtn,
-			el('button', { type: 'button', class: 'btn btn-ghost btn-sm', text: 'Decline', on: { click: askDecline } })
+			alone ? el('a', { class: 'btn btn-ghost btn-sm', href: alone.edit_url, text: 'Back to editing' })
+				: el('button', { type: 'button', class: 'btn btn-ghost btn-sm', text: 'Decline', on: { click: askDecline } }),
+			alone && el('p', { class: 'jy-sign-muted jy-sign-agreement', text: alone.agreement })
 		]);
 		var pages = el('div', { class: 'jy-sign-pages' });
 		var loading = el('p', { class: 'jy-sign-muted', text: 'Loading the document…' });
 		pages.appendChild(loading);
 		root.appendChild(bar);
+		if (alone) {
+			root.appendChild(el('p', { class: 'jy-sign-muted jy-sign-aside', text: alone.not_for }));
+		}
 		root.appendChild(pages);
 		updateProgress();
 
@@ -636,6 +674,17 @@
 			body.initials_png = adopted.initials;
 		}
 		finishBtn.textContent = 'Signing…';
+		if (alone) {
+			call('request_sign_alone', body, finishBtn).then(function (data) {
+				if (!data.download) {
+					window.location.href = data.view_url;     // signed; that page says why the PDF is not made yet
+					return;
+				}
+				state = { step: 'downloaded', title: state.title, download: data.download, view_url: data.view_url };
+				render();
+			}, function () { finishBtn.textContent = finishWords(); });
+			return;
+		}
 		if (!state.passkey) {
 			call('signer_finish', body, finishBtn).then(render, function () { finishBtn.textContent = finishWords(); });
 			return;

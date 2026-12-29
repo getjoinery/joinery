@@ -1,6 +1,6 @@
 # Joinery Sign
 
-An admin uploads a PDF, places boxes on it ("sign here", "initial here", "date", "type your title"), names the people who must sign, and sends it. Each signer gets an email with a private link, needs no account, reads the document on a phone or a desktop, agrees to sign electronically, draws or types a signature, and finishes. When the last person has signed, everyone receives the finished PDF: the original pages with the signatures on them, a certificate page that says who did what and when, and a seal that makes any later change detectable.
+An admin uploads a PDF, places boxes on it ("sign here", "initial here", "date", "type your title"), names the people who must sign, and sends it. Each signer gets an email with a private link, needs no account, reads the document on a phone or a desktop, agrees to sign electronically, draws or types a signature, and finishes. When the last person has signed, everyone receives the finished PDF: the original pages with the signatures on them, a certificate page that says who did what and when, and a seal that makes any later change detectable. An admin who is the only signer signs the document on the spot and downloads it, with nothing sent ([The only signer](#the-only-signer)).
 
 Gated by the `sign_active` setting. The plugin touches no PDF library: every PDF and every signature image goes through `PdfWriter` ([PDF Writer](../../../docs/pdf_writer.md)), which parses them in the parser jail. The browser draws pages with the vendored pdf.js, through `assets/js/joinery-pdf-pages.js`.
 
@@ -11,6 +11,7 @@ A site where `PdfWriter::available()` does not answer `ok`, `sources` and `seal`
 - **Senders are the site's admins**, level 8 and up (`Sign::SENDER_LEVEL`). A request belongs to the site, not to the admin who sent it: every admin sees and can act on every request. `snr_usr_user_id` records who sent it.
 - **Signers** are outside people with no account and no session. Their page is anonymous, and their API calls carry the link's token as the credential. A signer the sender marks **Confirm with a passkey** must also have an account here with a passkey, which signs what they sign ([Passkey signers](#passkey-signers)).
 - **Copy recipients** sign nothing; they receive the finished PDF.
+- **An only signer** is an admin signing a document themselves, through their own session ([The only signer](#the-only-signer)).
 
 ## Words
 
@@ -29,7 +30,7 @@ Five models in `data/`. Each is access class `personal` with `$read_permission =
 | Model | Table | What it is |
 |---|---|---|
 | `SignRequest` | `snr_sign_requests` | The request: title, note, status, options, the two documents, the fingerprints, the finishing bookkeeping. Soft delete |
-| `SignSigner` | `sns_sign_signers` | A signer or copy recipient: name, email, order, status, the adopted signature and initials images; for a passkey signer, the account bound at send and the passkey's proof |
+| `SignSigner` | `sns_sign_signers` | A signer or copy recipient: name, email, order, status, the adopted signature and initials images; for a passkey signer, the account bound at send and the passkey's proof; for an only signer, the account they signed in to |
 | `SignField` | `snf_sign_fields` | A box: kind, page, position and size in points from the page's top-left corner as displayed, and the value entered |
 | `SignEvent` | `sne_sign_events` | One log entry, hash-chained. Written once |
 | `SignLink` | `snl_sign_links` | A signer's link: the token's SHA-256, when it was opened, when it consented, when it was revoked, a passkey signer's pending nonce |
@@ -84,6 +85,8 @@ The warnings `restrictions_removed` and `signature_removed` are kept on the requ
 
 Every change is saved a moment later by `sign/request_save`, which takes the whole layout and reconciles the draft to it (`SignRequests::save()`). A person or box made in the browser carries a key of the browser's own until the answer gives its row id (`keys`, `field_keys`). Each list item's shape is declared in the action's `input` schema, since an item's undeclared keys do not reach the logic.
 
+Ticking **I am the only signer** hides everything about other people and sending, and **Send…** becomes **Sign now** ([The only signer](#the-only-signer)).
+
 ### Send
 
 `sign/request_send` without `confirm` answers what would stop the send (`problems`) and what the sender should know first (`notes`); with `confirm` it sends (`SignRequests::send()`). The checks (`sendCheck()`): the site can prepare PDFs and send mail; the consent text is not empty; at least one signer; every person has a name and a valid email, each listed once; every signer has a signature box; every box is inside a real page; the limits. A name with characters the PDF fonts lack is allowed, with a note.
@@ -112,7 +115,7 @@ On `/plugins/sign/admin/admin_sign_view`, each a button that calls an API action
 
 `SignLog`. Each entry's hash is the SHA-256 of the previous entry's hash and this entry's request id, signer id, kind, time, address, browser and detail, joined by line breaks, each exactly as its column reads back. The time (`Y-m-d H:i:s`, UTC) and the detail (JSON with sorted keys and string values) are text columns for that reason. The first entry's previous hash is 64 zeros. Appends for one request are serialized by locking the request's row.
 
-Kinds: `created`, `sent`, `invited`, `link_opened`, `consented`, `signed`, `declined`, `reminded`, `email_changed`, `voided`, `expired`, `all_signed`, `completed`, `finish_failed`, `copy_downloaded`.
+Kinds: `created`, `sent`, `invited`, `link_opened`, `consented`, `signed`, `declined`, `reminded`, `email_changed`, `voided`, `expired`, `all_signed`, `completed`, `finish_failed`, `copy_downloaded`, `only_signer`.
 
 - The `consented` entry carries the SHA-256 of the disclosure text. The `signed` entry carries the SHA-256 of the signature image, of the initials image, and of the signer's values.
 - A signer cannot fill the log: `link_opened` and `consented` are logged once per link, `copy_downloaded` stops after 20 per signer, and `reminded` is one entry per run.
@@ -210,13 +213,23 @@ nonce: {64 hex}
 
 Declining needs no passkey.
 
+## The only signer
+
+`SignAlone`. An admin ticks **I am the only signer** in the editor (`snr_only_signer`), places the boxes, presses **Sign now**, signs, and the finished PDF downloads. No link, invitation, expiry, reminder or email is involved, so a site that cannot send mail can do it too.
+
+- **The signer is the admin's own account.** `SignRequests::save()` on such a draft does not read the people the browser sent: it keeps one signer, named from the account of the admin saving (`SignAlone::identity()`), and gives them every box. Signing names the signer again, from the account that signs, so an admin who signs a colleague's draft signs as themselves. The account is kept in `sns_usr_user_id` and printed on the certificate.
+- **It stays a draft until it is signed.** `/plugins/sign/admin/admin_sign_alone` draws the document step with the signer page's own script (`sign-signer.js`, `boot.alone`), and looking at it changes nothing: **Back to editing** returns to the editor. `sign/request_send` without `confirm` answers what stops the signing (`SignAlone::problems()`: the site cannot prepare PDFs, a box outside its page, no signature box) and `sign_url`; with `confirm` it is refused.
+- **`sign/request_sign_alone`** does everything in one call, under the request's lock: the checks a signer's Finish makes on the entries and images (`SignSigning::entries()`, `proofRun()`), then `only_signer`, `consented`, `signed` and `all_signed` in the log, and the move from `draft` to `finishing`. The page sends back the fingerprint of the title and boxes it was drawn from (`layout`); a draft changed since is refused, so what was looked at is what is signed.
+- **The consent text** is `SignAlone::AGREEMENT`, shown beside the button and kept in `snr_disclosure`. The `sign_disclosure` setting speaks to people who were sent something, and is not used.
+- **The finished PDF** is made in the same call (`SignFinisher::finish()`), and the answer carries its `/uploads` address. When it cannot be made then, the page goes to the status page and the task makes it: `snr_finish_after_time` keeps the task away for the first two minutes. The admin gets the on-site notification only in that case. `sign.signed` and `sign.completed` are dispatched; `sign.sent` is not.
+
 ## Finishing
 
-`SignFinisher::finish()` is called only by the task. The recipe it hands `PdfWriter::compose()`: every source page, one blank Letter page, an image mark for each signature and initials box, a text mark for each date, name and text box (left edge, baseline at three quarters of the box's height), a "✓" for a ticked checkbox, the certificate as one HTML mark with 54 points clear all round, and `seal`.
+`SignFinisher::finish()` is called by the task, and by `SignAlone` for an only signer who is waiting for it. The recipe it hands `PdfWriter::compose()`: every source page, one blank Letter page, an image mark for each signature and initials box, a text mark for each date, name and text box (left edge, baseline at three quarters of the box's height), a "✓" for a ticked checkbox, the certificate as one HTML mark with 54 points clear all round, and `seal`.
 
-The certificate (`SignFinisher::certificate()`) says, in order: the title, the request's number and the site's host; the document's SHA-256 as sent, its page count, when and by whom it was sent; each signer's name, email, how the signature was made, and when they opened, agreed and signed with the address each came from, and for a passkey signer the account, when the passkey was enrolled and its key's fingerprint; the log, oldest first; each passkey signer's proof in full and how to check it with `openssl`; the log's last hash when everyone had signed; the seal's certificate fingerprint and what the seal is worth. Times are UTC. It lists at most 300 log entries and then says how many more there are, so no request can make it too big to finish.
+The certificate (`SignFinisher::certificate()`) says, in order: the title, the request's number and the site's host; the document's SHA-256 as sent, its page count, when and by whom it was sent; each signer's name, email, how the signature was made, and when they opened, agreed and signed with the address each came from, and for a passkey signer the account, when the passkey was enrolled and its key's fingerprint; the log, oldest first; each passkey signer's proof in full and how to check it with `openssl`; the log's last hash when everyone had signed; the seal's certificate fingerprint and what the seal is worth. For an only signer it says the document was not sent, and which account signed, in place of who sent it and when it was opened. Times are UTC. It lists at most 300 log entries and then says how many more there are, so no request can make it too big to finish.
 
-On `ok` the finished file is stored, then one transaction saves its id, its SHA-256 and the seal fingerprint, logs `completed` and moves the status. `announce()` then mails everyone and dispatches `sign.completed`; `snr_completed_mail_time` records that it went, and the task announces any completed request still owed.
+On `ok` the finished file is stored, then one transaction saves its id, its SHA-256 and the seal fingerprint, logs `completed` and moves the status. `announce()` then mails everyone (nobody, for an only signer) and dispatches `sign.completed`; `snr_completed_mail_time` records that it went, and the task announces any completed request still owed.
 
 - `unavailable` (a piece missing on the box): nothing is counted, and it is tried again in 15 minutes.
 - Anything else: `finish_failed` is logged, the try is counted, and the next waits 1, 5, 30, then 120 minutes. After five the task stops and the status page offers **Try again**. Nothing a signer did is lost.
@@ -283,4 +296,5 @@ In `tests/`, test-db tier, sharing `sign_test_support.php` (which runs every act
 | `sign_mail_test` | Who gets which mail, the attachment limit, the sender rule, one notification |
 | `sign_access_test` | Level 7 refused at every door, a second admin, the models, the documents' `/uploads` gate |
 | `sign_delete_test` | The trash, `prevent` on the documents, nothing left after a purge, the deleted-sender rule |
+| `sign_alone_test` | An only signer: named from the account and never the browser, the send checks that do not apply, every refusal leaving a draft, the PDF in the same call, no mail and no link, a second admin signing as themselves, a PDF the task makes later |
 | `sign_passkey_test` | Passkey signers, with the software authenticator in `tests/lib/soft_authenticator.php` (ES256 and RS256): the send checks, the statement byte for byte, every refused confirmation, a genuine one stored, logged and checked again by `openssl` alone, the certificate, Verify catching a changed proof, an email correction, a copy |

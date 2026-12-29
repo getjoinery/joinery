@@ -7,7 +7,7 @@
  * Every action is a button that calls an API action
  * (plugins/sign/assets/js/sign-view.js) and reloads the page.
  *
- * @version 1.1.1
+ * @version 1.2.0 - a request signed by its only signer
  */
 
 require_once(PathHelper::getIncludePath('includes/AdminPage.php'));
@@ -56,7 +56,9 @@ if ($stuck) {
 }
 
 echo '<h2>' . $e($request->get('snr_title')) . '</h2>';
-echo '<p><strong>' . $e(SignWords::requestStatus($status)) . '</strong>. Sent by ' . $e($sender) . ' on ' . $when($request->get('snr_sent_time')) . '.';
+echo '<p><strong>' . $e(SignWords::requestStatus($status)) . '</strong>. '
+	. ($request->onlySigner() ? 'Signed by ' . $e($sender) . ', the only signer. It was not sent to anyone.'
+		: 'Sent by ' . $e($sender) . ' on ' . $when($request->get('snr_sent_time')) . '.');
 if ($status === SignRequest::SENT) {
 	echo ' Can be signed until ' . $when($request->get('snr_expires_time')) . '.';
 }
@@ -70,7 +72,7 @@ if (isset($files['final'])) {
 	echo '<a class="btn btn-primary btn-sm" href="' . $e($files['final']) . '">Download the finished PDF</a> ';
 }
 if (isset($files['source'])) {
-	echo '<a class="btn btn-outline btn-sm" href="' . $e($files['source']) . '">Download the document as sent</a> ';
+	echo '<a class="btn btn-outline btn-sm" href="' . $e($files['source']) . '">' . ($request->onlySigner() ? 'Download the unsigned document' : 'Download the document as sent') . '</a> ';
 }
 if (!$deleted) {
 	if ($status === SignRequest::SENT) {

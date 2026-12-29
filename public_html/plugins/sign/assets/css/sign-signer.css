@@ -4,7 +4,7 @@
  * Made for a phone first: one column, large buttons, the document the full
  * width of the screen.
  *
- * @version 1.0.0
+ * @version 1.1.0 - inside the admin shell (an only signer)
  */
 .jy-sign-app {
 	max-width: 40rem;
@@ -154,6 +154,18 @@
 .jy-sign-mine.is-pointed {
 	outline: 3px solid #1a56db;
 	outline-offset: 2px;
+}
+
+.jy-sign-agreement {
+	flex: 1 0 100%;                         /* a line of its own under the buttons */
+	margin: 0;
+}
+.jy-sign-aside {
+	margin: 0;
+	padding: .5rem .75rem;
+}
+.jy-sign-app--admin .jy-sign-bar {
+	top: 68px;                              /* below the admin shell's fixed header */
 }
 
 /* ---- dialogs ---- */
