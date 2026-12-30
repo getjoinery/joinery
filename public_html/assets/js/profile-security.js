@@ -9,6 +9,9 @@
  *
  * Loaded deferred, after passkeys.js, vault-crypto.js and recovery-readiness.js.
  *
+ * @version 1.13 - adding a passkey, and replacing the recovery codes, ask for one touch of a passkey already there, not two
+ * @version 1.12 - a passkey that cannot work at this site's address is labelled beside its name, vault or not; one not known
+ *   to work there says so, and can be checked
  * @version 1.11 - a key that gives no vault secret when it is created (most security keys) is activated in a second step;
  *   a passkey the root vault does not know says it opens part of the vault, and how to finish; removing or
  *   deactivating a passkey locks the vault here too; a key with no PIN is told to get one before it is activated
@@ -205,6 +208,16 @@ document.addEventListener('DOMContentLoaded', function () {
         return b;
     }
 
+    // Whether a passkey works at all is said beside its name, on every account;
+    // the Vault column is only there with a vault.
+    function nameTag(cell, text, className) {
+        var tag = document.createElement('span');
+        tag.className = 'badge ' + className;
+        tag.textContent = text;
+        cell.appendChild(document.createTextNode(' '));
+        cell.appendChild(tag);
+    }
+
     function renderRow(passkey, activeIds) {
         var tr = document.createElement('tr');
 
@@ -214,10 +227,22 @@ document.addEventListener('DOMContentLoaded', function () {
         if (elsewhere) {
             // Made for another domain this site used to have: it can never
             // sign in here again, so it is only offered for removal.
+            nameTag(nameTd, 'Doesn\u2019t work here', 'badge-danger');
             var note = document.createElement('div');
             note.className = 'text-muted';
-            note.textContent = 'Made for ' + (passkey.pkc_rp_id || 'another address') + ', so it no longer works here. Add a new passkey or an authenticator app, then remove this one.';
+            note.textContent = 'Made for ' + (passkey.pkc_rp_id || 'another address') + ', which this site no longer uses. Add a new passkey or an authenticator app, then revoke this one.';
             nameTd.appendChild(note);
+        }
+        // From before the site recorded which address a passkey was made for,
+        // and not used since: it may be from an earlier address.
+        var unproven = !elsewhere && passkey.address_known === false;
+        if (unproven) {
+            nameTag(nameTd, 'May not work here', 'badge-warning');
+            var doubt = document.createElement('div');
+            doubt.className = 'text-muted';
+            doubt.textContent = 'It could be from an earlier address of this site. '
+                + (passkey.touch_only ? 'Sign in with it once to find out.' : 'Choose Check from Actions to find out.');
+            nameTd.appendChild(doubt);
         }
         tr.appendChild(nameTd);
 
@@ -234,9 +259,9 @@ document.addEventListener('DOMContentLoaded', function () {
         if (vaultStatus) {
             var vaultTd = document.createElement('td');
             var badge = document.createElement('span');
-            if (elsewhere) {
-                badge.className = 'badge badge-muted';
-                badge.textContent = 'Does not work here';
+            if (elsewhere || unproven) {
+                badge.className = 'text-muted';
+                badge.textContent = '\u2013'; // the tag beside its name says why
             } else if (reach === 'all') {
                 badge.className = 'badge badge-success';
                 badge.textContent = 'Vault active';
@@ -279,6 +304,9 @@ document.addEventListener('DOMContentLoaded', function () {
         menu.className = 'jy-actions-menu';
         if (!elsewhere) {
             menu.appendChild(menuItem('Rename', function () { renamePasskey(passkey); }));
+        }
+        if (unproven && !passkey.touch_only) {
+            menu.appendChild(menuItem('Check', function () { checkPasskey(passkey); }));
         }
         if (vaultStatus && !elsewhere) {
             if (reach === 'account') {
@@ -343,6 +371,22 @@ document.addEventListener('DOMContentLoaded', function () {
     }
     document.addEventListener('joinery:vault-changed', reloadAll);
 
+    // Ask for this one passkey. An answer proves it works at this address, and
+    // the server records that.
+    async function checkPasskey(passkey) {
+        var name = '\u201c' + (passkey.pkc_label || 'This passkey') + '\u201d';
+        try {
+            await JoineryPasskeys.stepUp(true, passkey.pkc_passkey_credential_id);
+        } catch (e) {
+            JoineryModal.alert(e && e.name === 'NotAllowedError'
+                ? name + ' did not answer. If you have it with you, it does not work here: revoke it, then add it again.'
+                : (e && e.message) || 'Could not check this passkey.');
+            return;
+        }
+        await reloadAll();
+        JoineryModal.alert(name + ' works here.');
+    }
+
     async function renamePasskey(passkey) {
         var label = await JoineryModal.promptAsync('Rename this passkey:', { defaultValue: passkey.pkc_label || '', confirmLabel: 'Rename' });
         if (label === null || label.trim() === '') return;
@@ -374,8 +418,9 @@ document.addEventListener('DOMContentLoaded', function () {
     // Run an action the server answers with second_factor_required until
     // a step-up is fresh. A passkey on this device confirms it right here;
     // when none answers (the one being replaced or revoked may be the
-    // lost one), /profile/verify-stepup takes the authenticator app instead and
-    // comes back, and the next try needs no confirmation.
+    // lost one), /profile/verify-stepup takes the authenticator app or a vault
+    // recovery code instead and comes back, and the next try needs no
+    // confirmation.
     async function withSecondFactor(url, body, hint) {
         var json = await apiFetch(url, { method: 'POST', body: body, stepUpHere: true });
         if (!(json.data && json.data.second_factor_required)) return json;
@@ -430,8 +475,11 @@ document.addEventListener('DOMContentLoaded', function () {
 
     // The root output of a passkey registered just now: one touch of
     // it, asked for only while the root is open.
-    async function rootLearnsNewPasskey(internalId) {
+    // None is needed when making it already gave that output (secondOutput).
+    async function rootLearnsNewPasskey(internalId, credentialB64, secondOutput) {
         if (!window.JoinerySealed || !JoinerySealed.rootSession()) return;
+        if (secondOutput) return rootLearnsPasskey(credentialB64, secondOutput);
+        showFlowHint('Last step — tap the new passkey once more so it opens your end-to-end content too.');
         try {
             var options = await apiFetch('vault_add_passkey_options', {
                 method: 'POST', body: JSON.stringify({ credential_id: internalId, with_root: 1 }) });
@@ -510,14 +558,34 @@ document.addEventListener('DOMContentLoaded', function () {
         if (label === null) return;
         addBtn.disabled = true;
         try {
-            var body = {};
+            var body = { with_root: 1 };
             if (currentPassword) body.current_password = currentPassword;
-            var options = await withSecondFactor('passkey_register_options', JSON.stringify(body),
-                'Step 1 of 2 — Confirm it\'s you with a passkey you already have. The prompt to create the new one comes next.');
+            var stepOne = 'Step 1 of 2 — Confirm it\'s you with a passkey you already have. The prompt to create the new one comes next.';
+            var unlocker = null;
+            var options;
+            if (credentialCount > 0 && !CFG.only_touch && window.JoineryVaultLock && JoineryVaultLock.passkeyOpens(vaultStatus)) {
+                // One touch of a passkey that opens the vault confirms it is
+                // you and lets the new one open the vault: it goes with
+                // passkey_register_verify, which takes it as both.
+                options = await apiFetch('passkey_register_options', { method: 'POST', body: JSON.stringify(body), stepUpHere: true });
+                if (options.data.second_factor_required) {
+                    showFlowHint(stepOne);
+                    try {
+                        unlocker = await JoineryVaultLock.confirmWithPasskey();
+                    } catch (e) {
+                        return goVerifyStepUp();
+                    }
+                    body.confirm_with_unlocker = 1;
+                    options = await apiFetch('passkey_register_options', { method: 'POST', body: JSON.stringify(body) });
+                }
+            } else {
+                options = await withSecondFactor('passkey_register_options', JSON.stringify(body), stepOne);
+            }
             if (credentialCount > 0) {
                 showFlowHint('Step 2 of 2 — Now create the new passkey. This is where you pick a security key or another device.');
             }
-            var credential = await JoineryPasskeys.register(options.data.options);
+            var made = await JoineryPasskeys.create(options.data.options);
+            var credential = made.response;
             // Vault-active by default. Where the creation itself derived
             // the vault key, the same request can write its wrapping when
             // an unlocker the vault already has confirms it's you. Most
@@ -526,19 +594,33 @@ document.addEventListener('DOMContentLoaded', function () {
             // leaves the passkey enrolled and not yet activated — the
             // Activate action remains.
             var madeKey = !!(((credential.clientExtensionResults || {}).prf || {}).results || {}).first;
-            var unlocker = null;
-            if (vaultStatus && madeKey && window.JoineryVaultLock) {
+            if (!unlocker && vaultStatus && madeKey && window.JoineryVaultLock) {
                 showFlowHint('One more step — confirm with a passkey, your passphrase or a recovery code you already have, so the new passkey can open your vault too.');
                 try {
-                    unlocker = await JoineryVaultLock.collectUnlocker('to let the new passkey open your vault');
+                    unlocker = await JoineryVaultLock.collectUnlocker('to let the new passkey open your vault',
+                        'Don\'t have one? Choose Skip: the passkey is still added and signs you in, and can be activated for your vault later.');
                 } catch (e) {
                     unlocker = null;
                 }
             }
-            var regResult = await apiFetch('passkey_register_verify', {
-                method: 'POST',
-                body: JSON.stringify({ credential: credential, label: label, unlocker: unlocker }),
-            });
+            // The touch in hand also lets a key that derived nothing open the
+            // vault, if that key is used once more before it is sent.
+            var used = null, useFailed = null;
+            var offered = !!(unlocker && !madeKey && made.verified);
+            if (offered && await JoineryModal.confirmAsync('Use "' + label + '" once more now, so it can open your encrypted vault too.',
+                { confirmLabel: 'Continue', cancelLabel: 'Not now', confirmStyle: 'primary' })) {
+                clearFlowHint();
+                try {
+                    var use = (await apiFetch('vault_add_passkey_options', { method: 'POST', body: JSON.stringify({ with_root: 1 }) })).data.options;
+                    // The server does not know the new passkey yet; it takes
+                    // no other one's answer for it.
+                    use.allowCredentials = [{ type: 'public-key', id: credential.rawId }];
+                    used = await JoineryPasskeys.derive(use);
+                } catch (e) { useFailed = e; }
+            }
+            // A confirmation that went stale meanwhile is asked for again here.
+            var regResult = await withSecondFactor('passkey_register_verify',
+                JSON.stringify({ credential: credential, label: label, unlocker: unlocker, derivation: used ? used.response : null }));
             // First factor enrolled: sign-in behavior just changed — say so
             // inline, once, right where the enrollment happened.
             if (regResult.data && regResult.data.became_second_factor) {
@@ -601,14 +683,17 @@ document.addEventListener('DOMContentLoaded', function () {
                 JoineryModal.alert('The passkey was added, but is not activated for your vault yet: '
                     + regResult.data.vault_activation_error + ' You can activate it any time from its Actions menu.');
             } else if (regResult.data && regResult.data.vault_activated && newId) {
-                showFlowHint('Last step — tap the new passkey once more so it opens your end-to-end content too.');
-                await rootLearnsNewPasskey(newId);
+                clearFlowHint();
+                if (used) await rootLearnsPasskey(credential.rawId, used.secondOutput);
+                else await rootLearnsNewPasskey(newId, credential.rawId, made.secondOutput);
                 await reloadAll();
             } else if (vaultStatus && newId && newPasskey.touch_only) {
                 // It can hold a vault key, and needs a PIN before it will.
                 await JoineryModal.alert('"' + (newPasskey.pkc_label || label) + '" was added and signs you in. It only answered to a touch, so it cannot open your encrypted vault yet. '
                     + 'Set a PIN on it (in your browser or system settings, or the maker\'s app), then choose Activate for vault from its Actions menu.');
-            } else if (vaultStatus && newId && !madeKey) {
+            } else if (useFailed) {
+                JoineryModal.alert(activationFailureMessage(newPasskey, useFailed) + ' The passkey still signs you in, and you can activate it any time from its Actions menu.');
+            } else if (vaultStatus && newId && !madeKey && !offered) {
                 clearFlowHint();
                 if (await JoineryModal.confirmAsync('"' + (newPasskey.pkc_label || label) + '" was added and signs you in. To let it open your encrypted vault too, '
                     + 'use it once more now, then confirm with a passkey, your passphrase or a recovery code you already have.',
@@ -852,6 +937,24 @@ document.addEventListener('DOMContentLoaded', function () {
         return { unlocker: unlocker, root: root };
     }
 
+    // The same for a change that also owes a step-up: one touch of a passkey
+    // that opens the vault is both. Otherwise the step-up, then the unlocker.
+    async function confirmedUnlockerAndRoot(purpose) {
+        var st = (await apiFetch('vault_status', { method: 'POST', body: '{}' })).data;
+        if (st.step_up_outstanding && JoineryVaultLock.passkeyOpens(st)) {
+            var unlocker;
+            try {
+                unlocker = await JoineryVaultLock.confirmWithPasskey();
+            } catch (e) {
+                window.location = '/profile/verify-stepup?return=' + encodeURIComponent('/profile/security');
+                return null;
+            }
+            var root = JoinerySealed.rootSession();
+            if (root) return { unlocker: unlocker, root: root };
+        }
+        return await stepUpFirst() ? unlockerAndRoot(purpose) : null;
+    }
+
     function secondFactorRedirect(data) {
         if (data && data.second_factor_required) {
             window.location = '/profile/verify-stepup?return=' + encodeURIComponent('/profile/security');
@@ -932,8 +1035,7 @@ document.addEventListener('DOMContentLoaded', function () {
     document.getElementById('vault-regenerate-codes-btn').addEventListener('click', async function () {
         if (!await JoineryModal.confirmAsync('This replaces all your recovery codes, for all of your vault. Continue?', { confirmLabel: 'Regenerate' })) return;
         try {
-            if (!await stepUpFirst()) return;
-            var got = await unlockerAndRoot('to replace your recovery codes');
+            var got = await confirmedUnlockerAndRoot('to replace your recovery codes');
             if (!got) return;
             var st = (await apiFetch('vault_status', { method: 'POST', body: '{}' })).data;
             var fresh = await VaultKeyring.replacementCodes(st.root, got.root);

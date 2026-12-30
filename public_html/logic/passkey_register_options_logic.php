@@ -43,13 +43,18 @@ function passkey_register_options_logic(array $input): LogicResult {
 	// Returning the flag before the WebAuthn dialog means the prompt precedes
 	// the ceremony rather than rejecting it after. A no-op when no factor is
 	// enrolled.
-	if (($has_credentials || $session->user_has_second_factor($user)) && !$session->has_recent_second_factor()) {
+	// confirm_with_unlocker: the page already holds the answer of a passkey that
+	// opens the vault, and sends it with passkey_register_verify, which takes it
+	// as this confirmation or refuses. These options enroll nothing by themselves.
+	$comes_later = !empty($input['confirm_with_unlocker']) && $has_credentials && $session->user_has_second_factor($user);
+	if (($has_credentials || $session->user_has_second_factor($user)) && !$session->has_recent_second_factor() && !$comes_later) {
 		return LogicResult::render(['second_factor_required' => true,
 			'error' => 'Confirm your identity with your second factor, then try again.']);
 	}
 
 	try {
-		$options = $service->getRegistrationOptions($user);
+		$options = $service->getRegistrationOptions($user,
+			!empty($input['with_root']) ? VaultScopes::prfContext(VaultScopes::ROOT_SCOPE) : null);
 	} catch (Exception $e) {
 		return LogicResult::error($e->getMessage());
 	}
@@ -61,9 +66,11 @@ function passkey_register_options_logic_descriptor() {
 	return [
 		'requires_session' => true,
 		'auth' => array('min_user_permission' => 0, 'requires_browser_session' => true),
-		'description' => 'Begin passkey enrollment (returns WebAuthn creation options, always requesting PRF and credProps); requires a recent step-up',
+		'description' => 'Begin passkey enrollment (returns WebAuthn creation options, always requesting PRF and credProps); requires a recent step-up, or confirm_with_unlocker',
 		'input' => [
 			'current_password' => ['type' => 'password', 'required' => false, 'label' => 'Current password (first passkey only)'],
+			'confirm_with_unlocker' => ['type' => 'bool', 'required' => false, 'label' => 'The confirmation comes with passkey_register_verify, as its unlocker'],
+			'with_root' => ['type' => 'bool', 'required' => false, 'label' => 'Also derive the root vault secret (kept in the browser)'],
 		],
 	];
 }

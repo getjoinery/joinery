@@ -11,6 +11,7 @@ require_once(__DIR__ . '/../includes/PathHelper.php');
  * old codes stay live until the new set is stored, so one of them can be the
  * unlocker that replaces them all.
  *
+ * @version 2.2 - a passkey's answer sent as the unlocker is the step-up too
  * @version 2.1 - a missing step-up answers second_factor_required, which the step-up page satisfies with either factor
  * @version 2.0
  */
@@ -34,6 +35,11 @@ function vault_regenerate_codes_logic(array $input): LogicResult {
 		return LogicResult::error('Set up your vault first.');
 	}
 
+	// A passkey's answer sent as the unlocker is the confirmation as well.
+	$ceremonies = new VaultCeremonies();
+	if ($session->step_up_outstanding($user) && $ceremonies->confirmWithUnlocker($user, $input['unlocker'] ?? null)) {
+		$session->stamp_second_factor();
+	}
 	if ($session->step_up_outstanding($user)) {
 		// The flag sends the page to the step-up, which takes a passkey or an
 		// authenticator code; it then comes back and the action is tried again.
@@ -72,7 +78,6 @@ function vault_regenerate_codes_logic(array $input): LogicResult {
 		return LogicResult::error('Unlock your vault on this page first, so your new codes open all of it.', ['root_required' => true]);
 	}
 
-	$ceremonies = new VaultCeremonies();
 	try {
 		UserEncryptionWrapping::adoptCodeSet($vault, $code_set,
 			function (array $wrap_under) use ($ceremonies, $user, $vault, $input) {

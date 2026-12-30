@@ -1151,13 +1151,14 @@ window.VaultKeyring = (function () {
 	 * A fresh unlocker for an enrolment (§ R6, R7: the server takes KEKs, never
 	 * a code or a phrase), opening the root on the way where it can. method is
 	 * 'passkey', 'passphrase' or 'code'; value the phrase or code. Resolves
-	 * { unlocker, rootSession }.
+	 * { unlocker, rootSession }. confirms: the same touch is also the person's
+	 * confirmation of a sensitive change, so the passkeys are named first.
 	 */
-	async function enrolmentUnlocker(st, method, value) {
+	async function enrolmentUnlocker(st, method, value, confirms) {
 		var rootSt = st.root || {};
 		if (method === 'passkey') {
-			var opt = await api('vault_unlock_options', { with_root: 1 });
-			var derived = await JoineryPasskeys.derive(opt.options);
+			var derived = await JoineryPasskeys.confirming(function () { return api('vault_unlock_options', { with_root: 1 }); },
+				JoineryPasskeys.derive, !confirms);
 			var credentialId = derived.response.rawId || derived.response.id;
 			var root = derived.secondOutput ? await openRoot(rootSt, await prfKek(derived.secondOutput), 'passkey', credentialId) : null;
 			return { unlocker: { credential: derived.response }, rootSession: root };

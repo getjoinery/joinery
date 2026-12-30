@@ -25,6 +25,8 @@
  * for the same reason. RP ID/origin come from the site's own domain
  * (LibraryFunctions::get_absolute_url()) - no separate setting.
  *
+ * @version 1.29 - getRegistrationOptions() can ask the creation for the root vault's secret too, which the browser keeps
+ * @version 1.28 - a passkey whose address was not recorded gets it when it answers here; getStepUpOptions() can ask for one passkey
  * @version 1.27 - a vault secret made at creation without verifying the person is dropped
  * @version 1.26 - adminRevoke() may be called from the server, by no signed-in administrator
  * @version 1.25 - an account whose email address is not confirmed yet adds no passkey (User::confirm_email_first())
@@ -217,7 +219,7 @@ class PasskeyService {
 	// Enrollment
 	// ========================================================================
 
-	public function getRegistrationOptions(User $user): array {
+	public function getRegistrationOptions(User $user, ?string $second_context = null): array {
 		$this->_assertMayRegister($user);
 		$existing = new MultiPasskey(['user_id' => $user->key]);
 		$existing->load();
@@ -253,7 +255,13 @@ class PasskeyService {
 		// by a session thief still mints a sign-in-only credential.
 		$prf_extension = PseudoRandomFunctionInputExtensionBuilder::create();
 		if ($this->_vaultEvalEligible($user)) {
-			$prf_extension = $prf_extension->withInputs($this->_prfSalt('vault-kek'));
+			// $second_context: the root vault's secret from the same touch, kept
+			// by the browser as at an unlock (getDerivationOptions()).
+			if ($second_context !== null && !in_array($second_context, self::allowedPrfContexts(), true)) {
+				throw new PasskeyException('Unknown passkey secret context: ' . $second_context);
+			}
+			$prf_extension = $prf_extension->withInputs($this->_prfSalt('vault-kek'),
+				$second_context !== null ? $this->_prfSalt($second_context) : null);
 		}
 		$extensions = AuthenticationExtensions::create([
 			$prf_extension->build(),
@@ -559,13 +567,16 @@ class PasskeyService {
 	 *   step-up second factor is a DIFFERENT credential than the passkey that
 	 *   authorized the reset (specs/mailbox_security_levels.md § Password reset:
 	 *   the passkey must not transitively open both doors).
+	 * @param int|null $only ask for this one of the account's passkeys
+	 *   (pkc_passkey_credential_id), to find out whether it works
 	 */
-	public function getStepUpOptions(User $user, array $exclude_credential_ids = []): array {
+	public function getStepUpOptions(User $user, array $exclude_credential_ids = [], ?int $only = null): array {
 		$creds = new MultiPasskey(['user_id' => $user->key]);
 		$creds->load();
 		$allow = [];
 		foreach ($creds as $passkey) {
-			if (in_array($passkey->get('pkc_credential_id'), $exclude_credential_ids, true)) {
+			if (in_array($passkey->get('pkc_credential_id'), $exclude_credential_ids, true)
+					|| ($only !== null && (int)$passkey->key !== $only)) {
 				continue;
 			}
 			$allow[] = PublicKeyCredentialDescriptor::create(
@@ -1276,9 +1287,17 @@ class PasskeyService {
 		$passkey->set('pkc_source_json', $this->serializer->serialize($credential_record, 'json'));
 		$passkey->set('pkc_sign_count', $credential_record->counter);
 		$passkey->set('pkc_last_used_time', gmdate('Y-m-d H:i:s'));
+		$unproven = (string)$passkey->get('pkc_rp_id') === '';
+		if ($unproven) {
+			// It answered for this address, so this is the one it was made for.
+			$passkey->set('pkc_rp_id', strtolower((string)$this->rp_id));
+		}
 		// The credential was just proved; recording its counter is the
 		// server's bookkeeping, and at sign-in no one is signed in yet to own it.
 		SystemBase::server_initiated_write(function () use ($passkey) { $passkey->save(); });
+		if ($unproven) {
+			Passkey::settle_addresses();
+		}
 
 		// A passkey of the account just answered, by whichever door: a DNS
 		// account recovery waiting on the account stops, and a passkey older

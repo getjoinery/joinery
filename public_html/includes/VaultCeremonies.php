@@ -30,6 +30,8 @@
  * unlock. A code set's wrappings carry its id and each code's index, and a
  * code used here spends its root-vault twin in the same statement.
  *
+ * @version 1.17 - confirmWithUnlocker(): the passkey answer that opens the vault for a change also confirms it is the person
+ * @version 1.16 - confirmWithRecoveryKek(): a recovery code confirms a signed-in person, and opens nothing
  * @version 1.15 - an unlocker is named by its passkey's present name (display_label())
  * @version 1.14 - a rotation ends every other window the member has open (they hold the retired key)
  * @version 1.13 - the rotation re-seals the chain from KEKs an open under its unlocker revealed; a
@@ -938,17 +940,7 @@ class VaultCeremonies {
 			self::requireWindowStore(); // before the code is spent
 		}
 
-		$wrappings = new MultiUserEncryptionWrapping([
-			'vault_id' => $vault->key, 'unlocker_type' => UserEncryptionWrapping::TYPE_RECOVERY, 'is_used' => false,
-		]);
-		$wrappings->load();
-
-		$probe = $this->probeWrappings($vault, $wrappings, function (string $salt) use ($kek) {
-			return $kek;
-		}, 'Vault recovery unlock');
-		if ($probe === null) {
-			throw new VaultCeremonyException('Invalid or already-used recovery code.');
-		}
+		$probe = $this->probeRecoveryKek($vault, $kek, 'Vault recovery unlock');
 		$matched = $probe['wrapping'];
 		$key = $probe['key'];
 
@@ -977,6 +969,76 @@ class VaultCeremonies {
 		]);
 
 		return ['regenerate_recommended' => $remaining->count_all() < 3, 'root_wrapping' => $root_wrapping];
+	}
+
+	/** The unused recovery code of $vault that $kek opens, as probeWrappings() answers it. */
+	private function probeRecoveryKek(UserEncryptionVault $vault, string $kek, string $log_label): array {
+		$probe = $this->probeWrappings($vault, new MultiUserEncryptionWrapping([
+			'vault_id' => $vault->key, 'unlocker_type' => UserEncryptionWrapping::TYPE_RECOVERY, 'is_used' => false,
+		]), function (string $salt) use ($kek) {
+			return $kek;
+		}, $log_label);
+		if ($probe === null) {
+			throw new VaultCeremonyException('Invalid or already-used recovery code.');
+		}
+		return $probe;
+	}
+
+	/**
+	 * Confirm a signed-in person with a one-time recovery code, given the
+	 * account half of its KEK (the browser derived it; the code never reaches
+	 * here). The code is spent with its root twin, and that is all: no window
+	 * opens, none is ended, and linked devices keep their keys. The caller
+	 * records the confirmation and tells the account.
+	 *
+	 * The last unused code is refused, unspent: with every passkey lost it is
+	 * what lets a new one open the vault. The unused codes are locked while they
+	 * are counted, so two confirmations at once can't spend the last two.
+	 *
+	 * @return int how many unused codes are left
+	 */
+	public function confirmWithRecoveryKek(User $user, UserEncryptionVault $vault, string $kek): int {
+		$this->assertVaultOwnership($user, $vault);
+		if ($kek === '') {
+			throw new VaultCeremonyException('Enter a recovery code.');
+		}
+		return DbConnector::transaction(function (PDO $db) use ($user, $vault, $kek): int {
+			$db->prepare('SELECT uew_user_encryption_wrapping_id FROM uew_user_encryption_wrappings
+				WHERE uew_uev_user_encryption_vault_id = ? AND uew_unlocker_type = ? AND uew_is_used = FALSE
+				  AND uew_delete_time IS NULL ORDER BY uew_user_encryption_wrapping_id FOR UPDATE')
+				->execute(array((int)$vault->key, UserEncryptionWrapping::TYPE_RECOVERY));
+			if (self::codesLeft($user) === 1) {
+				throw new VaultCeremonyException(self::LAST_CODE_WORDS);
+			}
+			$probe = $this->probeRecoveryKek($vault, $kek, 'Recovery code confirmation');
+			$this->consumeRecoveryPair($user, $probe['wrapping']);
+			return self::codesLeft($user);
+		});
+	}
+
+	/** Said to somebody whose one unused recovery code is asked for as a confirmation. */
+	const LAST_CODE_WORDS = 'You have one vault recovery code left. It is kept for opening your vault, so it can\'t be used here.';
+
+	/**
+	 * How many unused recovery codes $user has for the vault's present key; all
+	 * but the last of them confirm (confirmWithRecoveryKek()). 0 without an
+	 * account vault or its root, and for codes the server made before the
+	 * browser made them (UserEncryptionWrapping::hasCodeSet()), which a page
+	 * has no way to derive a KEK from.
+	 */
+	public static function codesLeft(User $user): int {
+		$vault = UserEncryptionVault::loadForUser((int)$user->key);
+		if (!$vault || !UserEncryptionVault::loadForUser((int)$user->key, VaultScopes::ROOT_SCOPE)) {
+			return 0;
+		}
+		$codes = 0;
+		foreach (new MultiUserEncryptionWrapping([
+			'vault_id' => $vault->key, 'unlocker_type' => UserEncryptionWrapping::TYPE_RECOVERY, 'is_used' => false,
+		]) as $code) {
+			$codes += (string)$code->get('uew_code_set') !== ''
+				&& (int)$code->get('uew_key_generation') === (int)$vault->get('uev_key_generation') ? 1 : 0;
+		}
+		return $codes;
 	}
 
 	/**
@@ -1056,6 +1118,51 @@ class VaultCeremonies {
 		return null;
 	}
 
+	/** The passkey answer this request gave as its unlocker, once checked: [hash, User, Passkey, PRF output]. Used once. */
+	private ?array $proved = null;
+
+	/**
+	 * Check the passkey answer sent as `unlocker`, or take the check
+	 * confirmWithUnlocker() already made of this very answer in this request.
+	 * @return array{0: User, 1: Passkey, 2: string}
+	 */
+	private function derivationOf(array $credential): array {
+		$json = json_encode($credential);
+		$hash = hash('sha256', $json);
+		$proved = $this->proved;
+		$this->proved = null;
+		if ($proved !== null && hash_equals($proved[0], $hash)) {
+			return array($proved[1], $proved[2], $proved[3]);
+		}
+		self::assertNoSecondPrfOutput($credential);
+		return (new PasskeyService())->verifyDerivation($json, 'vault-kek');
+	}
+
+	/**
+	 * Whether the unlocker in this request is a passkey of $user's that just
+	 * verified its person: the same proof a step-up takes, so a change that
+	 * needs both the confirmation and the vault opened asks for one touch. The
+	 * caller stamps the confirmation (SessionControl::stamp_second_factor()).
+	 * The answer stays good for one openWithUnlocker() on this object and
+	 * nothing else: its challenge is spent. A phrase or a code is not taken
+	 * here, and false says only that a step-up is still owed.
+	 */
+	public function confirmWithUnlocker(User $user, $unlocker_input): bool {
+		if (!is_array($unlocker_input) || !is_array($unlocker_input['credential'] ?? null)) {
+			return false;
+		}
+		try {
+			$found = $this->derivationOf($unlocker_input['credential']);
+		} catch (Exception $e) {
+			return false;
+		}
+		if ((int)$found[0]->key !== (int)$user->key) {
+			return false;
+		}
+		$this->proved = array(hash('sha256', json_encode($unlocker_input['credential'])), $found[0], $found[1], $found[2]);
+		return true;
+	}
+
 	/**
 	 * The shared enrolment step (specs/unseal_daemon.md B1): a wrapping is
 	 * produced only in the request that presented a real unlocker, so every
@@ -1092,11 +1199,8 @@ class VaultCeremonies {
 		self::requireWindowStore(); // before a recovery code is spent below
 
 		if (isset($unlocker_input['credential']) && is_array($unlocker_input['credential'])) {
-			self::assertNoSecondPrfOutput($unlocker_input['credential']);
-			require_once(PathHelper::getIncludePath('includes/PasskeyService.php'));
 			try {
-				$service = new PasskeyService();
-				[$derived_user, $passkey, $prf_output] = $service->verifyDerivation(json_encode($unlocker_input['credential']), 'vault-kek');
+				[$derived_user, $passkey, $prf_output] = $this->derivationOf($unlocker_input['credential']);
 			} catch (Exception $e) {
 				throw new VaultCeremonyException($e->getMessage());
 			}

@@ -1,5 +1,6 @@
 <?php
 /** @joinery-admin class=personal */
+// @version 1.7 - a passkey that may not work at this site's address says so
 // @version 1.6 - a lost passkey that encrypted content needs: a button lets the password past it for a while
 // @version 1.5 - the Subscription Tier card says when a tier was given by hand
 // @version 1.4 - a passkey made for another domain says so on the Security card
@@ -320,13 +321,20 @@ array(
 							<tr>
 								<td>
 									<strong><?php echo htmlspecialchars($passkey['label'] !== '' ? $passkey['label'] : 'Unnamed passkey'); ?></strong>
+									<?php if (!$passkey['works_here']): ?>
+									<span class="badge badge-danger">Doesn&rsquo;t work here</span>
+									<?php elseif (!$passkey['address_known']): ?>
+									<span class="badge badge-warning">May not work here</span>
+									<?php endif; ?>
 									<div class="fs-10 text-600">
 										Added <?php echo htmlspecialchars($passkey['created'] ?: 'unknown'); ?>
 										&middot; Last used <?php echo htmlspecialchars($passkey['last_used'] ?: 'never'); ?>
 										&middot; Vault: <?php echo htmlspecialchars($passkey['vault_capability']); ?>
 									</div>
 									<?php if (!$passkey['works_here']): ?>
-									<div class="fs-10 text-600">Made for <?php echo htmlspecialchars($passkey['rp_id']); ?>, so it no longer works here and is not counted.</div>
+									<div class="fs-10 text-600">Made for <?php echo htmlspecialchars($passkey['rp_id']); ?>, which this site no longer uses. It is not counted.</div>
+									<?php elseif (!$passkey['address_known']): ?>
+									<div class="fs-10 text-600">It could be from an earlier address of this site: it has not been used since addresses were recorded.</div>
 									<?php endif; ?>
 								</td>
 								<td class="text-end">

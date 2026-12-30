@@ -32,6 +32,7 @@
  * newest live recovery code was made, and a check that predates it proved codes
  * that no longer exist (regenerated, or retired by a key rotation).
  *
+ * @version 1.4.5 - a passkey is a way in only when it is known to be made for this address (Passkey::address_known())
  * @version 1.4.4 - the list of vaults at risk leaves out a content vault that opens through the root
  * @version 1.4.3 - the site's own items read the newest pass by anyone; only vault cards are per user
  * @version 1.4.2 - a passkey wrapping counts as a way in only while its passkey is live and made for this domain
@@ -327,9 +328,9 @@ class RecoveryReadiness {
 		$q = $db->prepare(
 			"SELECT
 			    COUNT(*) FILTER (WHERE uew_unlocker_type = 'recovery' AND uew_is_used = false AND uew_delete_time IS NULL) AS recovery,
-			    -- a passkey wrapping is a way in only while its passkey is live and made for this domain
+			    -- a passkey wrapping is a way in only while its passkey is live and known to be made for this domain
 			    COUNT(*) FILTER (WHERE uew_unlocker_type = 'passkey' AND uew_delete_time IS NULL
-			        AND EXISTS (SELECT 1 FROM pkc_passkey_credentials p WHERE p.pkc_passkey_credential_id = uew_pkc_passkey_credential_id AND p.pkc_delete_time IS NULL AND (:rp = '' OR p.pkc_rp_id = :rp OR p.pkc_rp_id IS NULL))) AS passkey,
+			        AND EXISTS (SELECT 1 FROM pkc_passkey_credentials p WHERE p.pkc_passkey_credential_id = uew_pkc_passkey_credential_id AND p.pkc_delete_time IS NULL AND (:rp = '' OR p.pkc_rp_id = :rp))) AS passkey,
 			    COUNT(*) FILTER (WHERE uew_unlocker_type = 'passphrase' AND uew_delete_time IS NULL) AS passphrase,
 			    COUNT(*) FILTER (WHERE uew_unlocker_type = 'root' AND uew_delete_time IS NULL) AS root,
 			    MAX(uew_create_time) FILTER (WHERE uew_unlocker_type = 'recovery' AND uew_delete_time IS NULL) AS codes_since
@@ -512,7 +513,7 @@ class RecoveryReadiness {
 			"SELECT u.usr_user_id, u.usr_email, u.usr_username, v.uev_scope, v.uev_custody,
 			        COUNT(*) FILTER (WHERE w.uew_unlocker_type = 'recovery' AND w.uew_is_used = false AND w.uew_delete_time IS NULL) AS unused_codes,
 			        COUNT(*) FILTER (WHERE w.uew_unlocker_type = 'passkey' AND w.uew_delete_time IS NULL
-			            AND EXISTS (SELECT 1 FROM pkc_passkey_credentials p WHERE p.pkc_passkey_credential_id = w.uew_pkc_passkey_credential_id AND p.pkc_delete_time IS NULL AND (:rp = '' OR p.pkc_rp_id = :rp OR p.pkc_rp_id IS NULL))) AS passkeys,
+			            AND EXISTS (SELECT 1 FROM pkc_passkey_credentials p WHERE p.pkc_passkey_credential_id = w.uew_pkc_passkey_credential_id AND p.pkc_delete_time IS NULL AND (:rp = '' OR p.pkc_rp_id = :rp))) AS passkeys,
 			        COUNT(*) FILTER (WHERE w.uew_unlocker_type = 'passphrase' AND w.uew_delete_time IS NULL) AS passphrases
 			   FROM uev_user_encryption_vaults v
 			   JOIN usr_users u ON u.usr_user_id = v.uev_usr_user_id
@@ -529,7 +530,7 @@ class RecoveryReadiness {
 			  GROUP BY u.usr_user_id, u.usr_email, u.usr_username, v.uev_scope, v.uev_custody
 			 HAVING COUNT(*) FILTER (WHERE w.uew_unlocker_type = 'recovery' AND w.uew_is_used = false AND w.uew_delete_time IS NULL) < :low
 			     OR COUNT(*) FILTER (WHERE w.uew_unlocker_type = 'passkey' AND w.uew_delete_time IS NULL
-			            AND EXISTS (SELECT 1 FROM pkc_passkey_credentials p WHERE p.pkc_passkey_credential_id = w.uew_pkc_passkey_credential_id AND p.pkc_delete_time IS NULL AND (:rp = '' OR p.pkc_rp_id = :rp OR p.pkc_rp_id IS NULL))) = 0
+			            AND EXISTS (SELECT 1 FROM pkc_passkey_credentials p WHERE p.pkc_passkey_credential_id = w.uew_pkc_passkey_credential_id AND p.pkc_delete_time IS NULL AND (:rp = '' OR p.pkc_rp_id = :rp))) = 0
 			  ORDER BY COALESCE(u.usr_email, u.usr_username), v.uev_scope
 			  LIMIT " . (int)$limit);
 		$q->execute(array(':exclude' => (int)$exclude_user_id, ':low' => self::LOW_CODE_THRESHOLD, ':rp' => Passkey::current_rp_id(),
@@ -541,7 +542,7 @@ class RecoveryReadiness {
 				$issues[] = 'only ' . (int)$row['unused_codes'] . ' unused recovery ' . ((int)$row['unused_codes'] === 1 ? 'code' : 'codes');
 			}
 			if ((int)$row['passkeys'] === 0) {
-				$issues[] = 'no passkey';
+				$issues[] = 'no passkey known to work here';
 			}
 			$rows[] = array(
 				// Who it is: the email, else @username (User::login_label()).

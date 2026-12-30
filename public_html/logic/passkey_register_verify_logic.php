@@ -19,11 +19,17 @@ function passkey_register_verify_logic(array $input): LogicResult {
 	// A no-op for a first passkey (no factor yet — the first-passkey ceremony
 	// gates on the account password instead). API surface, so it returns a flag
 	// the client uses to run the step-up ceremony and retry, not a redirect.
+	// The unlocker in this request, when it is a passkey's answer, is that
+	// confirmation too, so one touch does both.
 	require_once(PathHelper::getIncludePath('data/users_class.php'));
 	$user = new User($session->get_user_id(), TRUE);
+	$ceremonies = new VaultCeremonies();
 	if ($session->user_has_second_factor($user) && !$session->has_recent_second_factor()) {
-		return LogicResult::render(['second_factor_required' => true,
-			'error' => 'Confirm your identity with your second factor, then try again.']);
+		if (!$ceremonies->confirmWithUnlocker($user, $input['unlocker'] ?? null)) {
+			return LogicResult::render(['second_factor_required' => true,
+				'error' => 'Confirm your identity with your second factor, then try again.']);
+		}
+		$session->stamp_second_factor();
 	}
 
 	$credential = $input['credential'] ?? null;
@@ -33,8 +39,12 @@ function passkey_register_verify_logic(array $input): LogicResult {
 	$label = isset($input['label']) ? trim($input['label']) : '';
 	// A second PRF output (the root vault's) never leaves the browser, at
 	// creation as at assertion (specs/one_vault_experience.md § R1).
+	$derivation = is_array($input['derivation'] ?? null) ? $input['derivation'] : null;
 	try {
 		VaultCeremonies::assertNoSecondPrfOutput($credential);
+		if ($derivation !== null) {
+			VaultCeremonies::assertNoSecondPrfOutput($derivation);
+		}
 	} catch (VaultCeremonyException $e) {
 		return LogicResult::error($e->getMessage());
 	}
@@ -59,9 +69,24 @@ function passkey_register_verify_logic(array $input): LogicResult {
 	// enrollment. A refusal's reason rides back for the page to show.
 	$vault_activated = false;
 	$vault_activation_error = null;
+	// Most security keys make no secret until they are used: the page then used
+	// the new passkey once more (vault_add_passkey_options) and sends that answer
+	// too, so the unlocker is asked for once. Only the new passkey's counts.
+	if ($prf_output_b64url === null && $derivation !== null && isset($input['unlocker'])) {
+		try {
+			[, $answered, $prf_output] = $service->verifyDerivation(json_encode($derivation), 'vault-kek', 'add');
+			if ((int)$answered->key !== (int)$passkey->key) {
+				throw new PasskeyException('Another passkey answered, not the new one.');
+			}
+			$passkey = $answered;
+			$prf_output_b64url = ParagonIE\ConstantTime\Base64UrlSafe::encodeUnpadded($prf_output);
+		} catch (Exception $e) {
+			$vault_activation_error = $e->getMessage();
+		}
+	}
 	if ($prf_output_b64url !== null && isset($input['unlocker'])) {
 		[$vault_activated, $vault_activation_error] = _passkey_register_try_vault_activation(
-			$user, $passkey, $prf_output_b64url, $input['unlocker']);
+			$ceremonies, $user, $passkey, $prf_output_b64url, $input['unlocker']);
 	}
 
 	return LogicResult::render([
@@ -82,7 +107,7 @@ function passkey_register_verify_logic(array $input): LogicResult {
  * FALSE is a normal outcome, not an error - the passkey stays enrolled and the
  * Activate action remains available.
  */
-function _passkey_register_try_vault_activation($user, $passkey, string $prf_output_b64url, $unlocker_input): array {
+function _passkey_register_try_vault_activation(VaultCeremonies $ceremonies, $user, $passkey, string $prf_output_b64url, $unlocker_input): array {
 	try {
 		$vault = UserEncryptionVault::loadForUser((int)$user->key);
 		if (!$vault) {
@@ -103,7 +128,7 @@ function _passkey_register_try_vault_activation($user, $passkey, string $prf_out
 			$passkey->key, $passkey->get('pkc_label'), (int)$vault->get('uev_key_generation')
 		);
 		try {
-			$opened = (new VaultCeremonies())->openWithUnlocker($user, $vault, $unlocker_input,
+			$opened = $ceremonies->openWithUnlocker($user, $vault, $unlocker_input,
 				[$wrapping->wrapEntry($prf_output)]);
 		} catch (VaultCeremonyException $e) {
 			$wrapping->soft_delete();
@@ -122,11 +147,12 @@ function passkey_register_verify_logic_descriptor() {
 	return [
 		'requires_session' => true,
 		'auth' => array('min_user_permission' => 0, 'requires_browser_session' => true),
-		'description' => 'Complete passkey enrollment and persist the new credential; with unlocker ({credential} from vault_unlock_options, {passphrase_kek} or {code_kek}) also activates it for the vault',
+		'description' => 'Complete passkey enrollment and persist the new credential; with unlocker ({credential} from vault_unlock_options, {passphrase_kek} or {code_kek}) also activates it for the vault, and a {credential} is the recent step-up as well',
 		'input' => [
 			'credential' => ['type' => 'object', 'required' => true, 'label' => 'WebAuthn credential response'],
 			'label' => ['type' => 'string', 'required' => false, 'label' => 'Passkey label'],
 			'unlocker' => ['type' => 'object', 'required' => false, 'label' => 'Fresh unlocker: {credential} from vault_unlock_options, {passphrase_kek} or {code_kek}'],
+			'derivation' => ['type' => 'object', 'required' => false, 'label' => 'The new passkey\'s answer to vault_add_passkey_options, when creating it made no vault secret'],
 		],
 	];
 }

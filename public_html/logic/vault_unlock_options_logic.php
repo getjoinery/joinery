@@ -36,15 +36,18 @@ function vault_unlock_options_logic(array $input): LogicResult {
 	// § R1). Asked for whether or not the root exists yet: a first unlock
 	// creates it from this very output.
 	$second = !empty($input['with_root']) ? VaultScopes::prfContext(VaultScopes::ROOT_SCOPE) : null;
+	$offered = VaultUnlock::offerableCredentialIds((int)$user->key, UserEncryptionVault::SCOPE_USER);
 	try {
 		$service = new PasskeyService();
-		$options = $service->getDerivationOptions($user, 'vault-kek',
-			VaultUnlock::offerableCredentialIds((int)$user->key, UserEncryptionVault::SCOPE_USER), '', $second);
+		$options = $service->getDerivationOptions($user, 'vault-kek', $offered, '', $second);
 	} catch (Exception $e) {
 		return LogicResult::error($e->getMessage());
 	}
 
-	return LogicResult::render(['options' => $options]);
+	// Named as a step-up's are, for a page that asks this touch to confirm a change too.
+	return LogicResult::render(['options' => $options,
+		'passkeys' => Passkey::names_that_confirm($user, 0, $offered ?: null),
+		'unfamiliar' => Passkey::UNFAMILIAR_WORDS]);
 }
 
 function vault_unlock_options_logic_descriptor() {

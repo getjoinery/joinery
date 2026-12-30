@@ -30,6 +30,7 @@ function vault_fixture_passkey(int $user_id, string $label = 'Vault Test Passkey
 	$p->set('pkc_source_json', '{}');
 	$p->set('pkc_prf_capable', true);
 	$p->set('pkc_label', $label);
+	$p->set('pkc_rp_id', Passkey::current_rp_id() ?: null); // as a registration records it
 	$p->save();
 	harness_register_row('pkc_passkey_credentials', 'pkc_passkey_credential_id', (int)$p->key);
 	return $p;

@@ -1190,10 +1190,11 @@ inputs. A plugin's action is named `{plugin}/{action}` and answers while that pl
 | `store/orders_recurring_action` | Recurring order action | Yes |
 | `passkey_login_options` | Begin passwordless passkey sign-in (WebAuthn request options) | No |
 | `passkey_login_verify` | Complete passkey sign-in and establish the browser session | No |
-| `passkey_register_options` | Begin passkey enrollment (WebAuthn creation options); requires a recent step-up when the account has a passkey or another second factor, and the current password for a first passkey on an account that has one | Yes |
-| `passkey_register_verify` | Complete passkey enrollment and persist the new credential | Yes |
-| `passkey_stepup_options` | Begin passkey step-up confirmation (WebAuthn request options scoped to the current user) | Yes |
+| `passkey_register_options` | Begin passkey enrollment (WebAuthn creation options); requires a recent step-up when the account has a passkey or another second factor, and the current password for a first passkey on an account that has one. `confirm_with_unlocker` says that the step-up comes with `passkey_register_verify`, as its unlocker; `with_root` also asks the new passkey for the root vault's secret, which the browser keeps | Yes |
+| `passkey_register_verify` | Complete passkey enrollment and persist the new credential. `unlocker` also lets it open the vault, with `derivation` (its answer to `vault_add_passkey_options`) when creating it made no secret; an unlocker that is a passkey's answer is the recent step-up too | Yes |
+| `passkey_stepup_options` | Begin passkey step-up confirmation (WebAuthn request options scoped to the current user, and the names of the passkeys that can answer). `credential_id` asks for that one passkey only | Yes |
 | `passkey_stepup_verify` | Complete passkey step-up confirmation, marking the session recently re-verified | Yes |
+| `stepup_recovery_code` | Confirm with a one-time vault recovery code (the account half of its key, derived in the browser): spends the code, marks the session recently re-verified, opens no vault | Yes |
 | `totp_setup_passkey_options` | Begin the touch that, with the password, lets an account whose keys can only be touched set up an authenticator app; any other account gets `second_factor_required` | Yes |
 | `totp_setup_passkey_verify` | Check that touch and `current_password` together; proves the app's set-up and nothing else | Yes |
 | `passkey_rename` | Rename an enrolled passkey | Yes |
@@ -1201,14 +1202,14 @@ inputs. A plugin's action is named `{plugin}/{action}` and answers while that pl
 | `vault_setup_options` | Begin Sealed Vault setup (WebAuthn PRF request options); requires an existing account password | Yes |
 | `vault_setup_verify` | Complete vault setup: keypair, recovery codes, open the unlock window | Yes |
 | `vault_status` | Report the current user's vault setup/unlock status and enrolled unlockers | Yes |
-| `vault_unlock_options` | Begin unlocking the vault with a passkey (userVerification required) | Yes |
+| `vault_unlock_options` | Begin unlocking the vault with a passkey (userVerification required); also returns the names of the passkeys that can answer | Yes |
 | `vault_unlock_passkey` | Complete unlocking the vault with a passkey | Yes |
 | `vault_unlock_recovery` | Unlock the vault with a one-time recovery code | Yes |
 | `vault_unlock_passphrase` | Unlock the vault with the enrolled passphrase | Yes |
 | `vault_lock` | Explicitly lock the vault for the current session | Yes |
 | `vault_add_passkey_options` | Begin adding a vault wrapping for another PRF-capable passkey; the verify step takes a fresh unlocker | Yes |
 | `vault_add_passkey_verify` | Complete adding a vault wrapping for another PRF-capable passkey | Yes |
-| `vault_regenerate_codes` | Invalidate all recovery codes and issue a fresh set; requires a recent step-up and a fresh unlocker in the same request | Yes |
+| `vault_regenerate_codes` | Invalidate all recovery codes and issue a fresh set; requires a recent step-up and a fresh unlocker in the same request, and an unlocker that is a passkey's answer is both | Yes |
 | `vault_passphrase_enroll` | Enroll or replace the vault passphrase, for an account whose passkeys cannot hold a key; requires a recent step-up and a fresh unlocker in the same request | Yes |
 | `vault_passphrase_remove` | Remove the vault passphrase; requires a recent step-up | Yes |
 | `vault_rotate_options` | Begin vault key rotation (WebAuthn PRF request options) | Yes |

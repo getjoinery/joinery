@@ -29,7 +29,11 @@
  * JoineryVaultLock.collectUnlocker(purpose) gathers the fresh unlocker every
  * enrolment must present in its own request (adding a passkey, a bypass
  * phrase, new recovery codes): a wrapping is produced only in the request
- * that proved it may be (specs/unseal_daemon.md B1).
+ * that proved it may be (specs/unseal_daemon.md B1). Where the enrolment goes
+ * on without one, the caller passes a second argument saying what happens then:
+ * it is shown, and the way out reads Skip. confirmWithPasskey(), offered while
+ * passkeyOpens(status), gathers a passkey's answer that is the step-up of the
+ * same request too, for a change that owes both.
  *
  * One chip, one vault (specs/one_vault_experience.md § R3): it reads open
  * only while the account vault's window is open (when there is one) and every
@@ -40,6 +44,8 @@
  * browser-held vault is open. It follows 'joinery:vault-scope-unlocked' /
  * 'joinery:vault-scope-locked' for those.
  *
+ * @version 2.8 - confirmWithPasskey(): one touch confirms a sensitive change and opens the vault for it
+ * @version 2.7 - collectUnlocker() says what happens without one, where the enrolment goes on, and offers Skip
  * @version 2.6 - unlock() resolves once the root has learned the passkey, so a page redrawn after it shows that; the
  *   root also learns a passkey that returns one output at a time, by one more touch
  * @version 2.5 - a signed-out unlock goes to sign-in with a return to this page (joineryApi.signInUrl)
@@ -313,7 +319,9 @@
 	// vault opens on the way where it can (JoinerySealed.rootSession()), for an
 	// enrolment that also changes the root. `purpose` reads in the prompts: "to
 	// let this passkey open your vault".
-	async function collectUnlocker(purpose) {
+	async function collectUnlocker(purpose, without) {
+		var cancelLabel = without ? 'Skip' : 'Cancel';
+		var ending = without ? ' ' + without : '';
 		if (!window.JoineryModal) { throw new Error('Confirming is unavailable on this page.'); }
 		if (!keyringReady()) { throw new Error('This page could not load what confirming needs. Reload it and try again.'); }
 		var status = await api('vault_status', {});
@@ -322,16 +330,16 @@
 		if (!choices.length) {
 			throw new Error('Nothing can confirm this: your vault has no working passkey, passphrase or recovery code.');
 		}
-		var method = choices.length === 1 ? choices[0] : await chooseUnlocker(purpose, choices);
+		var method = choices.length === 1 ? choices[0] : await chooseUnlocker(purpose, choices, ending, cancelLabel);
 		if (!method) { return null; }
 		var value = null;
 		if (method === 'passphrase') {
-			value = await JoineryModal.promptAsync('Enter your passphrase ' + purpose + ':',
-				{ inputType: 'password', confirmLabel: 'Continue', confirmStyle: 'primary' });
+			value = await JoineryModal.promptAsync('Enter your passphrase ' + purpose + (without ? '.' + ending : ':'),
+				{ inputType: 'password', confirmLabel: 'Continue', confirmStyle: 'primary', cancelLabel: cancelLabel });
 			if (!value) { return null; }
 		} else if (method === 'code') {
-			value = await JoineryModal.promptAsync('Enter a recovery code ' + purpose + '. The code is used up by this:',
-				{ confirmLabel: 'Continue', confirmStyle: 'primary' });
+			value = await JoineryModal.promptAsync('Enter a recovery code ' + purpose + '. The code is used up by this' + (without ? '.' + ending : ':'),
+				{ confirmLabel: 'Continue', confirmStyle: 'primary', cancelLabel: cancelLabel });
 			if (!value) { return null; }
 		}
 		var got = await VaultKeyring.enrolmentUnlocker(status, method, value);
@@ -339,17 +347,31 @@
 		return got.unlocker;
 	}
 
+	// Whether a passkey opens this vault, going by vault_status.
+	function passkeyOpens(status) {
+		return !!status && keyringReady() && choicesFor(status).indexOf('passkey') !== -1;
+	}
+
+	// One touch for a change that owes a step-up and the vault opened: the
+	// unlocker this resolves is taken as both by the action it is sent to
+	// (VaultCeremonies::confirmWithUnlocker()). Rejects when none answered.
+	async function confirmWithPasskey() {
+		var got = await VaultKeyring.enrolmentUnlocker(await api('vault_status', {}), 'passkey', null, true);
+		if (got.rootSession) { JoinerySealed.adopt(VaultKeyring.ROOT, got.rootSession); }
+		return got.unlocker;
+	}
+
 	// One button per method the vault has; resolves the method picked, or null.
-	function chooseUnlocker(purpose, choices) {
+	function chooseUnlocker(purpose, choices, ending, cancelLabel) {
 		return new Promise(function (resolve) {
 			var labels = { passkey: 'Use a passkey', passphrase: 'Use my passphrase', code: 'Use a recovery code' };
 			var picked = null;
 			var buttons = choices.map(function (c) {
 				return { label: labels[c], style: c === 'passkey' ? 'primary' : 'secondary', onClick: function () { picked = c; } };
 			});
-			buttons.push({ label: 'Cancel', style: 'secondary' });
+			buttons.push({ label: cancelLabel || 'Cancel', style: 'secondary' });
 			var text = document.createElement('p');
-			text.textContent = 'Confirm it’s you ' + purpose + '.';
+			text.textContent = 'Confirm it’s you ' + purpose + '.' + (ending || '');
 			var handle = JoineryModal.open(text, { buttons: buttons });
 			handle.dialog.addEventListener('close', function () { resolve(picked); }, { once: true });
 		});
@@ -541,6 +563,8 @@
 		unlock: unlock,
 		lock: lock,
 		collectUnlocker: collectUnlocker,
+		passkeyOpens: passkeyOpens,
+		confirmWithPasskey: confirmWithPasskey,
 		state: function () { return state; }
 	};
 

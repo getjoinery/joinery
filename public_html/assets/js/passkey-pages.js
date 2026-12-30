@@ -10,8 +10,12 @@
  *   data-email-field="name"   the input holding the email, when it is not "email";
  *   data-quiet-cancel         say nothing when the visitor cancels the prompt.
  *
+ * The step-up page's recovery code button also needs the vault client
+ * (PublicPageBase::needs_vault_client()), which derives the code's key here.
+ *
  * Needs assets/js/passkeys.js, loaded before this file.
  *
+ * @version 1.2 - the step-up page takes a vault recovery code
  * @version 1.1 - an error said in our own words carries no error-name prefix
  * @version 1.0
  */
@@ -71,6 +75,12 @@
 		});
 	}
 
+	// The step-up is marked on the session: back to the action that asked.
+	function goBack(btn) {
+		var back = btn.getAttribute('data-jy-next');
+		window.location.href = back && sameSite(back) ? back : '/profile';
+	}
+
 	// Step-up: confirm with a passkey, then go back to the action that asked.
 	function wireStepUp(btn) {
 		var errEl = document.getElementById('stepup-passkey-error');
@@ -78,10 +88,8 @@
 			if (errEl) errEl.textContent = '';
 			btn.disabled = true;
 			try {
-				await JoineryPasskeys.stepUp();
-				// The step-up stamped the shared marker server-side: go back.
-				var back = btn.getAttribute('data-jy-next');
-				window.location.href = back && sameSite(back) ? back : '/profile';
+				await JoineryPasskeys.stepUp(true); // this page names them itself
+				goBack(btn);
 			} catch (e) {
 				btn.disabled = false;
 				// The error's name says which layer refused (browser, server or helper);
@@ -94,10 +102,34 @@
 		});
 	}
 
+	// Step-up with a vault recovery code. The code is typed into a dialog, never
+	// a form: only the account half of the key it makes is posted.
+	function wireCode(btn) {
+		var errEl = document.getElementById('stepup-code-error');
+		btn.addEventListener('click', async function () {
+			errEl.textContent = '';
+			var code = await JoineryModal.promptAsync('Enter one of your vault recovery codes. The code is used up by this:',
+				{ confirmLabel: 'Confirm', required: true });
+			if (!code) return;
+			btn.disabled = true;
+			try {
+				var status = await joineryApi.post('vault_status', {});
+				var got = await VaultKeyring.enrolmentUnlocker(status, 'code', code);
+				await joineryApi.post('stepup_recovery_code', got.unlocker);
+				goBack(btn);
+			} catch (e) {
+				btn.disabled = false;
+				errEl.textContent = (e && e.message) || 'Could not confirm with that code.';
+			}
+		});
+	}
+
 	function start() {
 		if (!window.JoineryPasskeys) return;
 		var step = document.getElementById('stepup-passkey-btn');
 		if (step) wireStepUp(step);
+		var code = document.getElementById('stepup-code-btn');
+		if (code) wireCode(code);
 		if (!JoineryPasskeys.isSupported()) return;
 		Object.keys(FLOWS).forEach(function (id) {
 			var btn = document.getElementById(id), flow = FLOWS[id];

@@ -455,10 +455,11 @@ contract rather than left to fail incidentally.
 | Action pair | Purpose |
 |---|---|
 | `vault_setup_options` / `vault_setup_verify` | First-time setup: generate the keypair, wrap it under the enrolling passkey and the browser-made code set (`code_set`), create the root vault the browser made (`root`) in the same transaction, open the window. `with_root` on the options asks the same touch for the root's output. Requires an account password first (see *The vault-activation flip*) and an explicit permanent-loss acknowledgment. |
-| `vault_add_passkey_options` / `vault_add_passkey_verify` | Wrap the secret key under another PRF-capable passkey — "activating" that passkey for the vault. The verify step takes the new passkey's derivation and a fresh `unlocker` in the same request. `passkey_register_verify` does the same activation at enrolment when the request carries an `unlocker`, so passkeys end up vault-active by default; each passkey row carries a vault badge with activate/deactivate in its Actions menu. |
+| `vault_add_passkey_options` / `vault_add_passkey_verify` | Wrap the secret key under another PRF-capable passkey — "activating" that passkey for the vault. The verify step takes the new passkey's derivation and a fresh `unlocker` in the same request. `passkey_register_verify` does the same activation at enrolment when the request carries an `unlocker` (and, for a new passkey that made no secret when it was created, its `derivation`), so passkeys end up vault-active by default; each passkey row carries a vault badge with activate/deactivate in its Actions menu. |
 | `vault_passkey_deactivate` | Remove one passkey's wrapping from every vault it opens, the account vault, the root and any content vault (it still signs in; it can no longer unlock), and end every unlock window. Requires a recent step-up; refused if it would break the unlocker floor of any of them. |
 | `vault_regenerate_codes` | Replace every recovery code with a browser-made set (`code_set`) and the root's twins of it (`root_wrappings`), in one transaction. Requires a recent step-up and a fresh `unlocker`. |
 | `vault_passphrase_enroll` / `vault_passphrase_remove` | Change or remove the passphrase, only for an account whose passkeys cannot hold a key. Enroll takes the account half (`passphrase_kek`) and the root's wrapping of the same phrase (`root_passphrase`); remove takes both away. Requires a recent step-up; enroll also takes a fresh `unlocker`. |
+| `vault_status` | Read-only: set-up/unlock state and the wrapping list (no secret material) for the keyring UI. |
 
 **Every enrolment presents a fresh unlocker.** A wrapping is produced only
 in the request that presented a real unlocker for the vault — a tap of an
@@ -470,11 +471,25 @@ the input, opens under it with the new wrappings in the wrap list, and arms
 the resulting window for the session. In the browser
 `JoineryVaultLock.collectUnlocker(purpose)` offers whichever of the three the
 vault has, derives the KEK in the browser, opens the root on the way where it
-can, and returns the shape to send. A passkey enrolment therefore
-verifies two assertions in one request; `PasskeyService` keeps one pending
-challenge per purpose per session, and the add-passkey derivation carries the
-tag `add` so it stands beside the unlocker's own `vault-kek` ceremony.
-| `vault_status` | Read-only: set-up/unlock state and the wrapping list (no secret material) for the keyring UI. |
+can, and returns the shape to send. An enrolment that goes on without one
+(adding a passkey) passes what happens then as a second argument: it is shown,
+and the way out reads Skip.
+
+**One touch is the step-up too.** Adding a passkey and replacing the recovery
+codes owe a recent step-up as well as an unlocker. A passkey's answer sent as
+the `unlocker` is both: `VaultCeremonies::confirmWithUnlocker()` checks it, the
+action stamps the step-up, and `openWithUnlocker()` on the same object uses the
+checked answer once. It has verified its person, as a step-up requires, and
+belongs to the signed-in account. A passphrase or a recovery code sent as the
+unlocker confirms nothing there, and neither does an answer whose challenge has
+lapsed (five minutes): the action then answers `second_factor_required` and has
+changed nothing. In the browser `JoineryVaultLock.confirmWithPasskey()` gathers
+that answer, naming the passkeys first as a step-up does.
+
+A passkey enrolment verifies two assertions in one request; `PasskeyService`
+keeps one pending challenge per purpose per session, and the add-passkey
+derivation carries the tag `add` so it stands beside the unlocker's own
+`vault-kek` ceremony.
 
 **Which passkeys a vault prompt offers** is one rule, shared by every ceremony
 above and by unlock and rotation:
@@ -570,6 +585,10 @@ The recovery code and the passphrase each open the vault on their own, from
 the account half the browser derived (`code_kek`, `passphrase_kek`). The
 account's sign-in second factor never takes part in opening a vault: an
 authenticator code confirms sign-ins and sensitive changes, and opens nothing.
+A recovery code can confirm a sensitive change as well (`stepup_recovery_code`,
+[Account Security](account_security.md#confirming-with-a-recovery-code)): it is
+spent, with its root twin, and no window opens. The last unused one confirms
+nothing: it is kept for opening the vault.
 
 ### The unseal daemon
 
@@ -985,7 +1004,9 @@ credential row is still live (`pkc_delete_time IS NULL`) — belt-and-suspenders
 against old data predating the cleanup below — and was made for the site's
 current domain: a passkey left behind by a domain move cannot unlock anything
 here ([Passkeys](passkeys.md)), so it never counts, and revoking one is never
-vetoed (`assertRevocationSafe()` returns at once for it). A credential the platform knows to
+vetoed (`assertRevocationSafe()` returns at once for it). One whose domain is not
+recorded (`Passkey::address_known()`) does not count until it has answered here
+once, and the refusal says to check it. A credential the platform knows to
 be [PRF-incapable](passkeys.md#capability-detection) can never count toward the
 floor, and needs no special case to be excluded: it cannot have completed a
 derivation, so it holds no wrapping to count.
@@ -1023,9 +1044,10 @@ whichever came last.
   dead credential can never be re-derived (its PRF output is gone with it),
   and left alive it would otherwise miscount as a usable passkey in the floor.
 
-Consuming a recovery code to unlock is exempt from the floor, but drops the
-vault into `regenerate_recommended` (surfaced by `vault_status` and the unlock
-response) once fewer than 3 remain unused.
+Unlocking with a recovery code is exempt from the floor, and may spend the last
+one; confirming with one never does. Either drops the vault into
+`regenerate_recommended` (surfaced by `vault_status` and the unlock response)
+once fewer than 3 remain unused.
 
 ## The generic consumer hooks
 

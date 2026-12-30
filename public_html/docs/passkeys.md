@@ -75,13 +75,26 @@ here, so it counts nowhere: `MultiPasskey` returns only passkeys made for the
 current domain (`Passkey::works_here()`, `Passkey::current_rp_id()`), so it is
 no second factor (`SessionControl::user_has_second_factor()`), no vault
 unlocker for the unlocker floor, and not a factor in the admin second-factor
-notice. A row with no RP ID counts as made here (rows enrolled before the
-column were stamped with the domain the site had then). The lists a person
-removes passkeys from ask for every one (`any_domain`, which
+notice.
+
+**A passkey with no RP ID recorded may not work here**
+(`Passkey::address_known()`). It was enrolled before the column existed and has
+not been used since, so it could be from an earlier domain of the site, or from
+the site this database was copied from. It is still a second factor, so the
+doubt lets nobody past one, but the unlocker floor and the recovery readiness
+page do not count it as a way into a vault. The security page and the admin user
+page say it may not work; "Check" in the security page's Actions menu asks for
+that one passkey (`passkey_stepup_options` with `credential_id`), and any answer
+here records the domain and settles it. It also settles every passkey made or
+used since that one was made (`Passkey::settle_addresses()`): the site had this
+domain already then.
+
+The lists a person removes passkeys from ask for every one (`any_domain`, which
 `PasskeyService::listCredentials()` and the security page's collection read
-pass): the member security page and the admin user page show such a passkey
-as made for its old domain and offer only its removal, which the unlocker floor
-never refuses. Moving a domain back makes them count again. An account left
+pass): the member security page and the admin user page show a passkey of
+another domain as one that doesn't work here, naming the domain it was made for,
+and offer only its removal, which the unlocker
+floor never refuses. Moving a domain back makes them count again. An account left
 with no working second factor by a move is held to enrolling a new one
 ([Account Security](account_security.md#re-enrollment-after-a-domain-move)).
 The domain is the host of the `webDir` setting, lower-cased, never what a
@@ -352,11 +365,14 @@ Ten descriptor-declared actions under `/api/v1/action/*` (see [API](api.md) for 
 full table) plus the free CRUD read `GET /api/v1/Passkeys` for the credential
 list — no bespoke listing endpoint. Enrollment waits for the account's email
 address to be confirmed ([Account Security](account_security.md#enrollment-is-guarded)),
-and always demands proof beyond the session cookie: a second (or later) passkey requires a fresh step-up assertion
-first, and the very first passkey (nothing to step up with yet) requires the
+and always demands proof beyond the session cookie: a second (or later) passkey requires a fresh step-up,
+and the very first passkey (nothing to step up with yet) requires the
 account password (`current_password` in the `passkey_register_options` body).
 Accounts with no password (e.g. OAuth-only) have only the session as an anchor
-for the bootstrap enrollment.
+for the bootstrap enrollment. For a vault holder the answer that lets the new
+passkey open the vault is that step-up: the page passes `confirm_with_unlocker`
+to `passkey_register_options` and sends the answer to `passkey_register_verify`,
+which enrolls nothing without it ([Sealed Vault](sealed_vault.md)).
 
 Registration always requests both the PRF and `credProps` extensions, server-side
 and unconditionally — there is no caller flag. PRF can only be enabled at creation
@@ -372,9 +388,10 @@ same ceremony; given an unlocker the vault already has in the same request,
 `passkey_register_verify` then wraps the vault's key under it (the same
 guards as `vault_add_passkey_verify`) and reports `vault_activated: true` — the
 credential is born a vault unlocker. Authenticators that only enable PRF at
-creation, which most security keys do, ignore the inputs: the page asks for no
-unlocker then, and offers the separate activation ceremony once the passkey is
-saved. A secret made without verifying the person is dropped, by the page and
+creation, which most security keys do, ignore the inputs. A page that already
+holds an unlocker asks the new passkey to be used once more and sends that answer
+as `derivation` in the same request; one that does not asks for no unlocker then,
+and offers the separate activation ceremony once the passkey is saved. A secret made without verifying the person is dropped, by the page and
 again by `verifyRegistration()`: a key keeps one secret for a verified person
 and another for a bare touch, and vault unlock always verifies. The owner of a
 key that [only answered to a touch](#keys-that-can-only-be-touched) is told to

@@ -3,6 +3,7 @@
      * Second-factor step-up page. The visitor is always signed in, so it uses
      * the member page layout (site header and menu), not the bare sign-in card.
      *
+     * @version 1.5 - a vault recovery code confirms too; says what a key that "doesn't look familiar" means
      * @version 1.4 - names the passkeys that can answer, and says what to do when they are lost
      * @version 1.3 - an account whose keys can only be touched is led to an authenticator app
      * @version 1.2 - the passkey button's script is assets/js/passkey-pages.js (no inline script)
@@ -16,6 +17,9 @@
     extract($page_vars);
 
     $page = new PublicPage();
+    if (!empty($recovery_codes)) {
+        $page->needs_vault_client(); // the code's key is derived in the browser
+    }
     $page->public_header([
         'is_valid_page' => $is_valid_page ?? false,
         'title'         => 'Confirm it\'s you',
@@ -38,7 +42,7 @@
         <div class="jy-panel">
         <?php if (!empty($touch_only)) { ?>
         <p><?php echo htmlspecialchars(Passkey::TOUCH_ONLY_WORDS . ' '
-            . (!empty($touch_only_app) ? Passkey::TOUCH_ONLY_APP : Passkey::TOUCH_ONLY_ADMIN)); ?></p>
+            . (!empty($touch_only_app) ? Passkey::TOUCH_ONLY_APP : (empty($recovery_codes) ? Passkey::TOUCH_ONLY_ADMIN : ''))); ?></p>
         <?php } else { ?>
         <p>This is a sensitive change, so please re-confirm your identity with your second factor.</p>
         <?php } ?>
@@ -54,6 +58,7 @@
         <?php if (!empty($has_passkey)) { ?>
         <?php if (!empty($passkey_names)) { ?>
         <p id="stepup-passkey-names">Use a passkey this account already has: <?php echo htmlspecialchars(implode(', ', $passkey_names)); ?>. A new one you are about to add can't confirm this.</p>
+        <p class="jy-auth-hint" id="stepup-unfamiliar"><?php echo htmlspecialchars(Passkey::UNFAMILIAR_WORDS); ?></p>
         <?php } ?>
         <div class="jy-form-actions">
             <button type="button" id="stepup-passkey-btn" class="btn <?php echo !empty($touch_only) ? 'btn-secondary' : 'btn-primary'; ?>" data-jy-next="<?php echo htmlspecialchars($return); ?>"><?php echo !empty($touch_only) ? 'I have set a PIN on this key' : 'Confirm with a passkey'; ?></button>
@@ -81,6 +86,17 @@
         <?php $formwriter->end_form(); ?>
         <?php } ?>
 
+        <?php if (!empty($recovery_codes)) { ?>
+        <?php if (!empty($has_passkey) || !empty($has_totp)) { echo '<div class="auth-divider">or</div>'; } ?>
+        <p id="stepup-code-words">Use one of your vault recovery codes. The code is used up by this: you have <?php echo (int)$recovery_codes; ?> left.</p>
+        <div class="jy-form-actions">
+            <button type="button" id="stepup-code-btn" class="btn btn-secondary" data-jy-next="<?php echo htmlspecialchars($return); ?>">Use a recovery code</button>
+        </div>
+        <div id="stepup-code-error" class="jy-auth-hint" role="alert"></div>
+        <?php } elseif (!empty($last_code_words)) { ?>
+        <p class="jy-auth-hint jy-mt-2" id="stepup-last-code"><?php echo htmlspecialchars($last_code_words); ?></p>
+        <?php } ?>
+
         <div class="auth-links">
             <a href="<?php echo htmlspecialchars($return); ?>">Cancel</a>
         </div>
@@ -95,7 +111,7 @@
 </section>
 </div>
 
-<?php if (!empty($has_passkey)) { ?>
+<?php if (!empty($has_passkey) || !empty($recovery_codes)) { ?>
 <?php echo PageScript::src('assets/js/passkeys.js'), PageScript::src('assets/js/passkey-pages.js'); ?>
 <?php } ?>
 

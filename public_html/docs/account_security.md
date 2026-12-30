@@ -128,8 +128,8 @@ present at *this* keyboard *now*; a stolen session cookie cannot mint one.
 
 `SessionControl::require_recent_second_factor($return_url)` is the shared gate a
 sensitive **administration** action calls: it returns a redirect to the
-`/profile/verify-stepup` ceremony (which confirms with a passkey or a TOTP/backup code,
-stamps the marker, and returns to `$return_url`) when no recent confirmation
+`/profile/verify-stepup` ceremony (which confirms with a passkey, a TOTP/backup code or
+[a vault recovery code](#confirming-with-a-recovery-code), stamps the marker, and returns to `$return_url`) when no recent confirmation
 exists, or proceeds otherwise. An API action, which must answer a caller rather
 than redirect, asks `SessionControl::step_up_outstanding($user, $ttl)` and
 replies `requires_stepup` in the error envelope's `data` so the page can run the
@@ -141,8 +141,8 @@ passkey to verify its user, which an old U2F key, or one with no PIN, cannot do
 When every factor of an account is such a key
 (`SessionControl::only_touch_factors()`), `/profile/verify-stepup` says so and
 leads to setting up an authenticator app
-([Enrollment is guarded](#enrollment-is-guarded)); an account with no password is
-sent to the site's administrator. The passkey stays on offer under "I have set a
+([Enrollment is guarded](#enrollment-is-guarded)); an account with no password
+and no vault recovery codes is sent to the site's administrator. The passkey stays on offer under "I have set a
 PIN on this key": an answer that verifies its user is a step-up like any other.
 
 A form that posts a gated action carries `data-stepup="KEY"` on its form tag
@@ -166,6 +166,33 @@ administration.** Every protection-level change is gated this way — Drive
 folders, mail domains and mailboxes, chats — through `ProtectionLevelChange`
 ([Protection Levels](protection_levels.md)); the same helper is how the
 remaining sensitive-administration actions adopt the gate.
+
+### Confirming with a recovery code
+
+Someone whose passkey is lost, reset or on another device can press "Use a
+recovery code" on `/profile/verify-stepup`. The browser derives the code's key
+and posts only its account half (`stepup_recovery_code`); the code is spent with
+its root twin (`VaultCeremonies::confirmWithRecoveryKek()`), the marker is
+stamped, and the account is emailed. It opens no vault, ends no window and
+leaves linked devices alone. The last unused code is refused and stays unspent:
+with every passkey lost it is what lets a new one open the vault. The page then
+says so in place of the button, with the way back in for a lost passkey. Wrong codes share the count of
+`vault_unlock_recovery`: ten in fifteen minutes. It is not offered to an account
+whose codes were made on the server (`VaultCeremonies::codesLeft()`), nor
+for the review of a [DNS recovery](#dns-account-recovery), and it is refused in a
+session held to adding a new second factor (`AccountHold`).
+
+### Naming the passkeys before the browser asks
+
+The browser's prompt names no passkey, and one on another device, on a security
+key that was reset, or made for an address the site has left, only fails there
+("this security key doesn't look familiar"). So `JoineryPasskeys.stepUp()` first shows the names of the passkeys
+that can answer (`Passkey::names_that_confirm()`), saying of one built into a
+single computer or phone that it works only there
+(`Passkey::only_on_its_device()`), and of one whose address is not recorded that
+it may not work here (`Passkey::address_known()`), with "Use a passkey" and "Confirm another way", which goes to `/profile/verify-stepup`. A browser in which
+one of the account's passkeys has already answered goes straight to the prompt;
+a prompt that fails there brings the names back the next time.
 
 ## Navigation gates
 
@@ -403,7 +430,8 @@ vault (that is a distinct user-verification ceremony).
 that passkey locks its person out, password or not. The security page and the
 setup wizard's Sign-in security step ask for a second passkey or an
 authenticator app while there is only one (`Passkey::ONLY_ONE_WORDS`), and
-`/verify-totp` and `/profile/verify-stepup` say how to get back in without it
+`/verify-totp` and `/profile/verify-stepup` (for an account with no vault recovery
+code to confirm with) say how to get back in without it
 (`Passkey::lost_words()`): a member asks the administrator to
 [let them back in](#administrative-factor-reset), an administrator is also told
 of the [server's reset](#reset-from-the-server), except on a hosted site, whose
@@ -654,8 +682,10 @@ One account setting, two values (`usr_2fa_cadence`, `User::two_factor_cadence()`
   the account — so a *stolen* code is announced to the owner the moment it is
   used.
   Consuming one drops the vault into a *regenerate recommended* state once
-  fewer than 3 remain unused. **Recovery codes are vault-only**: they
-  answer "give me my data," never "log me in."
+  fewer than 3 remain unused. **A recovery code signs nobody in**: it answers
+  "give me my data," never "log me in." To a person already signed in it is
+  also a way to [confirm a sensitive change](#confirming-with-a-recovery-code),
+  which spends the code and opens nothing.
 - **Passphrase** — only for an account whose passkeys cannot hold a key
   (`Passkey::userNeedsPassphraseFallback()`: at least one passkey, and every
   one provably incapable; see [Sealed Vault § When a passkey cannot hold the
@@ -833,7 +863,8 @@ consumed by `password_reset_2_logic`, never anything vault-scoped):
   included). The confirmation belongs to the address: `User::save()` clears it
   when the address changes. **Vault recovery codes are
   never account-reset authorizers** — they answer "give me my data", never "log
-  me in", and are only consumed by `vault_unlock_recovery_logic`.
+  me in". One is spent by opening the vault, by adding an unlocker to it, or by
+  confirming a sensitive change in a session that is already signed in.
 
 **Population 2 — the login email is a hosted mailbox (the circular case).**
 Making one of the user's own hosted addresses the account (login) email would
@@ -1264,7 +1295,7 @@ not on each later request.
 | Read sealed content | Open unlock window |
 | Open the window | Unlocker ceremony (passkey + user verification / recovery code / passphrase); the same touch opens every browser-held vault |
 | Enroll first passkey | Session + password re-entry + a confirmed email address. First means first that works here: one made for an address the site has left does not count |
-| Enroll additional passkey | Session + recent step-up |
+| Enroll additional passkey | Session + recent step-up; for a vault holder, one touch of a passkey that opens the vault is the step-up and lets the new passkey open the vault |
 | Add a vault unlocker | Open window (+ step-up for codes/passphrase); a passphrase only where no passkey can hold a key |
 | Deactivate a passkey for the vault | Session + recent step-up; refused if it breaks the unlocker floor of any vault it opens; ends all windows |
 | Revoke a passkey | Session + recent step-up; refused if it breaks the unlocker floor, or if it is a vault holder's last passkey while TOTP is off; ends all windows; trusted devices re-earn |
@@ -1298,6 +1329,7 @@ not on each later request.
 | Regenerate 2FA backup codes | Session + recent step-up |
 | Change 2FA cadence | Session + recent step-up |
 | Change a domain's security level | Session + recent second-factor step-up |
+| Confirm it is you (every "recent step-up" in this table) | A passkey that verifies its user, a TOTP/backup code, or a vault recovery code, which is spent and emailed about; the review of a DNS recovery takes only a passkey from before it |
 | Unlock the vault with a recovery code | Session + the code; ends all other windows + alerts. No sign-in second factor |
 | Unlock the vault with a passphrase | Session + the phrase's account half, derived in the browser. No sign-in second factor |
 | Open a browser-held vault (Drive's Fortress folders, the password vault, Fortress mail) | Opens with the vault: the one unlock opens the root vault in the browser, and the root opens each. No sign-in second factor |

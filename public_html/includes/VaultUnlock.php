@@ -54,6 +54,7 @@
  * credential's revocation (lockCredentialWindow()) end it; signing out of one
  * browser does not.
  *
+ * @version 1.40 - the unlocker floor counts a passkey only when it is known to be made for this address, and says to check one that is not
  * @version 1.39 - passkeysToKeep(): what a reset of every passkey must leave; passkeyFloorRefusal(): the refusal says when
  *   the other passkeys open only the account vault
  * @version 1.38 - the unlocker floor counts a content vault that opens through the root by the root's own unlockers,
@@ -2099,9 +2100,10 @@ class VaultUnlock {
 		$dblink = DbConnector::get_instance()->get_db_link();
 		$live_credential_stmt = $dblink->prepare(
 			'SELECT 1 FROM pkc_passkey_credentials WHERE pkc_passkey_credential_id = ? AND pkc_delete_time IS NULL
-			   AND (? = \'\' OR pkc_rp_id = ? OR pkc_rp_id IS NULL)'
+			   AND (? = \'\' OR pkc_rp_id = ?)'
 		);
-		// Only a passkey made for this domain unlocks anything here.
+		// Only a passkey made for this domain unlocks anything here, and one whose
+		// domain is not known (Passkey::address_known()) may not be.
 		$rp_id = Passkey::current_rp_id();
 
 		$remaining_passkeys = 0;
@@ -2183,8 +2185,25 @@ class VaultUnlock {
 				. 'passkeys do not open it yet. Unlock your vault once with one of them, or make sure you have at '
 				. 'least 3 unused recovery codes, then try again.';
 		}
+		$unproven = self::unprovenPasskey($user_id, $credential_id);
+		if ($unproven !== null) {
+			return $doing . ' this passkey could lock you out of your encrypted vault: “' . $unproven . '” opens it too, '
+				. 'but it may not work at this address. Choose Check from its Actions on your Security page first, or '
+				. 'make sure you have at least 3 unused recovery codes.';
+		}
 		return $doing . ' this passkey would lock you out of your encrypted vault - activate another passkey for the '
 			. 'vault, or make sure you have at least 3 unused recovery codes, first.';
+	}
+
+	/** The name of another passkey that opens a vault of the user's but may not work here (Passkey::address_known()), or null. */
+	private static function unprovenPasskey(int $user_id, int $credential_id): ?string {
+		foreach (new MultiPasskey(['user_id' => $user_id]) as $passkey) {
+			if ((int)$passkey->key !== $credential_id && !$passkey->address_known()
+					&& count(new MultiUserEncryptionWrapping(['credential_id' => (int)$passkey->key])) > 0) {
+				return trim((string)$passkey->get('pkc_label')) ?: 'Passkey';
+			}
+		}
+		return null;
 	}
 
 	/** Whether a working passkey other than this one opens the vault. */

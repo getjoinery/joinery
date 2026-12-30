@@ -2,6 +2,8 @@
  * The sign-in security step: adding a passkey (includes/setup_steps/signin_security.php).
  * Loaded by views/setup.php for this step.
  *
+ * @version 1.4 - a confirmation that lapsed while the passkey was made is asked for again, not passed over
+ * @version 1.3 - that question can be skipped, and says what happens then
  * @version 1.2 - asks for a way into the vault only when the new passkey made a key to wrap
  * @version 1.1 - passkey only: the backup-codes screen is gone with the authenticator app
  */
@@ -44,7 +46,8 @@ document.addEventListener('DOMContentLoaded', function () {
 			var unlocker = null;
 			if (madeKey && window.JoineryVaultLock && window.JoineryVaultLock.collectUnlocker) {
 				try {
-					unlocker = await JoineryVaultLock.collectUnlocker('to let the new passkey open your vault');
+					unlocker = await JoineryVaultLock.collectUnlocker('to let the new passkey open your vault',
+						'Don\'t have one? Choose Skip: the passkey is still added and signs you in, and can be activated for your vault later.');
 				} catch (e) { unlocker = null; }
 			}
 			var res = await joineryApi.post('passkey_register_verify', {
@@ -52,6 +55,10 @@ document.addEventListener('DOMContentLoaded', function () {
 				label: 'Added during setup',
 				unlocker: unlocker
 			});
+			if (res.second_factor_required) {
+				// The confirmation lapsed while the passkey was made: nothing was saved.
+				throw new Error('That took too long, so the passkey was not added. Choose Add a passkey to try again.');
+			}
 			window.location = '/setup?step=signin_security';
 		} catch (e) {
 			hint.textContent = e.message || 'The passkey could not be added.';

@@ -5,6 +5,8 @@
  * pass them to register()/authenticate()/derive(), then POST the returned
  * object back to the matching verify action.
  *
+ * @version 1.12 - confirming(): names the passkeys and asks, for any ceremony; create() keeps a new passkey's root secret in the browser
+ * @version 1.11 - stepUp() names the passkeys that can answer before the browser asks, until one has answered in this browser
  * @version 1.10 - a vault secret a key made without verifying its person is dropped at creation: unlock never gets that one
  * @version 1.9 - a dismissed prompt and a device that already has a passkey are said in plain words; the browser's
  *   error is the cause
@@ -245,11 +247,26 @@ window.JoineryPasskeys = (function () {
 
 	/** Runs the creation ceremony; returns a JSON-ready object for passkey_register_verify. */
 	async function register(optionsJson) {
+		return (await create(optionsJson)).response;
+	}
+
+	/**
+	 * register(), with the root vault's secret of the same touch where the
+	 * options asked for it and the device made it (most make none until they are
+	 * used): { response, secondOutput, verified }. As in derive(), it is taken OUT
+	 * of response, so a page posting that can never send it. verified: whether the
+	 * key checked who holds it; one that did not opens no vault.
+	 */
+	async function create(optionsJson) {
 		return exclusiveCeremony('register', async function () {
 			var publicKey = decodeCreationOptions(optionsJson);
 			var credential = await navigator.credentials.create({ publicKey: publicKey });
 			if (!credential) throw new Error('Passkey creation was cancelled.');
-			return encodeAttestationResponse(credential);
+			var response = encodeAttestationResponse(credential);
+			var results = (response.clientExtensionResults.prf || {}).results || null;
+			var second = results && results.second ? results.second : null;
+			if (results) delete results.second;
+			return { response: response, secondOutput: second, verified: verifiedAtCreation(credential.response) };
 		});
 	}
 
@@ -259,6 +276,7 @@ window.JoineryPasskeys = (function () {
 			var publicKey = decodeRequestOptions(optionsJson);
 			var credential = await navigator.credentials.get({ publicKey: publicKey });
 			if (!credential) throw new Error('Passkey sign-in was cancelled.');
+			answered(function (ids) { return ids.concat(bufferToB64url(credential.rawId)); });
 			return encodeAssertionResponse(credential);
 		});
 	}
@@ -325,15 +343,83 @@ window.JoineryPasskeys = (function () {
 		return (verJson && verJson.data) || {};
 	}
 
+	// The passkeys that have answered in this browser (their ids, newest last),
+	// kept in this site's own localStorage. The browser never says which of an
+	// account's passkeys it can reach; one that answered here before is the
+	// only sign there is. change(ids) returns the list to keep.
+	var ANSWERED = 'joinery_passkeys_answered';
+	function answered(change) {
+		var ids = [];
+		try {
+			ids = JSON.parse(localStorage.getItem(ANSWERED) || '[]');
+			if (!Array.isArray(ids)) ids = [];
+			if (change) {
+				ids = change(ids).filter(function (id, i, all) { return all.lastIndexOf(id) === i; }).slice(-20);
+				localStorage.setItem(ANSWERED, JSON.stringify(ids));
+			}
+		} catch (e) { /* no storage: every confirmation is named first */ }
+		return ids;
+	}
+	function askedFor(options) {
+		return (options.allowCredentials || []).map(function (c) { return String(c.id).replace(/=+$/, ''); });
+	}
+
+	/**
+	 * Say which passkeys can answer before the browser asks for one: its own
+	 * prompt names none, and a passkey on another device, or a key that was
+	 * reset, only fails there. Resolves true when the person was asked and
+	 * said go on, false when there was nothing to ask (one of these passkeys
+	 * has answered in this browser before, or another dialog is open).
+	 * Choosing another way is a refusal, as dismissing the prompt is.
+	 */
+	async function nameThem(opt) {
+		var names = opt.passkeys || [];
+		var here = answered();
+		if (!names.length || !window.JoineryModal || document.querySelector('dialog[open]')
+			|| askedFor(opt.options).some(function (id) { return here.indexOf(id) !== -1; })) return false;
+		var go = await window.JoineryModal.confirmAsync('Confirm it\u2019s you with a passkey this account already has:\n'
+			+ names.map(function (n) { return '\u2022 ' + n; }).join('\n')
+			+ '\n\nNone of these with you? Choose \u201cConfirm another way\u201d.'
+			+ (opt.unfamiliar ? '\n\n' + opt.unfamiliar : ''),
+			{ confirmLabel: 'Use a passkey', cancelLabel: 'Confirm another way', confirmStyle: 'primary' });
+		if (go) return true;
+		var no = new Error('No passkey was used.');
+		no.name = 'NotAllowedError';
+		throw no;
+	}
+
+	/**
+	 * Ask a passkey to confirm something: name the ones that can answer, then
+	 * run ceremony(options). fetchOptions() gets fresh options from the server.
+	 */
+	async function confirming(fetchOptions, ceremony, named) {
+		var opt = await fetchOptions();
+		if (!opt || !opt.options) throw new Error('Could not start the confirmation.');
+		if (named !== true && await nameThem(opt)) {
+			// The dialog may have stood open longer than a challenge lasts.
+			opt = await fetchOptions();
+		}
+		try {
+			return await ceremony(opt.options);
+		} catch (e) {
+			// None answered: name them again next time.
+			var asked = askedFor(opt.options);
+			answered(function (ids) { return ids.filter(function (id) { return asked.indexOf(id) === -1; }); });
+			throw e;
+		}
+	}
+
 	/**
 	 * Confirm it is you with a passkey (the step-up): the server stamps a
-	 * short-lived confirmation on this session. Resolves when it has.
+	 * short-lived confirmation on this session. Resolves when it has. `named`
+	 * is for a page that has already said which passkeys can answer; `only`,
+	 * one passkey's id, asks for that one, to find out whether it works.
 	 */
-	async function stepUp() {
+	async function stepUp(named, only) {
 		if (!isSupported() || !window.joineryApi) throw new Error('No passkey is available here.');
-		var opt = await window.joineryApi.post('passkey_stepup_options', {});
-		if (!opt || !opt.options) throw new Error('Could not start the confirmation.');
-		var credential = await authenticate(opt.options);
+		var credential = await confirming(function () {
+			return window.joineryApi.post('passkey_stepup_options', only ? { credential_id: only } : {});
+		}, authenticate, named);
 		var res = await window.joineryApi.post('passkey_stepup_verify', { credential: credential });
 		if (res && res.success === false) throw new Error(res.message || 'The confirmation did not finish.');
 		return res;
@@ -475,10 +561,12 @@ window.JoineryPasskeys = (function () {
 	return {
 		isSupported: isSupported,
 		stepUp: stepUp,
+		confirming: confirming,
 		withStepUp: withStepUp,
 		confirmForms: confirmForms,
 		isPrfLikely: isPrfLikely,
 		register: register,
+		create: create,
 		authenticate: authenticate,
 		derive: derive,
 		runFlow: runFlow,

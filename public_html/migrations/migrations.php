@@ -1969,3 +1969,13 @@
 	$migration['migration_file'] = 'cached_pages_of_credential_addresses.php';
 	$migration['migration_sql'] = NULL;
 	$migrations[] = $migration;
+
+	// A passkey stamped with this site's address by migration 250 and not used
+	// since was only assumed to be made for it. It has none recorded until it
+	// answers here. Idempotent.
+	$migration = array();
+	$migration['database_version'] = '272';
+	$migration['test'] = NULL;
+	$migration['migration_file'] = 'unproven_passkey_rp_id.php';
+	$migration['migration_sql'] = NULL;
+	$migrations[] = $migration;

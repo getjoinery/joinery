@@ -404,6 +404,7 @@ function admin_user_security_facts($user, $session) {
 			'last_used'        => $passkey->get_local('pkc_last_used_time', 'M j, Y'),
 			'vault_capability' => $passkey->vault_capability(),
 			'works_here'       => $passkey->works_here(),
+			'address_known'    => $passkey->address_known(),
 			'rp_id'            => (string)$passkey->get('pkc_rp_id'),
 		);
 	}

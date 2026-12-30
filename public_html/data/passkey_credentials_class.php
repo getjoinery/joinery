@@ -29,6 +29,8 @@ class PasskeyPrfUnsupportedException extends PasskeyException {}
  * (`any_domain`, for the lists a person removes them from). A row from before
  * the column existed (NULL) is taken as made here.
  *
+ * @version 1.7 - names_that_confirm(): which passkeys can confirm a sensitive change, by name; address_known(): one whose
+ *   address was never recorded may not work here
  * @version 1.6 - the export says touch_only
  * @version 1.5 - the words for an account with one passkey, and for one that lost its passkey (lost_words())
  * @version 1.4 - touch_only(): a key of its own that has never verified its person, and the words a page says to one
@@ -56,6 +58,9 @@ class Passkey extends SystemBase {
 	 *  keep the two in step. */
 	const WHICH_HOLD_A_KEY  = 'Any passkey can sign you in. To also lock your mail or files with it, save it in Apple Passwords, Google Password Manager, 1Password or Proton Pass, or use a security key such as a YubiKey 5 with a PIN set. Passkeys saved in Bitwarden, Dashlane or KeePassXC usually can only sign you in.';
 
+	/** Said where a passkey is asked for by name: what it means when the browser does not offer one, or a key refuses. */
+	const UNFAMILIAR_WORDS  = 'If your browser doesn\'t offer one of these, or a security key says it doesn\'t look familiar, that passkey is not there: it is on another device or key, it was reset, or it was made when this site had another address.';
+
 	/** Said while one passkey is the account's only second factor. */
 	const ONLY_ONE_WORDS    = 'This passkey is the only one on your account. If you lose it, your password alone may not let you back in. Add a second passkey or an authenticator app.';
 
@@ -74,7 +79,7 @@ class Passkey extends SystemBase {
 	public static $api_unwritable_fields = array();
 	// The owner's own security page badges each passkey with what it can do for
 	// the vault, and that answer is derived (vault_capability()), not a column.
-	public static $api_derived_fields = array('vault_capability', 'touch_only', 'works_here');
+	public static $api_derived_fields = array('vault_capability', 'touch_only', 'works_here', 'address_known');
 
 	// The model testers' generated rows are made here: a generated pkc_rp_id
 	// would name a domain the site does not have, and the collection, which
@@ -98,7 +103,8 @@ class Passkey extends SystemBase {
 		'pkc_discoverable'          => array('type'=>'bool', 'is_nullable'=>true),
 		'pkc_attachment'            => array('type'=>'varchar(16)', 'is_nullable'=>true),
 		'pkc_label'                 => array('type'=>'varchar(255)', 'is_nullable'=>true),
-		// The relying party (the site's host) the credential was made for.
+		// The relying party (the site's host) the credential was made for. NULL:
+		// not known, until the passkey answers here (address_known()).
 		'pkc_rp_id'                 => array('type'=>'varchar(253)', 'is_nullable'=>true),
 		'pkc_create_time'          => array('type'=>'timestamp(6)', 'default'=>'now()'),
 		'pkc_last_used_time'        => array('type'=>'timestamp(6)', 'is_nullable'=>true),
@@ -132,6 +138,39 @@ class Passkey extends SystemBase {
 		$rp = (string)$this->get('pkc_rp_id');
 		$here = self::current_rp_id();
 		return $rp === '' || $here === '' || strcasecmp($rp, $here) === 0;
+	}
+
+	/**
+	 * Whether the address this passkey was made for is known. One from before
+	 * addresses were recorded, not used since, may be from an earlier address
+	 * of the site, or from the site this one was copied from. It still counts
+	 * as the account's second factor, so nobody gets past a factor by the
+	 * doubt, but not as a way into a vault (VaultUnlock's unlocker floor).
+	 * Answering here once settles it (PasskeyService::_checkAssertion()), and
+	 * so may another passkey's answer (settle_addresses()).
+	 */
+	public function address_known(): bool {
+		return (string)$this->get('pkc_rp_id') !== '' || self::current_rp_id() === '';
+	}
+
+	/**
+	 * Record the address of every passkey that another one vouches for. A
+	 * passkey known to be made for the present address shows the site had it
+	 * already on the day that passkey was made, so any passkey made or used
+	 * from that day on is for it too. (Taken as read: a site does not leave an
+	 * address and come back to it.) Returns how many it settled.
+	 */
+	public static function settle_addresses(): int {
+		$rp_id = self::current_rp_id();
+		if ($rp_id === '') {
+			return 0;
+		}
+		$stmt = DbConnector::get_instance()->get_db_link()->prepare(
+			'UPDATE pkc_passkey_credentials SET pkc_rp_id = ? WHERE pkc_rp_id IS NULL
+			   AND GREATEST(pkc_create_time, pkc_last_used_time) >=
+			       (SELECT MIN(pkc_create_time) FROM pkc_passkey_credentials WHERE pkc_rp_id = ?)');
+		$stmt->execute(array($rp_id, $rp_id));
+		return $stmt->rowCount();
 	}
 
 	/**
@@ -255,6 +294,7 @@ class Passkey extends SystemBase {
 		$out['vault_capability'] = $this->vault_capability();
 		$out['touch_only'] = $this->touch_only();
 		$out['works_here'] = $this->works_here();
+		$out['address_known'] = $this->address_known();
 		return $out;
 	}
 
@@ -283,6 +323,42 @@ class Passkey extends SystemBase {
 					: 'Or, on the server, run reset_admin_password.php --clear-second-factor in the folder maintenance_scripts/sysadmin_tools.');
 		}
 		return 'Lost your passkey? Ask this site\'s administrator to let you back in. Your password then signs you in.';
+	}
+
+	/**
+	 * Whether this passkey never leaves the computer or phone it was made on:
+	 * built into it (Windows Hello, Touch ID with no password manager), not
+	 * reachable by scanning a code, and never copied to another device. False
+	 * where the browser did not say.
+	 */
+	public function only_on_its_device(): bool {
+		$transports = json_decode((string)$this->get('pkc_transports'), true);
+		$source = json_decode((string)$this->get('pkc_source_json'), true);
+		return is_array($transports) && in_array('internal', $transports, true) && !in_array('hybrid', $transports, true)
+			&& ($source['backupEligible'] ?? null) === false;
+	}
+
+	/**
+	 * The names of $user's passkeys that can confirm it is them: made for this
+	 * site's address, and not touch_only(). One that may not work here
+	 * (address_known()), or that is only_on_its_device(), says so. With
+	 * $made_before (epoch seconds), only those older than that; with $only, only
+	 * those row ids.
+	 *
+	 * @return string[]
+	 */
+	public static function names_that_confirm(User $user, int $made_before = 0, ?array $only = null): array {
+		$names = array();
+		foreach (new MultiPasskey(array('user_id' => (int)$user->key)) as $passkey) {
+			if ($passkey->touch_only() || ($only !== null && !in_array((int)$passkey->key, array_map('intval', $only), true))
+					|| ($made_before > 0 && (int)strtotime($passkey->get('pkc_create_time') . ' UTC') >= $made_before)) {
+				continue;
+			}
+			$names[] = (trim((string)$passkey->get('pkc_label')) ?: 'Passkey')
+				. (!$passkey->address_known() ? ' (may not work here)'
+					: ($passkey->only_on_its_device() ? ' (only on the device it was added on)' : ''));
+		}
+		return $names;
 	}
 
 	/**
