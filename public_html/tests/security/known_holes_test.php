@@ -14,7 +14,9 @@
  * composer_audit_test.php.)
  *
  * What is looked up, each at the version this tree pins:
- *  - the Go modules and the Go release of every go.mod here, and of the agent's;
+ *  - the Go modules and the Go release of every go.mod here, of the agent's, and of
+ *    ScrollDaddy's DNS server and the Caddy built for it (~/scrolldaddy-dns, a
+ *    repository of its own);
  *  - every crate in sync/Cargo.lock (Drive and the Local AI app);
  *  - the libraries the Android apps' build.gradle files name. Those a library
  *    brings along are not pinned in the tree, so they are not looked up;
@@ -41,6 +43,7 @@
  *
  * Run: php tests/run.php --filter=known_holes
  *
+ * @version 1.2 - the DNS server's repository is read
  * @version 1.1
  */
 
@@ -62,9 +65,6 @@ const ACCEPTED = array(
 		'RUSTSEC-2026-0371', // zbus_names
 		'RUSTSEC-2026-0370', // zvariant
 		'RUSTSEC-2026-0372', // zvariant_derive
-	)),
-	array('where' => 'site_engine/versions.env', 'until' => '2027-01-31', 'why' => 'A new Go release makes a new container engine, which is tried on a host first (card 420)', 'ids' => array(
-		'GO-2026-6809', 'GO-2026-6859', 'GO-2026-7037', 'GO-2026-7039', 'GO-2026-7049', 'GO-2026-7051', 'GO-2026-7052', // Go
 	)),
 );
 
@@ -101,6 +101,13 @@ if (is_file($agent)) {
 	$go_mods['joinery-agent/go.mod'] = $agent;
 } else {
 	harness_skip('the agent\'s go.mod', 'no agent source at ' . $agent);
+}
+$dns = '/home/user1/scrolldaddy-dns';
+if (is_file($dns . '/go.mod')) {
+	$go_mods['scrolldaddy-dns/go.mod'] = $dns . '/go.mod';
+	$go_mods['scrolldaddy-dns/caddy/go.mod'] = $dns . '/caddy/go.mod';
+} else {
+	harness_skip('the DNS server\'s go.mod', 'no source at ' . $dns);
 }
 check(count($go_mods) >= 5, 'the Go programs are found', implode(', ', array_keys($go_mods)));
 foreach ($go_mods as $where => $file) {
@@ -226,10 +233,34 @@ foreach (ACCEPTED as $group) {
 check($gone === array(), 'every accepted entry is still reported', 'take out: ' . implode(', ', $gone));
 $reported = array_filter($reported);
 
+/**
+ * GitHub's entry for a package that was left behind has no closing version, so
+ * the list reports it for every later one. Such an entry says up to where it
+ * holds ("< 1.3.0"): a version past that is not in it. "<= 1.3.0" is no such
+ * end: it names the newest version there was, of a hole nobody has closed.
+ */
+$past_its_range = function (array $entry, array $p): bool {
+	$for = array_filter($entry['affected'] ?? array(), fn($a) => ($a['package']['name'] ?? '') === $p[1]);
+	foreach ($for as $a) {
+		if (!preg_match('/^< ?(\d[\w.-]*)$/', (string)($a['database_specific']['last_known_affected_version_range'] ?? ''), $m)
+				|| version_compare($p[2], $m[1], '<')) {
+			return false;
+		}
+	}
+	return $for !== array();
+};
+$entry_for = fn(string $range) => array('affected' => array(array('package' => array('name' => 'x'), 'database_specific' => array('last_known_affected_version_range' => $range))));
+$left = $entry_for('< 1.3.0');
+check($past_its_range($left, array('Go', 'x', '1.48.0')) && !$past_its_range($entry_for('<= 1.3.0'), array('Go', 'x', '1.48.0')) && !$past_its_range($left, array('Go', 'x', '1.2.9')) && !$past_its_range($left, array('Go', 'y', '1.48.0'))
+	&& !$past_its_range(array('affected' => array(array('package' => array('name' => 'x')))), array('Go', 'x', '1.48.0')),
+	'an entry counts for the versions it holds for, and for all when it does not say or nobody closed the hole');
+
 $holes = array();
 $given_up = array();
 foreach ($reported as $id => $where) {
 	$entry = $ask('vulns/' . rawurlencode($id)) ?? array();
+	$where = array_filter($where, fn($p) => !$past_its_range($entry, $p));
+	if (!$where) { continue; }
 	$closed = array();
 	$informational = '';
 	foreach ($entry['affected'] ?? array() as $a) {

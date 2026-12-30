@@ -3,6 +3,11 @@
 # install_site_engine.sh - install or converge the site container engine on a
 # container host (specs/site_container_engine.md D2, D3).
 #
+# Version: 1.10 - a container that should be running and is not is started within half a minute
+#               (joinery-site-start.timer): the engine does not start one with an id block of its own
+#               again after its main process is killed (podman issue 29925). The first install starts
+#               podman-restart.service too, which that timer runs beside, where storage is configured.
+#               One site that cannot start no longer fails that unit, which stopped every other site
 # Version: 1.9 - a yes or no is asked with nothing piped into grep -q: under pipefail that now and then read as no
 # Version: 1.8 - a container's health checks are no longer each written to the host's journal
 # Version: 1.7 - preflight: refuses, before install.sh changes anything, a machine that is not the Ubuntu
@@ -73,8 +78,13 @@
 #         stay the same across engines
 #   /etc/containers/containers.conf.d/50-joinery-site-engine.conf
 #         runtime runc, the helpers, the systemd cgroup manager, netavark
-#   /etc/systemd/system/podman-restart.service, enabled (not started): at boot it
-#         starts every container whose restart policy is always or unless-stopped
+#   /etc/systemd/system/podman-restart.service, enabled: at boot it starts every
+#         container whose restart policy is always or unless-stopped. One that cannot
+#         start does not fail the unit
+#   /etc/systemd/system/joinery-site-start.service and .timer: the same start every
+#         half minute, for a container that has exited and that nobody stopped. The
+#         timer runs only while podman-restart.service is up, so it starts nothing on
+#         a data root that is taken down
 #   /etc/apt/preferences.d/joinery-site-engine
 #         Ubuntu's podman, podman-docker, netavark, aardvark-dns, crun and their
 #         configuration packages are never installed; any already installed are
@@ -105,6 +115,8 @@ LIB="${ROOT}/usr/local/lib/joinery-site-engine"
 BIN="${ROOT}/usr/local/bin/podman"
 CONF="${ROOT}/etc/containers/containers.conf.d/50-joinery-site-engine.conf"
 UNIT="${ROOT}/etc/systemd/system/podman-restart.service"
+START_NAME="joinery-site-start"
+START_UNIT="${ROOT}/etc/systemd/system/${START_NAME}"
 PREF="${ROOT}/etc/apt/preferences.d/joinery-site-engine"
 STORAGE_CONF="${ROOT}/etc/containers/storage.conf"
 POLICY="${ROOT}/etc/containers/policy.json"
@@ -154,6 +166,82 @@ Package: ${UBUNTU_ENGINE_PACKAGES}
 Pin: release *
 Pin-Priority: -1
 EOF
+}
+
+# A site whose main process is killed stays down: the engine's own restart
+# fails for a container with an id block of its own, because the process that
+# would restart it is started with /sys/kernel hidden and takes AppArmor for
+# off (podman issue 29925). So the host starts it, by the filter the engine's
+# boot unit uses: a container somebody stopped stays stopped. That filter takes
+# one whose policy is always even then, so the policy is named too: every site's
+# is unless-stopped (run_spec_render).
+start_service_text() {
+    cat <<'EOF'
+# Written by install_site_engine.sh; edits are replaced at the next converge.
+[Unit]
+Description=Start sites that should be running and are not
+Requisite=podman-restart.service
+After=podman-restart.service
+
+[Service]
+Type=oneshot
+# With it set, a container's monitor stays in this unit and is stopped with it.
+UnsetEnvironment=INVOCATION_ID
+# A start that hangs would otherwise be the last: the timer waits for this to end.
+TimeoutStartSec=10min
+ExecStart=/usr/local/bin/podman start --all --filter status=exited --filter restart-policy=unless-stopped --filter should-start-on-boot=true
+# The journal keeps what was started, not that each run began and ended.
+SyslogLevel=notice
+LogLevelMax=notice
+EOF
+}
+
+start_timer_text() {
+    cat <<'EOF'
+# Written by install_site_engine.sh; edits are replaced at the next converge.
+[Unit]
+Description=Start sites that should be running and are not, every half minute
+PartOf=podman-restart.service
+After=podman-restart.service
+
+[Timer]
+OnActiveSec=30s
+OnUnitInactiveSec=30s
+AccuracySec=5s
+
+[Install]
+WantedBy=podman-restart.service
+EOF
+}
+
+# The engine's own boot unit, but its start may fail. It fails when any one
+# container does not start, and systemd then stops what the unit had started:
+# the monitors of all the others, and their sites with them. Failed, it would
+# also keep joinery-site-start.timer from starting any of them again.
+boot_unit_text() {
+    sed 's|^ExecStart=\([^-]\)|ExecStart=-\1|' "$LIB/current/systemd/podman-restart.service"
+}
+
+# The units that start the sites: at boot (the engine's own), and after a crash.
+start_units() {
+    local wrote=0
+    [[ -s "$LIB/current/systemd/podman-restart.service" ]] || die "the current engine has no podman-restart.service"
+    if boot_unit_text | write_if_changed "$UNIT" 644; then wrote=1; say "wrote ${UNIT#"$ROOT"}"; fi
+    if start_service_text | write_if_changed "${START_UNIT}.service" 644; then wrote=1; say "wrote ${START_UNIT#"$ROOT"}.service"; fi
+    if start_timer_text | write_if_changed "${START_UNIT}.timer" 644; then wrote=1; say "wrote ${START_UNIT#"$ROOT"}.timer"; fi
+    [[ -z "$ROOT" ]] || return 0
+    [[ "$wrote" -eq 0 ]] || systemctl daemon-reload
+    if ! systemctl is-enabled -q podman-restart.service 2>/dev/null; then
+        systemctl enable -q podman-restart.service
+        # Podman remembers where its storage was at its first command, so none
+        # is run before that is written. Once enabled, the unit is left as it is
+        # found: down may mean the data root is.
+        [[ ! -f "$STORAGE_CONF" ]] || systemctl start podman-restart.service
+    fi
+    systemctl is-enabled -q "${START_NAME}.timer" 2>/dev/null || systemctl enable -q "${START_NAME}.timer"
+    if systemctl is-active -q podman-restart.service && ! systemctl is-active -q "${START_NAME}.timer"; then
+        systemctl start "${START_NAME}.timer"
+    fi
 }
 
 write_if_changed() {  # PATH MODE < text
@@ -344,11 +432,7 @@ install_engine() {  # ARCHIVE SHA256
     put_podman
 
     host_config
-    if write_if_changed "$UNIT" 644 < "$LIB/current/systemd/podman-restart.service"; then
-        say "wrote ${UNIT#"$ROOT"}"
-        [[ -n "$ROOT" ]] || systemctl daemon-reload
-    fi
-    [[ -n "$ROOT" ]] || systemctl is-enabled -q podman-restart.service 2>/dev/null || systemctl enable -q podman-restart.service
+    start_units
 
     local why
     if ! why="$(check_engine "$version")"; then
@@ -406,6 +490,7 @@ converge() {  # [SERVER]
         # switch (a package that would not install) left it named current.
         host_packages
         host_config
+        start_units
         local why
         why="$(check_engine "${slot%-*}")" || die "${slot} is current but fails its check (${why})"
         say "engine ${slot} is current"

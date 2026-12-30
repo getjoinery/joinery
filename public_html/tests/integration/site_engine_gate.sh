@@ -123,7 +123,42 @@ chk "  and netavark" "$(grep -c '^network_backend = "netavark"$' "$CONF")" "1"
 PREF="$FR/etc/apt/preferences.d/joinery-site-engine"
 chk "the apt pin names Ubuntu's engine and its configuration packages" "$(grep -c '^Package: podman podman-docker netavark aardvark-dns crun golang-github-containers-common golang-github-containers-image containers-storage containernetworking-plugins$' "$PREF")" "1"
 chk "  and never installs them" "$(grep -c '^Pin-Priority: -1$' "$PREF")" "1"
-chk "the boot unit starts podman from its one path" "$(grep -c 'ExecStart=/usr/local/bin/podman ' "$FR/etc/systemd/system/podman-restart.service")" "1"
+chk "the boot unit starts podman from its one path, and one site that cannot start does not fail it" "$(grep -c '^ExecStart=-/usr/local/bin/podman ' "$FR/etc/systemd/system/podman-restart.service")" "1"
+# The engine does not start a site with an id block of its own again after its
+# main process is killed (podman issue 29925): the host does, every half minute.
+ST="$FR/etc/systemd/system/joinery-site-start"
+chk "a site that died is started by the host" "$(grep -c '^ExecStart=/usr/local/bin/podman start --all --filter status=exited --filter restart-policy=unless-stopped --filter should-start-on-boot=true$' "$ST.service")" "1"
+chk "  its monitor does not stay in the unit, which ends" "$(grep -c '^UnsetEnvironment=INVOCATION_ID$' "$ST.service")" "1"
+chk "  only while the unit that starts the sites is up" "$(grep -c '^Requisite=podman-restart.service$' "$ST.service"):$(grep -c -E '^(PartOf|WantedBy)=podman-restart.service$' "$ST.timer")" "1:2"
+chk "  every half minute" "$(grep -c '^OnUnitInactiveSec=30s$' "$ST.timer")" "1"
+chk "  and a start that hangs is ended" "$(grep -c '^TimeoutStartSec=10min$' "$ST.service")" "1"
+
+# What a run starts, on a systemd of this gate's: ENABLED and ACTIVE name the
+# units that are, and what is asked of it is written down.
+units_run() {  # ENABLED ACTIVE STORAGE_CONF
+    local d="$T/units.$RANDOM"
+    mkdir -p "$d/lib/current/systemd"; cp "$FR/etc/systemd/system/podman-restart.service" "$d/lib/current/systemd/"
+    [ "$3" = none ] || touch "$d/storage.conf"
+    ( eval "$(sed -n '/^start_service_text() {/,/^}/p; /^start_timer_text() {/,/^}/p; /^boot_unit_text() {/,/^}/p; /^start_units() {/,/^}/p; /^write_if_changed() {/,/^}/p' "$INST")"
+      ROOT=""; LIB="$d/lib"; UNIT="$d/podman-restart.service"; START_NAME=joinery-site-start; START_UNIT="$d/$START_NAME"; STORAGE_CONF="$d/storage.conf"
+      ON="$1"; UP="$2"
+      say() { :; }; die() { exit 9; }
+      systemctl() {
+          case "$1" in
+              is-enabled) [[ " $ON " == *" $3 "* ]] ;;
+              is-active)  [[ " $UP " == *" $3 "* ]] ;;
+              enable)     ON="$ON $3"; printf 'enable %s;' "$3" ;;
+              start)      UP="$UP $2"; printf 'start %s;' "$2" ;;
+          esac
+      }
+      start_units && printf 'done' )
+}
+B=podman-restart.service; M=joinery-site-start.timer
+chk "a first install starts the boot unit and the timer" "$(units_run "" "" yes)" "enable $B;start $B;enable $M;start $M;done"
+chk "  and neither before the engine's storage is set up" "$(units_run "" "" none)" "enable $B;enable $M;done"
+chk "a later run leaves a boot unit that is down as it is: its data root may be" "$(units_run "$B $M" "" yes)" "done"
+chk "  beside one that is up it starts the timer" "$(units_run "$B" "$B" yes)" "enable $M;start $M;done"
+chk "  and with both up it starts nothing" "$(units_run "$B $M" "$B $M" yes)" "done"
 chk "the image policy is written" "$(grep -c 'insecureAcceptAnything' "$FR/etc/containers/policy.json")" "2"
 chk "short image names are looked for on docker.io alone" "$(grep -c '^unqualified-search-registries = \["docker.io"\]$' "$FR/etc/containers/registries.conf")" "1"
 chk "the site filter is the tree's generated one, byte for byte" "$(cmp -s "$FR/etc/containers/joinery-site-seccomp.json" "$ROOT/maintenance_scripts/install_tools/site_engine/joinery_site_seccomp.json" && echo same)" "same"
