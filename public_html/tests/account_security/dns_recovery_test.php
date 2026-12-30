@@ -706,7 +706,7 @@ check(strpos((string)$session->navigation_gate_target('/profile'), '/profile/sec
 	&& strpos((string)$session->navigation_gate_target('/profile/password_edit'), '/profile/security') === 0,
 	'the session is held on the security page');
 $r = vault_key_file_logic(array());
-check($r->error !== null && strpos($r->error, 'recovered through DNS') !== false, 'the vault key file is refused', (string)$r->error);
+check($r->error !== null && strpos($r->error, 'This account was recovered') !== false, 'the vault key file is refused', (string)$r->error);
 
 // ---------------------------------------------------------------------------
 section('9. The new factor');

@@ -61,7 +61,11 @@ document.addEventListener('DOMContentLoaded', () => {
             const isOpen = menu.classList.contains('open');
             // Close all dropdowns
             document.querySelectorAll('.dropdown-menu.open').forEach(m => m.classList.remove('open'));
-            if (!isOpen) menu.classList.add('open');
+            if (!isOpen) {
+                menu.classList.add('open');
+                // A table's scroll box would cut the last rows' menus off (base.js).
+                if (window.JoineryMenu) JoineryMenu.place(menu, toggle);
+            }
         });
     });
 

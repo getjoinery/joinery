@@ -41,6 +41,7 @@ harness_defer(function () use ($sw_progress) {
 
 section('The login interrupt leaves the routes the wizard itself depends on alone');
 foreach (array('/setup', '/logout', '/profile/security', '/profile/verify-stepup', '/api/v1/passkey_register_options',
+		'/password-reset-1', '/password-reset-2', '/password-reset-2fa', '/password-reset-totp', '/password-set',
 		'/verify-email', '/login', '/recovery-verify', '/services_connected', '/admin/admin_management_node') as $path) {
 	check(SetupSteps::interruptExempt($path), "$path is exempt");
 }
@@ -134,6 +135,22 @@ foreach (array('/', '/change-password-required', '/setup', '/profile/security') 
 	check($settles($path) === '/terms-accept', "owing the terms, $path settles on the terms page", $settles($path));
 }
 check($session->navigation_gate_target('/logout') === NULL, 'and /logout is always open');
+
+// Someone let in past a lost passkey owes an authenticator app, which the
+// wizard cannot set up (and it shows its sign-in step as done).
+harness_set_setting_mem('terms_url', '');
+DnsRecovery::waiveFactor($fresh);
+$fresh->save();
+$owe();
+foreach (array('/', '/setup', '/profile', '/profile/security') as $path) {
+	check($settles($path) === '/profile/security', "owing a new factor after a recovery, $path settles on the security page", $settles($path));
+}
+check($session->navigation_gate_target('/profile/verify-stepup') === NULL, 'and a passkey they still have can be confirmed');
+$res = harness_call_logic('logic/setup_logic.php', 'setup_logic', array(), 'GET');
+check(strpos((string)$res->redirect, '/profile/security?msgtext=') === 0, 'the wizard itself says the same', (string)$res->redirect);
+DnsRecovery::factorEnrolled((int)$fresh->key);
+SessionControl::forget_user();
+check($settles('/setup') === '/setup', 'the wizard goes on once the factor is set up', $settles('/setup'));
 unset($_SESSION['usr_user_id'], $_SESSION['loggedin'], $_SESSION['permission']);
 $owe();
 

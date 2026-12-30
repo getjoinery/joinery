@@ -533,7 +533,8 @@ body.jy-chrome-min .jy-chrome-strip {
          <a href="…">…</a>                  an action that lives elsewhere
        </div>
      </details>
-   base.js closes any open one on an outside click or after a menu click. */
+   base.js closes any open one on an outside click or after a menu click, and
+   keeps a menu whole inside a box that clips (.jy-scroll-x). */
 .jy-actions-dropdown { position: relative; display: inline-block; }
 .jy-actions-dropdown > summary { list-style: none; }
 .jy-actions-dropdown > summary::-webkit-details-marker { display: none; }

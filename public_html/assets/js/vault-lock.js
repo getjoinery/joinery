@@ -40,6 +40,8 @@
  * browser-held vault is open. It follows 'joinery:vault-scope-unlocked' /
  * 'joinery:vault-scope-locked' for those.
  *
+ * @version 2.6 - unlock() resolves once the root has learned the passkey, so a page redrawn after it shows that; the
+ *   root also learns a passkey that returns one output at a time, by one more touch
  * @version 2.5 - a signed-out unlock goes to sign-in with a return to this page (joineryApi.signInUrl)
  * @version 2.4 - v1 retired (v1_key_retirement WP2): no rotation_required answer to handle
  * @version 2.3 - a vault that owes a key rotation still opens its root from the same touch, so the
@@ -136,12 +138,16 @@
 						// This passkey opens the account vault but not yet the root:
 						// once the root is open another way, it learns this one.
 						if (!root) { heal = { credentialId: r.credentialId, second: r.second }; }
-					} else {
+					} else if (rootKnows(status, r.credentialId)) {
 						// An authenticator that returns one output: a second touch for the root.
 						try {
-							var d = await VaultKeyring.rootPasskeyKek();
+							var d = await VaultKeyring.rootPasskeyKek(r.credentialId);
 							root = await VaultKeyring.openRoot(status.root, d.kek, 'passkey', d.credentialId);
 						} catch (e) { root = null; }
+					} else {
+						// The same, not known to the root yet: its second touch comes
+						// once the root is open and can learn it.
+						heal = { credentialId: r.credentialId, second: null };
 					}
 				}
 			} else if (method === 'passphrase') {
@@ -166,8 +172,10 @@
 			if (!root && heal) { root = await openRootAnotherWay(status, heal.credentialId); }
 			if (root) {
 				JoinerySealed.adopt(VaultKeyring.ROOT, root);
-				if (heal) {
-					VaultKeyring.addRootPasskey(root, heal.credentialId, heal.second).catch(function () { /* asks again next time */ });
+				if (heal && (heal.second || await JoineryModal.confirmAsync(
+						'Last step: use the same passkey once more, so it opens everything on its own from here on.',
+						{ confirmLabel: 'Continue', cancelLabel: 'Not now', confirmStyle: 'primary' }))) {
+					await VaultKeyring.addRootPasskey(root, heal.credentialId, heal.second).catch(function () { /* asks again next time */ });
 				}
 				await JoinerySealed.openAllThroughRoot(status.content || {});
 				await joinStragglers();
@@ -199,6 +207,13 @@
 			busy = false;
 			if (chip) { chip.classList.remove('jy-vault-lock--busy'); }
 		}
+	}
+
+	// Whether the root vault has a key for this passkey (its WebAuthn id).
+	function rootKnows(status, credentialId) {
+		return ((status.root || {}).wrappings || []).some(function (w) {
+			return w.unlocker_type === 'passkey' && w.credential_id === credentialId;
+		});
 	}
 
 	// A vault this page reads that was set up before the root existed has no

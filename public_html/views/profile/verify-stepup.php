@@ -3,6 +3,7 @@
      * Second-factor step-up page. The visitor is always signed in, so it uses
      * the member page layout (site header and menu), not the bare sign-in card.
      *
+     * @version 1.4 - names the passkeys that can answer, and says what to do when they are lost
      * @version 1.3 - an account whose keys can only be touched is led to an authenticator app
      * @version 1.2 - the passkey button's script is assets/js/passkey-pages.js (no inline script)
      * @version 1.1
@@ -51,6 +52,9 @@
         <?php } ?>
 
         <?php if (!empty($has_passkey)) { ?>
+        <?php if (!empty($passkey_names)) { ?>
+        <p id="stepup-passkey-names">Use a passkey this account already has: <?php echo htmlspecialchars(implode(', ', $passkey_names)); ?>. A new one you are about to add can't confirm this.</p>
+        <?php } ?>
         <div class="jy-form-actions">
             <button type="button" id="stepup-passkey-btn" class="btn <?php echo !empty($touch_only) ? 'btn-secondary' : 'btn-primary'; ?>" data-jy-next="<?php echo htmlspecialchars($return); ?>"><?php echo !empty($touch_only) ? 'I have set a PIN on this key' : 'Confirm with a passkey'; ?></button>
         </div>
@@ -80,6 +84,9 @@
         <div class="auth-links">
             <a href="<?php echo htmlspecialchars($return); ?>">Cancel</a>
         </div>
+        <?php if (!empty($lost_passkey) && empty($touch_only)) { ?>
+        <p class="jy-auth-hint jy-mt-2" id="stepup-lost-passkey"><?php echo htmlspecialchars($lost_passkey); ?></p>
+        <?php } ?>
 
         </div><!-- /.jy-panel -->
 

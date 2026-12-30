@@ -113,7 +113,8 @@ response that still carries the second. The browser opens the root with the
 second output and every content vault through the root
 (`JoinerySealed.openAllThroughRoot()`). An authenticator that returns only the
 first output gets a second touch for the root alone
-(`vault_client_prf_options {scope: root}` — the same salt). A passkey that
+(`vault_client_prf_options {scope: root, credential}` — the same salt, and only
+the passkey that just answered is asked). A passkey that
 opens the account vault but has no root wrapping yet (it was enrolled before
 the root existed, or its wrapping is bad) asks once for another way in: a
 recovery code, the passphrase where one exists, or a passkey the root knows.
@@ -121,7 +122,8 @@ The root was made on one device under that device's passkey, so on any other
 device the code is the way that is always there. The browser opens the root
 from its keyring view alone (`VaultKeyring.openRootWith`); nothing is posted,
 so the code is not used up and the recovery kill-switch does not fire. The
-root then learns the passkey from the output already in hand
+root then learns the passkey from the output already in hand, or from one more
+touch where the authenticator returns one output at a time
 (`vault_client_add_wrapping`, no step-up for a passkey the account vault
 already has). A content vault set up before the root has no `root` wrapping,
 so the root cannot open it: the one unlock finishes by running that vault's
@@ -454,7 +456,7 @@ contract rather than left to fail incidentally.
 |---|---|
 | `vault_setup_options` / `vault_setup_verify` | First-time setup: generate the keypair, wrap it under the enrolling passkey and the browser-made code set (`code_set`), create the root vault the browser made (`root`) in the same transaction, open the window. `with_root` on the options asks the same touch for the root's output. Requires an account password first (see *The vault-activation flip*) and an explicit permanent-loss acknowledgment. |
 | `vault_add_passkey_options` / `vault_add_passkey_verify` | Wrap the secret key under another PRF-capable passkey — "activating" that passkey for the vault. The verify step takes the new passkey's derivation and a fresh `unlocker` in the same request. `passkey_register_verify` does the same activation at enrolment when the request carries an `unlocker`, so passkeys end up vault-active by default; each passkey row carries a vault badge with activate/deactivate in its Actions menu. |
-| `vault_passkey_deactivate` | Remove one passkey's vault wrapping (it still signs in; it can no longer unlock). Requires a recent step-up; refused if it would break the unlocker floor. |
+| `vault_passkey_deactivate` | Remove one passkey's wrapping from every vault it opens, the account vault, the root and any content vault (it still signs in; it can no longer unlock), and end every unlock window. Requires a recent step-up; refused if it would break the unlocker floor of any of them. |
 | `vault_regenerate_codes` | Replace every recovery code with a browser-made set (`code_set`) and the root's twins of it (`root_wrappings`), in one transaction. Requires a recent step-up and a fresh `unlocker`. |
 | `vault_passphrase_enroll` / `vault_passphrase_remove` | Change or remove the passphrase, only for an account whose passkeys cannot hold a key. Enroll takes the account half (`passphrase_kek`) and the root's wrapping of the same phrase (`root_passphrase`); remove takes both away. Requires a recent step-up; enroll also takes a fresh `unlocker`. |
 
@@ -987,6 +989,26 @@ vetoed (`assertRevocationSafe()` returns at once for it). A credential the platf
 be [PRF-incapable](passkeys.md#capability-detection) can never count toward the
 floor, and needs no special case to be excluded: it cannot have completed a
 derivation, so it holds no wrapping to count.
+
+A content vault that opens through the root (a live `root` wrapping for its key
+in use) has no unlocker of its own, so the floor counts the root's: whatever
+opens the root opens it. It is refused only when the root itself would fall
+below the floor, or when the `root` wrapping is the row being removed.
+Removing a passkey that holds no wrapping in a vault takes nothing from it, so
+it is allowed however few unlockers that vault has left.
+
+A passkey can open the account vault while the root does not know it: one
+added while the root was shut, until its first unlock. The security page shows
+it as *Opens part of your vault*, with **Finish activating**. The refusal
+(`VaultUnlock::passkeyFloorRefusal()`) checks every vault and, when only the
+content behind the root would be lost, says to unlock once with the other
+passkey, not to add one.
+
+`VaultUnlock::passkeysToKeep()` answers for all of a user's passkeys at once:
+the ids of every one that opens a vault with fewer than 3 unused codes. The
+[server's reset](account_security.md#reset-from-the-server) keeps those and
+removes the rest. Removing one by one until the floor refuses would keep
+whichever came last.
 
 `VaultUnlock::registerRevocationHooks()` (called once, from
 `logic/passkey_revoke_logic.php`) subscribes to both of

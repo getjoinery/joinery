@@ -7,6 +7,7 @@ require_once(__DIR__ . '/../../includes/PathHelper.php');
 /**
  * admin_user_logic — the user detail page.
  *
+ * @version 1.10 - a lost passkey that encrypted content still needs is kept, and the password can be let past it for a while
  * @version 1.9 - the tier given to the user by hand goes to the page
  * @version 1.8 - an administrator recovered through DNS in the last 30 days resets no one's factors, and no
  *   administrator resets those of an account in its own 30 days, or deletes it
@@ -145,7 +146,7 @@ function admin_user_logic(array $input): LogicResult {
 		// A superadmin's recovery lever for a user who lost a factor. Every one
 		// of these is an action_button POST: the sanctioned tokenless
 		// single-button form, gated by a fresh step-up rather than a token.
-		else if(in_array($input['action'] ?? '', array('admin_remove_passkey', 'admin_disable_totp', 'admin_revoke_trusted_devices'), TRUE)){
+		else if(in_array($input['action'] ?? '', array('admin_remove_passkey', 'admin_disable_totp', 'admin_waive_factor', 'admin_revoke_trusted_devices'), TRUE)){
 			$gate = admin_user_second_factor_gate($session, $user);
 			if ($gate) {
 				return $gate;
@@ -168,7 +169,8 @@ function admin_user_logic(array $input): LogicResult {
 					error_log('[ADMIN_2FA_RESET] action=admin_remove_passkey admin=' . (int)$acting->key
 						. ' target=' . (int)$user->key . ' credential=' . $credential_id . ' result=vetoed');
 					admin_user_say($session,
-						$e->getMessage() . ' This would permanently strand the user\'s encrypted data. There is no override.',
+						$e->getMessage() . ' This would permanently strand the user\'s encrypted data. There is no override.'
+							. (admin_user_can_waive_factor($user) ? ' If the passkey is lost, use "Let them sign in without it".' : ''),
 						FALSE);
 					return LogicResult::redirect($back);
 				}
@@ -200,6 +202,24 @@ function admin_user_logic(array $input): LogicResult {
 					. ' target=' . (int)$user->key . ' credential=- result=done');
 				admin_user_second_factor_alert($user, 'A site administrator disabled two-factor authentication on your account.');
 				admin_user_say($session, 'Two-factor authentication disabled.', TRUE);
+				return LogicResult::redirect($back);
+			}
+			else if($input['action'] == 'admin_waive_factor'){
+				// The vault keeps a lost passkey from being removed; this lets its
+				// owner in all the same, held to setting up an authenticator app.
+				if(!admin_user_can_waive_factor($user)){
+					admin_user_say($session, 'Nothing here needs this: remove the lost passkey or disable the authenticator app instead.', FALSE);
+					return LogicResult::redirect($back);
+				}
+				DnsRecovery::waiveFactor($user);
+				$user->rotate_second_factor_hmac_key();
+				VaultUnlock::lockAll($user->key);
+				error_log('[ADMIN_2FA_RESET] action=admin_waive_factor admin=' . (int)$acting->key
+					. ' target=' . (int)$user->key . ' credential=- result=done');
+				admin_user_second_factor_alert($user, 'A site administrator let your password sign you in without your passkey for '
+					. DnsRecovery::WAIVER_DAYS . ' days.');
+				admin_user_say($session, 'For ' . DnsRecovery::WAIVER_DAYS . ' days their password signs them in without a passkey. '
+					. 'They are asked to set up an authenticator app first.', TRUE);
 				return LogicResult::redirect($back);
 			}
 			else {
@@ -368,6 +388,8 @@ function admin_user_security_facts($user, $session) {
 		'is_self'               => (int)$session->get_user_id() === (int)$user->key,
 		'vault_count'           => 0,
 		'unused_recovery_codes' => 0,
+		'can_waive_factor'      => admin_user_can_waive_factor($user),
+		'waived_until'          => DnsRecovery::factorWaived($user) ? $user->get_local('usr_factor_recovery_until', 'M j, Y') : '',
 	);
 
 	$codes = json_decode((string)($user->get('usr_totp_backup_codes') ?? '[]'), true);
@@ -386,26 +408,40 @@ function admin_user_security_facts($user, $session) {
 		);
 	}
 
-	// Vault posture, counted the way the unlocker floor counts it: unused
-	// recovery wrappings across every scope's vault the user holds.
+	// Vault posture: the unused recovery codes over every vault the user holds.
+	// One code holds a wrapping on the account vault and one on the root, both
+	// carrying its set and index, so the pair counts once.
 	try {
 		$vaults = new MultiUserEncryptionVault(array('user_id' => (int)$user->key));
 		$facts['vault_count'] = $vaults->count();
+		$unused = array();
 		foreach ($vaults as $vault) {
 			$wrappings = new MultiUserEncryptionWrapping(array('vault_id' => (int)$vault->key));
 			foreach ($wrappings as $wrapping) {
 				if ($wrapping->get('uew_unlocker_type') === UserEncryptionWrapping::TYPE_RECOVERY
 						&& !$wrapping->get('uew_is_used')) {
-					$facts['unused_recovery_codes']++;
+					$set = (string)$wrapping->get('uew_code_set');
+					$unused[$set === '' ? 'row:' . (int)$wrapping->key : $set . ':' . (int)$wrapping->get('uew_code_index')] = true;
 				}
 			}
 		}
+		$facts['unused_recovery_codes'] = count($unused);
 	} catch (\Throwable $e) {
 		$facts['vault_count'] = 0;
 		$facts['unused_recovery_codes'] = 0;
 	}
 
 	return $facts;
+}
+
+/**
+ * Whether the account can be shut out by a lost passkey that nobody may remove:
+ * its encrypted content needs the passkey (VaultUnlock::passkeysToKeep()), and
+ * there is no authenticator app to sign in with. That account's password may be
+ * let past the passkey for a while (DnsRecovery::waiveFactor()).
+ */
+function admin_user_can_waive_factor($user): bool {
+	return $user->key && !$user->has_totp_enabled() && VaultUnlock::passkeysToKeep((int)$user->key) !== array();
 }
 
 /**

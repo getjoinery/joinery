@@ -32,6 +32,7 @@
  * newest live recovery code was made, and a check that predates it proved codes
  * that no longer exist (regenerated, or retired by a key rotation).
  *
+ * @version 1.4.4 - the list of vaults at risk leaves out a content vault that opens through the root
  * @version 1.4.3 - the site's own items read the newest pass by anyone; only vault cards are per user
  * @version 1.4.2 - a passkey wrapping counts as a way in only while its passkey is live and made for this domain
  * @version 1.4.1 - the code check opens once and closes (VaultUnlock::openOnce()); a key holder that did not
@@ -501,7 +502,9 @@ class RecoveryReadiness {
 	 * Operator visibility over OTHER users' vaults: accounts whose unlocker
 	 * margin is thin (few unused recovery codes, or no passkey). Metadata a
 	 * superadmin can already see — never code material, nothing verifiable
-	 * from here. Excludes the viewing operator (their own cards are above).
+	 * from here. Excludes the viewing operator (their own cards are above). A
+	 * content vault that opens through the root is as reachable as the root, so
+	 * only the root is judged.
 	 */
 	public static function vaultAggregate($exclude_user_id, $limit = 50) {
 		$db = DbConnector::get_instance()->get_db_link();
@@ -515,13 +518,22 @@ class RecoveryReadiness {
 			   JOIN usr_users u ON u.usr_user_id = v.uev_usr_user_id
 			   LEFT JOIN uew_user_encryption_wrappings w ON w.uew_uev_user_encryption_vault_id = v.uev_user_encryption_vault_id
 			  WHERE v.uev_usr_user_id <> :exclude
+			    -- a content vault that opens through the root has no unlockers of its
+			    -- own; the root's own row says whether the person can still get in
+			    AND NOT (EXISTS (SELECT 1 FROM uew_user_encryption_wrappings rw
+			                      WHERE rw.uew_uev_user_encryption_vault_id = v.uev_user_encryption_vault_id
+			                        AND rw.uew_unlocker_type = 'root' AND rw.uew_delete_time IS NULL
+			                        AND rw.uew_wrapped_secret_key <> '' AND rw.uew_key_generation = v.uev_key_generation)
+			             AND EXISTS (SELECT 1 FROM uev_user_encryption_vaults r
+			                          WHERE r.uev_usr_user_id = v.uev_usr_user_id AND r.uev_scope = :root))
 			  GROUP BY u.usr_user_id, u.usr_email, u.usr_username, v.uev_scope, v.uev_custody
 			 HAVING COUNT(*) FILTER (WHERE w.uew_unlocker_type = 'recovery' AND w.uew_is_used = false AND w.uew_delete_time IS NULL) < :low
 			     OR COUNT(*) FILTER (WHERE w.uew_unlocker_type = 'passkey' AND w.uew_delete_time IS NULL
 			            AND EXISTS (SELECT 1 FROM pkc_passkey_credentials p WHERE p.pkc_passkey_credential_id = w.uew_pkc_passkey_credential_id AND p.pkc_delete_time IS NULL AND (:rp = '' OR p.pkc_rp_id = :rp OR p.pkc_rp_id IS NULL))) = 0
 			  ORDER BY COALESCE(u.usr_email, u.usr_username), v.uev_scope
 			  LIMIT " . (int)$limit);
-		$q->execute(array(':exclude' => (int)$exclude_user_id, ':low' => self::LOW_CODE_THRESHOLD, ':rp' => Passkey::current_rp_id()));
+		$q->execute(array(':exclude' => (int)$exclude_user_id, ':low' => self::LOW_CODE_THRESHOLD, ':rp' => Passkey::current_rp_id(),
+			':root' => VaultScopes::ROOT_SCOPE));
 		$rows = array();
 		foreach ($q->fetchAll(PDO::FETCH_ASSOC) as $row) {
 			$issues = array();

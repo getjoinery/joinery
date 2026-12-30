@@ -179,8 +179,11 @@ the browser could only reach over CTAP1.
 allowed to run. Windows Hello omits `prf.enabled` at creation and evaluates PRF
 fine at assertion, so registration-time reporting must never be the thing that
 stops an attempt. Only `incapable` is acted on, and only in one direction:
-withholding a vault action. That is provably safe, because a credential that
-never supported PRF cannot have completed a derivation and so cannot hold a
+withholding a vault action. The page never says why a key is `incapable`, because
+it does not know: an old U2F key, an app that cannot hold a key, and a newer key
+added with no PIN in a browser that reports no PRF all read the same, and the last
+is cured by setting a PIN and adding it again. Withholding is provably safe,
+because a credential that has never completed a derivation cannot hold a
 wrapping — excluding it can never remove a working unlocker.
 
 ### Keys that can only be touched
@@ -222,9 +225,9 @@ An account whose only key records neither attachment nor transports cannot sign
 in with its touch and is not offered the app set-up: its owner needs an
 administrator to [remove the passkey](account_security.md#administrative-factor-reset).
 
-`vault_capability` rides along on the API export as a derived field, so the
-owner's security page and the [lab](#diagnostics) read the same answer rather
-than each re-deriving it.
+`vault_capability` and `touch_only` ride along on the API export as derived
+fields, so the owner's security page and the [lab](#diagnostics) read the same
+answer rather than each re-deriving it.
 
 ## Consumer contract
 
@@ -320,11 +323,13 @@ complaint — so a consumer that draws no distinction ignores it.
 
 ### Administrative revocation
 
-`PasskeyService::adminRevoke(int $credential_id, User $target, User $acting_admin)`
+`PasskeyService::adminRevoke(int $credential_id, User $target, ?User $acting_admin = null)`
 removes a credential from someone else's account: the superadmin's recovery
 lever for a user who lost the authenticator holding it. The credential is
 loaded as owned by `$target`, both registries run exactly as they do for
-`revoke()`, and one `[ADMIN_2FA_RESET]` line names the acting admin. Authority
+`revoke()`, and one `[ADMIN_2FA_RESET]` line names the acting admin, or
+`server` when there is none: `reset_admin_password.php --clear-second-factor`,
+run by whoever holds the server. Authority
 is the caller's to establish — the service logs `$acting_admin`, it does not
 check them. The admin user page is where that gating lives; see
 [Account Security](account_security.md#administrative-factor-reset).
@@ -360,17 +365,22 @@ nothing and is what makes `pkc_prf_capable = false` mean one thing forever: were
 the request caller-controlled, "did not report PRF" and "was never asked" would be
 the same stored value.
 
-**Creation-time vault activation.** When the enroller holds a user-scope vault
-and its unlock window is open at options time, registration also carries the
-`vault-kek` context as a PRF **eval input**. An authenticator that evaluates at
-creation returns the derived secret inside the same ceremony;
-`passkey_register_verify` then wraps the open vault's key under it (the same
+**Creation-time vault activation.** When the enroller holds a user-scope vault,
+registration also carries the `vault-kek` context as a PRF **eval input**. An
+authenticator that evaluates at creation returns the derived secret inside the
+same ceremony; given an unlocker the vault already has in the same request,
+`passkey_register_verify` then wraps the vault's key under it (the same
 guards as `vault_add_passkey_verify`) and reports `vault_activated: true` — the
-credential is born a vault unlocker, with no second prompt. Authenticators that
-only enable PRF at creation ignore the inputs, and the separate activation
-ceremony remains the path; a failed or refused wrap is never a failed
-enrollment. The eval input is offered only with an open window, so an
-enrollment by a session thief still mints a sign-in-only credential.
+credential is born a vault unlocker. Authenticators that only enable PRF at
+creation, which most security keys do, ignore the inputs: the page asks for no
+unlocker then, and offers the separate activation ceremony once the passkey is
+saved. A secret made without verifying the person is dropped, by the page and
+again by `verifyRegistration()`: a key keeps one secret for a verified person
+and another for a bare touch, and vault unlock always verifies. The owner of a
+key that [only answered to a touch](#keys-that-can-only-be-touched) is told to
+set a PIN on it and then activate it. A failed or refused wrap is never a failed
+enrollment. The output alone opens nothing, so an enrollment by a session thief
+still mints a sign-in-only credential.
 
 ## App sign-in
 

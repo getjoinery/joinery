@@ -43,31 +43,21 @@ function vault_passkey_deactivate_logic(array $input): LogicResult {
 		return LogicResult::error('That passkey does not exist on your account.');
 	}
 
-	$wrappings = new MultiUserEncryptionWrapping([
-		'vault_id' => $vault->key,
-		'unlocker_type' => UserEncryptionWrapping::TYPE_PASSKEY,
-		'credential_id' => $credential_id,
-	]);
-	$wrappings->load();
-	if ($wrappings->count() === 0) {
+	// In every vault it opens: the account's, the root and any content vault.
+	if ((new MultiUserEncryptionWrapping(['credential_id' => $credential_id]))->count_all() === 0) {
 		return LogicResult::error('This passkey is not activated for your vault.');
 	}
 
 	// The same unlocker floor that gates a passkey revocation: deactivating
 	// must not leave the vault without a working unlocker set.
-	try {
-		VaultUnlock::assertWrappingDeleteSafe((int)$vault->key, $credential_id);
-	} catch (RuntimeException $e) {
-		return LogicResult::error(
-			'Deactivating this passkey would lock you out of your encrypted vault - activate '
-			. 'another passkey for the vault, or make sure you have at least 3 unused recovery '
-			. 'codes, before deactivating it.'
-		);
+	$refusal = VaultUnlock::passkeyFloorRefusal((int)$user->key, $credential_id, 'Deactivating');
+	if ($refusal !== null) {
+		return LogicResult::error($refusal);
 	}
 
-	foreach ($wrappings as $wrapping) {
-		$wrapping->soft_delete();
-	}
+	VaultUnlock::cleanupRevokedCredential((int)$user->key, $credential_id);
+	// A window this passkey opened, here or elsewhere, ends with it.
+	VaultUnlock::lockAll((int)$user->key);
 
 	return LogicResult::render(['deactivated' => true]);
 }
@@ -76,7 +66,7 @@ function vault_passkey_deactivate_logic_descriptor() {
 	return [
 		'requires_session' => true,
 		'auth' => array('min_user_permission' => 0, 'requires_browser_session' => true),
-		'description' => 'Remove a passkey\'s vault wrapping so it can no longer unlock the vault; requires a recent step-up',
+		'description' => 'Remove a passkey\'s wrapping from every vault it opens, so it can no longer unlock any of them, and end every open unlock window; requires a recent step-up',
 		'input' => [
 			'credential_id' => ['type' => 'int', 'required' => true, 'label' => 'Passkey ID'],
 		],

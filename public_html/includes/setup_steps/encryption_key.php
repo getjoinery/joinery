@@ -5,6 +5,7 @@
  * vault_setup_options / vault_setup_verify / vault_setup_passphrase). Included by views/setup.php with $page, $viewer, $settings,
  * $next_key in scope.
  *
+ * @version 2.1 - data-touch-only: an account with a key that has only answered to a touch is told a failed prompt may want a PIN
  * @version 2.0 - before the phrase route: what a passphrase costs (no Fortress) and the passkeys that can hold a key
  *                (includes/vault_passphrase_fallback_notice.php); the phrase is chosen by its own button
  * @version 1.9 - names $viewer, which views/setup.php sets
@@ -26,6 +27,10 @@ require_once(PathHelper::getIncludePath('data/passkey_credentials_class.php'));
 // this page never hand-rolls a second copy of it.
 $setup_vault_passkey_count = (new MultiPasskey(array('user_id' => (int)$viewer->key)))->count_all();
 $setup_vault_blocked = Passkey::userNeedsPassphraseFallback((int)$viewer->key);
+$setup_vault_touch_only = false;
+foreach (new MultiPasskey(array('user_id' => (int)$viewer->key)) as $setup_vault_passkey) {
+	$setup_vault_touch_only = $setup_vault_touch_only || $setup_vault_passkey->touch_only();
+}
 $setup_vault_phrase_min = (int)SealedBox::PASSPHRASE_MIN_CHARS;
 // Minting a key under a phrase demands the account's second factor
 // (vault_setup_passphrase). Asked BEFORE the phrase panel opens, so the
@@ -110,7 +115,7 @@ $setup_vault_phrase_return = '/setup?step=encryption_key&phrase=1';
 		     are the two the platform cannot solve for the user — hardware that
 		     cannot derive one, and an account with no password yet. -->
 		<div class="jy-mt-2">
-			<button type="button" class="btn btn-primary" id="setup-vault-create" disabled>Create my encryption key</button>
+			<button type="button" class="btn btn-primary" id="setup-vault-create"<?php echo $setup_vault_touch_only ? ' data-touch-only="1"' : ''; ?> disabled>Create my encryption key</button>
 		</div>
 		<p class="jy-muted" id="setup-vault-hint"></p>
 		<!-- Revealed when a derivation fails. Only the server can say what is

@@ -77,6 +77,9 @@
                 <p><strong>Status:</strong> <?php echo $fs['active']
                     ? 'Active — ' . htmlspecialchars(implode(' · ', $summary_parts))
                     : 'Off'; ?></p>
+                <?php if ($fs['passkey_count'] == 1 && !$fs['totp']): ?>
+                <p class="alert alert-warning" id="only-one-passkey"><?php echo htmlspecialchars(Passkey::ONLY_ONE_WORDS); ?></p>
+                <?php endif; ?>
 
                 <?php if ($fs['active']): $cadence = $page_vars['cadence'] ?? 'every_login'; ?>
                     <?php
@@ -292,6 +295,7 @@
                 <div class="jy-mt-2 d-none" id="passkey-password-row">
                     <label for="passkey-current-password">Confirm your password to add your first passkey</label>
                     <input type="password" id="passkey-current-password" autocomplete="current-password" class="form-control">
+                    <p class="jy-auth-hint">Don't know it, or never set one? <a href="/password-reset-1">Set a password by email</a>, then come back.</p>
                     <div class="jy-mt-2">
                         <button type="button" class="btn btn-primary" id="passkey-password-continue">Continue</button>
                         <button type="button" class="btn btn-secondary" id="passkey-password-cancel">Cancel</button>

@@ -110,6 +110,7 @@ class DisplayMessage {
 }
 
 /**
+ * @version 1.50 - the recovery gate comes before the setup wizard, which cannot set up the app it asks for
  * @version 1.49 - set_api_user() moves the person behind the request (get_user_id(TRUE)) with the account it runs as
  * @version 1.48 - a staff session used from another network is signed out before it answers (end_staff_session_elsewhere())
  * @version 1.47 - a step-up marker counts only for the account that confirmed (pks_purpose); set_api_user() keeps the
@@ -2182,9 +2183,9 @@ class SessionControl{
 	 * enrollment calls). No web request, no gate.
 	 *
 	 * The gates are in order, and the first one owed decides: the password
-	 * change and the terms each hold the person on their own page and end the
-	 * check there, so a later gate never sends them off the page that settles
-	 * an earlier one.
+	 * change, the terms and the recovery gate each hold the person on their own
+	 * page and end the check there, so a later gate never sends them off the
+	 * page that settles an earlier one.
 	 */
 	public function enforce_navigation_gates(): void {
 		if (!isset($_SESSION['loggedin'])) {
@@ -2243,6 +2244,24 @@ class SessionControl{
 		if ($this->must_accept_terms()) {
 			if ($path !== '/terms-accept' && $path !== '/logout') {
 				return '/terms-accept';
+			}
+			return NULL;
+		}
+
+		// Recovery gate: an account signed in on its password alone, past a
+		// factor it still holds (a DNS recovery, or a lost passkey that had to
+		// be kept). It is held to setting up a new authenticator app before
+		// anything else. Before the setup wizard, and /setup is not left alone:
+		// the wizard sets up no app, and shows its sign-in step as done because
+		// of the very passkey that is lost. The step-up page is: a person who
+		// still has one of the account's passkeys confirms with it there,
+		// which ends the hold.
+		if ($this->must_enroll_after_recovery()) {
+			if ($path !== '/profile/security' && $path !== '/profile/verify-stepup'
+					&& $path !== '/logout'
+					&& strpos($path, '/api/v1/') !== 0) {
+				$msgtxt = urlencode(DnsRecovery::enrolMessage($this->get_user()));
+				return '/profile/security?msgtext=' . $msgtxt;
 			}
 			return NULL;
 		}
@@ -2311,19 +2330,6 @@ class SessionControl{
 			}
 		}
 
-		// DNS recovery gate: an account recovered through DNS signed in on its
-		// password alone, past a factor it still holds. It is held to setting
-		// up a new authenticator app before anything else. Same surface +
-		// exemptions, and the step-up page: a person who still has one of the
-		// account's passkeys confirms with it there, which ends the hold.
-		if ($this->must_enroll_after_recovery()) {
-			if ($path !== '/profile/security' && $path !== '/profile/verify-stepup' && $path !== '/setup'
-					&& $path !== '/logout'
-					&& strpos($path, '/api/v1/') !== 0) {
-				$msgtxt = urlencode(DnsRecovery::enrolMessage($this->get_user()));
-				return '/profile/security?msgtext=' . $msgtxt;
-			}
-		}
 		return NULL;
 	}
 

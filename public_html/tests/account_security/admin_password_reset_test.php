@@ -31,6 +31,7 @@
 require_once(__DIR__ . '/../lib/harness.php');
 harness_boot();
 require_once(PathHelper::getIncludePath('data/users_class.php'));
+require_once(__DIR__ . '/../lib/vault_fixtures.php');
 
 $tool = dirname(PathHelper::getRootDir()) . '/maintenance_scripts/sysadmin_tools/reset_admin_password.php';
 
@@ -169,11 +170,18 @@ check(stripos($out, 'never passed on the command line') !== false,
 
 section('The second factor survives unless you say otherwise');
 
-$factored = make_user('ResetFactored', 10);
+/** The user's live passkeys. */
+$passkeys = function (User $user): int {
+	return (new MultiPasskey(array('user_id' => (int)$user->key, 'any_domain' => true)))->count_all();
+};
+// It holds a vault that its 10 recovery codes open without the passkeys.
+$held = vault_fixture_vault('ResetFactored');
+$factored = $held['user'];
 $factored->set('usr_totp_secret', 'JBSWY3DPEHPK3PXP');
 $factored->set('usr_totp_enabled_time', gmdate('Y-m-d H:i:s'));
 $factored->set('usr_second_factor_hmac_key', bin2hex(random_bytes(64)));
 $factored->save();
+vault_fixture_passkey((int)$factored->key, 'Another');
 $hmac_before = apr_reload($factored->key)->get('usr_second_factor_hmac_key');
 
 // Someone who lost a password may still hold their authenticator. Wiping it as
@@ -186,9 +194,14 @@ check($after_plain->get('usr_totp_secret') !== null && $after_plain->get('usr_to
 	'TOTP is still enrolled');
 check($after_plain->get('usr_second_factor_hmac_key') === $hmac_before,
 	'trusted devices stay trusted');
+check($passkeys($factored) === 2, 'the passkeys are still there');
+check(strpos($out, 'Second factor left on') !== false, 'and it says sign-in still asks for one of them', $out);
 
 // The other half of the story: same phone, same laptop, both gone. Then the
-// factor has to go too, or the reset does not actually restore access.
+// factor has to go too, or the reset does not actually restore access. An
+// earlier waiver is running.
+$after_plain->set('usr_factor_recovery_until', gmdate('Y-m-d H:i:s', time() + 86400));
+$after_plain->save();
 list($rc, $out) = apr_run($tool,
 	array('--email=' . $factored->get('usr_email'), '--clear-second-factor', '--yes'),
 	'SecondReset_' . bin2hex(random_bytes(4)));
@@ -201,5 +214,42 @@ check($after_clear->get('usr_totp_enabled_time') === null,
 	'and no longer counts as enrolled');
 check($after_clear->get('usr_second_factor_hmac_key') !== $hmac_before,
 	'every trusted device is signed out of the skip-second-factor grant');
+// Sign-in asks for a passkey as it asks for a code, so one left behind would
+// leave the person outside with their new password.
+check($passkeys($factored) === 0, 'the passkeys are gone too', $out);
+check(strpos($out, '2 passkey(s) removed') !== false, 'and it says how many', $out);
+$left = (new MultiUserEncryptionWrapping(array('credential_id' => (int)$held['passkey']->key)))->count_all();
+check($left === 0, 'and the way into the vault each one held goes with it', 'left=' . $left);
+check(!Login2fa::owesFactor($after_clear), 'the new password signs in on its own');
+check(!DnsRecovery::factorWaived($after_clear), 'and an earlier waiver does not hold them to a new app: no factor is left to get past');
+check((int)$after_clear->get('usr_session_generation') > (int)$after_plain->get('usr_session_generation'),
+	'every browser signed in before is signed out, and any vault it had open ends');
+
+
+section('Passkeys encrypted content still needs are kept, and the person gets in');
+
+// The first one is in the person's hand and the newer one is lost: the tool
+// cannot tell, so it keeps both. The one that opens nothing goes.
+$sealed = vault_fixture_vault('ResetVault');
+$id = (int)$sealed['user']->key;
+$newer = vault_fixture_passkey($id, 'YubiKey, lost');
+foreach (new MultiUserEncryptionVault(array('user_id' => $id)) as $vault) {
+	UserEncryptionWrapping::reserve((int)$vault->key, UserEncryptionWrapping::TYPE_PASSKEY, (int)$newer->key, 'YubiKey, lost')
+		->storeWrapped('STAND_IN_' . bin2hex(random_bytes(16)));
+}
+vault_fixture_passkey($id, 'Signs in only');
+DbConnector::get_instance()->get_db_link()->prepare("UPDATE uew_user_encryption_wrappings SET uew_is_used = (uew_code_index >= 2)
+	WHERE uew_unlocker_type = 'recovery' AND uew_uev_user_encryption_vault_id IN
+		(SELECT uev_user_encryption_vault_id FROM uev_user_encryption_vaults WHERE uev_usr_user_id = ?)")->execute(array($id));
+list($rc, $out) = apr_run($tool, array('--user-id=' . $id, '--clear-second-factor', '--yes'), 'ThirdReset_' . bin2hex(random_bytes(4)));
+check($rc === 0 && $passkeys($sealed['user']) === 2, 'with 2 recovery codes left both that open it stay', $out);
+check(strpos($out, 'Kept: "' . $sealed['passkey']->get('pkc_label') . '", "YubiKey, lost".') !== false
+	&& strpos($out, '1 passkey(s) removed') !== false, 'they are named, and the one that opens nothing is removed', $out);
+$after = apr_reload($id);
+check(!Login2fa::owesFactor($after) && DnsRecovery::factorWaived($after), 'the password signs in past them, held to setting up an app');
+DnsRecovery::notePasskeyProved($sealed['passkey']);
+$after = apr_reload($id);
+check(!DnsRecovery::factorWaived($after) && Login2fa::owesFactor($after),
+	'confirming with the one they still have ends that: sign-in asks for a passkey again');
 
 harness_finish();

@@ -49,6 +49,10 @@ function passkey_revoke_logic(array $input): LogicResult {
 		return LogicResult::error($e->getMessage());
 	}
 
+	// A credential event ends every unlock window, wherever it is open: the
+	// passkey removed may be the one that opened it.
+	VaultUnlock::lockAll((int)$user->key);
+
 	// Removing a factor is the moment device trust re-earns: rotate the
 	// trusted-device HMAC key so every skip-second-factor cookie dies
 	// (specs/second_factor_ux_coherence.md).

@@ -23,8 +23,9 @@ function passkey_register_options_logic(array $input): LogicResult {
 	// confirmation (below); for the very first passkey (nothing to step up
 	// with yet) it is the account password. Accounts with no password at all
 	// (e.g. OAuth-only) have only the session as an anchor for the bootstrap
-	// enrollment.
-	$has_credentials = count($service->listCredentials($user)) > 0;
+	// enrollment. A passkey made for an address the site has left can confirm
+	// nothing here, so it does not count: asking for it would be a dead end.
+	$has_credentials = (new MultiPasskey(['user_id' => $user->key]))->count_all() > 0;
 	if (!$has_credentials && $user->get('usr_password')) {
 		$confirmed = $user->confirm_password($input['current_password'] ?? '');
 		if ($confirmed === 'limited') {

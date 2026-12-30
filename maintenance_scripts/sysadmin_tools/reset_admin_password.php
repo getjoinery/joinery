@@ -36,12 +36,20 @@
  *                           Without it, the password is prompted for with echo
  *                           off. There is no positional password argument —
  *                           it would land in shell history and in `ps`.
- *   --clear-second-factor   Also turn off TOTP and rotate the trusted-device
- *                           key. Opt-in: losing a password often means losing
- *                           the authenticator with it (same phone, same
- *                           laptop), but wiping a second factor should be a
- *                           decision rather than a side effect of a routine
- *                           password change.
+ *   --clear-second-factor   Also remove every passkey, turn off the
+ *                           authenticator app and rotate the trusted-device
+ *                           key, so the new password signs in on its own.
+ *                           Opt-in: losing a password often means losing the
+ *                           factor with it (same phone, same laptop), but
+ *                           wiping one should be a decision rather than a
+ *                           side effect of a routine password change. With
+ *                           fewer than 3 recovery codes left, every passkey
+ *                           that opens the account's encrypted content is
+ *                           kept: which one the person still has is not
+ *                           known here. Sign-in then lets the password past
+ *                           them for DnsRecovery::WAIVER_DAYS days, held to
+ *                           setting up an authenticator app; confirming with
+ *                           a kept passkey ends that.
  *   --chosen                The password was chosen by the account's owner (a
  *                           deploy form), so it is NOT marked for change at
  *                           first login. Without this the account is left with
@@ -54,11 +62,13 @@
  * Unless --chosen says otherwise, the account is left with
  * usr_force_password_change set, so the password typed here is a way in, not a
  * permanent credential. Changing the password also revokes every active API
- * session key for that user (User::save handles it).
+ * session key for that user (User::save handles it) and signs every browser
+ * out at its next request, which ends any vault it has open.
  *
  * Validate with `php -l` only — never the file validator, which executes the
  * file it is checking.
  *
+ * @version 1.5 - --clear-second-factor removes passkeys too, and what is left on is said for them as for the app
  * @version 1.4.1 - the closing line promises a forced change only where one is set
  * @version 1.4 - the password file is read before the site loads: the file is the caller's
  *                (root's, mode 600), and once the site has loaded this process may no longer
@@ -118,7 +128,7 @@ function rap_usage($code = 2) {
     fwrite($stream, "  --email=ADDRESS         account to reset, by email (default: the sole permission-10 account)\n");
     fwrite($stream, "  --set-email=ADDRESS     also change the account's address, in the same save\n");
     fwrite($stream, "  --password-file=PATH    read the new password from the first line of PATH\n");
-    fwrite($stream, "  --clear-second-factor   also disable TOTP and rotate the trusted-device key\n");
+    fwrite($stream, "  --clear-second-factor   also remove passkeys, turn off the authenticator app, forget trusted devices\n");
     fwrite($stream, "  --chosen                the owner chose this password: no forced change at first login\n");
     fwrite($stream, "  --yes                   skip the confirmation prompt\n");
     fwrite($stream, "  --help                  show this message\n");
@@ -268,7 +278,9 @@ if (trim($password) === '') {
 
 $clear_second_factor = isset($opts['clear-second-factor']);
 $chosen = isset($opts['chosen']);
-$totp_on = (bool)$user->get('usr_totp_enabled_time');
+$totp_on = $user->has_totp_enabled();
+// Those made on another domain too: they are removed with the rest.
+$passkey_count = (new MultiPasskey(['user_id' => $user->key, 'any_domain' => true]))->count_all();
 
 if (!isset($opts['yes'])) {
     fwrite(STDOUT, "\nAbout to reset the password for {$email} (user " . $user->get('usr_user_id') . ").\n");
@@ -277,10 +289,15 @@ if (!isset($opts['yes'])) {
     }
     fwrite(STDOUT, "They will be required to choose a new password at their next sign-in.\n");
     if ($clear_second_factor) {
-        fwrite(STDOUT, "Their authenticator app will also be turned off and every trusted device signed out.\n");
-    } elseif ($totp_on) {
-        fwrite(STDOUT, "Their authenticator app stays on — they will still need a code to finish signing in.\n");
-        fwrite(STDOUT, "Re-run with --clear-second-factor if that device is gone too.\n");
+        fwrite(STDOUT, "Their authenticator app will also be turned off, every passkey removed ({$passkey_count} now) and every trusted device forgotten.\n");
+        if ($passkey_count > 0 && (new MultiUserEncryptionVault(['user_id' => $user->key]))->count_all() > 0) {
+            fwrite(STDOUT, VaultUnlock::passkeysToKeep((int)$user->key)
+                ? "Fewer than 3 recovery codes are left, so the passkeys that open their encrypted content are kept.\n"
+                : "Their encrypted content then opens with a recovery code, not with those passkeys.\n");
+        }
+    } elseif ($totp_on || $passkey_count > 0) {
+        fwrite(STDOUT, "Their second factor stays on — sign-in still asks for their authenticator code or passkey.\n");
+        fwrite(STDOUT, "Re-run with --clear-second-factor if that is gone too.\n");
     }
     fwrite(STDOUT, 'Proceed? [y/N] ');
     $answer = strtolower(trim((string)fgets(STDIN)));
@@ -311,25 +328,51 @@ try {
     exit(1);
 }
 
+$by = ' for ' . $email . ' (user ' . $user->get('usr_user_id') . ') by uid '
+    . (function_exists('posix_geteuid') ? posix_geteuid() : 'unknown');
+error_log('reset_admin_password.php: password reset' . $by
+    . ($chosen ? ' (owner-chosen, no forced change)' : '')
+    . ($new_email !== '' ? ' (address changed to ' . $new_email . ')' : ''));
+
+$removed = 0;
+$kept = [];
 if ($clear_second_factor) {
     try {
-        // disable_totp() also rotates the trusted-device HMAC key, which signs
+        // Through the service, so a passkey's vault wrapping goes with it.
+        // What encrypted content still needs is settled before the first one
+        // goes: removing until the vault refuses would keep whichever came last.
+        VaultUnlock::registerRevocationHooks();
+        $service = new PasskeyService();
+        $keep = VaultUnlock::passkeysToKeep((int)$user->key);
+        foreach ($service->listCredentials($user) as $passkey) {
+            if (in_array((int)$passkey->key, $keep, true)) {
+                $kept[] = '"' . $passkey->get('pkc_label') . '"';
+                continue;
+            }
+            try {
+                $service->adminRevoke((int)$passkey->key, $user);
+                $removed++;
+            } catch (PasskeyRevocationVetoException $e) {
+                $kept[] = '"' . $passkey->get('pkc_label') . '"';
+            }
+        }
+        // clear_totp() also rotates the trusted-device HMAC key, which signs
         // every outstanding "remember this device" grant out at once.
-        $user->disable_totp();
-    } catch (Exception $e) {
+        $user->clear_totp();
+        if ($kept) {
+            DnsRecovery::waiveFactor($user);
+        } else {
+            // Nothing left to sign in past, so an earlier waiver holds nobody.
+            $user->set('usr_factor_recovery_until', null);
+        }
+        $user->save();
+        error_log('reset_admin_password.php: second factor cleared' . $by . ': '
+            . $removed . ' passkey(s) removed, ' . count($kept) . ' kept');
+    } catch (Throwable $e) {
         fwrite(STDERR, 'ERROR: password was reset but clearing the second factor failed: ' . $e->getMessage() . "\n");
         exit(1);
     }
 }
-
-$note = $clear_second_factor ? ' (second factor cleared)' : '';
-$note .= $chosen ? ' (owner-chosen, no forced change)' : '';
-if ($new_email !== '') {
-    $note .= ' (address changed to ' . $new_email . ')';
-}
-error_log('reset_admin_password.php: password reset for ' . $email
-    . ' (user ' . $user->get('usr_user_id') . ') by uid ' . (function_exists('posix_geteuid') ? posix_geteuid() : 'unknown')
-    . $note);
 
 fwrite(STDOUT, "\nPassword reset for {$email}.\n");
 if ($new_email !== '') {
@@ -339,8 +382,12 @@ if (!$chosen) {
     fwrite(STDOUT, "They will be asked to choose a new password at their next sign-in.\n");
 }
 if ($clear_second_factor) {
-    fwrite(STDOUT, "Authenticator app turned off; all trusted devices signed out.\n");
-} elseif ($totp_on) {
-    fwrite(STDOUT, "Authenticator app left on — a code is still required to finish signing in.\n");
+    fwrite(STDOUT, "Authenticator app off, {$removed} passkey(s) removed, all trusted devices forgotten.\n");
+    if ($kept) {
+        fwrite(STDOUT, 'Kept: ' . implode(', ', $kept) . ". Their encrypted content still needs this: fewer than 3 recovery codes are left.\n");
+        fwrite(STDOUT, 'For ' . DnsRecovery::WAIVER_DAYS . " days the password signs in without a passkey, and has them set up an authenticator app first.\n");
+    }
+} elseif ($totp_on || $passkey_count > 0) {
+    fwrite(STDOUT, "Second factor left on — sign-in still asks for their authenticator code or passkey.\n");
 }
 exit(0);

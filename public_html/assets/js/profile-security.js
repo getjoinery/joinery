@@ -9,6 +9,10 @@
  *
  * Loaded deferred, after passkeys.js, vault-crypto.js and recovery-readiness.js.
  *
+ * @version 1.11 - a key that gives no vault secret when it is created (most security keys) is activated in a second step;
+ *   a passkey the root vault does not know says it opens part of the vault, and how to finish; removing or
+ *   deactivating a passkey locks the vault here too; a key with no PIN is told to get one before it is activated
+ * @version 1.10 - a key that cannot unlock the vault is no longer called U2F-only: a PIN or another app may be what it lacks
  * @version 1.9 - the page to return to is tested with joinerySameSitePath(), like every other
  * @version 1.8 - an account whose keys can only be touched sets up an authenticator app with its password and a touch, is
  *   told so when it adds the key, and is not asked for a confirmation its key cannot give
@@ -170,6 +174,28 @@ document.addEventListener('DOMContentLoaded', function () {
         return ids;
     }
 
+    // Which part of the vault this passkey opens: 'all', 'account' (not the
+    // end-to-end content, which opens through the root vault), 'root', or ''.
+    // A passkey added while the root was shut opens the account part only,
+    // until its first unlock teaches the root.
+    function vaultReach(passkey, activeIds) {
+        var account = !!activeIds[passkey.pkc_passkey_credential_id];
+        var root = (vaultStatus && vaultStatus.root) || {};
+        if (!root.set_up) return account ? 'all' : '';
+        var opensRoot = (root.wrappings || []).some(function (w) {
+            return w.unlocker_type === 'passkey' && w.credential_id === passkey.pkc_credential_id;
+        });
+        return account && opensRoot ? 'all' : (account ? 'account' : (opensRoot ? 'root' : ''));
+    }
+
+    // The server has ended every unlock window: lock what this browser still
+    // holds, and draw the passkeys and the vault again.
+    async function passkeyRemoved() {
+        if (vaultStatus && window.JoineryVaultLock) await JoineryVaultLock.lock();
+        document.dispatchEvent(new CustomEvent('joinery:vault-changed'));
+        await reloadAll();
+    }
+
     function menuItem(label, handler, danger) {
         var b = document.createElement('button');
         b.type = 'button';
@@ -203,7 +229,7 @@ document.addEventListener('DOMContentLoaded', function () {
         lastUsedTd.textContent = passkey.pkc_last_used_time ? new Date(passkey.pkc_last_used_time + 'Z').toLocaleString() : 'Never';
         tr.appendChild(lastUsedTd);
 
-        var active = !!activeIds[passkey.pkc_passkey_credential_id];
+        var reach = vaultReach(passkey, activeIds);
         var capability = passkey.vault_capability || 'unknown';
         if (vaultStatus) {
             var vaultTd = document.createElement('td');
@@ -211,19 +237,28 @@ document.addEventListener('DOMContentLoaded', function () {
             if (elsewhere) {
                 badge.className = 'badge badge-muted';
                 badge.textContent = 'Does not work here';
-            } else if (active) {
+            } else if (reach === 'all') {
                 badge.className = 'badge badge-success';
                 badge.textContent = 'Vault active';
+            } else if (reach) {
+                badge.className = 'badge badge-warning';
+                badge.textContent = 'Opens part of your vault';
+                badge.title = reach === 'account'
+                    ? 'This passkey does not open your end-to-end encrypted content yet. Choose Finish activating from Actions.'
+                    : 'This passkey opens only your end-to-end encrypted content. Activate it from Actions to open the rest.';
             } else if (capability === 'incapable') {
-                // Not a warning: nothing is wrong and there is nothing
-                // to do. This key does its whole job already.
+                // Not a warning: nothing is wrong. The reason is not known
+                // here: an old U2F key, an app that cannot hold a key
+                // (Bitwarden), or a newer key added with no PIN set.
                 badge.className = 'badge badge-muted';
                 badge.textContent = 'Sign-in only';
-                badge.title = 'This is a U2F-only security key. It signs you in, but it cannot unlock your vault — no setting or PIN changes that.';
+                badge.title = 'This passkey signs you in, but it cannot unlock your vault. If it is a newer security key, such as a YubiKey 5, set a PIN on it, then revoke it here and add it again.';
             } else {
                 badge.className = 'badge badge-warning';
                 badge.textContent = 'Not activated';
-                badge.title = capability === 'capable'
+                badge.title = passkey.touch_only
+                    ? 'This key signs you in, but it has only ever answered to a touch, and unlocking your vault needs its PIN. Set a PIN on it, then activate it from Actions.'
+                    : capability === 'capable'
                     ? 'This passkey signs you in but cannot unlock your vault yet — activate it from Actions.'
                     : 'This passkey signs you in but cannot unlock your vault yet. Activating will test whether this authenticator supports vault unlock.';
             }
@@ -246,9 +281,13 @@ document.addEventListener('DOMContentLoaded', function () {
             menu.appendChild(menuItem('Rename', function () { renamePasskey(passkey); }));
         }
         if (vaultStatus && !elsewhere) {
-            if (active) {
+            if (reach === 'account') {
+                menu.appendChild(menuItem('Finish activating', function () { finishActivation(passkey); }));
+            }
+            if (reach) {
                 menu.appendChild(menuItem('Deactivate for vault', function () { deactivateForVault(passkey); }));
-            } else if (capability !== 'incapable') {
+            }
+            if (reach !== 'all' && reach !== 'account' && capability !== 'incapable') {
                 // Offered for 'unknown' too: registration-time reporting
                 // is not proof, and the ceremony is the real test. Only
                 // a credential that provably cannot derive a secret has
@@ -326,7 +365,7 @@ document.addEventListener('DOMContentLoaded', function () {
             // second-factor confirmation.
             await withSecondFactor('passkey_revoke',
                 JSON.stringify({ credential_id: passkey.pkc_passkey_credential_id }));
-            await loadPasskeys();
+            await passkeyRemoved();
         } catch (e) {
             JoineryModal.alert(e.message || 'Could not revoke passkey.');
         }
@@ -381,10 +420,12 @@ document.addEventListener('DOMContentLoaded', function () {
     // does not know yet catches up at its first unlock.
     async function rootLearnsPasskey(credentialB64, secondOutput) {
         if (!window.JoinerySealed || !JoinerySealed.rootSession() || !credentialB64) return;
+        // A key that returns one output at a time is touched once more.
+        if (!secondOutput) showFlowHint('Last step — use the same passkey once more, so it opens your end-to-end content too.');
         try {
-            if (!secondOutput) return;
             await VaultKeyring.addRootPasskey(JoinerySealed.rootSession(), credentialB64, secondOutput);
         } catch (e) { /* caught up at its first unlock */ }
+        if (!secondOutput) clearFlowHint();
     }
 
     // The root output of a passkey registered just now: one touch of
@@ -430,13 +471,22 @@ document.addEventListener('DOMContentLoaded', function () {
         }
     }
 
+    // The one unlock, answered with this passkey: it asks once for another way
+    // into the root vault, which then learns this passkey (vault-lock.js).
+    async function finishActivation(passkey) {
+        var label = passkey.pkc_label || 'this passkey';
+        if (!await JoineryModal.confirmAsync('Unlock your vault with "' + label + '". You are then asked once for a recovery code or another passkey, and after that "'
+            + label + '" opens everything.', { confirmLabel: 'Continue', confirmStyle: 'primary' })) return;
+        if (await JoineryVaultLock.unlock({ reason: 'with "' + label + '"' })) await reloadAll();
+    }
+
     async function deactivateForVault(passkey) {
         if (!await JoineryModal.confirmAsync('Deactivate "' + (passkey.pkc_label || 'this passkey') + '" for your vault? It will still sign you in, but can no longer unlock your sealed content.', { confirmLabel: 'Deactivate' })) return;
         try {
             // Sensitive: the server demands a recent step-up.
             await withSecondFactor('vault_passkey_deactivate',
                 JSON.stringify({ credential_id: passkey.pkc_passkey_credential_id }));
-            document.dispatchEvent(new CustomEvent('joinery:vault-changed'));
+            await passkeyRemoved();
         } catch (e) {
             JoineryModal.alert(e.message || 'Could not deactivate this passkey for your vault.');
         }
@@ -468,13 +518,16 @@ document.addEventListener('DOMContentLoaded', function () {
                 showFlowHint('Step 2 of 2 — Now create the new passkey. This is where you pick a security key or another device.');
             }
             var credential = await JoineryPasskeys.register(options.data.options);
-            // Vault-active by default: the creation just derived the
-            // vault key, and the same request can write its wrapping
-            // when an unlocker the vault already has confirms it's
-            // you. Backing out here just leaves the passkey enrolled
-            // and not yet activated — the Activate action remains.
+            // Vault-active by default. Where the creation itself derived
+            // the vault key, the same request can write its wrapping when
+            // an unlocker the vault already has confirms it's you. Most
+            // security keys derive nothing until they are used: those are
+            // activated in a second step, below. Backing out of either
+            // leaves the passkey enrolled and not yet activated — the
+            // Activate action remains.
+            var madeKey = !!(((credential.clientExtensionResults || {}).prf || {}).results || {}).first;
             var unlocker = null;
-            if (vaultStatus && window.JoineryVaultLock) {
+            if (vaultStatus && madeKey && window.JoineryVaultLock) {
                 showFlowHint('One more step — confirm with a passkey, your passphrase or a recovery code you already have, so the new passkey can open your vault too.');
                 try {
                     unlocker = await JoineryVaultLock.collectUnlocker('to let the new passkey open your vault');
@@ -499,10 +552,12 @@ document.addEventListener('DOMContentLoaded', function () {
             var newPasskey = (regResult.data && regResult.data.passkey) || {};
             var newId = newPasskey.pkc_passkey_credential_id;
 
-            // A U2F-only key can never unlock a vault, so running the
-            // activation ceremony on it would only produce the browser's
-            // opaque "this security key can't be used". Say so here
-            // instead, and make the user answer for it.
+            // A key that only answered to a touch cannot unlock a vault, so
+            // running the activation ceremony on it would only produce the
+            // browser's opaque "this security key can't be used". Say so
+            // here instead, and make the user answer for it. An old U2F key
+            // never will; a newer one with no PIN set looks the same in a
+            // browser that does not report what the key can do.
             //
             // The modal necessarily lands AFTER the credential exists —
             // capability is only knowable from the registration response,
@@ -511,9 +566,9 @@ document.addEventListener('DOMContentLoaded', function () {
             // than cancelling: the choice offered has to be a real one.
             if (vaultStatus && newPasskey.vault_capability === 'incapable') {
                 var remove = await JoineryModal.confirmAsync(
-                    'Your passkey was added and will sign you in. But this is a U2F-only security key: '
-                    + 'it cannot unlock your encrypted vault, and no PIN or setting will change that. '
-                    + 'Keep it as a sign-in key, or remove it?',
+                    'Your key was added and will sign you in, but it only answered to a touch, so it cannot unlock your encrypted vault. '
+                    + 'If it is a newer key, such as a YubiKey 5, remove it, set a PIN on it and add it again. '
+                    + 'An older U2F key can only sign you in. Keep it as a sign-in key, or remove it?',
                     { confirmLabel: 'Remove it', cancelLabel: 'Keep for sign-in', confirmStyle: 'danger' });
                 if (remove) {
                     try {
@@ -524,7 +579,7 @@ document.addEventListener('DOMContentLoaded', function () {
                             method: 'POST',
                             body: JSON.stringify({ credential_id: newId }),
                         });
-                        await reloadAll();
+                        await passkeyRemoved();
                     } catch (e) {
                         JoineryModal.alert(e.message || 'Could not remove the passkey. You can remove it from its Actions menu.');
                     }
@@ -548,6 +603,23 @@ document.addEventListener('DOMContentLoaded', function () {
             } else if (regResult.data && regResult.data.vault_activated && newId) {
                 showFlowHint('Last step — tap the new passkey once more so it opens your end-to-end content too.');
                 await rootLearnsNewPasskey(newId);
+                await reloadAll();
+            } else if (vaultStatus && newId && newPasskey.touch_only) {
+                // It can hold a vault key, and needs a PIN before it will.
+                await JoineryModal.alert('"' + (newPasskey.pkc_label || label) + '" was added and signs you in. It only answered to a touch, so it cannot open your encrypted vault yet. '
+                    + 'Set a PIN on it (in your browser or system settings, or the maker\'s app), then choose Activate for vault from its Actions menu.');
+            } else if (vaultStatus && newId && !madeKey) {
+                clearFlowHint();
+                if (await JoineryModal.confirmAsync('"' + (newPasskey.pkc_label || label) + '" was added and signs you in. To let it open your encrypted vault too, '
+                    + 'use it once more now, then confirm with a passkey, your passphrase or a recovery code you already have.',
+                    { confirmLabel: 'Continue', cancelLabel: 'Not now', confirmStyle: 'primary' })) {
+                    try {
+                        await runVaultActivation(newId);
+                    } catch (e) {
+                        await reloadAll();
+                        JoineryModal.alert(activationFailureMessage(newPasskey, e) + ' The passkey still signs you in, and you can activate it any time from its Actions menu.');
+                    }
+                }
             }
             if (window.jyMaybeReturn && jyMaybeReturn()) return;
         } catch (e) {

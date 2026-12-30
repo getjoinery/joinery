@@ -1,5 +1,6 @@
 <?php
 /**
+ * @version 1.3 - an account whose only factor is a passkey is told what to do when it is lost
  * @version 1.2 - wrong codes are limited for the account too, whatever networks they come from (SecondFactorCode)
  * @version 1.1 - a refused code re-shows the form with the reason, and a code already used to sign in says so
  */
@@ -43,6 +44,9 @@ function verify_totp_logic(array $input): LogicResult{
 	$pending_passkeys->load();
 	$page_vars['has_passkey'] = (count($pending_passkeys) > 0)
 		&& (bool)$page_vars['settings']->get_setting('passkeys_enabled');
+	// A passkey and nothing else: the page says how to get in without it.
+	$page_vars['lost_passkey'] = ($page_vars['has_passkey'] && !$page_vars['has_totp'])
+		? Passkey::lost_words($pending_user) : '';
 	// The "Trust this device" offer: hidden entirely when the trusted-device
 	// duration is 0 (the cookie would never be issued anyway).
 	$page_vars['trust_days'] = (int)$page_vars['settings']->get_setting('totp_remember_device_days');

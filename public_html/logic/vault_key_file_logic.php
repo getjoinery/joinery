@@ -17,7 +17,7 @@ function vault_key_file_logic(array $input): LogicResult {
 	$session->check_permission(0);
 
 	if (DnsRecovery::factorWaived($session->get_user())) {
-		return LogicResult::error('This account was recovered through DNS. Set up a new authenticator app before downloading the key file.');
+		return LogicResult::error('This account was recovered. Set up a new authenticator app before downloading the key file.');
 	}
 
 	$vault = UserEncryptionVault::loadForUser((int)$session->get_user_id());

@@ -2,6 +2,7 @@
  * The sign-in security step: adding a passkey (includes/setup_steps/signin_security.php).
  * Loaded by views/setup.php for this step.
  *
+ * @version 1.2 - asks for a way into the vault only when the new passkey made a key to wrap
  * @version 1.1 - passkey only: the backup-codes screen is gone with the authenticator app
  */
 document.addEventListener('DOMContentLoaded', function () {
@@ -37,9 +38,11 @@ document.addEventListener('DOMContentLoaded', function () {
 			// the verify can write the wrapping when an unlocker the vault
 			// already has confirms it — the same activation the security page
 			// runs. Best-effort: backing out leaves the passkey enrolled and
-			// the security page can finish it.
+			// the security page can finish it, as it does for a key that makes
+			// no secret until it is used (most security keys).
+			var madeKey = !!(((credential.clientExtensionResults || {}).prf || {}).results || {}).first;
 			var unlocker = null;
-			if (window.JoineryVaultLock && window.JoineryVaultLock.collectUnlocker) {
+			if (madeKey && window.JoineryVaultLock && window.JoineryVaultLock.collectUnlocker) {
 				try {
 					unlocker = await JoineryVaultLock.collectUnlocker('to let the new passkey open your vault');
 				} catch (e) { unlocker = null; }

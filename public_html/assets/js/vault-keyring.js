@@ -23,6 +23,8 @@
  * (assets/js/passkeys.js), joineryApi (assets/js/joinery-api.js), and for
  * ensureUnlocked() JoineryModal (assets/js/base.js).
  *
+ * @version 1.16 - a second touch for the root asks only the passkey that just answered; the root learns a passkey that
+ *   returns one output at a time
  * @version 1.15 - tryProve(): a server that will not make a challenge stops the change, loudly (a site
  *   fault); only a browser that cannot answer one goes on without a proof (reviewer2 WP2 point 5)
  * @version 1.14 - prove()/tryProve() and a session's answerProof(): the vault proof a change that weakens a
@@ -210,9 +212,12 @@ window.VaultKeyring = (function () {
 	// ---- passkey helpers ------------------------------------------------------
 
 	// Run the PRF assertion for a scope; returns { kek, credentialId } with the
-	// KEK derived LOCALLY from the PRF output (never posted).
-	async function derivePasskeyKek(scope) {
-		var opt = await api('vault_client_prf_options', { scope: scope });
+	// KEK derived LOCALLY from the PRF output (never posted). credentialId asks
+	// that one passkey only.
+	async function derivePasskeyKek(scope, credentialId) {
+		var body = { scope: scope };
+		if (credentialId) body.credential = credentialId;
+		var opt = await api('vault_client_prf_options', body);
 		var derived = await JoineryPasskeys.derive(opt.options);
 		if (!derived.prfOutput) {
 			throw new Error('This passkey did not return a derived secret. It may not support PRF - use your passphrase or recovery key.');
@@ -1064,9 +1069,10 @@ window.VaultKeyring = (function () {
 	}
 
 	// A passkey touch for the root alone, for an authenticator that returned
-	// only the first output. Resolves { kek, credentialId } or rejects.
-	async function rootPasskeyKek() {
-		return derivePasskeyKek(ROOT);
+	// only the first output: credentialId is the one that answered, and no other
+	// is asked. Resolves { kek, credentialId } or rejects.
+	async function rootPasskeyKek(credentialId) {
+		return derivePasskeyKek(ROOT, credentialId);
 	}
 
 	// Import a base64url PRF output as a KEK.
@@ -1094,7 +1100,7 @@ window.VaultKeyring = (function () {
 			}
 			var fresh = await newRoot();
 			var set = await makeCodeSet(fresh.salt);
-			var secondKek = derived.secondOutput ? await prfKek(derived.secondOutput) : (await rootPasskeyKek()).kek;
+			var secondKek = derived.secondOutput ? await prfKek(derived.secondOutput) : (await rootPasskeyKek(credentialId)).kek;
 			made = await rootPayload(fresh, set, { passkey: { credentialId: credentialId, kek: secondKek } });
 			body.adopt_code_set = set.post;
 			body.root = made.payload;
@@ -1225,7 +1231,7 @@ window.VaultKeyring = (function () {
 			throw new Error('This passkey did not return a derived secret.');
 		}
 		var credentialId = derived.response.rawId || derived.response.id;
-		var secondKek = derived.secondOutput ? await prfKek(derived.secondOutput) : (await rootPasskeyKek()).kek;
+		var secondKek = derived.secondOutput ? await prfKek(derived.secondOutput) : (await rootPasskeyKek(credentialId)).kek;
 		var madeP = await rootPayload(fresh, set, { passkey: { credentialId: credentialId, kek: secondKek } });
 		var res = await api('vault_setup_verify', { acknowledged: 1, credential: derived.response, code_set: set.post, root: madeP.payload });
 		return { result: res, codes: set.codes, rootSession: madeP.session };
@@ -1234,7 +1240,8 @@ window.VaultKeyring = (function () {
 	/**
 	 * Give the root a wrapping for a passkey that opens the account vault but
 	 * not yet the root (enrolled before the root existed, or just added):
-	 * secondOutput is that passkey's root output from its own touch.
+	 * secondOutput is that passkey's root output from its own touch, or null for
+	 * an authenticator that returns one output: it is then touched once more.
 	 */
 	/**
 	 * Open the root without the passkey in hand (a passkey that opens the
@@ -1264,7 +1271,7 @@ window.VaultKeyring = (function () {
 	}
 
 	async function addRootPasskey(rootSession, credentialId, secondOutput) {
-		var kek = await prfKek(secondOutput);
+		var kek = secondOutput ? await prfKek(secondOutput) : (await rootPasskeyKek(credentialId)).kek;
 		var blob = await rootSession.wrapUnder(kek, 'passkey', credentialId);
 		return api('vault_client_add_wrapping', { scope: ROOT, wrapping: {
 			unlocker_type: 'passkey', credential_id: credentialId, wrapped_secret_key: blob } });

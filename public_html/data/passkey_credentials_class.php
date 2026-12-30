@@ -29,6 +29,8 @@ class PasskeyPrfUnsupportedException extends PasskeyException {}
  * (`any_domain`, for the lists a person removes them from). A row from before
  * the column existed (NULL) is taken as made here.
  *
+ * @version 1.6 - the export says touch_only
+ * @version 1.5 - the words for an account with one passkey, and for one that lost its passkey (lost_words())
  * @version 1.4 - touch_only(): a key of its own that has never verified its person, and the words a page says to one
  * @version 1.3 - $test_fixture: the model testers' rows carry no domain, so they count as made here
  * @version 1.2 - pkc_rp_id: the domain a passkey was made on; one from another domain does not count
@@ -49,6 +51,14 @@ class Passkey extends SystemBase {
 	const TOUCH_ONLY_APP    = 'Add an authenticator app to do this.';
 	const TOUCH_ONLY_ADMIN  = 'Ask this site\'s administrator to help you.';
 
+	/** Said before a first passkey is added: which ones can hold an encryption
+	 *  key as well. The full list is includes/vault_passphrase_fallback_notice.php;
+	 *  keep the two in step. */
+	const WHICH_HOLD_A_KEY  = 'Any passkey can sign you in. To also lock your mail or files with it, save it in Apple Passwords, Google Password Manager, 1Password or Proton Pass, or use a security key such as a YubiKey 5 with a PIN set. Passkeys saved in Bitwarden, Dashlane or KeePassXC usually can only sign you in.';
+
+	/** Said while one passkey is the account's only second factor. */
+	const ONLY_ONE_WORDS    = 'This passkey is the only one on your account. If you lose it, your password alone may not let you back in. Add a second passkey or an authenticator app.';
+
 	public static $prefix = 'pkc';
 	public static $tablename = 'pkc_passkey_credentials';
 	public static $access_class = 'restricted';
@@ -64,7 +74,7 @@ class Passkey extends SystemBase {
 	public static $api_unwritable_fields = array();
 	// The owner's own security page badges each passkey with what it can do for
 	// the vault, and that answer is derived (vault_capability()), not a column.
-	public static $api_derived_fields = array('vault_capability', 'works_here');
+	public static $api_derived_fields = array('vault_capability', 'touch_only', 'works_here');
 
 	// The model testers' generated rows are made here: a generated pkc_rp_id
 	// would name a domain the site does not have, and the collection, which
@@ -243,6 +253,7 @@ class Passkey extends SystemBase {
 	function export_as_array() {
 		$out = parent::export_as_array();
 		$out['vault_capability'] = $this->vault_capability();
+		$out['touch_only'] = $this->touch_only();
 		$out['works_here'] = $this->works_here();
 		return $out;
 	}
@@ -257,6 +268,21 @@ class Passkey extends SystemBase {
 			return true;
 		}
 		return in_array('internal', $transports, true);
+	}
+
+	/**
+	 * What an account that has passkeys and no authenticator app is told where
+	 * a passkey is asked for: how it gets back in when the passkey is gone. An
+	 * administrator may have nobody to ask, so one is told of the server's tool,
+	 * except on a hosted site, whose administrators have no server to run it on.
+	 */
+	public static function lost_words(User $user): string {
+		if (Access::allows(10, (int)$user->get('usr_permission'))) {
+			return 'Lost your passkey? Another administrator can let you back in from your account\'s page in the admin area. '
+				. (HostedPlanNotice::hostedHere() ? 'If there is no other administrator, contact support.'
+					: 'Or, on the server, run reset_admin_password.php --clear-second-factor in the folder maintenance_scripts/sysadmin_tools.');
+		}
+		return 'Lost your passkey? Ask this site\'s administrator to let you back in. Your password then signs you in.';
 	}
 
 	/**

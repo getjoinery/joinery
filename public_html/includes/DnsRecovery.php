@@ -40,6 +40,7 @@
  * Every state change writes one [DNS_RECOVERY] log line: account, domain,
  * state. Never the secret, and never the record's value.
  *
+ * @version 1.5 - waiveFactor(): the server's own reset, or an administrator, may let a sign-in past a passkey that must be kept
  * @version 1.4 - its reset code names the account's address: who controls the domain's DNS controls its mail
  * @version 1.3 - its reset codes are PASSWORD_RESET codes
  * @version 1.2 - an old passkey no longer lifts the 30 days by itself: it opens the review to its session, and the
@@ -661,8 +662,19 @@ final class DnsRecovery {
 			return;
 		}
 		$user->clear_totp();
-		$user->set('usr_factor_recovery_until', gmdate('Y-m-d H:i:s', time() + self::WAIVER_DAYS * 86400));
+		self::waiveFactor($user);
 		$user->set('usr_dns_recovered_until', gmdate('Y-m-d H:i:s', time() + self::BRAKE_DAYS * 86400));
+	}
+
+	/**
+	 * Let password sign-in past the factors the account still holds, for
+	 * WAIVER_DAYS (factorWaived()). The caller saves. Also set where a passkey
+	 * is lost and encrypted content still needs it: by
+	 * reset_admin_password.php --clear-second-factor, and by an administrator
+	 * on the user's page.
+	 */
+	public static function waiveFactor(User $user): void {
+		$user->set('usr_factor_recovery_until', gmdate('Y-m-d H:i:s', time() + self::WAIVER_DAYS * 86400));
 	}
 
 	/**
@@ -793,6 +805,12 @@ final class DnsRecovery {
 		try {
 			$user = new User($uid, TRUE);
 			if (!self::recentlyRecovered($user)) {
+				// Waived with no DNS recovery (the server's reset, or an
+				// administrator): the passkeys kept are the person's own, so
+				// answering with one ends the waiver and the hold.
+				if ($user->get('usr_factor_recovery_until')) {
+					self::factorEnrolled($uid);
+				}
 				return;
 			}
 			$made = (int)strtotime((string)$passkey->get('pkc_create_time') . ' UTC');
@@ -1152,9 +1170,11 @@ final class DnsRecovery {
 
 	/**
 	 * Whether password sign-in lets this account past the second factor it
-	 * still holds: a three-day recovery completed in the last WAIVER_DAYS and
+	 * still holds: a three-day recovery completed in the last WAIVER_DAYS, or
+	 * waiveFactor() was used for a lost passkey that had to be kept, and
 	 * no factor has been enrolled since (User::enable_totp() and a new
-	 * passkey clear it). The person may hold none of the account's passkeys;
+	 * passkey clear it) and none that was the person's own has answered
+	 * (notePasskeyProved()). The person may hold none of the account's passkeys;
 	 * the session this opens is held to enrolling a factor
 	 * (SessionControl::must_enroll_after_recovery()).
 	 */
@@ -1168,7 +1188,7 @@ final class DnsRecovery {
 	 * account holds, which the person may have lost.
 	 */
 	public static function enrolMessage(?User $user): string {
-		$text = 'This account was recovered through DNS - set up a new authenticator app to continue.';
+		$text = 'This account was recovered - set up a new authenticator app to continue.';
 		$until = $user ? self::until($user, 'usr_factor_recovery_until') : 0;
 		if ($until > time()) {
 			$text .= ' Do it by ' . gmdate('j F Y', $until) . ': after that, sign-in asks again for any second factor the account still holds.';

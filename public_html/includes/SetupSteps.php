@@ -46,6 +46,7 @@
  * Plugins register from their serve.php (loaded every request while active),
  * so registration must stay cheap: closures only, no queries at register time.
  *
+ * @version 1.48 - the pages that set a password are left alone by the login interrupt
  * @version 1.47 - on a managed site Backups comes right after sign-in security (11), not before it: saving the
  *                recovery key needs an administrator with a second factor (getjoinery T6, 2026-12-15)
  * @version 1.46 - the post_quantum step is gone: every supported server meets its floor, and Vault Health still reports one that does not
@@ -553,6 +554,14 @@ class SetupSteps {
 		// address. Sent to the wizard instead, the press never happens and the
 		// address stays unconfirmed.
 		if ($path === '/verify-email' || $path === '/login' || $path === '/recovery-verify') {
+			return true;
+		}
+		// Setting a password by email: the wizard's sign-in step links to it for
+		// someone who has none, and the mailed link opens in the same browser.
+		// Every page of the reset starts with this. /password-set is where the
+		// activation link takes someone who has no password yet, which the
+		// wizard's sign-in step asks for.
+		if (strpos($path, '/password-reset-') === 0 || $path === '/password-set') {
 			return true;
 		}
 		// The way back from the wizard's own Connect button (email and backups

@@ -304,6 +304,56 @@ document.addEventListener('click', function (e) {
     });
 });
 
+// JoineryMenu.place(menu, button, left): a menu that opens inside a box that
+// clips (a table's sideways scroll box clips downwards too) would be cut off,
+// so while it is open it is fixed to the window beside its button, above the
+// button where there is no room below, and follows the button as things
+// scroll. A menu nothing clips keeps the stylesheet's position. Right edges are
+// level, or left ones when `left`. Called when a menu opens: here for the kit's
+// Actions menus, by the admin theme's script for its dropdowns.
+window.JoineryMenu = (() => {
+    const placed = new Map();
+
+    function place(menu, button, left) {
+        if (menu.style.position === 'fixed') {
+            ['position', 'top', 'left', 'right'].forEach(function (p) { menu.style[p] = ''; });
+        }
+        placed.delete(menu);
+
+        let box = menu.parentElement;
+        while (box && box !== document.body && getComputedStyle(box).overflow === 'visible') { box = box.parentElement; }
+        if (!box || box === document.body) return;
+
+        Object.assign(menu.style, { position: 'fixed', top: '0', left: '0', right: 'auto' });
+        const b = button.getBoundingClientRect(), gap = 4, edge = 8;
+        const w = menu.offsetWidth, h = menu.offsetHeight;
+        const above = b.top - gap - h;
+        const noRoomBelow = b.bottom + gap + h > window.innerHeight;
+        const x = Math.min(left ? b.left : b.right - w, document.documentElement.clientWidth - w - edge);
+        menu.style.left = Math.max(edge, x) + 'px';
+        menu.style.top = (noRoomBelow && above >= 0 ? above : b.bottom + gap) + 'px';
+        placed.set(menu, [button, left]);
+    }
+    function follow() {
+        Array.from(placed).forEach(function (entry) {
+            if (entry[0].getClientRects().length) place(entry[0], entry[1][0], entry[1][1]);
+            else placed.delete(entry[0]);
+        });
+    }
+    // `toggle` does not bubble, and a scroll may be the box's own, so both are
+    // heard on capture.
+    document.addEventListener('toggle', function (e) {
+        const dd = e.target;
+        if (!dd.matches || !dd.matches('details.jy-actions-dropdown[open]')) return;
+        const menu = dd.querySelector('.jy-actions-menu'), button = dd.querySelector('summary');
+        if (menu && button) place(menu, button, dd.classList.contains('jy-actions-left'));
+    }, true);
+    window.addEventListener('scroll', follow, { capture: true, passive: true });
+    window.addEventListener('resize', follow);
+
+    return { place };
+})();
+
 // Field help guides: <button data-jy-help="{template id}"> opens that
 // <template>'s content in the kit modal. FormWriter's `help_modal` option emits
 // both halves, so a field that asks for a credential can say where to get one

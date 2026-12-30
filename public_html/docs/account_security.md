@@ -171,9 +171,10 @@ remaining sensitive-administration actions adopt the gate.
 
 A signed-in person who owes something is held on the page that settles it: a
 forced password change (`/change-password-required`), terms acceptance
-(`/terms-accept`), the first-login setup wizard (`/setup`), the two
-second-factor gates below, and the new factor owed after a
-[DNS account recovery](#dns-account-recovery). `SessionControl::enforce_navigation_gates()` holds
+(`/terms-accept`), the new factor owed after a
+[DNS account recovery](#dns-account-recovery) or a lost passkey that had to be
+kept, the first-login setup wizard (`/setup`), and the two second-factor gates
+below, in that order. `SessionControl::enforce_navigation_gates()` holds
 them all, each naming the paths it leaves alone. The router runs it for every
 signed-in page request, and `check_permission()` runs it too, so a page whose
 logic checks only `is_logged_in()` cannot step around a gate. JSON and file
@@ -332,12 +333,13 @@ page (`/admin/admin_user?usr_user_id=N`), in the Sign-in Security card. It is a
 recovery lever, not an administration surface: the phone is gone, the security
 key is gone, and the account is otherwise unreachable.
 
-Three actions, each a single-button POST confirmed in a modal:
+Four actions, each a single-button POST confirmed in a modal:
 
 | Action | Effect |
 |---|---|
 | Remove a passkey | Soft-deletes the credential through `PasskeyService::adminRevoke()`, cleans up its vault wrapping, ends every unlock window the user holds, and rotates the device-trust HMAC key |
 | Disable the authenticator app | `User::disable_totp()` — clears the secret, the enabled time, the backup codes and the replay counter, rotates the device-trust key, and ends every unlock window. No current code is asked for; the user no longer has one, which is the point |
+| Let them sign in without it | For an account whose lost passkey may not be removed (the stranding floor below) and that has no authenticator app. For `DnsRecovery::WAIVER_DAYS` (7) days the password signs in past the passkey, held to setting up an app, as after a [DNS recovery](#dns-account-recovery) (`DnsRecovery::waiveFactor()`). Confirming with a passkey the account still has ends it. Ends every unlock window, rotates the device-trust HMAC key, and is confirmed by typing `RESET` |
 | Sign out trusted and remembered devices | Rotates the device-trust HMAC key alone, which also voids every remember-me proof: each browser asks for the factor at its next sign-in. Enrolled factors and unlock windows are untouched |
 
 **The acting admin must clear three gates.** Permission 10; a second factor
@@ -397,6 +399,19 @@ from the vault: a
 passkey used here confirms *presence for the session*; it does not open the
 vault (that is a distinct user-verification ceremony).
 
+**An account whose only factor is one passkey is told what that means.** Losing
+that passkey locks its person out, password or not. The security page and the
+setup wizard's Sign-in security step ask for a second passkey or an
+authenticator app while there is only one (`Passkey::ONLY_ONE_WORDS`), and
+`/verify-totp` and `/profile/verify-stepup` say how to get back in without it
+(`Passkey::lost_words()`): a member asks the administrator to
+[let them back in](#administrative-factor-reset), an administrator is also told
+of the [server's reset](#reset-from-the-server), except on a hosted site, whose
+administrators have no server to run it on. `/profile/verify-stepup` names the
+passkeys that can answer, because a person adding a new key may offer that one:
+not a key that can only be touched, nor, for the review of a DNS recovery, one
+made since the recovery.
+
 **The app sign-in asks the same factor.** `POST /api/v1/auth/login` mints a
 session key for an `every_login` account only with a valid `totp_code` beside
 the password (an authenticator code or a backup code, counted in the same
@@ -405,10 +420,12 @@ its device from the website instead (`ApiAuth::attemptLogin()`,
 [API § auth/login](api.md#post-apiv1authlogin--unauthenticated)).
 
 **One exception: the days after a DNS account recovery.** An account whose
-authenticator app a [DNS account recovery](#dns-account-recovery) removed
-signs in with its password alone for up to 7 days, at the form, from a
-remembered browser and in an app, even while it still holds a passkey
-(`Login2fa::owesFactor()`), and is held to enrolling a new factor.
+authenticator app a [DNS account recovery](#dns-account-recovery) removed, or
+whose factors were [cleared from the server](#reset-from-the-server) but for a
+passkey its encrypted content needs, signs in with its password alone for up to
+7 days, at the form, from a remembered browser and in an app, even while it
+still holds a passkey (`Login2fa::owesFactor()`), and is held to enrolling a new
+factor.
 
 **The divert runs on every request, and exempts its own hand-off.** The pending
 state is stashed by the sign-in itself and by the remember-me cookie path
@@ -554,7 +571,9 @@ factor must be confirmed first (an account with an authenticator app adding its
 first passkey), the wizard sends the person to `/profile/verify-stepup` and back to the
 step, as the security page does. `/setup` is exempt from the admin and
 vault 2FA navigation gates for the same reason `/profile/security` is: it
-is a place where the required factor gets enrolled.
+is a place where the required factor gets enrolled. It is not exempt from the
+new factor owed after a recovery: that is an authenticator app, which the
+wizard does not set up.
 
 **Possession-factor invariant:** an account holding a vault always keeps a
 second way to sign in — TOTP or at least one live passkey; a passkey alone
@@ -598,10 +617,11 @@ One unlocker ceremony opens the vault for a bounded window
   (absolute); a user whose protected mail is plain **Private** carries a 7-day
   absolute backstop.
 - **Credential events end every window everywhere** (`lockAll()`) — the remote
-  kill switch. A password change, a 2FA method change (disabling TOTP),
-  app-session revocation, and a recovery-code unlock all wipe every session's
-  window for the account and alert it. So a user whose laptop just walked away
-  changes their password from their phone and every window dies with it.
+  kill switch. A password change, a 2FA method change (disabling TOTP, revoking
+  a passkey or deactivating it for the vault), app-session revocation, and a
+  recovery-code unlock all wipe every session's window for the account and
+  alert it. So a user whose laptop just walked away changes their password from
+  their phone and every window dies with it.
 
 ## Two-factor cadence
 
@@ -649,7 +669,8 @@ One account setting, two values (`usr_2fa_cadence`, `User::two_factor_cadence()`
   opens the vault on its own, like a passkey or a recovery code.
 
 **The unlocker floor:** any change that would leave a vault with fewer than 1
-passkey wrapping *and* fewer than 3 unused recovery codes is refused at the
+passkey wrapping *and* fewer than 3 unused recovery codes (for a content vault
+that opens through the root, the root's) is refused at the
 point of change — passkey revocation is vetoed
 (`PasskeyRevocationVetoException`), wrapping deletions are blocked — and the
 refusal names what to enroll first. Losing every unlocker loses the sealed
@@ -855,13 +876,23 @@ sudo php /var/www/html/{sitename}/maintenance_scripts/sysadmin_tools/reset_admin
   the install passes it for exactly that case. Changing the password also
   revokes every active API session key for that user, like any other password
   change.
-- **The second factor survives by default.** `--clear-second-factor` turns TOTP
-  off and rotates the trusted-device key, signing every "remember this device"
-  grant out at once. It is opt-in because losing a password often means losing
-  the authenticator with it — same phone, same laptop — but wiping a factor
-  should be a decision, not a side effect of a routine password change.
-- **Use is logged** to the site error log: the address, the user id, and whether
-  the second factor was cleared.
+- **The second factor survives by default.** `--clear-second-factor` removes
+  every passkey (`PasskeyService::adminRevoke()`, so its vault wrapping goes
+  with it), turns TOTP off and rotates the trusted-device key, signing every
+  "remember this device" grant out at once. The new password then signs in on
+  its own. It is opt-in because losing a password often means losing the
+  factor with it — same phone, same laptop — but wiping a factor should be a
+  decision, not a side effect of a routine password change.
+- **Passkeys the account's encrypted content still needs are kept**
+  (`VaultUnlock::passkeysToKeep()`). With fewer than 3 recovery codes left,
+  every passkey that opens it stays, because the tool cannot know which one is
+  lost. The tool names them, and the password signs in past them for 7 days,
+  held to setting up an authenticator app (`DnsRecovery::waiveFactor()`), as
+  after a DNS account recovery. Confirming with one of them ends that.
+- **Use is logged** to the site error log: the address and the user id, and,
+  when the second factor was cleared, how many passkeys were removed and kept.
+  No mail is sent: whoever runs it holds the server, and a site being installed
+  has no mail yet.
 
 Fresh installs also get their admin password this way. `_site_init.sh` generates
 one per site and applies it through this same tool, so no release ships a shared
@@ -1232,16 +1263,16 @@ not on each later request.
 | Second factor at sign-in | Asked when cadence is `every_login` and the account holds any factor: a TOTP/backup code or a passkey (user verification, or a touch from a key that can give no more, which confirms nothing sensitive) — skipped on a device the user chose to trust (`sf_trusted`) |
 | Read sealed content | Open unlock window |
 | Open the window | Unlocker ceremony (passkey + user verification / recovery code / passphrase); the same touch opens every browser-held vault |
-| Enroll first passkey | Session + password re-entry + a confirmed email address |
+| Enroll first passkey | Session + password re-entry + a confirmed email address. First means first that works here: one made for an address the site has left does not count |
 | Enroll additional passkey | Session + recent step-up |
 | Add a vault unlocker | Open window (+ step-up for codes/passphrase); a passphrase only where no passkey can hold a key |
-| Deactivate a passkey for the vault | Session + recent step-up; refused if it breaks the unlocker floor |
-| Revoke a passkey | Session; refused if it breaks the unlocker floor, or if it is a vault holder's last passkey while TOTP is off; trusted devices re-earn |
+| Deactivate a passkey for the vault | Session + recent step-up; refused if it breaks the unlocker floor of any vault it opens; ends all windows |
+| Revoke a passkey | Session + recent step-up; refused if it breaks the unlocker floor, or if it is a vault holder's last passkey while TOTP is off; ends all windows; trusted devices re-earn |
 | Change another user's password or email address, or one's own on the Users pages | The page's level; + recent step-up when the acting admin's account holds a factor |
 | Make or change an API key, give one a new secret, or bring a deleted one back (Admin > API Keys) | Permission 10; + recent step-up when the acting admin's account holds a factor. Deleting a key asks for none |
 | Log in as another user | The page's level; + recent step-up when the acting admin's account holds a factor; refused for a machine account and to an account in its 30 days after a DNS recovery. The session keeps the administrator as the person really there (`$session->get_user_id(TRUE)`), whom a record of what they do names |
 | Set up an authenticator app | Session + a confirmed email address; + recent step-up when the account holds a passkey; the password and a touch in its place when every factor is a key that can only be touched |
-| Turn off the authenticator app | Session + a current TOTP/backup code; refused for a vault holder with no live passkey; ends all windows; trusted devices re-earn |
+| Turn off the authenticator app | Session + a current TOTP/backup code; refused for a vault holder with no live passkey, or on a site where passkeys are switched off; ends all windows; trusted devices re-earn |
 | Test the authenticator app | Session only (`/profile/test-authenticator`, reached from the Actions menu on the Security page). Accepts a 6-digit code, never a backup code; a match consumes the time step exactly as a sign-in does, so a tested code cannot be replayed |
 | Forget trusted devices | Session; rotates the device-trust HMAC key so every skip-second-factor cookie dies — no session ends, factor methods untouched |
 | Remove another user's passkey | Permission 10 + a factor on the acting admin's own account + recent step-up; refused if it breaks the unlocker floor; the last-factor case is allowed behind a typed confirmation; ends the target's windows, trusted devices re-earn, target is emailed |

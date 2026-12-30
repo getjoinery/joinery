@@ -13,6 +13,7 @@
  * to the site's administrator where the app could not be set up or would not do.
  * The passkey stays on offer, for a key that has been given a PIN since.
  *
+ * @version 1.4 - names the passkeys that can answer, and says what to do when they are lost
  * @version 1.3 - an account whose keys can only be touched is told what to do instead
  * @version 1.2 - wrong codes are limited for the account too, whatever networks they come from (SecondFactorCode)
  * @version 1.1 - the review of a DNS account recovery is not skipped on a recent confirmation by another factor
@@ -47,6 +48,19 @@ function verify_stepup_logic(array $input): LogicResult {
 	$passkeys = new MultiPasskey(array('user_id' => (int)$user->key));
 	$passkeys->load();
 	$has_passkey = (count($passkeys) > 0) && (bool)$settings->get_setting('passkeys_enabled');
+	// Which passkeys can answer, by name: someone adding a new one may offer
+	// the new one here. Not a key that can only be touched, and for the review
+	// of a recovery only those from before it (DnsRecovery::notePasskeyProved()).
+	// With no app, also what to do when they are all lost.
+	$passkey_names = array();
+	foreach ($has_passkey ? $passkeys : array() as $passkey) {
+		if ($passkey->touch_only() || ($for_review
+				&& (int)strtotime($passkey->get('pkc_create_time') . ' UTC') >= DnsRecovery::recoveredAt($user))) {
+			continue;
+		}
+		$passkey_names[] = trim((string)$passkey->get('pkc_label')) ?: 'Passkey';
+	}
+	$lost_passkey = ($has_passkey && !$has_totp) ? Passkey::lost_words($user) : '';
 
 	// Keys that can only be touched: an app is the way on. Setting one up takes
 	// the password, and the review of a recovery takes no app.
@@ -67,6 +81,7 @@ function verify_stepup_logic(array $input): LogicResult {
 				'session' => $session, 'settings' => $settings,
 				'return' => $return, 'has_totp' => $has_totp, 'has_passkey' => $has_passkey,
 				'touch_only' => $touch_only, 'touch_only_app' => $touch_only_app,
+				'passkey_names' => $passkey_names, 'lost_passkey' => $lost_passkey,
 				'error' => 'That code did not match. Please try again.',
 			));
 		}
@@ -78,6 +93,7 @@ function verify_stepup_logic(array $input): LogicResult {
 		'session' => $session, 'settings' => $settings,
 		'return' => $return, 'has_totp' => $has_totp, 'has_passkey' => $has_passkey,
 		'touch_only' => $touch_only, 'touch_only_app' => $touch_only_app,
+		'passkey_names' => $passkey_names, 'lost_passkey' => $lost_passkey,
 		'error' => null,
 	));
 }

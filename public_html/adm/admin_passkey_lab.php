@@ -46,7 +46,7 @@ $page->admin_header(array(
 		<?php
 		$capability_notes = array(
 			'capable'   => 'has evaluated PRF at least once',
-			'incapable' => 'CTAP1 fallback — can never unlock a vault',
+			'incapable' => 'Signs in only: it gave no PRF output, or has never verified its user',
 			'unknown'   => 'not proven either way; the ceremony is the real test',
 		);
 		foreach ($credentials as $cred):

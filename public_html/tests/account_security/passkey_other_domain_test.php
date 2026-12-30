@@ -118,6 +118,22 @@ if ($passkeys_on) {
 		'a page sends them to the security page, saying why: ' . $target);
 	check(strpos(urldecode((string)$session->navigation_gate_target('/profile/security')), 'moved to a new address') === false,
 		'the security page itself is not gated, so a factor can be added there');
+	require_once(PathHelper::getIncludePath('logic/passkey_register_options_logic.php'));
+	$moved->set('usr_password', User::GeneratePassword('Moved_1234'));
+	$moved->save();
+	if (session_id() === '') {
+		$held = $_SESSION;
+		@session_start();
+		$_SESSION = $held;
+	}
+	$sid = session_id();
+	harness_defer(function () use ($sid) {
+		DbConnector::get_instance()->get_db_link()->prepare('DELETE FROM pks_passkey_ceremonies WHERE pks_session_id = ?')->execute(array($sid));
+	});
+	$_SESSION['permission'] = 5;
+	$r = passkey_register_options_logic(array('current_password' => 'Moved_1234'));
+	check(empty($r->data['second_factor_required']) && !empty($r->data['options']),
+		'adding a new one takes the password: the old one is not asked for, it could never answer', json_encode(array($r->error, array_keys((array)$r->data))));
 	$moved->enable_totp('JBSWY3DPEHPK3PXP');
 	$moved->load();
 	check(!$session->must_reenroll_after_domain_move(), 'adding an authenticator app clears the gate at once');

@@ -2,6 +2,8 @@
  * The encryption key step: the passkey route, the bypass-phrase route, and the shown-once recovery codes (includes/setup_steps/encryption_key.php and vault_shown_once.php).
  * Loaded by views/setup.php for this step.
  *
+ * @version 1.2 - a passkey that cannot hold a key: the reason no longer says a password manager's can; a failed prompt
+ *   says a security key needs a PIN, for an account with one that has only answered to a touch
  * @version 1.1 - while the codes are unacknowledged the step's own Back, Skip and Finish later are hidden, and Continue ignores the keyboard too; leaving any other way asks first
  * @version 1.0
  */
@@ -126,13 +128,14 @@ document.addEventListener('DOMContentLoaded', function () {
 				hint.textContent = 'Your account needs a password before a key can be created — set one on your security page first.';
 				if (blocked) { blocked.classList.remove('d-none'); }
 			} else if (e.data && e.data.prf_unsupported) {
-				hint.textContent = 'This passkey cannot hold an encryption key — that is a limit of the device or security key, not a setting. '
-					+ 'A passkey from a phone, laptop or password manager can, and there is another way if none of yours can.';
+				hint.textContent = 'This passkey can sign you in, but it cannot hold an encryption key. That is a limit of the app or device it is saved in; '
+					+ 'your sign-in is not affected. Show my options lists the passkeys that can, and another way if you have none of them.';
 				var retry = document.getElementById('setup-vault-retry');
 				if (retry) { retry.classList.remove('d-none'); }
 				if (blocked) { blocked.classList.remove('d-none'); }
 			} else {
-				hint.textContent = e.message || 'The key could not be created.';
+				hint.textContent = (e.message || 'The key could not be created.')
+					+ (!e.data && create.hasAttribute('data-touch-only') ? ' A security key needs a PIN set on it before it can hold your encryption key.' : '');
 			}
 			create.disabled = !ack.checked;
 		}

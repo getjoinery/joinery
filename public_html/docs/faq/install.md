@@ -102,7 +102,7 @@ Run the reset tool on the server:
 sudo php /var/www/html/{sitename}/maintenance_scripts/sysadmin_tools/reset_admin_password.php
 ```
 
-It asks for the new password at a prompt (or reads it from `--password-file=PATH`). With no `--email=ADDRESS` it resets the only superadmin account. You are asked to change the password at the next sign-in. Two-factor sign-in stays on unless you add `--clear-second-factor`.
+It asks for the new password at a prompt (or reads it from `--password-file=PATH`). With no `--email=ADDRESS` it resets the only superadmin account. You are asked to change the password at the next sign-in. Two-factor sign-in stays on unless you add `--clear-second-factor`, which removes the account's passkeys and turns off its authenticator app. Add it when you have lost those too.
 
 See: docs/account_security.md > Reset from the server
 

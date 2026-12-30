@@ -1,5 +1,6 @@
 <?php
 /** @joinery-admin class=personal */
+// @version 1.6 - a lost passkey that encrypted content needs: a button lets the password past it for a while
 // @version 1.5 - the Subscription Tier card says when a tier was given by hand
 // @version 1.4 - a passkey made for another domain says so on the Security card
 // @version 1.3 - the last-factor removal warning names the cost as password-only sign-in, not a weaker vault
@@ -343,6 +344,26 @@ array(
 								</td>
 							</tr>
 							<?php endforeach; ?>
+							<?php if($security['waived_until'] !== ''): ?>
+							<tr>
+								<td colspan="2"><strong>Signs in without a second factor</strong><div class="fs-10 text-600">Until <?php echo htmlspecialchars($security['waived_until']); ?> the password is enough, and an authenticator app has to be set up first.</div></td>
+							</tr>
+							<?php elseif($security['can_waive_factor'] && !$security['is_self']): ?>
+							<tr>
+								<td>
+									<strong>Lost passkey</strong>
+									<div class="fs-10 text-600">Fewer than 3 recovery codes are left, so a passkey that opens their encrypted vault cannot be removed. This keeps it, and lets their password sign in without it for <?php echo DnsRecovery::WAIVER_DAYS; ?> days to set up an authenticator app.</div>
+								</td>
+								<td class="text-end">
+									<?php echo AdminPage::action_button('Let them sign in without it', '/admin/admin_user', array(
+										'hidden'  => array('action' => 'admin_waive_factor', 'usr_user_id' => $user->key),
+										'confirm' => 'For ' . DnsRecovery::WAIVER_DAYS . ' days this account signs in with its password alone, until its owner sets up an authenticator app. Make sure you know who asked.',
+										'confirm_typed' => 'RESET',
+										'class'   => 'btn btn-soft-default btn-sm btn-wrap',
+									)); ?>
+								</td>
+							</tr>
+							<?php endif; ?>
 							<?php if($live_passkeys === 0): ?>
 							<tr>
 								<td colspan="2"><strong>Passkeys</strong><div class="fs-10 text-600">None enrolled</div></td>

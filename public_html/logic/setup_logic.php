@@ -6,6 +6,7 @@
  * step mounts an existing ceremony or panel; this logic owns only the shell:
  * step resolution, dismissal, "not now" decisions, and the welcome save.
  *
+ * @version 2.28 - an account that owes a new second factor after a recovery sets it up before the wizard goes on
  * @version 2.27 - leaving Joinery's email or unlinking keeps the subscription that goes on paying, for the step to say
  *                 (setup_services_left); a site already managed names the node that manages it
  * @version 2.26 - _setup_mail_sending_state(): what the provider says of the sending domain, for utils/install_mail_provider.php
@@ -111,15 +112,19 @@ function setup_logic(array $input): LogicResult {
 	if (!$session->is_logged_in()) {
 		return LogicResult::redirect('/login');
 	}
-	// The wizard stands behind the same two gates every page does (the ones
+	// The wizard stands behind the same three gates every page does (the ones
 	// SessionControl::check_permission() applies, in its order): a forced
-	// password change and the terms. It never calls check_permission itself,
+	// password change, the terms, and the new second factor an account owes
+	// after a recovery. It never calls check_permission itself,
 	// so it says so here.
 	if ($session->must_change_password()) {
 		return LogicResult::redirect('/change-password-required');
 	}
 	if ($session->must_accept_terms()) {
 		return LogicResult::redirect('/terms-accept');
+	}
+	if ($session->must_enroll_after_recovery()) {
+		return LogicResult::redirect('/profile/security?msgtext=' . urlencode(DnsRecovery::enrolMessage($session->get_user())));
 	}
 	$settings = Globalvars::get_instance();
 	$viewer = SetupSteps::viewerUser();

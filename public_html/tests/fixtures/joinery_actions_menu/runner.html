@@ -1,0 +1,126 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Joinery Actions menu fixtures</title>
+<!--
+	Browser-side fixtures for the kit's Actions menu (.jy-actions-dropdown):
+	assets/js/base.js keeps it whole inside a box that clips, and the admin
+	theme's dropdowns with it.
+	tests/unit/joinery_actions_menu_test.php loads this page in headless Chrome
+	and reads the <li data-result> rows.
+-->
+<link rel="stylesheet" href="../../../assets/css/base.css">
+<link rel="stylesheet" href="../../../assets/css/joinery-styles.css">
+<script src="../../../assets/js/base.js"></script>
+<script src="../../../theme/joinery-system/assets/js/script.js"></script>
+<style>
+	body { margin: 0; }
+	#results { position: absolute; top: 3000px; }
+	.dropdown-menu.open { display: block; }
+	.jy-ui table td.text-end { text-align: right; }
+	.at { position: absolute; left: 20px; width: 500px; }
+	#tail { position: absolute; top: 2990px; height: 10px; width: 10px; }
+</style>
+</head>
+<body class="jy-ui">
+<div class="at" id="top" style="top: 60px">
+	<div class="jy-scroll-x" id="box_top"><table class="jy-table jy-w-full" id="table_top"><tbody><tr><td>One key</td><td class="text-end">
+		<details class="jy-actions-dropdown" id="d_top"><summary class="btn btn-secondary">Actions</summary>
+			<div class="jy-actions-menu"><button type="button">Rename</button><button type="button">Activate for vault</button><button type="button" id="last_top">Revoke</button></div></details>
+	</td></tr></tbody></table></div>
+</div>
+<div class="at" id="bottom" style="top: 0">
+	<div class="jy-scroll-x"><table class="jy-table jy-w-full"><tbody><tr><td>Low key</td><td class="text-end">
+		<details class="jy-actions-dropdown" id="d_low"><summary class="btn btn-secondary">Actions</summary>
+			<div class="jy-actions-menu"><button type="button">Rename</button><button type="button" id="last_low">Revoke</button></div></details>
+	</td></tr></tbody></table></div>
+</div>
+<div class="at" id="free" style="top: 200px; text-align: right">
+	<details class="jy-actions-dropdown" id="d_free"><summary class="btn btn-secondary">Actions</summary>
+		<div class="jy-actions-menu"><button type="button">Edit</button></div></details>
+</div>
+<div class="at" id="admin" style="top: 320px">
+	<div class="table-responsive" id="box_admin"><table class="table"><tbody><tr><td>Last plugin</td><td class="text-end">
+		<div class="dropdown" id="d_admin" style="position: relative; display: inline-block"><button type="button" id="t_admin" data-toggle="dropdown">Options</button>
+			<div class="dropdown-menu" style="top: 100%; right: 0"><button type="button">Deactivate</button><br><button type="button">Sync</button><br><button type="button" id="last_admin">Uninstall</button></div></div>
+	</td></tr></tbody></table></div>
+</div>
+<div id="tail"></div>
+<ul id="results"></ul>
+<script>
+(async function () {
+	'use strict';
+	var results = document.getElementById('results');
+	function report(name, ok, detail) {
+		var li = document.createElement('li');
+		li.setAttribute('data-result', ok ? 'pass' : 'fail');
+		li.setAttribute('data-name', name);
+		li.textContent = detail === undefined ? '' : String(detail);
+		results.appendChild(li);
+	}
+	function el(id) { return document.getElementById(id); }
+	function menuOf(id) { return el(id).querySelector('.jy-actions-menu'); }
+	function rect(n) { return n.getBoundingClientRect(); }
+	function wait() { return new Promise(function (r) { setTimeout(r, 60); }); }
+	// Headless Chrome on virtual time draws no frames, and a browser sends its
+	// own scroll events with a frame, so they are sent here (they do not bubble).
+	function scrolled(target) { target.dispatchEvent(new Event('scroll')); }
+	async function press(id) { el(id).querySelector('summary').click(); await wait(); }
+	/** Whether the middle of n is what a person would click there. */
+	function reachable(n) {
+		var r = rect(n), hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+		return hit === n;
+	}
+	try {
+		await wait();
+		var before = el('box_top').scrollHeight;
+		await press('d_top');
+		var m = rect(menuOf('d_top')), b = rect(el('d_top').querySelector('summary')), box = rect(el('box_top'));
+		report('the menu is taller than what is left of its one-row box', m.bottom > box.bottom + 40, m.bottom + ' / ' + box.bottom);
+		report('its last item can be pressed, below the box', reachable(el('last_top')));
+		report('the box does not grow a scrollbar for it', el('box_top').scrollHeight === before, before + ' -> ' + el('box_top').scrollHeight);
+		report('it opens under its button, right edges level', Math.abs(m.right - b.right) < 1 && Math.abs(m.top - b.bottom - 4) < 1, m.right + ' ' + b.right + ' ' + m.top + ' ' + b.bottom);
+
+		window.scrollTo(0, 30); scrolled(document);
+		m = rect(menuOf('d_top')); b = rect(el('d_top').querySelector('summary'));
+		report('it stays with its button when the page scrolls', b.top < 100 && Math.abs(m.top - b.bottom - 4) < 1, m.top + ' ' + b.bottom);
+		window.scrollTo(0, 0); scrolled(document);
+
+		el('table_top').style.width = '900px';
+		el('box_top').scrollLeft = 400; scrolled(el('box_top'));
+		m = rect(menuOf('d_top')); b = rect(el('d_top').querySelector('summary'));
+		report('and when its own box scrolls sideways', Math.abs(m.right - b.right) < 1, m.right + ' ' + b.right);
+		el('table_top').style.width = '1400px'; el('box_top').scrollLeft = 0; scrolled(el('box_top'));
+		m = rect(menuOf('d_top'));
+		report('it stays inside the window when its button is scrolled out of it', m.left >= 0 && m.right <= window.innerWidth, m.left + ' ' + m.right + ' of ' + window.innerWidth);
+		el('table_top').style.width = ''; scrolled(el('box_top'));
+
+		el('last_top').click(); await wait();
+		report('pressing an item closes it', !el('d_top').open);
+
+		el('bottom').style.top = (window.innerHeight - 70) + 'px';
+		await press('d_low');
+		m = rect(menuOf('d_low')); b = rect(el('d_low').querySelector('summary'));
+		report('with no room below it opens above its button', Math.abs(b.top - m.bottom - 4) < 1 && reachable(el('last_low')), m.bottom + ' ' + b.top);
+		document.body.click(); await wait();
+		report('a press elsewhere closes it', !el('d_low').open);
+
+		await press('d_free');
+		report('a menu nothing clips keeps the stylesheet position', getComputedStyle(menuOf('d_free')).position === 'absolute' && menuOf('d_free').style.top === '',
+			getComputedStyle(menuOf('d_free')).position);
+		document.body.click(); await wait();
+
+		before = el('box_admin').scrollHeight;
+		el('t_admin').click(); await wait();
+		m = rect(el('d_admin').querySelector('.dropdown-menu'));
+		report('the admin theme\'s menu in a table\'s last row is whole', m.bottom > rect(el('box_admin')).bottom && reachable(el('last_admin')) && el('box_admin').scrollHeight === before,
+			m.bottom + ' / ' + rect(el('box_admin')).bottom);
+	} catch (e) {
+		report('the fixtures ran without throwing', false, String(e && e.stack || e));
+	}
+	document.body.setAttribute('data-done', '1');
+})();
+</script>
+</body>
+</html>

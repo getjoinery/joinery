@@ -71,8 +71,12 @@ $session->stamp_second_factor();
 $r = passkey_register_options_logic(array());
 check(empty($r->data['second_factor_required']) && $r->error === null && !empty($r->data['options']),
 	'a replacement passkey can be enrolled', json_encode(array($r->error, array_keys((array)$r->data))));
+$window = 'vaultmeta:harness' . bin2hex(random_bytes(4)) . ':' . (int)$user->key . ':user';
+RamStore::set($window, array('armed' => time()), 3600, RamStore::LIFETIME);
 $r = passkey_revoke_logic(array('credential_id' => (int)$lost->key));
 check(!empty($r->data['revoked']), 'and the lost one revoked', json_encode(array($r->error, $r->data)));
+RamStore::get($window, $open, RamStore::LIFETIME);
+check(!$open, 'which locks the vault wherever it was open');
 
 section('The vault actions behind the same confirmation');
 foreach (array('vault_regenerate_codes', 'vault_passphrase_enroll', 'vault_passphrase_remove', 'vault_passkey_deactivate') as $action) {

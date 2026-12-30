@@ -5,6 +5,7 @@
  * pass them to register()/authenticate()/derive(), then POST the returned
  * object back to the matching verify action.
  *
+ * @version 1.10 - a vault secret a key made without verifying its person is dropped at creation: unlock never gets that one
  * @version 1.9 - a dismissed prompt and a device that already has a passkey are said in plain words; the browser's
  *   error is the cause
  * @version 1.8 - confirmForms(): a form marked data-stepup is confirmed here before it posts, and
@@ -121,8 +122,20 @@ window.JoineryPasskeys = (function () {
 		return out;
 	}
 
+	/** Whether the key checked who holds it (a PIN, a fingerprint) as it was
+	 *  created: the UV bit of the authenticator data's flags. True where the
+	 *  browser cannot say; the server reads the same bit and has the last word. */
+	function verifiedAtCreation(response) {
+		if (!response.getAuthenticatorData) return true;
+		return (new Uint8Array(response.getAuthenticatorData())[32] & 0x04) !== 0;
+	}
+
 	function encodeAttestationResponse(credential) {
 		var response = credential.response;
+		var extensions = encodeClientExtensionResults(credential);
+		// A key keeps one secret for a verified person and another for a bare
+		// touch. Vault unlock always verifies, so the second opens nothing.
+		if (extensions.prf && !verifiedAtCreation(response)) delete extensions.prf.results;
 		return {
 			id: credential.id,
 			rawId: bufferToB64url(credential.rawId),
@@ -139,7 +152,7 @@ window.JoineryPasskeys = (function () {
 				attestationObject: bufferToB64url(response.attestationObject),
 				transports: (response.getTransports && response.getTransports()) || [],
 			},
-			clientExtensionResults: encodeClientExtensionResults(credential),
+			clientExtensionResults: extensions,
 		};
 	}
 

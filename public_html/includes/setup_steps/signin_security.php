@@ -6,6 +6,8 @@
  * by views/setup.php with $page, $page_vars, $viewer, $settings, $next_key in
  * scope.
  *
+ * @version 1.11 - says first which passkeys can hold an encryption key too, and after one is added, that losing it locks
+ *                 the account
  * @version 1.10 - an account whose email address is not confirmed yet is told to confirm it first
  * @version 1.9 - passkey only: the authenticator app and its backup codes are left to the security page
  * @version 1.8 - says so when the site requires its administrators to have a second factor: skipping does not skip it
@@ -53,6 +55,9 @@ $setup_confirm_email = $viewer->confirm_email_first() !== null;
 		<h4>Passkey</h4>
 <?php if ($setup_passkey_count > 0) { ?>
 		<p><span class="badge badge-success">On</span> You have <?php echo (int)$setup_passkey_count; ?> passkey<?php echo $setup_passkey_count === 1 ? '' : 's'; ?>. Add more from your <a href="/profile/security">security page</a>.</p>
+<?php if ($setup_passkey_count === 1 && !$viewer->has_totp_enabled()) { ?>
+		<p class="alert alert-warning"><?php echo htmlspecialchars(Passkey::ONLY_ONE_WORDS); ?></p>
+<?php } ?>
 <?php } elseif ($setup_confirm_email) { ?>
 		<p><strong>Confirm your email address first.</strong> Open the link we mailed to
 			<?php echo htmlspecialchars((string)$viewer->get('usr_email')); ?>, then come back here to add a passkey.</p>
@@ -61,11 +66,13 @@ $setup_confirm_email = $viewer->confirm_email_first() !== null;
 			'class'  => 'btn btn-secondary',
 		)); ?>
 <?php } else { ?>
+		<p><?php echo htmlspecialchars(Passkey::WHICH_HOLD_A_KEY); ?></p>
 <?php if ($setup_has_password) { ?>
 		<div id="setup-pk-password-row">
 			<label for="setup-pk-password">Confirm your password to add your first passkey</label>
 			<p class="jy-muted">A passkey signs you in on its own, so adding one always asks for more than a signed-in browser.</p>
 			<input type="password" id="setup-pk-password" autocomplete="current-password" class="form-control">
+			<p class="jy-muted">Don't know it, or never set one? <a href="/password-reset-1">Set a password by email</a>, then come back.</p>
 		</div>
 <?php } ?>
 		<div class="jy-mt-2">

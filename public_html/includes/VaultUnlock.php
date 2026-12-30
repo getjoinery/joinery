@@ -54,6 +54,10 @@
  * credential's revocation (lockCredentialWindow()) end it; signing out of one
  * browser does not.
  *
+ * @version 1.39 - passkeysToKeep(): what a reset of every passkey must leave; passkeyFloorRefusal(): the refusal says when
+ *   the other passkeys open only the account vault
+ * @version 1.38 - the unlocker floor counts a content vault that opens through the root by the root's own unlockers,
+ *                 and never refuses the removal of a passkey that opens nothing
  * @version 1.37 - $opened (openInDaemon) and $ok (the window lookup) start with a value
  * @version 1.36 - lockAll() spares any number of keys its caller still needs; arm() records the host checks
  * @version 1.35 - open() with an unlocker stops a DNS account recovery waiting on the account
@@ -2018,16 +2022,9 @@ class VaultUnlock {
 		// unlocker there is exactly the case the floor exists to catch.
 		$vaults = new MultiUserEncryptionVault(['user_id' => $user_id]);
 		$vaults->load();
-		foreach ($vaults as $vault) {
-			try {
-				self::assertWrappingDeleteSafe((int)$vault->key, $credential_id);
-			} catch (RuntimeException $e) {
-				throw new PasskeyRevocationVetoException(
-					'Revoking this passkey would lock you out of your encrypted vault - add another '
-					. 'vault-enrolled passkey, or make sure you have at least 3 unused recovery codes, '
-					. 'before removing it.'
-				);
-			}
+		$refusal = self::passkeyFloorRefusal($user_id, $credential_id, 'Revoking');
+		if ($refusal !== null) {
+			throw new PasskeyRevocationVetoException($refusal);
 		}
 
 		// Possession-factor invariant (the other edge is the disable-2FA gate
@@ -2077,14 +2074,25 @@ class VaultUnlock {
 	 * whose passkey belongs to a domain the site has moved off, must not
 	 * satisfy the floor.
 	 *
+	 * A content vault that opens through the root (a live `root` wrapping for
+	 * its key in use) has no unlocker of its own: whatever opens the root opens
+	 * it, so it is as safe as the root is, and the root's unlockers are counted.
+	 *
+	 * A passkey that holds no wrapping here opens nothing here, so its removal
+	 * is allowed however few unlockers the vault has left. $credential_opens is
+	 * the root's check being told that the passkey opens the content vault
+	 * asking, so the root itself has to meet the floor.
+	 *
 	 * $exclude_wrapping_id excludes one wrapping ROW from the count - the row
 	 * about to be deleted, whatever its type. Without it, removing a recovery
 	 * wrapping would count the doomed row toward its own floor (exactly 3
 	 * codes and no passkey would pass, then leave 2).
 	 */
-	public static function assertWrappingDeleteSafe(int $vault_id, ?int $exclude_credential_id = null, ?int $exclude_wrapping_id = null): void {
+	public static function assertWrappingDeleteSafe(int $vault_id, ?int $exclude_credential_id = null, ?int $exclude_wrapping_id = null,
+			bool $credential_opens = false): void {
 		require_once(PathHelper::getIncludePath('data/user_encryption_wrappings_class.php'));
 
+		$vault = new UserEncryptionVault($vault_id, TRUE);
 		$wrappings = new MultiUserEncryptionWrapping(['vault_id' => $vault_id]);
 		$wrappings->load();
 
@@ -2098,6 +2106,7 @@ class VaultUnlock {
 
 		$remaining_passkeys = 0;
 		$unused_recovery = 0;
+		$through_root = false;
 		foreach ($wrappings as $wrapping) {
 			if ($exclude_wrapping_id !== null && (int)$wrapping->key === $exclude_wrapping_id) {
 				continue;
@@ -2106,6 +2115,7 @@ class VaultUnlock {
 			if ($type === UserEncryptionWrapping::TYPE_PASSKEY) {
 				$cred_id = (int)$wrapping->get('uew_pkc_passkey_credential_id');
 				if ($cred_id === $exclude_credential_id) {
+					$credential_opens = true;
 					continue;
 				}
 				$live_credential_stmt->execute([$cred_id, $rp_id, $rp_id]);
@@ -2116,11 +2126,127 @@ class VaultUnlock {
 			if ($type === UserEncryptionWrapping::TYPE_RECOVERY && !$wrapping->get('uew_is_used')) {
 				$unused_recovery++;
 			}
+			if ($type === UserEncryptionWrapping::TYPE_ROOT
+					&& (int)$wrapping->get('uew_key_generation') === (int)$vault->get('uev_key_generation')) {
+				$through_root = true;
+			}
 		}
 
-		if ($remaining_passkeys < 1 && $unused_recovery < 3) {
-			throw new RuntimeException('This would leave the vault with no working unlocker.');
+		if ($remaining_passkeys >= 1 || $unused_recovery >= 3) {
+			return;
 		}
+		if ($through_root) {
+			$root = UserEncryptionVault::loadForUser((int)$vault->get('uev_usr_user_id'), VaultScopes::ROOT_SCOPE);
+			if ($root && (int)$root->key !== $vault_id) {
+				// A passkey going away leaves the root too; one row leaving this
+				// vault takes nothing from the root.
+				self::assertWrappingDeleteSafe((int)$root->key, $exclude_wrapping_id === null ? $exclude_credential_id : null,
+					null, $credential_opens);
+				return;
+			}
+		}
+		if ($exclude_credential_id !== null && $exclude_wrapping_id === null && !$credential_opens) {
+			return;
+		}
+		throw new RuntimeException('This would leave the vault with no working unlocker.');
+	}
+
+	/**
+	 * Why this passkey may not stop opening the user's vaults (every one it
+	 * opens: account, root, content), or null when it may. $doing starts the
+	 * sentence: 'Revoking', 'Deactivating'.
+	 *
+	 * A second passkey can open the account vault while the root does not know
+	 * it yet (it learns it at that passkey's first unlock), so "add another
+	 * passkey" would name something the person already has: that case, and only
+	 * that one, is told to unlock once with the other one.
+	 */
+	public static function passkeyFloorRefusal(int $user_id, int $credential_id, string $doing): ?string {
+		$blocked = array();
+		$others = false;
+		foreach (new MultiUserEncryptionVault(['user_id' => $user_id]) as $vault) {
+			if ($vault->get('uev_scope') === VaultScopes::SERVER_SCOPE) {
+				$others = self::otherPasskeyOpens((int)$vault->key, $user_id, $credential_id);
+			}
+			try {
+				self::assertWrappingDeleteSafe((int)$vault->key, $credential_id);
+				$blocked[(string)$vault->get('uev_scope')] = false;
+			} catch (RuntimeException $e) {
+				$blocked[(string)$vault->get('uev_scope')] = true;
+			}
+		}
+		if (!in_array(true, $blocked, true)) {
+			return null;
+		}
+		if ($others && ($blocked[VaultScopes::SERVER_SCOPE] ?? true) === false) {
+			return $doing . ' this passkey would lock you out of your end-to-end encrypted content: your other '
+				. 'passkeys do not open it yet. Unlock your vault once with one of them, or make sure you have at '
+				. 'least 3 unused recovery codes, then try again.';
+		}
+		return $doing . ' this passkey would lock you out of your encrypted vault - activate another passkey for the '
+			. 'vault, or make sure you have at least 3 unused recovery codes, first.';
+	}
+
+	/** Whether a working passkey other than this one opens the vault. */
+	private static function otherPasskeyOpens(int $vault_id, int $user_id, int $credential_id): bool {
+		$live = array();
+		foreach (new MultiPasskey(['user_id' => $user_id]) as $passkey) {
+			$live[(int)$passkey->key] = true;
+		}
+		unset($live[$credential_id]);
+		foreach (new MultiUserEncryptionWrapping(['vault_id' => $vault_id,
+				'unlocker_type' => UserEncryptionWrapping::TYPE_PASSKEY]) as $wrapping) {
+			if (isset($live[(int)$wrapping->get('uew_pkc_passkey_credential_id')])) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/**
+	 * The passkeys that must stay when all of a user's passkeys would go at
+	 * once (the server's own reset): the ids of every working passkey that
+	 * opens a vault which fewer than 3 unused recovery codes would be left to
+	 * open. All of them, not the last one standing: which one the person still
+	 * has is not known here. Empty when every passkey may go.
+	 */
+	public static function passkeysToKeep(int $user_id): array {
+		$live = array();
+		foreach (new MultiPasskey(['user_id' => $user_id]) as $passkey) {
+			$live[(int)$passkey->key] = true;
+		}
+		$root_id = 0;
+		$codes = array();
+		$holders = array();
+		$through_root = array();
+		foreach (new MultiUserEncryptionVault(['user_id' => $user_id]) as $vault) {
+			$id = (int)$vault->key;
+			if ($vault->get('uev_scope') === VaultScopes::ROOT_SCOPE) {
+				$root_id = $id;
+			}
+			$codes[$id] = 0;
+			$holders[$id] = array();
+			foreach (new MultiUserEncryptionWrapping(['vault_id' => $id]) as $wrapping) {
+				$type = $wrapping->get('uew_unlocker_type');
+				$credential_id = (int)$wrapping->get('uew_pkc_passkey_credential_id');
+				if ($type === UserEncryptionWrapping::TYPE_PASSKEY && isset($live[$credential_id])) {
+					$holders[$id][$credential_id] = true;
+				} elseif ($type === UserEncryptionWrapping::TYPE_RECOVERY && !$wrapping->get('uew_is_used')) {
+					$codes[$id]++;
+				} elseif ($type === UserEncryptionWrapping::TYPE_ROOT
+						&& (int)$wrapping->get('uew_key_generation') === (int)$vault->get('uev_key_generation')) {
+					$through_root[$id] = true;
+				}
+			}
+		}
+		$keep = array();
+		foreach ($holders as $id => $held) {
+			$by_root = isset($through_root[$id]) && $root_id && $root_id !== $id;
+			if ($codes[$id] < 3 && !($by_root && $codes[$root_id] >= 3)) {
+				$keep += $held + ($by_root ? $holders[$root_id] : array());
+			}
+		}
+		return array_keys($keep);
 	}
 
 	/**

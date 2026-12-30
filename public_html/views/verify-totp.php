@@ -83,6 +83,8 @@
             Lost access to your authenticator?
             Use one of your backup codes, or contact your administrator to reset 2FA.
         </div>
+        <?php elseif (!empty($page_vars['lost_passkey'])): ?>
+        <div class="auth-footer-text jy-auth-hint"><?php echo htmlspecialchars($page_vars['lost_passkey']); ?></div>
         <?php endif; ?>
 
     </div>

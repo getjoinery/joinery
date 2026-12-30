@@ -167,6 +167,46 @@ check($row !== false && $row['pkc_delete_time'] === null,
 	'the vetoed credential is still live — the refusal happened before any mutation');
 
 // ---------------------------------------------------------------------------
+section('The one who lost that passkey is let in without it');
+
+require_once(PathHelper::getIncludePath('adm/logic/admin_user_logic.php'));
+require_once(PathHelper::getIncludePath('logic/security_logic.php'));
+$saved_session = $_SESSION;
+$session->store_session_variables($admin);
+$session->stamp_second_factor();
+$target = $stranded['user'];
+$post = function (string $action, int $user_id) : void {
+	$_SERVER['REQUEST_METHOD'] = 'POST';
+	admin_user_logic(array('action' => $action, 'usr_user_id' => $user_id));
+};
+$facts = admin_user_security_facts(new User($target->key, TRUE), $session);
+check($facts['can_waive_factor'] && $facts['waived_until'] === '', 'the user page offers it: the passkey cannot be removed and there is no app');
+$post('admin_waive_factor', (int)$target->key);
+$waived = new User($target->key, TRUE);
+check(DnsRecovery::factorWaived($waived) && !Login2fa::owesFactor($waived), 'the password signs in on its own for a while');
+check(count(new MultiPasskey(array('user_id' => (int)$target->key))) === 1, 'the passkey is still there');
+$facts = admin_user_security_facts($waived, $session);
+check($facts['waived_until'] !== '', 'and the page says until when', $facts['waived_until']);
+$with_app = make_user('A2faHasApp');
+vault_fixture_passkey((int)$with_app->key, 'Opens nothing');
+$post('admin_waive_factor', (int)$with_app->key);
+check(!DnsRecovery::factorWaived(new User($with_app->key, TRUE)), 'an account whose passkey can simply be removed is not given it');
+
+// ---------------------------------------------------------------------------
+section('An app stays on where passkeys are switched off and there is a vault');
+
+$target = new User($target->key, TRUE);
+$target->enable_totp('JBSWY3DPEHPK3PXP');
+$session->store_session_variables($target);
+harness_set_setting_mem('passkeys_enabled', '0');
+security_logic(array('action' => 'disable', 'confirm_code' => ''));
+$said = implode(' ', array_map(function ($m) { return $m->message; }, $session->get_messages('/profile/security')));
+harness_set_setting_mem('passkeys_enabled', '1');
+check(strpos($said, 'Passkeys are turned off on this site') !== false, 'turning it off is refused: no passkey can sign them in', $said);
+$_SESSION = $saved_session;
+$_SERVER['REQUEST_METHOD'] = 'GET';
+
+// ---------------------------------------------------------------------------
 section('The possession-factor invariant yields to the admin context');
 
 // Same shape as the stranded fixture but with the floor satisfied: ten unused

@@ -25,6 +25,8 @@
  * for the same reason. RP ID/origin come from the site's own domain
  * (LibraryFunctions::get_absolute_url()) - no separate setting.
  *
+ * @version 1.27 - a vault secret made at creation without verifying the person is dropped
+ * @version 1.26 - adminRevoke() may be called from the server, by no signed-in administrator
  * @version 1.25 - an account whose email address is not confirmed yet adds no passkey (User::confirm_email_first())
  * @version 1.24 - a step-up marker names the account whose passkey answered
  * @version 1.23 - passwordless sign-in takes no touch alone for an account that has a password
@@ -240,15 +242,15 @@ class PasskeyService {
 		// actually created. A CTAP1 fallback cannot make one, so that answer is
 		// half the evidence behind Passkey::vault_capability().
 		//
-		// When the enroller's own vault window is open, the PRF request also
+		// When the enroller holds an account vault, the PRF request also
 		// carries the vault context as an eval input: an authenticator that
 		// evaluates at creation returns the derived secret in this same
 		// ceremony, and the credential can be activated for the vault without
 		// a second prompt. Authenticators that only *enable* PRF at creation
-		// ignore the inputs, and the separate activation ceremony remains the
-		// path. Offering the input is gated exactly like vault_add_passkey:
-		// no open window, no eval — an enrollment by a session thief still
-		// mints a sign-in-only credential.
+		// (most security keys) ignore the inputs, and the page runs the separate
+		// activation ceremony. The output alone opens nothing: activating takes an
+		// unlocker the vault already has, in the same request, so an enrollment
+		// by a session thief still mints a sign-in-only credential.
 		$prf_extension = PseudoRandomFunctionInputExtensionBuilder::create();
 		if ($this->_vaultEvalEligible($user)) {
 			$prf_extension = $prf_extension->withInputs($this->_prfSalt('vault-kek'));
@@ -285,10 +287,12 @@ class PasskeyService {
 
 	/**
 	 * Returns [Passkey $passkey, ?string $prf_output_b64url]. The PRF output is
-	 * non-null only when registration offered the vault eval input (open unlock
-	 * window at options time) and the authenticator evaluated it at creation —
-	 * the caller may use it to activate the credential for the vault in the
-	 * same ceremony. Like every clientExtensionResults value it is
+	 * non-null only when registration offered the vault eval input, the
+	 * authenticator evaluated it at creation, and it verified its person while
+	 * doing so — the caller may use it to activate the credential for the vault
+	 * in the same ceremony. A key holds one secret for a verified person and
+	 * another for a bare touch; vault unlock always verifies, so a wrapping
+	 * under the second would count as an unlocker and never open anything. Like every clientExtensionResults value it is
 	 * browser-assembled and unsigned; that is the same trust model as
 	 * verifyDerivation(), and wrapping with it grants nothing the enrolling
 	 * session (open window, recent step-up) could not already do.
@@ -360,6 +364,9 @@ class PasskeyService {
 		$passkey->set('pkc_transports', json_encode($credential_record->transports));
 		$passkey->set('pkc_aaguid', (string)$credential_record->aaguid);
 		$passkey->set('pkc_prf_capable', $prf_reported);
+		if ($passkey->uv_never_performed()) {
+			$prf_output_b64url = null;
+		}
 		if ($discoverable !== null) {
 			$passkey->set('pkc_discoverable', $discoverable);
 		}
@@ -1096,9 +1103,10 @@ class PasskeyService {
 	 * ['admin_reset' => true] so policy vetoes that a forced reset may
 	 * knowingly accept (the possession-factor invariant) can distinguish
 	 * themselves from vetoes that are absolute (the stranding floor).
-	 * $acting_admin is logged, never authorized here - the caller gates.
+	 * $acting_admin is logged, never authorized here - the caller gates. NULL is
+	 * whoever holds the server (reset_admin_password.php --clear-second-factor).
 	 */
-	public function adminRevoke(int $credential_id, User $target, User $acting_admin): void {
+	public function adminRevoke(int $credential_id, User $target, ?User $acting_admin = null): void {
 		$passkey = $this->_loadOwnedPasskey($credential_id, $target);
 
 		foreach (self::$pre_revoke_callbacks as $callback) {
@@ -1111,7 +1119,7 @@ class PasskeyService {
 			call_user_func($callback, (int)$target->key, $credential_id);
 		}
 
-		error_log('[ADMIN_2FA_RESET] action=admin_remove_passkey admin=' . (int)$acting_admin->key
+		error_log('[ADMIN_2FA_RESET] action=admin_remove_passkey admin=' . ($acting_admin ? (int)$acting_admin->key : 'server')
 			. ' target=' . (int)$target->key . ' credential=' . $credential_id . ' result=done');
 	}
 

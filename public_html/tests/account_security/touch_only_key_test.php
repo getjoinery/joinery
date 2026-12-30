@@ -574,6 +574,28 @@ list($asked, $res) = $second_step($later_key, $later, false);
 check($asked === 'required' && $res->error !== null && !$signed_in($later), 'so its touch alone no longer signs in', 'asked: ' . $asked . ' ' . $said($res));
 
 // ─────────────────────────────────────────────────────────────────────────────
+section('A vault secret made at creation is taken only from a key that verified');
+
+$maker = make_user('TouchMaker');
+$made = function (int $flags) use ($maker, $origin, $rp_id, $sign_in_as): array {
+	$sign_in_as($maker);
+	$svc = new PasskeyService();
+	$json = json_decode(pkt_register_response(new SoftKey(-7), $svc->getRegistrationOptions($maker), $origin, $rp_id, array('flags' => $flags | FLAG_AT)), true);
+	$json['authenticatorAttachment'] = 'cross-platform';
+	$json['response']['transports'] = array('usb');
+	$json['clientExtensionResults']['prf'] = array('enabled' => true, 'results' => array('first' => pkt_b64u(random_bytes(32))));
+	$out = $svc->verifyRegistration(json_encode($json), 'made');
+	harness_register_row('pkc_passkey_credentials', 'pkc_passkey_credential_id', (int)$out[0]->key);
+	return $out;
+};
+list($no_pin, $no_pin_secret) = $made(FLAG_UP);
+check($no_pin_secret === null, 'a secret made on a touch alone is dropped: vault unlock would never get it again');
+check($no_pin->vault_capability() === Passkey::VAULT_CAPABLE && $no_pin->export_for_api()['touch_only'] === true,
+	'the key can still hold a vault key once it has a PIN, and the page is told it only answered to a touch');
+list($with_pin, $with_pin_secret) = $made(FLAG_UP | FLAG_UV);
+check(is_string($with_pin_secret) && $with_pin->export_for_api()['touch_only'] === false, 'one made with the PIN is used');
+
+// ─────────────────────────────────────────────────────────────────────────────
 section('The pages say it');
 
 $page = function (string $view, User $u) use ($sign_in_as): string {

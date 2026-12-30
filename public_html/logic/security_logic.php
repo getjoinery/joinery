@@ -379,16 +379,16 @@ function security_logic(array $input): LogicResult{
 		// second way to sign in — TOTP or a live passkey. Turning TOTP off with no
 		// live passkey would leave it signing in with a password alone. This
 		// guards sign-in; no second factor ever opens the vault.
+		// Where passkeys are switched off none of them is a way in.
 		require_once(PathHelper::getIncludePath('data/user_encryption_vaults_class.php'));
-		require_once(PathHelper::getIncludePath('data/passkey_credentials_class.php'));
 		$vaults = new MultiUserEncryptionVault(['user_id' => $user->key]);
 		$vaults->load();
 		if ($vaults->count()) {
-			$live_passkeys = new MultiPasskey(['user_id' => $user->key, 'deleted' => false]);
-			$live_passkeys->load();
-			if ($live_passkeys->count() === 0) {
+			if ($page_vars['factor_summary']['passkey_count'] === 0) {
 				$msgtxt = 'An account with an encrypted vault needs a second way to sign in. '
-					. 'Add a passkey first, then disable two-factor authentication.';
+					. ($settings->get_setting('passkeys_enabled')
+						? 'Add a passkey first, then disable two-factor authentication.'
+						: 'Passkeys are turned off on this site, so the authenticator app has to stay on.');
 				$message = new DisplayMessage($msgtxt, 'Sign-in protection', '/\/profile\/security.*/',
 					DisplayMessage::MESSAGE_ERROR, DisplayMessage::MESSAGE_DISPLAY_IN_PAGE, 'securitybox', TRUE);
 				$session->save_message($message);
