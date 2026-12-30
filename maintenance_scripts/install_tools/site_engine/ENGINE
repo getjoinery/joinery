@@ -1,5 +1,5 @@
 # Written by the publish (SiteEnginePublisher): the engine this tree's hosts install,
 # published beside the release under static_files/site_engine/. Do not edit.
-source_sha256=4ce67f3e56f4f872b99649887b38695db9ae7327d7a5f9deb3d771c1dbc1123c
+source_sha256=8392dd2e12c4a197b4b53b456d260c7a62b76927fb5e74c89eeba5dd0d93277f
 archive=joinery-site-engine-6.1.4-amd64.tar.xz
-sha256=a036e3e7237f9818d7b48e02c626634ee47903d49986766ed5095c979db66257
+sha256=7728078da2a5a79d3019d0fb2115895800d5a6d6695b45a22df8c310bfa7b549
