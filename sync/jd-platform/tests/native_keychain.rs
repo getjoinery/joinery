@@ -12,7 +12,7 @@
 //! so that is what this does: it re-runs its own binary as a child and has the
 //! child do the reading.
 
-#![cfg(any(target_os = "macos", target_os = "windows", feature = "secret-service"))]
+#![cfg(any(target_os = "macos", target_os = "windows"))]
 
 use jd_platform::{installation_service, Custody, Paths, Secret, SecretError, SecretStore};
 

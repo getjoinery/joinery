@@ -1212,7 +1212,7 @@ The key that opens encrypted content is the Drive vault's secret key: the
 once, during the browser link ceremony, sealed to an X-Wing keypair the device
 generated for that purpose, and goes straight into the operating
 system's credential store — or, on a computer with no store the client can use
-(Linux in the default build), a mode-0600 file in the state directory. A session
+(Linux), a mode-0600 file in the state directory. A session
 that cannot open a credential store the computer has is not given it at all
 ([Credentials](#credentials)). The daemon reads it back once at startup and
 holds it for the life of the process — reading it per file would mean a
@@ -1784,10 +1784,9 @@ Three secrets: the API secret, the device X-Wing key, and (when enabled) the
 Drive vault key.
 
 - **macOS** — the login Keychain. **Windows** — the Credential Manager.
-- **Linux** — a mode-0600 file in the state directory, by default. The Secret
-  Service needs a desktop session and a build-time system package, and the
-  daemon explicitly supports headless servers. Build with the `secret-service`
-  feature on a desktop to use the keyring instead.
+- **Linux** — a mode-0600 file in the state directory. The Secret Service needs
+  a desktop session and a build-time system package, and the daemon explicitly
+  supports headless servers.
 
 **Each installation keeps its secrets under a name of its own.** The credential
 store is shared by everything one OS account runs, and two installations — a

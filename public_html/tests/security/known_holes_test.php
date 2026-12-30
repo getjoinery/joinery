@@ -41,7 +41,7 @@
  *
  * Run: php tests/run.php --filter=known_holes
  *
- * @version 1.0
+ * @version 1.1
  */
 
 if (php_sapi_name() !== 'cli') { echo "This test must be run from the command line.\n"; exit(1); }
@@ -57,14 +57,6 @@ const ACCEPTED = array(
 		'RUSTSEC-2026-0620', // curve25519-dalek
 		'GHSA-wrw7-89jp-8q8g', 'RUSTSEC-2024-0429', // glib
 		'RUSTSEC-2026-0459', // libsqlite3-sys
-		'RUSTSEC-2026-0486', // rustix
-		'GHSA-2mjx-qc3c-rqvc', 'GHSA-c8m5-c952-6cm4', 'GHSA-h2v8-394m-p7vv', 'GHSA-w44r-93j7-qv28', 'RUSTSEC-2026-0285', 'RUSTSEC-2026-0346', 'RUSTSEC-2026-0348', 'RUSTSEC-2026-0349', // rustls
-		'RUSTSEC-2026-0382', // rustls-webpki
-		'RUSTSEC-2026-0649', 'RUSTSEC-2026-0650', 'RUSTSEC-2026-0659', // serde_json
-		'RUSTSEC-2026-0386', // tokio
-		'RUSTSEC-2026-0592', // url
-		'RUSTSEC-2026-0381', // webpki-roots
-		'RUSTSEC-2026-0724', // zbus
 		'RUSTSEC-2026-0543', // chrono
 		'RUSTSEC-2024-0370', // proc-macro-error
 		'RUSTSEC-2026-0371', // zbus_names

@@ -339,8 +339,8 @@ The sealing lives inside the session closure deliberately: a consumer can hand
 the vault key to a device it names, and cannot read the raw bytes itself. On the
 device, the vault secret key and the device's own private half live in the
 operating system's credential store — the login Keychain on macOS, the
-Credential Manager on Windows, the Secret Service on a Linux desktop built with
-it — each installation under a name of its own (`drive_sync.md` § Credentials).
+Credential Manager on Windows — each installation under a name of its own
+(`drive_sync.md` § Credentials).
 
 A device is offered the vault key only where it can keep it there. A session
 that cannot open the computer's credential store (a Mac reached over SSH, where
@@ -348,9 +348,9 @@ the login Keychain stays locked) generates no keypair and sends no public key,
 so the approval page does not offer encrypted folders: the computer links for
 plain folders, and the client says to run `joinery-drive login` from the desktop
 session to enable them. A computer with no credential store the client can use —
-Linux in the default build, a headless server above all — keeps the vault key in
-a mode-0600 file in its state directory beside its other secrets: as safe as the
-user's account on that machine, and no safer.
+Linux, desktop or server — keeps the vault key in a mode-0600 file in its state
+directory beside its other secrets: as safe as the user's account on that
+machine, and no safer.
 
 Consequences worth stating plainly: a linked device with the vault key can read
 every encrypted file the user can, without a further ceremony, for as long as it

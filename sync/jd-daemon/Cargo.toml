@@ -46,5 +46,3 @@ path = "src/bin/joinery_drive_release.rs"
 
 [features]
 default = []
-# Passed through to jd-platform: use the Linux Secret Service where one exists.
-secret-service = ["jd-platform/secret-service"]

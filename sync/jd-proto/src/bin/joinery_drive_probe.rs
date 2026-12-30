@@ -18,10 +18,11 @@
 //! `~/.config/joinery-drive/config.json`, override with
 //! `JOINERY_DRIVE_CONFIG`) rather than the OS keychain — this is a probe, and
 //! keeping it out of the keychain keeps it from disturbing the real client's
-//! credentials. The password prompt reads from the terminal (or
-//! `JOINERY_DRIVE_PASSWORD` for non-interactive gates) — never an argument.
+//! credentials. The password comes from `JOINERY_DRIVE_PASSWORD`, or from the
+//! line after the email when both are piped in — never an argument, and never
+//! typed at a terminal, where it would show.
 
-use std::io::Write as _;
+use std::io::{IsTerminal as _, Write as _};
 use std::process::ExitCode;
 
 use serde::{Deserialize, Serialize};
@@ -186,8 +187,26 @@ fn cmd_login(rest: &[String]) -> Result<(), String> {
     };
     let password = match std::env::var("JOINERY_DRIVE_PASSWORD") {
         Ok(p) if !p.is_empty() => p,
-        _ => rpassword::prompt_password("password: ").map_err(|e| e.to_string())?,
+        _ if std::io::stdin().is_terminal() => {
+            return Err(
+                "set JOINERY_DRIVE_PASSWORD, or pipe the password in on its own line: \
+                        typed here it would show"
+                    .into(),
+            )
+        }
+        _ => {
+            let mut line = String::new();
+            std::io::stdin()
+                .read_line(&mut line)
+                .map_err(|e| e.to_string())?;
+            line.trim_end_matches(['\r', '\n']).to_string()
+        }
     };
+    if password.is_empty() {
+        return Err(
+            "no password: set JOINERY_DRIVE_PASSWORD, or pipe it in on its own line".into(),
+        );
+    }
     let device = args.flags.get("device").cloned().unwrap_or_else(|| {
         let host = std::fs::read_to_string("/etc/hostname").unwrap_or_default();
         let host = host.trim();

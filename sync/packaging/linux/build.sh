@@ -9,7 +9,7 @@
 # the packages carry no library dependencies: a .deb built on this year's
 # Ubuntu would otherwise refuse to start on last year's Debian over a glibc
 # symbol version. Nothing is lost by it — the tray speaks D-Bus in pure Rust,
-# and the credential store's Linux default is a file, not libsecret (see
+# and the credential store on Linux is a file, not libsecret (see
 # docs/drive_sync.md § Credentials).
 #
 # The .deb and the .rpm come from one package description through nfpm, which

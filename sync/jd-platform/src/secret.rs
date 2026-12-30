@@ -18,8 +18,6 @@
 //! deliberate rather than an omission. The Secret Service is not available on a
 //! headless server — which the daemon explicitly supports — and requiring it
 //! would mean the client cannot run on the machines most likely to want it.
-//! Desktop Linux users who do have a keyring can build with the
-//! `secret-service` feature and get the same treatment as everyone else.
 //!
 //! # What the file fallback actually costs, stated plainly
 //!
@@ -238,11 +236,7 @@ pub struct SecretStore {
 /// and every secret is gone the moment the process exits. A client built that
 /// way appears to link successfully and cannot start afterwards, reporting only
 /// that its credential is missing.
-const HAS_NATIVE_KEYCHAIN: bool = cfg!(any(
-    target_os = "macos",
-    target_os = "windows",
-    feature = "secret-service"
-));
+const HAS_NATIVE_KEYCHAIN: bool = cfg!(any(target_os = "macos", target_os = "windows"));
 
 impl SecretStore {
     /// The credential store of the installation laid out at `paths`. What the
@@ -751,8 +745,8 @@ impl StandInKeychain {
 /// Does this refusal mean "locked" rather than "not available"?
 ///
 /// Matched on the message because that is what the platforms give us — macOS
-/// says the item needs user interaction that is not allowed, Windows and the
-/// Secret Service say the store is locked. A message this does not recognize
+/// says the item needs user interaction that is not allowed, Windows says the
+/// store is locked. A message this does not recognize
 /// falls through to `Absent`, which is the safe direction: the client uses a
 /// file, works, and reports which custody it got.
 fn is_locked(message: &str) -> bool {
