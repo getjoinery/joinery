@@ -5,6 +5,7 @@
  * parallel: true
  * env: any
  * needs: []
+ * covers: [public_html/includes/SiteEnginePublisher.php, public_html/plugins/server_manager/includes/publish_upgrade.php]
  */
 /**
  * The site container engine's publisher (specs/site_container_engine.md D1,
@@ -33,7 +34,7 @@ file_put_contents($src . '/build.sh', "#!/bin/bash\n");
 $calls = 0;
 $version = '6.1.4';
 $mode = 'good';
-$builder = function ($dir) use (&$calls, &$version, &$mode) {
+$builder = function ($dir) use (&$calls, &$version, &$mode, $src) {
 	$calls++;
 	if ($mode === 'throws') { throw new Exception('the build exited 1'); }
 	if ($mode === 'nothing') { return; }
@@ -42,6 +43,7 @@ $builder = function ($dir) use (&$calls, &$version, &$mode) {
 	$sha = hash_file('sha256', $dir . '/' . $name);
 	if ($mode === 'lying') { $sha = str_repeat('0', 64); }
 	file_put_contents($dir . '/' . $name . '.sha256', $sha . '  ' . $name . "\n");
+	if ($mode === 'moves') { file_put_contents($src . '/build.sh', "#!/bin/bash\n# changed while it built\n"); }
 };
 $opts = array('builder' => $builder, 'cache_dir' => $cache);
 $published = function ($name) use ($site) { return $site . '/' . SiteEnginePublisher::STATIC_SUBDIR . '/' . $name; };
@@ -92,6 +94,50 @@ $r = SiteEnginePublisher::publish($site, null, $opts);
 check($r['status'] === SiteEnginePublisher::STATUS_BUILT && $calls === 4, 'build.sh changed: built (the same version rebuilt over its old archive)', $r['message']);
 check(SiteEnginePublisher::readStamp($src)['sha256'] === hash_file('sha256', $published('joinery-site-engine-6.1.5-amd64.tar.xz')),
 	'  ENGINE has the rebuilt archive\'s hash, not the old one\'s');
+
+section('A publish that stops after the build leaves it for the next one');
+
+$engine_bytes = file_get_contents($src . '/ENGINE');
+$name = 'joinery-site-engine-6.1.5-amd64.tar.xz';
+file_put_contents($src . '/build.sh', "#!/bin/bash\n# changed again\n");
+$first = SiteEnginePublisher::publish($site, null, $opts);
+check($first['status'] === SiteEnginePublisher::STATUS_BUILT && $calls === 5, 'a changed source is built', $first['message']);
+file_put_contents($src . '/ENGINE', $engine_bytes);   // what the stopped publish puts back
+$r = SiteEnginePublisher::publish($site, null, $opts);
+check($calls === 5 && $r['sha256'] === $first['sha256'], 'the next publish takes that build, and does not build again', $r['message']);
+$stamp = SiteEnginePublisher::readStamp($src);
+check($stamp['sha256'] === $first['sha256'] && $stamp['source_sha256'] === SiteEnginePublisher::sourceHash($src)
+	&& hash_file('sha256', $published($name)) === $first['sha256'], '  ENGINE names it and its source, and it is the one published');
+$changed_again = file_get_contents($src . '/build.sh');
+file_put_contents($src . '/build.sh', "#!/bin/bash\n# changed\n");
+file_put_contents($src . '/ENGINE', "archive=none\n");
+$r = SiteEnginePublisher::publish($site, null, $opts);
+check($r['status'] === SiteEnginePublisher::STATUS_BUILT && $calls === 6, 'an engine of this version built from other source is not taken', $r['message']);
+file_put_contents($src . '/ENGINE', "archive=none\n");
+file_put_contents($cache . '/' . $name, 'damaged');
+$r = SiteEnginePublisher::publish($site, null, $opts);
+check($r['status'] === SiteEnginePublisher::STATUS_BUILT && $calls === 7, 'nor one that no longer matches its SHA-256', $r['message']);
+file_put_contents($src . '/ENGINE', "archive=none\n");
+file_put_contents($src . '/build.sh', $changed_again);
+$mode = 'lying';
+$r = SiteEnginePublisher::publish($site, null, $opts);
+check($r['status'] === SiteEnginePublisher::STATUS_FAILED && $calls === 8, 'a build that fails after it leaves nothing to take for its own source', $r['message']);
+$r = SiteEnginePublisher::publish($site, null, $opts);
+check($r['status'] === SiteEnginePublisher::STATUS_FAILED && $calls === 9, '  so the next publish builds again', $r['message']);
+$mode = 'moves';
+$engine_bytes = file_get_contents($src . '/ENGINE');
+$r = SiteEnginePublisher::publish($site, null, $opts);
+check($r['status'] === SiteEnginePublisher::STATUS_FAILED && $calls === 10 && file_get_contents($src . '/ENGINE') === $engine_bytes,
+	'the source changed while it was being built: refused, ENGINE as it was', $r['message']);
+$mode = 'good';
+file_put_contents($src . '/build.sh', $changed_again);
+$r = SiteEnginePublisher::publish($site, null, $opts);
+check($r['status'] === SiteEnginePublisher::STATUS_BUILT && $calls === 11, '  and that engine is not kept under the source it was started from', $r['message']);
+$cls = file_get_contents(PathHelper::getIncludePath('includes/SiteEnginePublisher.php'));
+$at = array_map(function ($line) use ($cls) { return strpos($cls, $line); },
+	array("unlink(\$archive . '.source')", "rename(\$build_dir . '/' . \$name, \$archive)", "file_put_contents(\$archive . '.source', \$source_hash"));
+check(!in_array(false, $at, true) && $at[0] < $at[1] && $at[1] < $at[2],
+	'the old source record goes before the new archive comes, and the new one is written after: a kill in between leaves none', json_encode($at));
 
 section('A build owed and not done fails, and changes nothing');
 

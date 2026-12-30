@@ -2,6 +2,7 @@
 /**
  * ManagementJob - A queued, running, or completed server management operation.
  *
+ * @version 1.55 - publish_upgrade has a claim budget above its two hours
  * @version 1.54 - build_own_agent has a claim budget above its fifteen minutes; rerun() makes a publish, and
  *                 the agent's own build, through ApplyAndPublish like a first press: one at a time, the agent
  *                 first (a re-run of a publish used to be queued beside one already under way)
@@ -276,11 +277,12 @@ class ManagementJob extends SystemBase {
 		// free the node for a second job mid-deploy, which is the worst
 		// moment on the list to do it twice.
 		'apply_update'          => 4200,
-		// 20m + slack. The management node's own release build: the deploy
-		// gate, an agent cross-compile when its source moved, the archives,
-		// the signed manifests. Failing one mid-run would free the node for a second
+		// 2h + slack. The management node's own release build: the deploy
+		// gate, an agent cross-compile when its source moved, the site container
+		// engine when its pins changed (the long one), the archives, the signed
+		// manifests. Failing one mid-run would free the node for a second
 		// publish of the same number over the first.
-		'publish_upgrade'       => 1500,
+		'publish_upgrade'       => 7500,
 		// 15m + slack. This site's agent compiling itself: seconds from a warm
 		// cache, the compiler and every module fetched first from a cold one.
 		// Failing it mid-run would hand the publish queued behind it to an

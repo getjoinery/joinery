@@ -24,6 +24,10 @@
  *   hash: nothing changes, ENGINE stays byte-identical.
  * - ENGINE records this source, the archive is gone from static_files but the
  *   build cache holds it with the hash: it is copied back, ENGINE unchanged.
+ * - The build cache holds an engine built from this source that ENGINE does
+ *   not name (a publish that built it and then stopped, such as one that put
+ *   ENGINE back because a commit landed meanwhile): reused, not built again;
+ *   copied to static_files, ENGINE rewritten.
  * - Otherwise a build is owed: built in the root into the cache, copied to
  *   static_files, ENGINE rewritten.
  * - Owed and not done (no build root, a failed build, an archive that is not
@@ -42,6 +46,8 @@
  *
  * publish() never throws; it reports a status and the caller decides.
  *
+ * @version 1.3 - an engine the cache holds for this source is reused: a commit landing during a long build no
+ *                longer costs the publish the same build again
  * @version 1.2 - writes in static_files/ as the web user, whose folder it is (WebFolder)
  * @version 1.1 - comments: what root does in the build root, and what the build's own account does
  * @version 1.0
@@ -121,10 +127,20 @@ class SiteEnginePublisher {
 			return $result(self::STATUS_FAILED, $msg);
 		}
 
-		// Past this point a build is owed: ENGINE does not describe a published
-		// engine built from this source.
+		// Past this point ENGINE does not describe a published engine built from
+		// this source. A publish that built one and then stopped (a commit landed
+		// meanwhile, so it put ENGINE back) left it in the cache; without one a
+		// build is owed.
 		try {
-			$say('Site engine: building (' . ($stamp === null ? 'no engine recorded' : ($stamp['source_sha256'] !== $source_hash ? 'versions.env or build.sh changed' : 'the recorded archive is gone')) . '; about ten minutes)');
+			$kept = self::cachedBuild($cache_dir, $source_hash);
+			if ($kept !== null) {
+				self::place($cache_dir . '/' . $kept['archive'], $static_dir, $kept['archive']);
+				self::writeStamp($src, $source_hash, $kept['archive'], $kept['sha256']);
+				$msg = 'Site engine: ' . $kept['archive'] . ' was built from this source by an earlier publish - taken from the build cache';
+				$say($msg);
+				return $result(self::STATUS_BUILT, $msg, $kept['archive'], $kept['sha256']);
+			}
+			$say('Site engine: building (' . ($stamp === null ? 'no engine recorded' : ($stamp['source_sha256'] !== $source_hash ? 'versions.env or build.sh changed' : 'the recorded archive is gone')) . '; ten minutes with two processors, longer with one)');
 			if (!is_dir($cache_dir) && !@mkdir($cache_dir, 0755, true)) {
 				throw new Exception('cannot create the build cache ' . $cache_dir);
 			}
@@ -146,18 +162,28 @@ class SiteEnginePublisher {
 					throw new Exception($name . ' does not match the SHA-256 its build wrote beside it');
 				}
 				$archive = $cache_dir . '/' . $name;
+				// The build reads the files itself, minutes after the hash above was
+				// taken: changed in between, this engine is not what the hash says.
+				if (self::sourceHash($src) !== $source_hash) {
+					throw new Exception('versions.env or build.sh changed while the engine was being built; publish again');
+				}
+				// A version rebuilt from other source keeps its name: the record of
+				// the old source goes before the new archive comes.
+				if (is_file($archive . '.source') && !unlink($archive . '.source')) {
+					throw new Exception('cannot remove the old source hash of ' . $name . ' from the build cache');
+				}
 				if (!rename($build_dir . '/' . $name . '.sha256', $archive . '.sha256') || !rename($build_dir . '/' . $name, $archive)) {
 					throw new Exception('cannot move ' . $name . ' into the build cache');
+				}
+				// The source it was built from, so a later publish can take it.
+				if (@file_put_contents($archive . '.source', $source_hash . "\n") === false) {
+					throw new Exception('cannot record the source hash of ' . $name . ' in the build cache');
 				}
 			} finally {
 				exec('rm -rf ' . escapeshellarg($build_dir));
 			}
 			self::place($archive, $static_dir, $name);
-			$stamp_path = $src . '/' . self::STAMP_FILE;
-			if (file_put_contents($stamp_path . '.new', self::stampText($source_hash, $name, $sha)) === false
-				|| !chmod($stamp_path . '.new', 0644) || !rename($stamp_path . '.new', $stamp_path)) {
-				throw new Exception('cannot write ' . self::STAMP_FILE);
-			}
+			self::writeStamp($src, $source_hash, $name, $sha);
 			$msg = 'Site engine: built ' . $name . ' (' . round(filesize($archive) / 1048576, 1) . ' MB), published to ' . self::STATIC_SUBDIR;
 			$say($msg);
 			return $result(self::STATUS_BUILT, $msg, $name, $sha);
@@ -283,6 +309,35 @@ class SiteEnginePublisher {
 		return "# Written by the publish (SiteEnginePublisher): the engine this tree's hosts install,\n"
 			. "# published beside the release under static_files/site_engine/. Do not edit.\n"
 			. "source_sha256={$source_hash}\narchive={$archive}\nsha256={$sha}\n";
+	}
+
+	/** Write ENGINE, in one rename. */
+	protected static function writeStamp($src, $source_hash, $archive, $sha) {
+		$stamp_path = $src . '/' . self::STAMP_FILE;
+		if (file_put_contents($stamp_path . '.new', self::stampText($source_hash, $archive, $sha)) === false
+			|| !chmod($stamp_path . '.new', 0644) || !rename($stamp_path . '.new', $stamp_path)) {
+			throw new Exception('cannot write ' . self::STAMP_FILE);
+		}
+	}
+
+	/**
+	 * The engine an earlier publish built from this very source and left in the
+	 * cache. Null when there is none, or it does not match its own SHA-256.
+	 *
+	 * @return array{archive:string, sha256:string}|null
+	 */
+	protected static function cachedBuild($cache_dir, $source_hash) {
+		foreach (array_keys(self::archivesIn($cache_dir)) as $name) {
+			$archive = rtrim($cache_dir, '/') . '/' . $name;
+			if (trim((string)@file_get_contents($archive . '.source')) !== $source_hash) {
+				continue;
+			}
+			$sha = self::readSidecar($archive);
+			if ($sha !== null && self::fileHas($archive, $sha)) {
+				return array('archive' => $name, 'sha256' => $sha);
+			}
+		}
+		return null;
 	}
 
 	/** Run the build in the owner-made build root. Root enters it; build.sh compiles as its own account. */
