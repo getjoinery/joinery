@@ -23,6 +23,7 @@
  * (tasks/PluginHealthReport.php) and its result recorded, so a management
  * node reads it with the rest of the node's status. See recordFleetReport().
  *
+ * @version 1.12 - a report whose reasons would take it past what the agent carries has the longest cut (fitChecks(), card 375)
  * @version 1.11 - the recorded report carries what the site's local forks lack (ForkSecurity)
  * @version 1.10 - a probe of an IPv6 address connects
  * @version 1.9 - provisioners are contracts.provisioner entries; errorsFor() checks each check at activation; one written wrong shows as a failed check
@@ -334,11 +335,47 @@ class PluginProvisioning {
      */
     public static function recordFleetReport() {
         $previous = self::recordedFleetReport();
-        $report = self::runFleetReport();
+        $report = self::fitChecks(self::runFleetReport());
         $report = self::withForkSecurity($report, ForkSecurity::for_report(
             is_array($previous) && is_array($previous['fork_security'] ?? null) ? $previous['fork_security'] : null,
             (string)$report['checked']));
-        Setting::put(self::FLEET_REPORT_SETTING, json_encode($report));
+        Setting::put(self::FLEET_REPORT_SETTING, self::reportJson($report));
+        return $report;
+    }
+
+    /** A report as it is recorded. A byte that is no text (a program's output in a reason) costs that byte, not the report. */
+    private static function reportJson(array $report): string {
+        return (string)json_encode($report, JSON_INVALID_UTF8_SUBSTITUTE);
+    }
+
+    /**
+     * A report whose checks fit FLEET_REPORT_BYTES_MAX. The longest reasons are
+     * cut, all to one length and no shorter than it takes, and after them the
+     * labels: every check stays, with its state. JSON writes a letter outside
+     * ASCII as six bytes, so fifty full reasons in such letters are 150 KiB. Pure.
+     */
+    public static function fitChecks(array $report): array {
+        $fits = function (array $r) { return strlen(self::reportJson($r)) <= self::FLEET_REPORT_BYTES_MAX; };
+        foreach (array('reason', 'label') as $field) {
+            if ($fits($report)) {
+                return $report;
+            }
+            $cut = function (int $length) use ($report, $field) {
+                foreach ($report['checks'] as $i => $check) {
+                    if (mb_strlen((string)$check[$field]) > $length) {
+                        $report['checks'][$i][$field] = mb_substr((string)$check[$field], 0, $length) . '…';
+                    }
+                }
+                return $report;
+            };
+            $low = 0;
+            $high = max(array_map('mb_strlen', array_column($report['checks'], $field)));
+            while ($low < $high) {
+                $middle = intdiv($low + $high + 1, 2);
+                if ($fits($cut($middle))) { $low = $middle; } else { $high = $middle - 1; }
+            }
+            $report = $cut($low);
+        }
         return $report;
     }
 
@@ -353,7 +390,7 @@ class PluginProvisioning {
             return $report;
         }
         $report['fork_security'] = $section;
-        if (strlen((string)json_encode($report)) > self::FLEET_REPORT_BYTES_MAX) {
+        if (strlen(self::reportJson($report)) > self::FLEET_REPORT_BYTES_MAX) {
             $report['fork_security'] = array('lacking' => array(), 'more' => min(ForkSecurity::MORE_MAX,
                 count((array)($section['lacking'] ?? array())) + (int)($section['more'] ?? 0)));
         }

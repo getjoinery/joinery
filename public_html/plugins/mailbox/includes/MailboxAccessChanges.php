@@ -29,6 +29,7 @@
  * `to={address}` or `address={address}`. alias=0 is a filter for every mailbox in the domain. Never
  * anything from the mail itself.
  *
+ * @version 1.1 - a change made in a Log in as user session names the administrator (card 438)
  * @version 1.0
  */
 
@@ -95,8 +96,9 @@ class MailboxAccessChanges {
 		});
 	}
 
+	/** The person really there: the administrator, in an account they came into with Log in as user. */
 	private static function actor(): int {
-		return intval(SessionControl::get_instance()->get_user_id());
+		return intval(SessionControl::get_instance()->get_user_id(TRUE));
 	}
 
 	/**

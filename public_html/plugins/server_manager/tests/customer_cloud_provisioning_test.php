@@ -27,6 +27,7 @@
  *
  * Run: php plugins/server_manager/tests/customer_cloud_provisioning_test.php
  *
+ * @version 1.16 - a row with no site name is installed under one its domain gives (site_name())
  * @version 1.15 - a create that is never answered: its server is looked for by name before another ask
  * @version 1.14 - its rows are named by harness_fixture_name(), so another run leaves them alone while this one lives
  * @version 1.13 - no root password is handed to the provider or stored; the retire cases are gone and a done provision
@@ -353,6 +354,9 @@ class CustomerCloudProvisioningTest {
 			$label = $shape[0] . '/' . $shape[1];
 			check($ok->get('cvp_status') === 'booting' && is_array($fake->lastCreateOpts),
 				"{$label}: an instance is created and the provision boots", (string)$probe->lastFailReason);
+			// The slug holds dashes, which a server's own name may and a site's may not.
+			$name = $shape[0] === 'bare' ? 'shape-' . $suffix : 'shape_' . $suffix;
+			check($ok->site_name() === $name && $ok->site_agent_name() === $name, "{$label}: with no site name on the row it is {$name}", $ok->site_name());
 			if ($shape[0] === 'bare') {
 				// A machine with no site has no URL for an uptime check; its agent watches it.
 				$bare_ip = '198.51.100.' . random_int(20, 240);

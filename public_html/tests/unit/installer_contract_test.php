@@ -2984,13 +2984,41 @@ check(preg_match('/-q\|--quiet\)\s*\n\s*QUIET_MODE=1/', $install_src) === 1,
 check(preg_match('/Unknown option for site/', $install_src) === 1,
     'and stops on a flag its loop does not know');
 // Docker takes no one-letter container name: site a once built its whole
-// image and then failed at docker run.
-$name_rule = '^[a-z0-9][a-z0-9_-]{1,49}$';
-foreach (array('a' => false, 'sa' => true, 'my-site_2' => true, 'MySite' => false, '-x' => false, str_repeat('s', 51) => false) as $name => $ok) {
+// image and then failed at docker run. The site's database account takes less
+// still, so every name the rule takes is tried on the script that makes it.
+$name_rule = '^[a-z][a-z0-9_]{1,40}$';
+foreach (array('a' => false, 'sa' => true, 'my_site_2' => true, 'my-site' => false, '2site' => false, 'MySite' => false, '-x' => false,
+        str_repeat('s', 41) => true, str_repeat('s', 42) => false) as $name => $ok) {
     check((preg_match('/' . $name_rule . '/', $name) === 1) === $ok, "the site name rule " . ($ok ? 'takes' : 'refuses') . " '{$name}'");
+    if ($ok) {
+        $role_out = array();
+        exec('bash ' . escapeshellarg(dirname(PathHelper::getRootDir()) . '/maintenance_scripts/install_tools/site_db_role.sh')
+            . ' ' . escapeshellarg($name) . ' --print-sql 2>&1', $role_out, $role_rc);
+        check($role_rc === 0, "and '{$name}' can have a database account of its own", implode(' ', array_slice($role_out, 0, 2)));
+    }
 }
+check(strpos((string)file_get_contents(PathHelper::getIncludePath('plugins/server_manager/includes/ManagedSiteDraft.php')),
+    "const SITENAME_REGEX = '/" . $name_rule . "/D';") !== false,
+    'the site forms and orders of a management node hold a name to the same rule');
 check(strpos($install_src, '[[ "$SITENAME" =~ ' . $name_rule . ' ]]') !== false,
     'site refuses a name outside that rule before anything is installed');
+// The test site beside a site is <name>_test, with an account of its own.
+$role_sql = function (string $name): bool {
+    exec('bash ' . escapeshellarg(dirname(PathHelper::getRootDir()) . '/maintenance_scripts/install_tools/site_db_role.sh')
+        . ' ' . escapeshellarg($name) . ' --print-sql > /dev/null 2>&1', $none, $rc);
+    return $rc === 0;
+};
+check(preg_match('/"\$WITH_TEST_SITE" = true \] && \[ "\$\{#SITENAME\}" -gt (\d+) \]/', $install_src, $m) === 1
+    && $role_sql(str_repeat('s', (int)$m[1]) . '_test') && !$role_sql(str_repeat('s', (int)$m[1] + 1) . '_test'),
+    'a site with a test site has a name its test site can have too');
+// The StackScript makes the name from the domain: its own lines, run on domains.
+$stack_src = (string)file_get_contents(dirname(PathHelper::getRootDir()) . '/maintenance_scripts/install_tools/linode_stackscript.sh');
+preg_match('/^if \[ -n "\$DOMAIN" \]; then\n    SITENAME=.*?^SITENAME="\$\{SITENAME:0:41\}"$/ms', $stack_src, $m);
+$made = array();
+foreach (array('my-shop.example.com', '1shop.com', 'x.com', str_repeat('a', 60) . '.com', '9' . str_repeat('b', 60) . '.com', '') as $domain) {
+    $made[] = trim((string)shell_exec('DOMAIN=' . escapeshellarg($domain) . ' LINODE_ID=1234567 bash -c ' . escapeshellarg(($m[0] ?? 'exit') . "\n" . 'printf %s "$SITENAME"')));
+}
+check(count(preg_grep('/' . $name_rule . '/D', $made)) === 6, 'and the name the StackScript makes from a domain is always one it takes', implode(', ', $made));
 // A bare install's site name is the node slug the Install form derives from
 // the display name; one character would be refused after the machine is made.
 $form_src = (string)file_get_contents(PathHelper::getIncludePath('plugins/server_manager/views/admin/install_node_form.php'));
@@ -4824,7 +4852,7 @@ check($b1_dirs !== false && $b1_dirs < strpos($init_src_b1, 'site_data_on_data_r
 check(preg_match('/if \[\[ \"\$\{PROXY\}\" == 0 \]\] && ! vhost_is_companion_test_site "\$\{SITE_ROOT\}"; then\s+mkdir -p "\$\{SITE_ROOT\}_test\/public_html"/', $render_src_b1) === 1,
     'and render_vhost.sh likewise');
 $inst_b1 = (string)file_get_contents($tools_dir . '/install.sh');
-$name_check = strpos($inst_b1, 'if ! [[ "$SITENAME" =~ ^[a-z0-9][a-z0-9_-]{1,49}$ ]]; then');
+$name_check = strpos($inst_b1, 'if ! [[ "$SITENAME" =~ ^[a-z][a-z0-9_]{1,40}$ ]]; then');
 $companion_refusal = strpos($inst_b1, 'if [[ "$SITENAME" == *_test && -f "/var/www/html/${SITENAME%_test}/config/Globalvars_site.php" ]]; then');
 check($name_check !== false && $companion_refusal !== false && $companion_refusal > $name_check
     && $companion_refusal < strpos($inst_b1, 'No database password is needed', $name_check),

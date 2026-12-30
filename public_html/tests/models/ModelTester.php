@@ -944,7 +944,7 @@ class ModelTester {
                 } elseif (!empty($s['unique']) || isset($composite[$f])) {
                     preg_match('/\((\d+)\)/', $type, $m);
                     $max_length = isset($m[1]) ? (int)$m[1] : 255;
-                    $data[$f] = substr('mt_' . str_replace('.', '', uniqid('', true)), 0, $max_length);
+                    $data[$f] = self::unique_text($max_length);
                 }
             }
 
@@ -965,6 +965,23 @@ class ModelTester {
         } finally {
             unset(self::$fk_creation_stack[$target_class]);
         }
+    }
+
+    /** @var int|null the last number unique_text() gave out for a narrow column */
+    private static $narrow_number = null;
+
+    /**
+     * A text no other call of this process returns, at most $max_length long. The
+     * clock's digits that differ between two calls are the last ones, so a
+     * column too narrow for them (an airport's three-letter code) gets a count
+     * in letters and digits instead, from a chance start.
+     */
+    public static function unique_text(int $max_length): string {
+        if ($max_length >= 16) {   // 'mt_' and the clock to the microsecond
+            return substr('mt_' . str_replace('.', '', uniqid('', true)), 0, $max_length);
+        }
+        self::$narrow_number = (self::$narrow_number ?? random_int(0, 36 ** 9)) + 1;
+        return substr(str_pad(base_convert((string)self::$narrow_number, 10, 36), $max_length, '0', STR_PAD_LEFT), -$max_length);
     }
 
     /**
@@ -1197,7 +1214,7 @@ class ModelTester {
         // Unique fields lead with a per-run unique value so a deterministic
         // pattern can never collide with residue or real data.
         if (is_array($spec) && !empty($spec['unique'])) {
-            array_unshift($patterns, substr('mt_' . str_replace('.', '', uniqid('', true)), 0, $max_length));
+            array_unshift($patterns, self::unique_text($max_length));
         }
 
         // Use index to select or generate

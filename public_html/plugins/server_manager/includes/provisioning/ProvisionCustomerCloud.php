@@ -40,6 +40,7 @@
  * server without one, so the driver makes one for that call and forgets it;
  * nobody holds it. The first boot turns SSH password login off.
  *
+ * @version 2.41 - the site's name is CustomerCloudProvision::site_name(), as in the server's own install
  * @version 2.40 - an order whose create was never answered looks for its server by name before it asks again: its own is taken
  *                 on, one that is not certainly its own stops the order with an alert naming it (server_already_made)
  * @version 2.39 - the alert emails are plain text whatever a name or a provider answer holds (EmailSender::sendText())
@@ -646,7 +647,7 @@ class ProvisionCustomerCloud {
 		$slug         = $provision->get('cvp_slug');
 		$docker_mode  = $provision->get('cvp_docker_mode')  ?: 'docker';
 		$install_mode = $provision->get('cvp_install_mode') ?: 'fresh';
-		$sitename     = $provision->get('cvp_sitename')     ?: $slug;
+		$sitename     = $provision->site_name();
 		$port         = (int)($provision->get('cvp_port')   ?: 8080);
 		$is_bare      = ($install_mode === 'bare');
 

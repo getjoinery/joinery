@@ -31,6 +31,8 @@
  * ONE STORE PER DATABASE. The live and the test database each have their
  * own file, so a check against one never resolves an entry of the other.
  *
+ * @version 1.7 - processes that make the store at the same moment wait for each other
+ *   (useWriteAheadLog()); a database name may hold a hyphen
  * @version 1.6 - putProof() drops spent and expired proof records and keeps at most $max_open per
  *   credential (reviewer2 WP2 B3)
  * @version 1.5 - address_of: the address listed for each mailbox
@@ -48,6 +50,9 @@ class FortressAnchorStore {
 	const DELETED = '-deleted-';
 
 	const BUSY_TIMEOUT_MS = 5000;
+
+	/** SQLite's code for 'database is locked'. */
+	const SQLITE_BUSY = 5;
 
 	/** @var SQLite3 */
 	private $db;
@@ -86,7 +91,8 @@ class FortressAnchorStore {
 	}
 
 	public static function pathFor(string $database): string {
-		if (!preg_match('/^[A-Za-z0-9_]{1,63}$/', $database)) {
+		// A name that cannot leave the folder; an older site's may hold a hyphen.
+		if (!preg_match('/^[A-Za-z0-9_][A-Za-z0-9_-]{0,62}$/D', $database)) {
 			throw new RuntimeException('FortressAnchorStore: unexpected database name.');
 		}
 		return rtrim((string)PathHelper::getSiteRoot(), '/') . '/' . self::DIR . '/' . $database . '.sqlite';
@@ -129,7 +135,7 @@ class FortressAnchorStore {
 			// and the CLI run as different users and open each other's.
 			@chmod($path, 0660);
 		}
-		$this->db->exec('PRAGMA journal_mode = WAL');
+		$this->useWriteAheadLog();
 		$this->db->exec('PRAGMA synchronous = FULL');
 		$this->db->exec('CREATE TABLE IF NOT EXISTS retired (h TEXT PRIMARY KEY, at INTEGER NOT NULL)');
 		$this->db->exec('CREATE TABLE IF NOT EXISTS pending (id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -144,6 +150,29 @@ class FortressAnchorStore {
 		$this->db->exec('CREATE TABLE IF NOT EXISTS address_of (row_id INTEGER PRIMARY KEY, h TEXT NOT NULL)');
 		$this->db->exec('CREATE TABLE IF NOT EXISTS drains (fact TEXT NOT NULL, row_id INTEGER NOT NULL, at INTEGER NOT NULL,
 			PRIMARY KEY (fact, row_id))');
+	}
+
+	/**
+	 * Write-ahead logging, so a check never waits for a write. SQLite does not
+	 * wait its busy time for this one statement: it reads the file, then writes
+	 * in it, and while another process is writing in the file it has just made
+	 * the answer is 'database is locked' at once, and the write this store was
+	 * opened for would be lost. So it is asked again until that time is up. In a
+	 * file that has it already it changes nothing.
+	 */
+	private function useWriteAheadLog(): void {
+		$until = microtime(true) + self::BUSY_TIMEOUT_MS / 1000;
+		while (true) {
+			try {
+				$this->db->exec('PRAGMA journal_mode = WAL');
+				return;
+			} catch (\Exception $e) {
+				if ($this->db->lastErrorCode() !== self::SQLITE_BUSY || microtime(true) >= $until) {
+					throw $e;
+				}
+				usleep(random_int(1000, 10000));
+			}
+		}
 	}
 
 	public function path(): string {

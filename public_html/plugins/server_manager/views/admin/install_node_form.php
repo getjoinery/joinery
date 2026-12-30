@@ -12,6 +12,7 @@
  * create. It is enrolled from its own Admin → System → Management Node page
  * and added on the Connect Site page.
  *
+ * @version 1.26 - a site name starts with a letter and is at most 41 characters (ManagedSiteDraft::SITENAME_REGEX)
  * @version 1.25 - the intro says nobody holds the new server's root password
  * @version 1.24 - a Starter host on a plan under 4 GB is refused, naming the plan (ManagedHost::starter_plan_refusal)
  * @version 1.23 - the intro and the beta help say the server installs itself and its root password is console-only
@@ -81,8 +82,8 @@ if ($_POST && isset($_POST['mgn_name'])) {
 		if (!$is_bare) {
 			if (!$sitename) {
 				$field_errors['sitename'] = 'Site name is required.';
-			} elseif (!preg_match('/^[a-z0-9_]{2,50}$/', $sitename)) {
-				$field_errors['sitename'] = 'Lowercase letters, numbers, and underscores only, 2 to 50 of them.';
+			} elseif (!preg_match(ManagedSiteDraft::SITENAME_REGEX, $sitename)) {
+				$field_errors['sitename'] = 'Lowercase ' . ManagedSiteDraft::SITENAME_RULE . '.';
 			}
 			if ($docker_mode !== 'docker' && $docker_mode !== 'bare-metal') {
 				$field_errors['docker_mode'] = 'Choose Docker or Bare-metal.';
@@ -298,7 +299,7 @@ echo '<div id="site_fields">';
 $formwriter->textinput('sitename', 'Site Name', [
 	'required'    => true,
 	'placeholder' => 'e.g., mysite',
-	'helptext'    => 'Becomes the DB name and /var/www/html/SITENAME/. Lowercase letters, numbers, underscores.',
+	'helptext'    => 'Becomes the DB name and /var/www/html/SITENAME/: lowercase ' . ManagedSiteDraft::SITENAME_RULE . '.',
 ]);
 $formwriter->radioinput('docker_mode', 'Deployment Mode', [
 	'required' => true,

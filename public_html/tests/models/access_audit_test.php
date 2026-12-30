@@ -4,11 +4,14 @@
  * tier: test-db
  * env: dev-only
  * needs: [test-db]
+ * covers: [includes/Access.php]
  */
 /**
  * Access::decide() records what the audit is for (spec declared_permissions 3.6):
  * a signed-in user refused, allowed work that needs 9 or more, and any use of
  * the keys class. An anonymous refusal and ordinary allowed work write nothing.
+ * In a session that Log in as user moved into an account, the row names the
+ * administrator, and the note the account.
  *
  * Run: php tests/run.php --filter=access_audit
  *
@@ -80,5 +83,22 @@ check(count($rows) === 3 && count(array_filter($rows, function ($r) { return $r[
 	'three access_granted rows', json_encode($rows));
 check(isset($rows[1]) && strpos($rows[1]['evl_note'], 'level 10 (needs 10, has 10)') === 0,
 	'a level reads as a level', $rows[1]['evl_note'] ?? '');
+
+section('in a Log in as user session the administrator is named');
+$admin = make_user(strtoupper(LibraryFunctions::random_string(6)) . 'AB', 10);
+$session = SessionControl::get_instance();
+$session->set_api_user($user->key, 8);
+$mark = aa_mark();
+check(Access::person((int)$user->key) === (int)$user->key && Access::decide('keys:write') === false, 'signed in as themselves, an 8 is refused');
+check(count(aa_rows($user->key, $mark)) === 1, 'and the row is theirs');
+$session->set_initial_user_id((int)$admin->key);   // what Log in as user leaves on the session
+$mark = aa_mark();
+check(Access::decide('keys:write') === false, 'the same refusal, with an administrator in the account');
+$rows = aa_rows($admin->key, $mark);
+check(count($rows) === 1 && preg_match('/^keys:write \(needs 10, has 8\) .* as user ' . (int)$user->key . '$/', $rows[0]['evl_note']) === 1,
+	'the row names the administrator, the note the account', json_encode($rows));
+check(aa_rows($user->key, $mark) === array(), 'and none names the member');
+check(Access::person((int)$admin->key) === (int)$admin->key && Access::person(0) === 0, 'an account this session is not in stays itself');
+$session->clear_api_user();
 
 harness_finish();

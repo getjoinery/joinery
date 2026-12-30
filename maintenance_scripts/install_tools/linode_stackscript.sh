@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+#VERSION 2.8 - the site name made from the domain is always one install.sh takes: 2 to 41 characters (card 444)
 #VERSION 2.7 - two A records of one name no longer stop the install now and then
 #VERSION 2.6 - The closing summary says SSH login is off for every account (install.sh server's default).
 #VERSION 2.5 - With the certificate deferred, the summary says the site can be signed in to now at the
@@ -185,7 +186,8 @@ DOMAIN="${DOMAIN#www.}"
 #
 # It names the web root and the Postgres database and is invisible to the
 # deployer, so it is derived rather than asked. Postgres wants something that
-# starts with a letter and holds no punctuation.
+# starts with a letter and holds no punctuation, and install.sh takes 2 to 41
+# characters.
 
 if [ -n "$DOMAIN" ]; then
     SITENAME=$(echo "$DOMAIN" | cut -d. -f1 | tr '[:upper:]' '[:lower:]' | tr -cd 'a-z0-9')
@@ -194,8 +196,9 @@ else
     SITENAME="joinery$(printf '%s' "${LINODE_ID:-}" | tr -cd '0-9')"
 fi
 case "$SITENAME" in
-    ''|[0-9]*) SITENAME="joinery${SITENAME}" ;;
+    ''|?|[0-9]*) SITENAME="joinery${SITENAME}" ;;
 esac
+SITENAME="${SITENAME:0:41}"
 
 say "Installing Joinery as $SITENAME"
 if [ -n "$DOMAIN" ]; then

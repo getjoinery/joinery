@@ -12,6 +12,8 @@
  *   server_manager_getjoinery_api_secret_key
  *   server_manager_provisioning_domain_question_id
  *
+ * @version 1.10 - an order's site gets a name of its own: the node slug it took holds hyphens, and the install stopped
+ *               half way, at the database account (card 444)
  * @version 1.9 - the connect email ends with this site's own name and support address
  * @version 1.8 - a paid order whose product is not a hosting product is named in the run's message, not an error
  *               on every run; a product that cannot be read stays an error (reviewer2 F2-7)
@@ -165,6 +167,7 @@ class PollHostingOrders {
 				$provision->set('cvp_usr_user_id', $user_id);
 				$provision->set('cvp_domain',      $domain);
 				$provision->set('cvp_slug',        $slug);
+				$provision->set('cvp_sitename',    ManagedSiteDraft::default_sitename($domain));
 				$provision->set('cvp_hosting_mode', $hosting_mode);
 				$provision->set('cvp_buyer_email', $admin_email);
 				$provision->set('cvp_buyer_name',  $user_name);

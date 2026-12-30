@@ -15,6 +15,8 @@
  *    gets nothing back and no row. The message's sealed owner is a holder too.
  *  - A list page over a mailbox the viewer holds no grant on: one row per
  *    mailbox, with the previewed ids. A download started: one row, the count.
+ *  - An administrator who came into the holder's account with Log in as user is
+ *    written down under their own name, whatever the account holds.
  *  - The row still lands when the process is hot (sealed content was opened)
  *    and the id list is longer than the egress guard's threshold.
  *  - parseNote() reads every note back; forMailbox() finds the mailbox's rows
@@ -198,5 +200,56 @@ check(count(array_unique(array_column($reads, 'viewer_id'))) === 1 && $reads[0][
 	'all by the level-10 viewer');
 check(MailboxReadAudit::forMailbox($alias_id, 0) === array() || count(MailboxReadAudit::forMailbox($alias_id, 1)) === 4,
 	'the window is in days (today\'s reads are within one day)');
+
+// ---------------------------------------------------------------------------
+section('an administrator in the holder\'s account is written down, not the holder');
+
+$visitor = make_user('RdAuV' . $suffix, 10);
+$vid = (int)$visitor->key;
+$session = SessionControl::get_instance();
+$session->set_api_user($hid);
+$holder_svc->getThread($alias_id, $thread1);
+check($rows_for($hid) === array(), 'the holder, signed in as themselves, writes no row (precondition)');
+$session->set_initial_user_id($vid);   // what Log in as user leaves on the session
+$holder_svc->getThread($alias_id, $thread1);
+$holder_svc->listThreads($alias_id, array(), 1, 50);
+MailboxReadAudit::mailbox(MailboxViewer::forUser($hid, 0), MailboxReadAudit::SURFACE_EXPORT, $alias_id, 2);
+$rows = $rows_for($vid);
+check(array_map(function ($n) { return MailboxReadAudit::parseNote($n)['surface']; }, $rows) === array('thread', 'list', 'export'),
+	'the thread, the list and the download, one row each, under the administrator', implode(' | ', $rows));
+check($rows_for($hid) === array(), 'and none under the holder');
+check(count(array_filter(MailboxReadAudit::forMailbox($alias_id), function ($r) use ($vid) { return $r['viewer_id'] === $vid; })) === 3,
+	'so the holder\'s list of who has looked shows them');
+// A download the holder asked for themselves, taken by the administrator. It ends
+// the request that sends it, so it runs in a process of its own.
+$run = new MailExportRun(NULL);
+$run->set('mxr_iea_inbound_email_alias_id', $alias_id);
+$run->set('mxr_usr_user_id', $hid);
+$run->set('mxr_state', MailExportRun::STATE_READY);
+$run->set('mxr_total', 2);
+SystemBase::server_initiated_write(function () use ($run) { $run->save(); });
+harness_register_row('mxr_mail_export_runs', 'mxr_mail_export_run_id', (int)$run->key);
+$take = function (?int $behind) use ($run, $hid): string {
+	$code = 'require ' . var_export(PathHelper::getIncludePath('includes/PathHelper.php'), true) . ';'
+		. 'require_once PathHelper::getIncludePath("plugins/mailbox/logic/profile_export_download_logic.php");'
+		. '$s = SessionControl::get_instance(); $s->set_api_user(' . $hid . ');'
+		. ($behind ? '$s->set_initial_user_id(' . $behind . ');' : '')
+		. '$r = profile_export_download_logic(array("run_id" => ' . (int)$run->key . ')); echo "REFUSED " . json_encode($r->data);';
+	return (string)shell_exec(escapeshellarg(PHP_BINARY) . ' -r ' . escapeshellarg($code) . ' 2>&1');
+};
+$sent = $take(null);
+check(strncmp($sent, "PK", 2) === 0 && $rows_for($hid) === array(), 'the holder takes their own download: no row', bin2hex(substr($sent, 0, 8)));
+$sent = $take($vid);
+$f = MailboxReadAudit::parseNote($rows_for($vid)[3] ?? '');
+check(strncmp($sent, "PK", 2) === 0 && ($f['surface'] ?? null) === MailboxReadAudit::SURFACE_EXPORT && ($f['count'] ?? null) === 2,
+	'the administrator takes it: written down, with the count', json_encode($f) . ' ' . bin2hex(substr($sent, 0, 8)));
+$own = new InboundEmailMailboxGrant(NULL);
+$own->set('ieg_iea_inbound_email_alias_id', $alias_id);
+$own->set('ieg_usr_user_id', $vid);
+SystemBase::server_initiated_write(function () use ($own) { $own->save(); });
+harness_register_row('ieg_inbound_email_mailbox_grants', 'ieg_inbound_email_mailbox_grant_id', (int)$own->key);
+$holder_svc->getThread($alias_id, $thread1);
+check(count($rows_for($vid)) === 4, 'an administrator who holds the mailbox too is a holder: no new row');
+$session->clear_api_user();
 
 harness_finish();

@@ -21,6 +21,8 @@
  *
  * Run: php tests/unit/root_request_test.php
  *
+ * @version 1.15 - the stand-in site is harness_owned_scratch_dir(): under cache/, which the web user owns on a real
+ *                site, the runner's tree check rightly runs nothing
  * @version 1.14 - removing a plugin takes the copy kept when it was replaced
  * @version 1.13 - seventeen kinds: remove_theme, a deleted theme's files, on the checks a plugin's removal asks and
  *                never the active theme or the applied look; a name ending in a line break is no name
@@ -586,8 +588,9 @@ section('The runner carries requests out, and refuses what it does not know');
 
 // Executed, not read: a scratch site with its own queue, the runner's root gate
 // stripped so the harness can drive it, and a stand-in for the dispatcher so
-// nothing real is installed.
-$site = harness_scratch_dir('root_request_site');
+// nothing real is installed. It is this user's own, outside the site's cache/: the
+// runner refuses a site below a folder the web server's account owns.
+$site = harness_owned_scratch_dir('root_request_site');
 foreach (array('/public_html/plugins', '/public_html/utils', '/config',
                '/cache/root_requests', '/logs', '/maintenance_scripts/install_tools') as $sub) {
 	@mkdir($site . $sub, 0700, true);

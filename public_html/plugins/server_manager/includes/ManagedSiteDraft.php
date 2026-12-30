@@ -21,6 +21,7 @@
  * registration phase, which already refuses to buy from anything but a paid
  * row.
  *
+ * @version 1.24 - a site name is at most 41 characters, what its database account takes (card 444)
  * @version 1.23 - prices read /month (and /year) after the amount, not a month
  * @version 1.22 - store links built with PluginHelper::url(), shown only while the store answers them
  * @version 1.21 - a Managed site is built with its own mail server and receives at its own domain, as a site on its buyer's Linode does
@@ -158,8 +159,17 @@ class ManagedSiteDraft {
 			)),
 	);
 
-	/** What a site's internal name may look like: the install directory and database name. */
-	const SITENAME_REGEX = '/^[a-z][a-z0-9_]{1,49}$/';
+	/**
+	 * What a site's internal name may look like: its folder, container, database
+	 * and, behind joinery_, database account. The same rule as install.sh's; the
+	 * narrowest of its steps is the account (site_db_role.sh).
+	 */
+	const SITENAME_REGEX = '/^[a-z][a-z0-9_]{1,40}$/D';
+
+	const SITENAME_MAX_LENGTH = 41;
+
+	/** The rule in words, for a form. */
+	const SITENAME_RULE = 'letters, digits and underscores only, starting with a letter, 2 to 41 characters';
 
 	/** The node slug column (cvp_slug, mgn slug) is varchar(50); a slug is the domain with dots as dashes. */
 	const SLUG_MAX_LENGTH = 50;
@@ -293,6 +303,7 @@ class ManagedSiteDraft {
 		return false;
 	}
 
+	/** The name a site at $domain gets when nobody chose one: always one SITENAME_REGEX takes. */
 	public static function default_sitename(string $domain): string {
 		$label = explode('.', strtolower(trim($domain)))[0] ?? '';
 		$label = preg_replace('/[^a-z0-9_]/', '_', $label);
@@ -300,7 +311,7 @@ class ManagedSiteDraft {
 		if (strlen($label) < 2 || !preg_match('/^[a-z]/', $label)) {
 			$label = 'site' . ($label === '' ? '' : '_' . $label);
 		}
-		return substr($label, 0, 50);
+		return substr($label, 0, self::SITENAME_MAX_LENGTH);
 	}
 
 	/** The node slug the pipeline derives from a domain — the same rule fulfilment used. */
@@ -407,8 +418,7 @@ class ManagedSiteDraft {
 			$sitename = self::default_sitename($domain);
 		}
 		if ($sitename !== '' && !preg_match(self::SITENAME_REGEX, $sitename)) {
-			$errors[] = 'The site name is used internally as a folder and database name: letters, digits '
-				. 'and underscores only, starting with a letter, 2 to 50 characters.';
+			$errors[] = 'The site name is used internally as a folder and database name: ' . self::SITENAME_RULE . '.';
 		}
 
 		$regions = self::regions();

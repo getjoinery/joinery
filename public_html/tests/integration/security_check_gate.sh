@@ -2,6 +2,7 @@
 # @joinery-test
 # name: security_check
 # tier: safe
+# slow: true
 # parallel: true
 # env: any
 # needs: []

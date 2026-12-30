@@ -2,6 +2,7 @@
 # @joinery-test
 # name: container_inventory
 # tier: safe
+# slow: true
 # parallel: true
 # env: any
 # needs: []

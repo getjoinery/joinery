@@ -6,7 +6,7 @@
 # env: dev-only
 # needs: []
 # timeout: 120
-# covers: [maintenance_scripts/sysadmin_tools/remove_account.sh, maintenance_scripts/sysadmin_tools/host_runner_lock.sh, maintenance_scripts/install_tools/install.sh, maintenance_scripts/install_tools/_site_run_spec.sh, maintenance_scripts/install_tools/_site_engine.sh, maintenance_scripts/sysadmin_tools/remove_site_certificate.sh, maintenance_scripts/install_tools/_pg_admin.sh, maintenance_scripts/install_tools/_config_value.php]
+# covers: [maintenance_scripts/sysadmin_tools/remove_account.sh, maintenance_scripts/sysadmin_tools/host_runner_lock.sh, maintenance_scripts/sysadmin_tools/recreate_site.sh, maintenance_scripts/install_tools/install.sh, maintenance_scripts/install_tools/_site_run_spec.sh, maintenance_scripts/install_tools/_site_engine.sh, maintenance_scripts/sysadmin_tools/remove_site_certificate.sh, maintenance_scripts/install_tools/_pg_admin.sh, maintenance_scripts/install_tools/_config_value.php]
 #
 # remove_account.sh is the tested host teardown that the Server Manager
 # decommission_node job ships and runs to permanently delete a site. What makes
@@ -419,6 +419,41 @@ wait "$HOLDER"
 chk "I: a converger run that will not finish refuses the removal" \
     "$rc|$(echo "$out" | grep -c 'host runner lock is held.*Nothing was removed')" "1|1"
 chk "I: and nothing was removed" "$(there /var/www/html/eye/config/Globalvars_site.php):$(logged '^a2dissite')" "yes:0"
+
+# --- I2: a container site is not removed while recreate_site.sh replaces its
+# --- container, and none is replaced while it is being removed: one lock.
+reset
+container_site ivy
+LOCK="$T/fs/run/joinery/recreate.ivy.lock"
+mkdir -p "$(dirname "$LOCK")"
+( exec 8>>"$LOCK"; flock 8; touch "$D/holding"; while [ ! -e "$D/let_go" ]; do sleep 0.05; done ) &
+HOLDER=$!
+for _ in $(seq 1 100); do [ -e "$D/holding" ] && break; sleep 0.05; done
+before="$(cat "$D"/{containers,volumes,networks,images} | cksum)"
+out="$(run ivy)"; rc=$?
+chk "I2: a site whose container is being replaced is not removed, and that is said" \
+    "$rc|$(echo "$out" | grep -c "container of 'ivy' is being made, replaced or removed by another run.*Nothing was removed")|$(echo "$out" | grep -cE '^(DECOMMISSION_VERIFIED|REMOVE_ACCOUNT)')" "1|1|0"
+chk "I2: and nothing of it changed" \
+    "$([ "$(cat "$D"/{containers,volumes,networks,images} | cksum)" = "$before" ] && echo same)|$(there /etc/joinery/sites/ivy/run_spec)|$(there /etc/apache2/sites-available/ivy.conf)|$(logged '^\(stop\|rm\|rmi\) ')" "same|yes|yes|0"
+out="$( { run ivy; echo "rc=$?"; } 5>>"$LOCK" )"
+chk "I2: a caller that has the lock's file open and does not hold it is refused too" \
+    "$(echo "$out" | grep -c 'by another run')|$(echo "$out" | tail -n 1)" "1|rc=1"
+touch "$D/let_go"; wait "$HOLDER"
+# As install.sh does it: it holds the lock on 5 and runs this script.
+out="$( { flock -n 5 && run ivy; echo "rc=$?"; } 5>>"$LOCK" )"
+chk "I2: a caller that holds the lock itself is not refused (install.sh, after a copy that failed)" \
+    "$(echo "$out" | grep -c '^DECOMMISSION_VERIFIED ivy$')|$(echo "$out" | tail -n 1)" "1|rc=0"
+reset
+container_site ivy
+cp "$BIN/a2dissite" "$T/a2dissite.kept"
+printf '#!/bin/bash\nflock -n "%s" true && echo free >> "%s/lockseen" || echo held >> "%s/lockseen"\n' "$LOCK" "$D" "$D" > "$BIN/a2dissite"
+out="$(run ivy)"; rc=$?
+chk "I2: the lock is held while the site goes, and free afterwards" \
+    "$rc|$(sort -u "$D/lockseen" 2>/dev/null)|$(flock -n "$LOCK" true && echo free)" "0|held|free"
+mv "$T/a2dissite.kept" "$BIN/a2dissite"
+grep -q 'recreate\.\${SITENAME}\.lock' "$INSTALL_SH" && grep -q 'exec 5>>"\$RLOCK"' "$INSTALL_SH" \
+    && grep -q 'recreate\.\${SITE}\.lock' "$(dirname "$SCRIPT")/recreate_site.sh" && same=yes || same=no
+chk "I2: install.sh and recreate_site.sh take the lock of the same name" "$same" "yes"
 
 # --- J (B97): the machine's host converger, when its unit runs for this site,
 # --- goes with it; the agent's support bundle installs the machine's own.

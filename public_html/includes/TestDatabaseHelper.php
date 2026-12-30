@@ -10,6 +10,8 @@
  *   TestDatabaseHelper::copy('structure');       // Rebuild (schema + reference data)
  *   TestDatabaseHelper::hold();                  // Keep a rebuild off for the rest of this process
  *
+ * Version: 2.07 - the anchor store is kept with the database it is for (matchAnchorStore()): a copy made
+ *   again from another tree, or with every row, no longer meets the store of the one before (card 441)
  * Version: 2.06 - a structure copy removes the database's Fortress anchor store (forgetAnchorStore()): its
  *   ids start again, and the store listed files of the database it replaced (card 439)
  * Version: 2.05 - paw_plugin_area_words is reference data the copy carries: without it the copy's
@@ -391,6 +393,13 @@ class TestDatabaseHelper {
             putenv('JOINERY_TEST_DB_HELD=1');
         } catch (PDOException $e) {
             self::note('WARNING: the test database is not held; a rebuild would end this process\'s connection: ' . $e->getMessage());
+            return;
+        }
+        // Held, so it stays the one it is now. Another tree may have made it since this one was last on it.
+        try {
+            self::matchAnchorStore($test_db, self::databaseId($link, $test_db));
+        } catch (RuntimeException $e) {
+            self::note('WARNING: the Fortress anchor store here may be another database\'s, and a plain file could be taken for a Fortress one: ' . $e->getMessage());
         }
     }
 
@@ -575,6 +584,7 @@ class TestDatabaseHelper {
             // names come from config, not user input.
             $quote_ident = function ($name) { return '"' . str_replace('"', '""', $name) . '"'; };
             $pdo->exec("ALTER DATABASE " . $quote_ident($staging_db) . " RENAME TO " . $quote_ident($test_db));
+            $database_id = self::databaseId($pdo, $test_db);
         } catch (PDOException $e) {
             // Deliberately NOT $fail() here: the old test database is already
             // gone, so the staging copy is the only copy — dropping it too
@@ -589,17 +599,17 @@ class TestDatabaseHelper {
         putenv("PGPASSWORD");
         self::clearCache();
 
+        // Its rows are not those of the database it replaced, whose anchor store
+        // names files that are not these.
+        try {
+            self::matchAnchorStore($test_db, $database_id);
+        } catch (RuntimeException $e) {
+            return array('success' => false, 'message' => $e->getMessage());
+        }
+
         if ($mode === self::MODE_FULL) {
             return array('success' => true,
                 'message' => "Full copy complete: '{$test_db}' now holds every row of '{$live_db}'.");
-        }
-
-        // Its content tables are empty, so their ids start again: the anchor store
-        // of the database it replaced names files that are not these.
-        try {
-            self::forgetAnchorStore($test_db);
-        } catch (RuntimeException $e) {
-            return array('success' => false, 'message' => $e->getMessage());
         }
 
         $message = "Structure copy complete: '{$test_db}' has the schema of '{$live_db}' with no content. "
@@ -608,6 +618,66 @@ class TestDatabaseHelper {
             $message .= " " . implode(' ', $notes);
         }
         return array('success' => true, 'message' => $message);
+    }
+
+    /** PostgreSQL's own number for a database: a new one each time a database is made. '' when there is none of that name. */
+    private static function databaseId(PDO $link, string $database): string {
+        $q = $link->prepare('SELECT oid FROM pg_database WHERE datname = ?');
+        $q->execute(array($database));
+        return (string)$q->fetchColumn();
+    }
+
+    /**
+     * Keep this tree's Fortress anchor store only for the test database it was
+     * written for. The database is one for the machine and the store one per
+     * tree, so a rebuild run from another tree leaves this one's store behind.
+     * Beside the store lies the number of its database (NAME.sqlite.oid); a
+     * store with another number, or none, is removed (forgetAnchorStore()).
+     *
+     * @param string|null $site_root the site whose store it is; null for this one
+     */
+    public static function matchAnchorStore(string $database, string $database_id, ?string $site_root = null): void {
+        if ($database_id === '') {
+            return;
+        }
+        self::refuseUnlessTestDatabase('matchAnchorStore', $database);
+        $path = self::anchorStorePath($database, $site_root) . '.oid';
+        if (@file_get_contents($path) === $database_id) {
+            return;
+        }
+        if (!is_dir(dirname($path)) && @mkdir(dirname($path), 0770, true)) {
+            @chmod(dirname($path), 02770);   // as FortressAnchorStore makes it
+        }
+        $made = !file_exists($path);
+        $file = @fopen($path, 'c+');
+        if (!$file || !flock($file, LOCK_EX)) {
+            throw new RuntimeException("matchAnchorStore: {$path} could not be opened.");
+        }
+        if ($made) {
+            @chmod($path, 0660);
+        }
+        // Read again under the lock: a suite beside this one may have done it, and be writing to the new store.
+        if (stream_get_contents($file) !== $database_id) {
+            self::forgetAnchorStore($database, $site_root);
+            ftruncate($file, 0);
+            rewind($file);
+            fwrite($file, $database_id);
+        }
+        fclose($file);
+    }
+
+    /** The live site's store outlives everything, a restore of its database included: it is never touched here. */
+    private static function refuseUnlessTestDatabase(string $who, string $database): void {
+        $live = (string)Globalvars::get_instance()->get_setting('dbname');
+        if ($database === '' || $database === $live || strpos($database, 'test') === false) {
+            throw new RuntimeException("{$who}: '{$database}' is not a test database.");
+        }
+    }
+
+    private static function anchorStorePath(string $database, ?string $site_root): string {
+        return ($site_root === null)
+            ? FortressAnchorStore::pathFor($database)
+            : rtrim($site_root, '/') . '/' . FortressAnchorStore::DIR . '/' . $database . '.sqlite';
     }
 
     /**
@@ -621,13 +691,8 @@ class TestDatabaseHelper {
      * @param string|null $site_root the site whose store it is; null for this one
      */
     public static function forgetAnchorStore(string $database, ?string $site_root = null): void {
-        $live = (string)Globalvars::get_instance()->get_setting('dbname');
-        if ($database === '' || $database === $live || strpos($database, 'test') === false) {
-            throw new RuntimeException("forgetAnchorStore: '{$database}' is not a test database.");
-        }
-        $path = ($site_root === null)
-            ? FortressAnchorStore::pathFor($database)
-            : rtrim($site_root, '/') . '/' . FortressAnchorStore::DIR . '/' . $database . '.sqlite';
+        self::refuseUnlessTestDatabase('forgetAnchorStore', $database);
+        $path = self::anchorStorePath($database, $site_root);
         foreach (array('', '-wal', '-shm', '-journal') as $tail) {
             if (is_file($path . $tail) && !@unlink($path . $tail)) {
                 throw new RuntimeException("forgetAnchorStore: {$path}{$tail} could not be removed.");

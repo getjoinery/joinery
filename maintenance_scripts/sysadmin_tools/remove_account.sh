@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+#VERSION 2.33 - A container site whose container is being replaced is not removed: this takes recreate_site.sh's lock
+#               for the length of the removal, and refuses with nothing changed while a replacement holds it. A
+#               caller that holds it itself (install.sh) hands it down with its open descriptor
 #VERSION 2.32 - The images recreate_site.sh keeps go with the site: the one to go back to (joinery-<site>:previous),
 #               the last that failed (:failed) and one left half built (:next). So do its marks, the database
 #               password a stopped run left (recreate.env) and its two logs, one of them the site's own words
@@ -725,6 +728,27 @@ if [ "$ASSUME_YES" = false ]; then
         echo "Operation cancelled."
         exit 0
     fi
+fi
+
+# recreate_site.sh replaces a site's container, some nights on its own: it
+# takes the old one away and runs a new one on the same volumes, so a site
+# removed meanwhile came back. Its lock is held here until this exits, and a
+# replacement under way refuses the removal. install.sh runs this while it
+# holds the lock itself: the lock's file is then open on a descriptor this run
+# was given, and locking that descriptor again succeeds for its holder alone.
+hold_replacement_lock() {
+    local lock="$FS/run/joinery/recreate.${SITE_NAME}.lock" fd
+    mkdir -p "$FS/run/joinery" && chmod 755 "$FS/run/joinery"
+    for fd in /proc/self/fd/*; do
+        [ "$fd" -ef "$lock" ] && flock -n "${fd##*/}" && return 0
+    done
+    exec 7>>"$lock" || { echo "ERROR: the lock ${lock} could not be opened. Nothing was removed."; return 1; }
+    flock -n 7 && return 0
+    echo "ERROR: the container of '$SITE_NAME' is being made, replaced or removed by another run (it holds ${lock}). Nothing was removed; run this again when it has finished."
+    return 1
+}
+if [ "$IS_DOCKER" = true ]; then
+    hold_replacement_lock || exit 1
 fi
 
 # The host converger runs the installers against this site every minute

@@ -70,7 +70,7 @@ class DeliverabilityReportDownload {
 		SystemBase::rule_checked_write(function () use ($id, $session) {
 			$log = new EventLog(NULL);
 			$log->set('evl_event', self::EVENT);
-			$log->set('evl_usr_user_id', (int)$session->get_user_id() > 0 ? (int)$session->get_user_id() : null);
+			$log->set('evl_usr_user_id', (int)$session->get_user_id(TRUE) ?: null);
 			$log->set('evl_was_success', true);
 			$log->set('evl_note', 'deliverability report ' . $id . ' original downloaded');
 			$log->save();

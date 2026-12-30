@@ -371,6 +371,28 @@ check($gave_way['checks'] === $full['checks'] && $gave_way['fork_security'] === 
 	strlen(json_encode($gave_way)) . ' bytes');
 check(strlen(json_encode(PluginProvisioning::withForkSecurity($report, $bounded))) <= PluginProvisioning::FLEET_REPORT_BYTES_MAX,
 	'the largest section fits beside a small report');
+
+// Fifty full reasons in letters JSON writes as six bytes each: about 150 KiB, which the agent would drop whole (card 375).
+$huge = $report;
+for ($i = 1; $i < PluginProvisioning::FLEET_CHECKS_MAX; $i++) {
+	$huge['checks'][] = array('plugin' => 'p' . $i, 'key' => 'k' . $i, 'label' => 'A check', 'state' => 'unmet',
+		'reason' => $i <= 3 ? 'short ' . $i : str_repeat('é', PluginProvisioning::FLEET_REASON_MAX));
+}
+$fitted = PluginProvisioning::fitChecks($huge);
+$bytes = strlen(json_encode($fitted));
+$lengths = array_unique(array_map('mb_strlen', array_column(array_slice($fitted['checks'], 4), 'reason')));
+check(strlen(json_encode($huge)) > 65536 && $bytes <= PluginProvisioning::FLEET_REPORT_BYTES_MAX && $bytes > PluginProvisioning::FLEET_REPORT_BYTES_MAX - 600,
+	'checks too long for the record are cut to fit it, and no shorter than it takes', $bytes . ' bytes');
+check(count($fitted['checks']) === PluginProvisioning::FLEET_CHECKS_MAX
+	&& array_map(function ($c) { unset($c['reason']); return $c; }, $fitted['checks']) === array_map(function ($c) { unset($c['reason']); return $c; }, $huge['checks']),
+	'every check is still there, with its name and state');
+check(array_slice($fitted['checks'], 0, 4) === array_slice($huge['checks'], 0, 4) && count($lengths) === 1 && mb_substr(end($fitted['checks'])['reason'], -1) === '…',
+	'only the longest reasons are cut, all to one length, and say so', implode(', ', $lengths));
+$wordy = $huge;
+foreach ($wordy['checks'] as $i => $c) { $wordy['checks'][$i]['label'] = str_repeat('é', 300); }
+check(strlen(json_encode(PluginProvisioning::fitChecks($wordy))) <= PluginProvisioning::FLEET_REPORT_BYTES_MAX, 'labels that fill it by themselves are cut after the reasons');
+check(PluginProvisioning::fitChecks($full) === $full && PluginProvisioning::fitChecks(array('checked' => $now, 'checks' => array()))['checks'] === array(), 'a report that fits is left alone');
+
 ForkSecurity::forks_for_tests(function () { throw new RuntimeException('the rows could not be read'); });
 check(ForkSecurity::for_report($first, $later) === $first, 'a section that throws gives the last section again');
 check(ForkSecurity::for_report(null, $later) === null, 'and nothing when there is none, so the report says "not said"');

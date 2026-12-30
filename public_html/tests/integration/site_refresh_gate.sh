@@ -69,7 +69,8 @@ tagf() { local t="${1#localhost/}"; [[ "$t" == *:* ]] || t="${t}:latest"; echo "
 resolve() { local f; f="$(tagf "$1")"; if [ -f "$f" ]; then cat "$f"; elif [ -d "$S/images/$1" ]; then echo "$1"; else return 1; fi; }
 newid() { local n; n=$(( $(cat "$S/n" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$S/n"; printf '%012x%052x\n' "$n" "$n"; }
 mkdir -p "$S/tags" "$S/images" "$S/containers"
-case "$1 $2" in "run -d"|start*) for fd in 7 8; do [ -e "/proc/$$/fd/$fd" ] && echo "$1 inherited fd $fd" >> "$S/fdleak"; done
+for fd in 7 8; do [ -e "/proc/$$/fd/$fd" ] && echo "$1 inherited fd $fd" >> "$S/fdleak"; done
+case "$1 $2" in "run -d"|start*)
     [ -n "${INVOCATION_ID:-}" ] && echo "$1 saw INVOCATION_ID (its monitor would stay in the calling unit)" >> "$S/fdleak" ;; esac
 case "$1" in
   inspect)

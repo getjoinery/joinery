@@ -4,6 +4,9 @@
 # way the install tools call it (specs/site_container_engine.md D7). Sourced,
 # not run.
 #
+# Version: 1.6 - no engine call gets the locks a script holds (descriptors 5, 7, 8): on Podman a container's
+#                monitor, and that of a command in it that outlived its bound, kept recreate.SITE.lock
+#                held after the script had ended, so the site could be neither replaced nor removed
 # Version: 1.5 - site_code_refusal: whether root in a site's container may run the site's own code
 # Version: 1.4 - INVOCATION_ID is taken out of the environment when this is loaded. Podman reads it as
 #                "a systemd unit runs me" and keeps a container's monitor (conmon) in that unit, so the
@@ -106,7 +109,7 @@ site_engine_bin() {
 site_engine() {
     local bin
     bin="$(site_engine_bin)" || return 1
-    "$bin" "$@"
+    "$bin" "$@" 5>&- 7>&- 8>&-
 }
 
 site_engine_image() {  # REF

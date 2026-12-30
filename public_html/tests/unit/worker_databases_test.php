@@ -95,6 +95,25 @@ foreach (array($live, '', 'getjoinery') as $name) {
 	check($said !== '', "'$name' is refused: it is no test database");
 }
 check(count(glob($stores . '/*')) === 6, 'and no other database\'s store is touched', implode(' ', glob($stores . '/*')));
+// The database is one for the machine, the store one per tree: which database it was for lies beside it (card 441).
+$ours = $stores . '/' . $named . '_w2.sqlite';
+file_put_contents($ours . '.oid', '100');
+TestDatabaseHelper::matchAnchorStore($named . '_w2', '100', $tmp);
+check(is_file($ours) && is_file($ours . '-wal'), 'the store of the database that is there stays');
+TestDatabaseHelper::matchAnchorStore($named . '_w2', '', $tmp);
+check(is_file($ours), 'and stays when there is no such database to ask about');
+TestDatabaseHelper::matchAnchorStore($named . '_w2', '101', $tmp);
+check(glob($ours . '*') === array($ours . '.oid') && file_get_contents($ours . '.oid') === '101', 'the store of one made again goes, and its number is kept', implode(' ', glob($stores . '/*')));
+touch($ours);
+unlink($ours . '.oid');
+TestDatabaseHelper::matchAnchorStore($named . '_w2', '101', $tmp);
+check(!is_file($ours) && file_get_contents($ours . '.oid') === '101', 'so does one with no number beside it');
+foreach (array($live, 'getjoinery') as $name) {
+	$said = '';
+	try { TestDatabaseHelper::matchAnchorStore($name, '101', $tmp); } catch (RuntimeException $e) { $said = $e->getMessage(); }
+	check($said !== '' && !is_file($stores . '/' . $name . '.sqlite.oid'), "'$name' is refused, and nothing is written for it");
+}
+check(count(glob($stores . '/' . $live . '.sqlite*')) === 3, 'the live site\'s store is as it was');
 
 section('The order of a run');
 // Each suite writes when it began and ended, and on which database.

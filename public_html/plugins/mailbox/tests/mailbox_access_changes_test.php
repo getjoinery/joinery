@@ -164,6 +164,17 @@ try {
 	$r = mac_save($admin, $box, array('iea_description' => 'a note'));
 	check((string)$r->redirect !== '' && count(mac_notes($bid, $did)) === $count, 'a save that opens nothing, which writes nothing down');
 
+	section('An administrator who came into the holder\'s account with Log in as user');
+	$session->set_api_user($hid);
+	check(MailboxAccessChanges::confirmation($bid, $did, array(), array('away@elsewhere.example')) === null, 'the holder is asked nothing about their own mailbox (precondition)');
+	$session->set_initial_user_id($aid);
+	check(strpos((string)(MailboxAccessChanges::confirmation($bid, $did, array(), array('away@elsewhere.example'))['text'] ?? ''), $holder->display_name() . ' already uses this mailbox.') === 0,
+		'is asked, as somebody whose mailbox it is not');
+	MailboxAccessChanges::forwarding($bid, $did, 'by-admin@elsewhere.example');
+	$session->clear_api_user();
+	$made = array_values(array_filter(MailboxAccessChanges::forMailbox($bid, $did), function ($r) { return strpos($r['what'], 'by-admin@') !== false; }));
+	check(count($made) === 1 && $made[0]['who'] === $admin->display_name(), 'and the holder reads the administrator\'s name beside the change', json_encode($made));
+
 	section('Forwarding somebody\'s mail from the editor');
 	$forward = array('iea_delivery_mode' => 'forward_and_store', 'iea_destinations' => 'Away@elsewhere.example');
 	$r = mac_save($admin, $box, $forward);

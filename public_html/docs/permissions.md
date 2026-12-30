@@ -86,6 +86,10 @@ write so a GET may make it:
 | `access_granted` | allowed work that needs 9 or more, and any allowed use of the keys class, reads included |
 
 The note reads `personal:permanent_delete (needs 9, has 10) POST /admin/...`.
+The row names the person really there (`Access::person()`): in a session that
+**Log in as user** moved into somebody's account it is the administrator, and
+the note ends with `as user {id}`. A record of your own that says who did
+something asks `Access::person($user_id)` too, or `$session->get_user_id(TRUE)`.
 
 ## Declaring
 

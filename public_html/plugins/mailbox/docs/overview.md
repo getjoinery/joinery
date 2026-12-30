@@ -4534,8 +4534,10 @@ messages), the source, original, attachment, attachment-text, forensic and
 sender-context pages, a download started (`export`, with the count) and
 `query_model` over `InboundEmailMessage` (`ai_query`). The attachment retrieval
 helper itself never writes one: it does not authorize and unattended work calls
-it too. A grant holder is never written down, a member cannot reach a foreign
-message at all, and `mail_fetch` builds a grant-only viewer so a program never
+it too. The reader is the person really there (`Access::person()`): an
+administrator who came into the holder's account with **Log in as user** is
+written down under their own name, unless they hold the mail themselves. A grant
+holder is never written down, a member cannot reach a foreign message at all, and `mail_fetch` builds a grant-only viewer so a program never
 can either. The write runs under `SystemBase::server_initiated_write()` and is a
 declared content-free write (`SealedEgressGuard::contentFree('mail_read_audit')`),
 so a page that has already opened sealed mail still records the row.

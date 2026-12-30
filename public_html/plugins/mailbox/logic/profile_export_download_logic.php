@@ -9,7 +9,10 @@
  * MailExport::send() streams the zip and exit()s, so anything that returns
  * from here is a refusal the view shows.
  *
- * @version 1.0
+ * An administrator who takes it from inside the member's account is written
+ * down (MailboxReadAudit), as one who starts a download is.
+ *
+ * @version 1.1
  */
 
 function profile_export_download_logic(array $input): LogicResult {
@@ -39,6 +42,8 @@ function profile_export_download_logic(array $input): LogicResult {
 		}
 	}
 
+	MailboxReadAudit::mailbox(MailboxViewer::fromSession($session), MailboxReadAudit::SURFACE_EXPORT,
+		intval($run->get('mxr_iea_inbound_email_alias_id')), intval($run->get('mxr_total')));
 	MailExport::send($run, $fk);   // emits and exits
 }
 ?>

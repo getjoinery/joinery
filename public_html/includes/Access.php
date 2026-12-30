@@ -39,6 +39,11 @@
  * access_refused event, a [WRITE_REFUSED] line naming the code that wrote, and
  * SystemAuthenticationError.
  *
+ * Who did it is the person really there (person()): in a session that Log in as
+ * user moved into somebody's account, the administrator, with that account named
+ * in the note.
+ *
+ * @version 1.4 - person(): a row made in a Log in as user session names the administrator (card 438)
  * @version 1.3
  */
 final class Access {
@@ -173,6 +178,17 @@ final class Access {
 	}
 
 	/**
+	 * Whom a record of what account $user_id did names: the administrator who is
+	 * really there, when that is this request's account and they came into it
+	 * with Log in as user; else $user_id itself.
+	 */
+	public static function person(int $user_id): int {
+		$session = SessionControl::get_instance();
+		if ($user_id <= 0 || (int)$session->get_user_id() !== $user_id) return $user_id;
+		return (int)$session->get_user_id(TRUE) ?: $user_id;
+	}
+
+	/**
 	 * A model write path refused a write ($op on $what, e.g. 'User#12'): an
 	 * access_refused event for a signed-in user, a [WRITE_REFUSED] line with
 	 * the request and the code that wrote (so a server write nobody marked is
@@ -219,6 +235,11 @@ final class Access {
 		$note = sprintf('%s (needs %d, has %d) %s %s',
 			$what, $needed, $permission, $_SERVER['REQUEST_METHOD'] ?? 'CLI', self::path());
 		try {
+			$person_id = self::person($user_id);
+			if ($person_id !== $user_id) {
+				$note .= ' as user ' . $user_id;
+				$user_id = $person_id;
+			}
 			SystemBase::server_initiated_write(function () use ($event, $success, $note, $user_id) {
 				$log = new EventLog(NULL);
 				$log->set('evl_event', $event);

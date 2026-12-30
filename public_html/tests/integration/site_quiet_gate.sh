@@ -2,6 +2,7 @@
 # @joinery-test
 # name: site_quiet
 # tier: safe
+# slow: true
 # parallel: true
 # env: any
 # needs: []

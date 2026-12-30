@@ -3,6 +3,7 @@
 # _site_run_spec.sh - how a site's container is run, recorded once on its
 # Docker host (specs/multi_tenant_docker_hosts.md WP0).
 #
+# Version: 1.25 - site_agent_hold and site_agent_release run the engine without the caller's locks (_site_engine.sh 1.6)
 # Version: 1.24 - run_spec_code_manifest passes over a kept folder that is a link, and a list naming a file outside the site
 # Version: 1.23 - a yes or no is asked with nothing piped into grep -q: under pipefail that now and then read as no
 # Version: 1.22 - site_agent_hold, site_agent_hold_or_say, site_agent_release: a site's agent starts no job while its container is
@@ -1170,7 +1171,7 @@ site_agent_hold() {  # SITE WAIT
     local bin rc=0
     bin="$(site_engine_bin)" || return 1
     timeout "$(( $2 + 30 ))" "$bin" exec "$1" bash -c "$SITE_AGENT_HOLD_SCRIPT" joinery-agent-hold "$SITE_AGENT_HOLD_SECONDS" "$2" \
-        > /dev/null 2>&1 < /dev/null || rc=$?
+        > /dev/null 2>&1 < /dev/null 5>&- 7>&- 8>&- || rc=$?
     case "$rc" in 0) return 0 ;; 75) return 2 ;; *) return 1 ;; esac
 }
 
@@ -1186,5 +1187,5 @@ site_agent_hold_or_say() {  # SITE WAIT
 site_agent_release() {  # SITE
     local bin
     bin="$(site_engine_bin)" || return 0
-    timeout 30 "$bin" exec "$1" bash -c "$SITE_AGENT_RELEASE_SCRIPT" joinery-agent-release "$SITE_AGENT_HOLD_SECONDS" > /dev/null 2>&1 < /dev/null || true
+    timeout 30 "$bin" exec "$1" bash -c "$SITE_AGENT_RELEASE_SCRIPT" joinery-agent-release "$SITE_AGENT_HOLD_SECONDS" > /dev/null 2>&1 < /dev/null 5>&- 7>&- 8>&- || true
 }

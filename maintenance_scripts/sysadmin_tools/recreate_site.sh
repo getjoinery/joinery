@@ -6,6 +6,7 @@
 # environment and its signed release manifest
 # (specs/multi_tenant_host_hardening.md D9).
 #
+# Version: 1.13 - no engine call gets the replacement lock (_site_engine.sh 1.6)
 # Version: 1.12 - the image also carries _site_supervisor.sh and _plugin_installers_start.sh, which its start and
 #                 health check run as root in place of the code volume's; the declared packages are asked of
 #                 the site as the web user
@@ -209,7 +210,7 @@ flock -w "$LOCK_WAIT" 8 || refuse "another replacement of ${SITE} is under way"
 TMO="timeout --kill-after=10"
 in_site() {  # SECONDS ARGS...: the engine, bounded
     local t="$1"; shift
-    $TMO "$t" "$ENGINE" "$@"
+    $TMO "$t" "$ENGINE" "$@" 8>&-   # what outlives its bound in there must not keep the lock
 }
 # bounded SECONDS COMMAND...: a command, a shell function too, in a process
 # group of its own, killed whole (TERM, then KILL ten seconds on) past
@@ -389,12 +390,12 @@ remove_container() {
     if ! site_engine_is_podman \
             && [ "$(site_engine inspect -f '{{index .Config.Cmd 1}}' "$SITE" 2>/dev/null)" != "/usr/local/sbin/joinery-site-start" ] \
             && [ "$(site_engine inspect -f '{{.State.Running}}' "$SITE" 2>/dev/null)" = "true" ]; then
-        $TMO 60 "$ENGINE" update --restart=no "$SITE" > /dev/null 2>&1 && RESTART_OFF=1
+        $TMO 60 "$ENGINE" update --restart=no "$SITE" > /dev/null 2>&1 8>&- && RESTART_OFF=1
         in_site 90 exec "$SITE" service postgresql stop > /dev/null 2>&1 < /dev/null
         in_site 30 exec "$SITE" apache2ctl -k stop > /dev/null 2>&1 < /dev/null
     fi
-    $TMO $(( grace + 60 )) "$ENGINE" stop -t "$grace" "$SITE" > /dev/null 2>&1
-    $TMO 60 "$ENGINE" rm -f "$SITE" > /dev/null 2>&1
+    $TMO $(( grace + 60 )) "$ENGINE" stop -t "$grace" "$SITE" > /dev/null 2>&1 8>&-
+    $TMO 60 "$ENGINE" rm -f "$SITE" > /dev/null 2>&1 8>&-
     ! site_engine inspect "$SITE" > /dev/null 2>&1
 }
 # The lock's descriptor is closed for what the engine starts: its container
@@ -603,14 +604,14 @@ BUILD_SECONDS="${RECREATE_BUILD_SECONDS:-600}"
 # takes; only those this build made are removed, never another build's.
 working_containers() {
     site_engine_is_podman || return 0
-    "$ENGINE" ps -a --external --format '{{.ID}} {{.Names}}' 2> /dev/null | awk '$2 ~ /-working-container(-[0-9a-z]+)?$/ { print $1 }' | sort
+    "$ENGINE" ps -a --external --format '{{.ID}} {{.Names}}' 2> /dev/null 8>&- | awk '$2 ~ /-working-container(-[0-9a-z]+)?$/ { print $1 }' | sort
 }
 WC_BEFORE="$(working_containers)"
 drop_build_leftovers() {
     local id
     site_engine_is_podman || return 0
     for id in $(comm -13 <(printf '%s\n' "$WC_BEFORE") <(working_containers)); do
-        $TMO 60 "$ENGINE" rm -f --storage "$id" > /dev/null 2>&1
+        $TMO 60 "$ENGINE" rm -f --storage "$id" > /dev/null 2>&1 8>&-
     done
 }
 low_build() {

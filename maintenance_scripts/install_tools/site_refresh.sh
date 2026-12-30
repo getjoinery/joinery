@@ -355,7 +355,7 @@ do_check() {
         S[check]="ok"; S[base_due]="missing"; S[pending]=""; S[pending_security]=""; S[security_packages]=""
         return 0
     fi
-    out="$(timeout --kill-after=10 "$CHECK_TIMEOUT" "$ENGINE" run --rm --memory 512m --pids-limit 512 \
+    out="$(exec 7>&-; timeout --kill-after=10 "$CHECK_TIMEOUT" "$ENGINE" run --rm --memory 512m --pids-limit 512 \
         --cap-drop=ALL --cap-add=CHOWN --cap-add=DAC_OVERRIDE --cap-add=FOWNER --security-opt=no-new-privileges --entrypoint bash "$BASE_REF" -c \
         'dpkg-query -W -f "\${db:Status-Status} \${Package}=\${Version}\n" 2> /dev/null | sed -n "s/^installed /VER /p"; A="-o APT::Sandbox::User=root"; U="$(apt-get $A -o APT::Update::Error-Mode=any update -qq 2>&1)" || { echo "UPDATE_FAILED $(echo "$U" | sed -n "s/^[EW]: //p" | head -1)"; exit 0; }; apt-get $A -s -q full-upgrade 2> /dev/null | grep "^Inst " || true' 2>&1 < /dev/null)"
     rc=$?
@@ -518,12 +518,12 @@ elif [ "${S[base_due]}" != "no" ]; then
     # databases, and is ignored by the multi-queue schedulers anyway.
     # Bounded (an hour; it is about three minutes), and a build that fails
     # leaves no working container of its own behind (no prune takes those).
-    wc_now() { site_engine_is_podman && "$ENGINE" ps -a --external --format '{{.ID}} {{.Names}}' 2> /dev/null | awk '$2 ~ /-working-container(-[0-9a-z]+)?$/ { print $1 }' | sort; }
+    wc_now() { site_engine_is_podman && "$ENGINE" ps -a --external --format '{{.ID}} {{.Names}}' 2> /dev/null 7>&- | awk '$2 ~ /-working-container(-[0-9a-z]+)?$/ { print $1 }' | sort; }
     WC_BEFORE="$(wc_now)"
     if ! timeout --kill-after=60 "${SITE_REFRESH_BASE_SECONDS:-3600}" nice -n 10 ionice -c 2 -n 7 bash "${HERE}/install.sh" -q build-base --fresh --memory="$BUILD_MEMORY" \
             > "${STATE_DIR}/logs/base.build.log" 2>&1 7>&- < /dev/null; then
         for id in $(comm -13 <(printf '%s\n' "$WC_BEFORE") <(wc_now)); do
-            timeout 60 "$ENGINE" rm -f --storage "$id" > /dev/null 2>&1
+            timeout 60 "$ENGINE" rm -f --storage "$id" > /dev/null 2>&1 7>&-
         done
         S[run]="base_failed"; S[run_error]="the base did not build: $(tail -1 "${STATE_DIR}/logs/base.build.log")"
         count_due; state_save

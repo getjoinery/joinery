@@ -272,6 +272,28 @@ try {
 	$threw = true;
 }
 check($threw, 'a database name cannot reach outside the store folder');
+check(basename(FortressAnchorStore::pathFor('my-site')) === 'my-site.sqlite', 'a name with a hyphen has a store too');
+
+section('Two processes that make a store at the same moment');
+
+// This process has just made the file and is about to write in it as the other
+// one opens it: the moment SQLite does not wait for by itself.
+$new_store = $scratch . '/made_twice.sqlite';
+$holder = new SQLite3($new_store);
+$holder->exec('CREATE TABLE held (x INTEGER)');
+$holder->exec('BEGIN IMMEDIATE');
+$other = proc_open(array(PHP_BINARY, '-r', 'require $argv[1]; try { $s = new FortressAnchorStore($argv[2]); $s->addFile(5); echo $s->hasFile(5) ? "kept" : "lost"; } catch (Throwable $e) { echo $e->getMessage(); }',
+	PathHelper::getIncludePath('includes/PathHelper.php'), $new_store), array(1 => array('pipe', 'w')), $pipes);
+stream_set_blocking($pipes[1], false);
+$early = '';
+for ($i = 0; $i < 12; $i++) { usleep(50000); $early .= stream_get_contents($pipes[1]); }
+$holder->exec('COMMIT');
+$holder->close();
+stream_set_blocking($pipes[1], true);
+$said = $early . stream_get_contents($pipes[1]);
+fclose($pipes[1]);
+proc_close($other);
+check($early === '' && $said === 'kept', 'the second waits for the first, and its write is kept', json_encode(array($early, $said)));
 
 section('The two sets and the proof records');
 

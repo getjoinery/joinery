@@ -11,6 +11,11 @@
  * never foreign and never written down; a member cannot reach a foreign
  * message at all, because every read is scoped by the viewer first.
  *
+ * An administrator who came into a holder's account with Log in as user reads
+ * with the holder's grants, and is not the holder. The reader is the person
+ * really there (Access::person()), so what they read is foreign unless they
+ * hold it themselves, and the row names them.
+ *
  * Rows land in the platform's general event log (evl_event_logs), beside the
  * vault's own audit rows (VaultAudit), as one event: `mail_foreign_read`.
  * ONE ROW PER MAILBOX: an all-access viewer's "All mail" list spans every
@@ -37,6 +42,7 @@
  * the guard's threshold, so an undeclared write would throw and take the page
  * down. A failed write is logged and never breaks the read that noticed.
  *
+ * @version 1.2 - an administrator in a holder's account (Log in as user) is written down (card 438)
  * @version 1.1 - messages() takes $reaches_everything for a surface the viewer does not scope (the AI query path), since a
  *                viewer built without a session is never all-access (WP3)
  * @version 1.0
@@ -81,7 +87,8 @@ class MailboxReadAudit {
 		// the viewer scopes. $reaches_everything says the surface was not scoped
 		// by this viewer (the AI query path reads by the person's level), so
 		// every unheld message is foreign whatever the viewer's oversight says.
-		if (!$viewer->isAllAccess() && !$reaches_everything) {
+		$reader_id = Access::person($viewer->getUserId());
+		if (!$viewer->isAllAccess() && !$reaches_everything && $reader_id === $viewer->getUserId()) {
 			return;
 		}
 		$ids = array();
@@ -94,7 +101,6 @@ class MailboxReadAudit {
 		if (!$ids) {
 			return;
 		}
-		$viewer_id = $viewer->getUserId();
 		try {
 			$in = implode(',', array_keys($ids));
 			$rows = DbConnector::get_instance()->get_db_link()->query(
@@ -102,13 +108,13 @@ class MailboxReadAudit {
 						iem_direction, iem_draft_author_user_id, iem_sealed_owner_user_id
 				 FROM iem_inbound_email_messages WHERE iem_inbound_email_message_id IN ($in)")->fetchAll(PDO::FETCH_ASSOC);
 		} catch (\Throwable $e) {
-			error_log(self::EVENT . ': could not look up the messages read by user ' . $viewer_id . ' — ' . $e->getMessage());
+			error_log(self::EVENT . ': could not look up the messages read by user ' . $reader_id . ' — ' . $e->getMessage());
 			return;
 		}
 		$by_alias = array();   // alias id => array('domain' => ?int, 'ids' => int[])
 		foreach ($rows as $r) {
 			$alias_id = intval($r['iem_iea_inbound_email_alias_id']);
-			if (MailboxViewer::holdsMessageRow($viewer_id, $alias_id, (string)$r['iem_direction'],
+			if (MailboxViewer::holdsMessageRow($reader_id, $alias_id, (string)$r['iem_direction'],
 					intval($r['iem_draft_author_user_id']), intval($r['iem_sealed_owner_user_id']))) {
 				continue;
 			}
@@ -121,7 +127,7 @@ class MailboxReadAudit {
 			$by_alias[$alias_id]['ids'][] = intval($r['iem_inbound_email_message_id']);
 		}
 		foreach ($by_alias as $alias_id => $group) {
-			self::foreign($viewer_id, $alias_id, $group['domain'], $surface, $group['ids']);
+			self::foreign($reader_id, $alias_id, $group['domain'], $surface, $group['ids']);
 		}
 	}
 
@@ -130,11 +136,11 @@ class MailboxReadAudit {
 	 * messages (a download started). Written down unless they hold it.
 	 */
 	public static function mailbox(MailboxViewer $viewer, string $surface, int $alias_id, int $count = 0): void {
-		if (!$viewer->isAllAccess() || $alias_id <= 0) {
+		$reader_id = Access::person($viewer->getUserId());
+		if ($alias_id <= 0 || (!$viewer->isAllAccess() && $reader_id === $viewer->getUserId())) {
 			return;
 		}
-		$viewer_id = $viewer->getUserId();
-		if (MailboxViewer::holdsMailbox($viewer_id, $alias_id)) {
+		if (MailboxViewer::holdsMailbox($reader_id, $alias_id)) {
 			return;
 		}
 		$domain_id = null;
@@ -147,7 +153,7 @@ class MailboxReadAudit {
 		} catch (\Throwable $e) {
 			error_log(self::EVENT . ': could not look up mailbox ' . $alias_id . ' — ' . $e->getMessage());
 		}
-		self::foreign($viewer_id, $alias_id, $domain_id, $surface, array(), $count);
+		self::foreign($reader_id, $alias_id, $domain_id, $surface, array(), $count);
 	}
 
 	/**

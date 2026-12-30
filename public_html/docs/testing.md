@@ -1349,6 +1349,12 @@ the page's buttons and a run with `--no-wait` give up at once and say who is on
 it. A suite that starts during a rebuild waits for it and says so. Only a
 connection that holds nothing, such as a `psql` left open, is ended.
 
+**Its Fortress anchor store is one per tree** (`storage/fortress_anchor/`), and
+lists the files of the database it was written for. Holding the test database
+(`TestDatabaseHelper::hold()`) removes a store written for another one, so a
+rebuild from any tree leaves no other tree with a stale list. The live
+database's store is never touched.
+
 A full copy, content included, is a second button on the same page. It exists
 to reproduce a problem against real data; no test needs it, and it duplicates
 mail, sealed content and member records onto the same disk.

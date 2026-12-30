@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+#VERSION 3.84 - site refuses a name its database account cannot take (a hyphen, a digit first, over 41 characters)
+#               before doing anything: it installed half of the site and then stopped at site_db_role.sh
 #VERSION 3.83 - the line a failed DNS setup leaves in the site's error log is written as the web user, whose folder it is
 #               A site image's joinery.start covers its health check too (_site_supervisor.sh)
 #VERSION 3.82 - A release, theme or plugin fetched for a site is unpacked beside the tree and goes into it only
@@ -1334,7 +1336,7 @@ restart_site_stopped_for_port_check() {
     local name="${STOPPED_FOR_PORT_CHECK:-}"
     [ -n "$name" ] || return 0
     STOPPED_FOR_PORT_CHECK=""
-    if site_engine start "$name" > /dev/null 2>&1; then
+    if site_engine start "$name" > /dev/null 2>&1 5>&-; then
         print_info "$name started again"
     else
         print_error "$name could not be started again: $(site_engine_kind) start $name"
@@ -5605,10 +5607,17 @@ do_site_create() {
         echo "Usage: $0 site [--docker|--bare-metal] SITENAME [DOMAIN] [PORT]"
         exit 1
     fi
-    # The name is the container's, the database's, the site directory's and the
-    # outbound limits' counter's. Docker takes no one-letter container name.
-    if ! [[ "$SITENAME" =~ ^[a-z0-9][a-z0-9_-]{1,49}$ ]]; then
-        print_error "SITENAME '${SITENAME}' is not a site name: 2 to 50 of a-z, 0-9, _ and -, starting with a letter or digit"
+    # The name is the container's, the database's, the site directory's, the
+    # outbound limits' counter's and, behind joinery_, the database account's.
+    # Docker takes no one-letter container name; the account (site_db_role.sh)
+    # takes no hyphen, no digit first and at most 41 characters.
+    if ! [[ "$SITENAME" =~ ^[a-z][a-z0-9_]{1,40}$ ]]; then
+        print_error "SITENAME '${SITENAME}' is not a site name: 2 to 41 of a-z, 0-9 and _, starting with a letter"
+        exit 1
+    fi
+    # Its test site is <name>_test, which has a database account of its own.
+    if [ "$WITH_TEST_SITE" = true ] && [ "${#SITENAME}" -gt 36 ]; then
+        print_error "SITENAME '${SITENAME}' is too long for a site with a test site: at most 36 characters, since the test site's name adds _test. Nothing was changed."
         exit 1
     fi
     # <name>_test beside a site <name> is that site's test site (--with-test-site

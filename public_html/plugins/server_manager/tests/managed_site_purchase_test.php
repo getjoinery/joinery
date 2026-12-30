@@ -242,6 +242,13 @@ $r = ManagedSiteDraft::save_and_freeze(null, msp_post(array('cvp_sitename' => 'x
 check($r['row'] === null && stripos(implode(' ', $r['errors']), 'site name') !== false,
 	'a one-letter site name is refused (Docker takes no such container name)');
 check(ManagedSiteDraft::default_sitename('x.com') === 'site_x', 'a one-letter domain label defaults to site_<label>');
+foreach (array('my-shop.example.com', '1shop.com', 'x.com', str_repeat('a', 60) . '.com', '-.com', '') as $domain) {
+	check(preg_match(ManagedSiteDraft::SITENAME_REGEX, ManagedSiteDraft::default_sitename($domain)) === 1,
+		"the default name for '" . substr($domain, 0, 20) . "' is one a site can be installed under", ManagedSiteDraft::default_sitename($domain));
+}
+check(strpos((string)file_get_contents(PathHelper::getIncludePath('plugins/server_manager/includes/provisioning/PollHostingOrders.php')),
+	"\$provision->set('cvp_sitename',    ManagedSiteDraft::default_sitename(\$domain))") !== false,
+	'an order that names only its domain gets that name too, not the node slug, which holds hyphens');
 $r = ManagedSiteDraft::save_and_freeze(null, msp_post(array('cvp_domain' => str_repeat('a', 47) . '.com')), $buyer);
 check($r['row'] === null && stripos(implode(' ', $r['errors']), 'too long') !== false,
 	'a domain whose slug would not fit the slug column is refused with a sentence, not a crash',

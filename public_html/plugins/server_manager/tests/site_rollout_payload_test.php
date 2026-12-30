@@ -195,6 +195,8 @@ foreach (array(
 	'a shell site name'      => array('cvp_sitename' => '$(id)'),
 	'an uppercase site name' => array('cvp_sitename' => 'MySite'),
 	'a one-letter site name' => array('cvp_sitename' => 'a'),
+	'a site name with a hyphen, as a node slug has' => array('cvp_sitename' => 'my-site'),
+	'a site name too long for its database account' => array('cvp_sitename' => str_repeat('s', 42)),
 	'a shell domain'         => array('cvp_domain' => 'x.example.com;id'),
 	'no domain'              => array('cvp_domain' => ''),
 	'an unknown shape'       => array('cvp_docker_mode' => 'kvm'),

@@ -36,6 +36,7 @@
  * No root password is stored: the provider's driver makes the one a new
  * server requires and forgets it.
  *
+ * @version 1.56 - site_name(): with none on the row, one the domain gives, never a slug no site can have (card 444)
  * @version 1.55 - paying_line(): the line that pays for the site now, which a plan change moves; order_closed() asks
  *                 it; paid_by(): the sites a line pays for
  * @version 1.54 - cvp_mail_verified_time and cvp_mail_probed_time: when the provider verified the sending domain, and
@@ -959,13 +960,27 @@ class CustomerCloudProvision extends SystemBase {
 		if (($this->get('cvp_install_mode') ?: 'fresh') === 'bare') {
 			return null;
 		}
-		$site = trim((string)$this->get('cvp_sitename')) ?: trim((string)$this->get('cvp_slug'));
+		$site = $this->site_name();
 		return $site !== '' ? $site . '-host' : null;
 	}
 
-	/** The name the site agent asks to join as: the site name, else the slug (install.sh's --node-name). */
+	/** The name the site agent asks to join as: the site name (install.sh's --node-name). */
 	public function site_agent_name(): string {
-		return trim((string)$this->get('cvp_sitename')) ?: trim((string)$this->get('cvp_slug'));
+		return $this->site_name();
+	}
+
+	/**
+	 * The name the site is installed under: the one on the row, else the slug
+	 * where a site can have it, else the one its domain gives (a slug is the
+	 * domain with dashes, which no site name holds). A bare server has no site:
+	 * the name is the server's own, and any slug will do.
+	 */
+	public function site_name(): string {
+		$name = trim((string)$this->get('cvp_sitename'));
+		if ($name !== '') return $name;
+		$slug = trim((string)$this->get('cvp_slug'));
+		if ($slug === '' || $this->get('cvp_install_mode') === 'bare' || preg_match(ManagedSiteDraft::SITENAME_REGEX, $slug)) return $slug;
+		return ManagedSiteDraft::default_sitename((string)$this->get('cvp_domain') ?: $slug);
 	}
 
 	public function is_operator_hosted(): bool {

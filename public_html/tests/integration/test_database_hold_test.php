@@ -23,7 +23,9 @@
  *     for itself
  *   - the rebuilt copy has the site's plugins and the words their pages answer
  *     at, one with the other (B13)
- *   - the anchor store of the database it replaced goes with it (card 439)
+ *   - the anchor store of the database it replaced goes with it (card 439), and
+ *     the one in another tree does when a process there next holds the test
+ *     database (card 441)
  *
  * On a scratch database of this suite's own, named as dbname_test in this
  * process and in the ones it starts. The shared test database is not touched.
@@ -37,6 +39,8 @@ harness_set_setting_mem('dbname_test', $NAME);
 $admin = new PDO('pgsql:host=localhost;port=5432;dbname=postgres', $settings->get_setting('dbusername'), $settings->get_setting('dbpassword'));
 $admin->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
 $dir = harness_scratch_dir('test_db_hold');
+$store = FortressAnchorStore::pathFor($NAME);
+harness_defer(function () use ($store) { foreach (glob($store . '*') as $left) unlink($left); });
 $children = array();
 harness_defer(function () use ($admin, $NAME, &$children) {
 	foreach ($children as $child) {
@@ -137,14 +141,25 @@ TestDatabaseHelper::hold();
 check(getenv('JOINERY_TEST_DB_HELD') === '1', 'a runner it starts is told the test database is held');
 if ($outside === false) putenv('JOINERY_TEST_DB_HELD');
 // Time for the late suite's process to be gone; a wait for itself would use it all up.
-$store = FortressAnchorStore::pathFor($NAME);
-harness_defer(function () use ($store) { foreach (glob($store . '*') as $left) unlink($left); });
 (new FortressAnchorStore($store))->addFile(1);
 $r = TestDatabaseHelper::copy(TestDatabaseHelper::MODE_STRUCTURE, 15);
 check($r['success'], 'it does not wait for itself', $r['message']);
 check(!file_exists($store), 'and the new copy starts with no anchor store: its files take the old one\'s ids (card 439)');
+$oid = (string)$admin->query("SELECT oid FROM pg_database WHERE datname = '" . $NAME . "'")->fetchColumn();
+check($oid !== '' && @file_get_contents($store . '.oid') === $oid, 'the number of the new copy lies beside where its store will be');
 $free = $admin->prepare("SELECT pg_try_advisory_lock_shared(hashtext('test_database'), hashtext(?)), pg_try_advisory_lock(hashtext('test_database'), hashtext(?))");
 $free->execute(array($NAME, $NAME));
 check($free->fetch(PDO::FETCH_NUM) === array(true, false), 'and holds it as before: others may join, no rebuild may start');
+
+section('A copy made from another tree');
+// This tree's store then still lists the files of the database before it.
+$files = function () use ($store): int { return is_file($store) ? (int)(new SQLite3($store, SQLITE3_OPEN_READONLY))->querySingle('SELECT COUNT(*) FROM files') : -1; };
+(new FortressAnchorStore($store))->addFile(7);
+$start('same_copy', '$say("starts"); TestDatabaseHelper::hold(); $say("holds");');
+check($wait_for('same_copy', 'holds') && $files() === 1, 'the store of the copy that is there is kept', $told_err('same_copy'));
+file_put_contents($store . '.oid', '1');
+$start('other_copy', '$say("starts"); TestDatabaseHelper::hold(); $say("holds");');
+check($wait_for('other_copy', 'holds') && $files() === -1, 'the store of another is gone once a process holds the test database', $told_err('other_copy'));
+check(@file_get_contents($store . '.oid') === $oid, 'and the number is this one\'s');
 
 harness_finish();

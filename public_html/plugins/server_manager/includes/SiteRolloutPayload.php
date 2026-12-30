@@ -160,9 +160,14 @@ class SiteRolloutPayload implements RolloutPayload {
 		}
 		// The site name becomes a container name, a directory and a database
 		// name on the server, so it is a shape, not an escaped string.
-		$sitename = trim((string)$provision->get('cvp_sitename')) ?: trim((string)$provision->get('cvp_slug'));
-		if (!preg_match('/^[a-z0-9][a-z0-9_-]{1,49}$/', $sitename)) {
-			throw new InvalidArgumentException("The site name '{$sitename}' is not a plain slug (2 to 50 lowercase letters, digits, _ and -).");
+		$sitename = $provision->site_name();
+		if ($mode === 'bare') {
+			// No site: the name is the server's own, by which its agent joins.
+			if (!preg_match('/^[a-z0-9][a-z0-9_-]{1,49}$/D', $sitename)) {
+				throw new InvalidArgumentException("The server name '{$sitename}' is not a plain slug (2 to 50 lowercase letters, digits, _ and -).");
+			}
+		} elseif (!preg_match(ManagedSiteDraft::SITENAME_REGEX, $sitename)) {
+			throw new InvalidArgumentException("The site name '{$sitename}' is not one a site can be installed under: " . ManagedSiteDraft::SITENAME_RULE . '.');
 		}
 		$domain = strtolower(trim((string)$provision->get('cvp_domain')));
 		if ($mode !== 'bare' && ($domain === '' || !preg_match('/^[a-z0-9.-]+$/', $domain))) {
