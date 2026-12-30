@@ -17,6 +17,7 @@
  * scheduled task's scan (advanceAll) never picks them up while the test
  * drives advance() directly.
  *
+ * @version 1.8 - publishUnderWay(): what the Upgrades page says of a publish queued or running
  * @version 1.7 - the site that writes new release numbers has its agent build itself first: the agent job is made
  *                ahead of the publish, once; a site that republishes, and an agent without the word, get the
  *                publish alone; the Update agent button's own job; a re-run of either goes through the same door;
@@ -149,9 +150,33 @@ try {
 }
 check(strpos($threw, 'already under way (job #' . (int)$publish->key . ')') !== false,
 	'a second publish is refused while the first is queued, naming it', $threw);
+// The Upgrades page shows it: a rollout has no record until its release is out.
+$way = ApplyAndPublish::publishUnderWay($node);
+check(($way['job_id'] ?? 0) === (int)$publish->key && $way['version'] === '0.8.901' && $way['status'] === (string)$publish->get('mjb_status')
+	&& strpos($way['since'], 'queued ') === 0, 'the publish under way is named, with its version and since when it waits', json_encode($way));
+check($way['then'] === 'No node was ticked, so nothing is upgraded after it.', '  and that nothing is rolled out after it', $way['then']);
+$kept_params = $publish->get('mjb_parameters');
+$publish->set('mjb_parameters', json_encode(array('deploy_all' => true, 'deploy_stages' => array((int)$other->key, -1)) + $pp));
+$publish->set('mjb_status', 'running');
+$publish->set('mjb_started_time', gmdate('Y-m-d H:i:s'));
+$publish->save();
+$way = ApplyAndPublish::publishUnderWay($node);
+check($way['status'] === 'running' && strpos($way['since'], 'started ') === 0
+	&& $way['then'] === StagedRolloutRunner::deploy_all_description(StagedRolloutRunner::plan_of_publish(StagedRolloutRunner::job_params($publish)), false),
+	'one with nodes ticked says since when it runs, and what it rolls out afterwards', json_encode($way));
+// A fixture is never in the plan by itself, so the nodes are handed to it.
+$planned = function (array $params) use ($node, $other) {
+	return array_map(function ($n) { return (int)$n->key; }, StagedRolloutRunner::plan_of_publish($params, array($node, $other))['nodes']);
+};
+check($planned(StagedRolloutRunner::job_params($publish)) === array((int)$other->key), '  the node ticked, and not the other',
+	json_encode($planned(StagedRolloutRunner::job_params($publish))));
+check($planned(array('deploy_all' => true)) === array((int)$node->key, (int)$other->key), '  both when all were asked for',
+	json_encode($planned(array('deploy_all' => true))));
+$publish->set('mjb_parameters', is_string($kept_params) ? $kept_params : json_encode($kept_params));
 $publish->set('mjb_status', 'completed');
 $publish->save();
 check((ApplyAndPublish::followUp($good)['publish_status'] ?? null) === 'completed', 'and follows it to completed');
+check(ApplyAndPublish::publishUnderWay($node) === null, 'a finished publish is under way no longer');
 $after = ApplyAndPublish::createPublishJob($node, JobCommandBuilder::build_publish_upgrade($node, $again_params), $again_params, null);
 harness_register_row('mjb_management_jobs', 'mjb_management_job_id', $after->key);
 check($after->get('mjb_job_type') === 'publish_upgrade', 'once it has finished, the next publish is queued');

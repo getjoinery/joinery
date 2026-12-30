@@ -32,6 +32,7 @@
  * The words a rollout needs from each node are declared here
  * (AgentVocabulary: one place, the standard state when a node lacks them).
  *
+ * @version 1.23 - plan_of_publish(): the nodes a publish job rolls out to, for the job's page and the Upgrades page
  * @version 1.22 - a rollout moves on when a node reports, not at the next minute's task (job_finished), and starts the
  *                next stage in the pass that ends the one before: a node took three minutes for one minute's work.
  *                A management node is asked where its own rollout stands every two minutes throughout
@@ -404,6 +405,21 @@ class StagedRolloutRunner {
 			$text .= ' Left out: ' . $lo['name'] . ' (' . $lo['reason'] . ').';
 		}
 		return $text;
+	}
+
+	/**
+	 * The rollout a publish job asked for as it stands now: deploy_all_plan(),
+	 * held to the nodes ticked when they were (deploy_stages).
+	 *
+	 * @param ManagedNode[]|null $candidates as deploy_all_plan()'s
+	 */
+	public static function plan_of_publish(array $params, ?array $candidates = null): array {
+		$plan = self::deploy_all_plan($candidates);
+		$chosen = $params['deploy_stages'] ?? null;
+		if (is_array($chosen)) {
+			$plan['nodes'] = array_values(array_filter($plan['nodes'], function ($n) use ($chosen) { return in_array((int)$n->key, $chosen, true); }));
+		}
+		return $plan;
 	}
 
 	/**

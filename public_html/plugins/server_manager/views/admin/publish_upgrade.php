@@ -16,6 +16,8 @@
  * There is no plane-local queue and no other transport — the signing key is
  * root-only, and the root agent is its one reader.
  *
+ * @version 1.37 - a publish queued or running is shown at the top of the Rollouts box, with its job and what it rolls
+ *                out afterwards: a rollout has no record until then, so the box said nothing of it
  * @version 1.36 - the form offers the number the publisher would take (ReleaseNumber)
  * @version 1.35 - Update agent: on the site that writes new release numbers, a button that has this site's own agent
  *                  build itself from the agent's source and restart into it, with no release
@@ -800,6 +802,14 @@ $page->end_box();
 
 // ── Recent rollouts: the newest open, the rest folded ──
 $page->begin_box(['title' => 'Rollouts']);
+$publishing = $self_node ? ApplyAndPublish::publishUnderWay($self_node) : null;
+if ($publishing !== null) {
+	echo '<h6>Publish under way</h6><p class="mb-1"><strong>' . htmlspecialchars($publishing['version']) . '</strong> — ' . htmlspecialchars($publishing['status'])
+		. ' <small class="text-muted">' . htmlspecialchars($publishing['since']) . '</small> '
+		. '<a href="/admin/server_manager/job_detail?job_id=' . $publishing['job_id'] . '">job #' . $publishing['job_id'] . '</a></p>'
+		. '<p class="small text-muted mb-3">' . htmlspecialchars($publishing['then']) . ' Another publish can start when this one is done. '
+		. 'Most take a minute or two; one that has to build the site container engine again takes far longer.</p>';
+}
 if ($running) {
 	echo '<h6>Rollout under way</h6>';
 	$render_rollout($running);

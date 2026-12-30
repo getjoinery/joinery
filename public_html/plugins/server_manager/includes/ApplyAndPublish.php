@@ -19,6 +19,7 @@
  * publish job, or 'refused' with the reason. The AdvanceStagedRollouts task
  * advances it every run.
  *
+ * @version 1.8 - publishUnderWay(): the publish queued or running, for the Upgrades page
  * @version 1.7 - createPublishJob(): on the site that writes new release numbers the agent builds itself first, as a
  *                job queued ahead of the publish, so the publish runs under the newest agent; queueAgentUpdate() is
  *                that job by itself, the Upgrades page's Update agent button
@@ -134,6 +135,32 @@ class ApplyAndPublish {
 		} finally {
 			$db->query('SELECT pg_advisory_unlock(' . self::PUBLISH_LOCK_KEY . ')');
 		}
+	}
+
+	/**
+	 * The publish queued or running on $node, for the Upgrades page: a rollout
+	 * has no record until its release is published, so until then this is the
+	 * only sign of either. Null when there is none.
+	 *
+	 * @return array{job_id:int, version:string, status:string, since:string, then:string}|null
+	 *         since: 'queued 5:34 PM' or 'started 5:35 PM'; then: what is rolled out after it, in a sentence
+	 */
+	public static function publishUnderWay(ManagedNode $node): ?array {
+		$job = self::unfinished($node, 'publish_upgrade');
+		if ($job === null) {
+			return null;
+		}
+		$params = StagedRolloutRunner::job_params($job);
+		$started = (string)$job->get('mjb_started_time') !== '';
+		return array(
+			'job_id' => (int)$job->key,
+			'version' => (string)($params['version'] ?? ''),
+			'status' => (string)$job->get('mjb_status'),
+			'since' => ($started ? 'started ' : 'queued ') . $job->get_local($started ? 'mjb_started_time' : 'mjb_create_time', 'M j, g:i A'),
+			'then' => !empty($params['deploy_all'])
+				? StagedRolloutRunner::deploy_all_description(StagedRolloutRunner::plan_of_publish($params), false)
+				: 'No node was ticked, so nothing is upgraded after it.',
+		);
 	}
 
 	/** $node's job of $type that is queued or running, or null. */

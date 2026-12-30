@@ -389,12 +389,8 @@ $status_class = match($job->get('mjb_status')) {
 					<a href="/admin/server_manager/publish_upgrade">Upgrades</a>
 				<?php else: ?>
 					<?php
-					$da_plan  = StagedRolloutRunner::deploy_all_plan();
+					$da_plan  = StagedRolloutRunner::plan_of_publish($deploy_all);
 					$da_left  = $da_plan['left_out'];
-					if (is_array($deploy_all['deploy_stages'] ?? null)) {
-						$da_chosen = $deploy_all['deploy_stages'];
-						$da_plan['nodes'] = array_values(array_filter($da_plan['nodes'], function ($n) use ($da_chosen) { return in_array((int)$n->key, $da_chosen, true); }));
-					}
 					echo htmlspecialchars(StagedRolloutRunner::deploy_all_description($da_plan, false));
 					?>
 				<?php endif; ?>
