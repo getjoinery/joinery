@@ -39,8 +39,17 @@ const TRY_LIMIT: Duration = Duration::from_secs(300);
 /// How long Ollama gets to let go of its models before Splash starts.
 const UNLOAD_LIMIT: Duration = Duration::from_secs(30);
 
+const REFUSED: &str = "the model refused the request (";
+
 #[derive(Debug)]
 pub struct OllamaError(pub String);
+
+impl OllamaError {
+    /// The program was reached and would not answer this request.
+    pub fn is_refusal(&self) -> bool {
+        self.0.starts_with(REFUSED)
+    }
+}
 
 impl std::fmt::Display for OllamaError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -647,7 +656,7 @@ impl ChatClient {
 fn refused(code: u16, body: String) -> OllamaError {
     let v: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
     let msg = v["error"]["message"].as_str().or(v["error"].as_str()).map(str::to_string).unwrap_or(body);
-    OllamaError(format!("the model refused the request ({code}): {}", truncate(&msg, 300)))
+    OllamaError(format!("{REFUSED}{code}): {}", truncate(&msg, 300)))
 }
 
 /// A command's output by line; empty when it could not run or said nothing.

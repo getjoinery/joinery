@@ -25,6 +25,11 @@
 //! **Each start is checked** with one question whose answer is known: a wrong
 //! answer is a failed start.
 //!
+//! **Tool calls.** Qwen4 now and then leaves out a piece of the form a call is
+//! written in, and the program that asked gets text where it wanted a call.
+//! Splash can hold the model to the form, and does for a request with a strict
+//! tool, so the app marks one (`with_call_form`).
+//!
 //! **What it leaves behind.** It listens on loopback only (`127.0.0.1:11440`),
 //! writes nothing of a request to disk (`--max-cache-disk 0`), and takes the
 //! folder `splash/home` in the app's own folder for its home, so it never meets
@@ -36,7 +41,9 @@ use crate::host;
 use crate::model::{download_pinned, ensure_disk, Progress};
 use crate::ollama::{ask_known, truncate, ChatClient, ModelParts, Ollama, OllamaError, OllamaResult};
 use crate::others::with_settings;
+use serde_json::value::RawValue;
 use serde_json::{json, Value};
+use std::collections::BTreeMap;
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -74,6 +81,8 @@ pub struct Plan {
     pub helper: Helper,
     /// Settings of this model alone.
     pub args: &'static [&'static str],
+    /// It has to be held to the form of a tool call.
+    pub hold_calls: bool,
 }
 
 /// The small model Splash guesses ahead with, on Hugging Face.
@@ -111,6 +120,10 @@ pub static PLANS: [Plan; 2] = [
             ],
         },
         args: &[],
+        // Measured on 2026-12-31 on one question: 5 of 30 calls had lost
+        // `<function=`, and none of 60 that were held to the form. It costs up
+        // to half a second before the first word, and no speed after it.
+        hold_calls: true,
     },
     Plan {
         key: "muse-glimmer-15-30b",
@@ -130,6 +143,7 @@ pub static PLANS: [Plan; 2] = [
         // How much of a long prompt the Neural Engine reads, as measured with
         // 1.9.1-m1, which could not work it out itself on an M1 (its issue 195).
         args: &["--ane-ffn-share", "0.54", "--ane-ffn-minimum-rows", "275"],
+        hold_calls: false,
     },
 ];
 
@@ -204,7 +218,15 @@ impl Runners {
     /// May take minutes: Splash may have to start first.
     pub fn chat_stream(&self, request: &Value, turn: &Turn) -> OllamaResult<Box<dyn Read + Send>> {
         let model = request["model"].as_str().unwrap_or_default();
-        let send = |c: ChatClient, parts: &ModelParts| c.chat_stream(&with_sampling(request, parts));
+        let send = |c: ChatClient, plan: &Plan, parts: &ModelParts| {
+            let request = with_sampling(request, parts);
+            let held = plan.hold_calls.then(|| with_call_form(&request.to_string())).flatten().and_then(|h| serde_json::from_str(&h).ok());
+            match held.map(|h: Value| c.chat_stream(&h)) {
+                Some(Err(e)) if e.is_refusal() && !turn.over.load(Ordering::Relaxed) => c.chat_stream(&request),
+                Some(answer) => answer,
+                None => c.chat_stream(&request),
+            }
+        };
         if let Some(answer) = self.splash.as_ref().and_then(|s| s.ask(&self.ollama, model, turn, send)) {
             return answer;
         }
@@ -216,9 +238,17 @@ impl Runners {
     /// An answer with a web search in it takes several of these in one turn.
     pub fn pass(&self, path: &str, model: &str, body: &str, turn: &Arc<Turn>) -> OllamaResult<Reply> {
         turn.with_splash.store(false, Ordering::Relaxed);
-        let send = |c: ChatClient, parts: &ModelParts| {
+        let send = |c: ChatClient, plan: &Plan, parts: &ModelParts| {
             let settings: Vec<(String, Value)> = parts.sampling.iter().map(|(name, value)| (name.clone(), as_splash_reads(*value))).collect();
-            c.pass(path, &with_settings(body, &settings), turn)
+            let body = with_settings(body, &settings);
+            let refused = |answer: &OllamaResult<Reply>| match answer {
+                Ok(reply) => reply.status == 400,
+                Err(e) => e.is_refusal(),
+            };
+            match plan.hold_calls.then(|| with_call_form(&body)).flatten().map(|held| c.pass(path, &held, turn)) {
+                Some(answer) if !refused(&answer) || turn.over.load(Ordering::Relaxed) => answer,
+                _ => c.pass(path, &body, turn),
+            }
         };
         if let Some(answer) = self.splash.as_ref().and_then(|s| s.ask(&self.ollama, model, turn, send)) {
             return answer;
@@ -461,7 +491,7 @@ impl Splash {
     /// Have it running with `model` and `send` it a request, or None when
     /// Ollama is to answer. Splash is stopped before None is returned, so its
     /// memory is free for Ollama.
-    fn ask<T>(&self, ollama: &Ollama, model: &str, turn: &Turn, send: impl FnOnce(ChatClient, &ModelParts) -> OllamaResult<T>) -> Option<OllamaResult<T>> {
+    fn ask<T>(&self, ollama: &Ollama, model: &str, turn: &Turn, send: impl FnOnce(ChatClient, &Plan, &ModelParts) -> OllamaResult<T>) -> Option<OllamaResult<T>> {
         if !self.able {
             return None;
         }
@@ -478,7 +508,7 @@ impl Splash {
                 return Err(OllamaError(NOBODY_WAITS.into()));
             }
             turn.with_splash.store(true, Ordering::Relaxed);
-            send(self.chat_client(), &parts)
+            send(self.chat_client(), plan, &parts)
         });
         match answer {
             Ok(answer) => Some(Ok(answer)),
@@ -754,6 +784,62 @@ fn with_sampling(request: &Value, parts: &ModelParts) -> Value {
     request
 }
 
+/// `body` with its first plain tool marked strict, in any of the ways `others`
+/// takes: Splash then holds every call of the answer to its form, also a call
+/// of another tool. The rest stays as it was written. None where nothing is to
+/// be marked: no tool is plain, Splash holds the calls already, or the request
+/// wants none.
+fn with_call_form(body: &str) -> Option<String> {
+    type Fields<'a> = BTreeMap<String, &'a RawValue>;
+    let named: Fields = serde_json::from_str(body).ok()?;
+    let choice: Value = named.get("tool_choice").and_then(|c| serde_json::from_str(c.get()).ok()).unwrap_or_default();
+    let free = choice.is_null() || choice == "auto" || choice["type"] == "auto";
+    if !free || named.get("parallel_tool_calls").is_some_and(|p| p.get() == "false") {
+        return None;
+    }
+    let tools: Vec<&RawValue> = serde_json::from_str(named.get("tools")?.get()).ok()?;
+    let at = |part: &RawValue| part.get().as_ptr() as usize - body.as_ptr() as usize;
+    let mut mark = None;
+    for raw in tools {
+        let Ok(tool) = serde_json::from_str::<Fields>(raw.get()) else { continue };
+        // Chat completions keeps what a tool is in a part of its own.
+        let whole = tool.get("function").copied().unwrap_or(raw);
+        let Ok(fields) = serde_json::from_str::<Fields>(whole.get()) else { continue };
+        let strict = fields.get("strict");
+        if strict.is_some_and(|s| s.get() == "true") {
+            return None;
+        }
+        let takes = fields.get("parameters").or(fields.get("input_schema"));
+        if mark.is_none() && takes.is_some_and(|t| is_plain(&serde_json::from_str(t.get()).unwrap_or_default())) {
+            mark = Some(match strict {
+                Some(s) => (at(s)..at(s) + s.get().len(), "true"),
+                None => (at(whole) + whole.get().len() - 1..at(whole) + whole.get().len() - 1, ",\"strict\":true"),
+            });
+        }
+    }
+    let (place, text) = mark?;
+    let mut body = body.to_string();
+    body.replace_range(place, text);
+    Some(body)
+}
+
+/// Does a tool take nothing but words, numbers and yes or no? Splash turns the
+/// description of a strict tool into rules, and refuses some of the others.
+fn is_plain(takes: &Value) -> bool {
+    let only = |v: &Value, names: &[&str]| v.as_object().is_some_and(|o| o.keys().all(|k| names.contains(&k.as_str())));
+    let simple = |t: &Value| t.as_str().is_some_and(|t| ["string", "integer", "number", "boolean", "null"].contains(&t));
+    let none = serde_json::Map::new();
+    let named = takes["properties"].as_object().unwrap_or(&none);
+    takes["type"] == "object"
+        && only(takes, &["$schema", "additionalProperties", "description", "properties", "required", "title", "type"])
+        && matches!(takes["additionalProperties"], Value::Null | Value::Bool(_))
+        && takes["required"].as_array().into_iter().flatten().all(|r| r.as_str().is_some_and(|r| named.contains_key(r)))
+        && named.values().all(|p| {
+            only(p, &["default", "description", "format", "maximum", "minimum", "title", "type"])
+                && (simple(&p["type"]) || p["type"].as_array().is_some_and(|t| !t.is_empty() && t.iter().all(simple)))
+        })
+}
+
 #[cfg(all(test, unix))]
 pub(crate) mod tests {
     use super::*;
@@ -874,7 +960,7 @@ pub(crate) mod tests {
             let mut f = fs::OpenOptions::new().create(true).append(true).open(&log).unwrap();
             writeln!(f, "{body}").unwrap();
             let mode = mode();
-            if mode == "refuse" {
+            if mode == "refuse" || mode == "refuse strict" && body["tools"].to_string().contains("\"strict\":true") {
                 return whole(stream, 400, r#"{"error":{"message":"prompt exceeds the context window"}}"#);
             }
             if mode == "die" {
@@ -966,6 +1052,7 @@ pub(crate) mod tests {
                     files: Box::leak(Box::new([HelperFile { name: "config.json", size: helper.len() as u64, sha256: leak(sha_of(&helper)) }])),
                 },
                 args: &["--only-for", "this"],
+                hold_calls: true,
             }]));
 
             let asked: Arc<Mutex<Vec<(String, Value)>>> = Arc::default();
@@ -1112,6 +1199,75 @@ pub(crate) mod tests {
         assert!(rig.splash().note().unwrap().starts_with("Answering with Ollama: Splash failed ("), "{:?}", rig.splash().note());
         rig.splash().health.lock().unwrap().rest_until = Some(Instant::now());
         assert_eq!(rig.ask("known"), "splash", "and is tried again after");
+    }
+
+    #[test]
+    fn one_plain_tool_is_marked_so_that_splash_holds_every_call_to_its_form() {
+        let plain = r#"{"type":"object","properties":{"b":{"type":"string"},"a":{"type":["integer","null"],"minimum":0,"format":"uint8"}},"required":["b"]}"#;
+        let nested = r#"{"type":"object","properties":{"list":{"type":"array","items":{"type":"string"}}}}"#;
+        // Each way of asking, exactly as written but for the mark.
+        for (before, after) in [
+            (format!(r#"{{ "tools": [ {{"type":"function","function":{{"name":"n","parameters":{nested}}}}}, {{"function": {{"name":"s","parameters":{plain} }} }} ], "model":"m"}}"#),
+             format!(r#"{{ "tools": [ {{"type":"function","function":{{"name":"n","parameters":{nested}}}}}, {{"function": {{"name":"s","parameters":{plain} ,"strict":true}} }} ], "model":"m"}}"#)),
+            (format!(r#"{{"tool_choice":"auto","parallel_tool_calls":true,"tools":[{{"type":"custom","name":"c"}},{{"type":"function","name":"s","strict":false,"parameters":{plain}}},{{"type":"function","name":"t","parameters":{plain}}}]}}"#),
+             format!(r#"{{"tool_choice":"auto","parallel_tool_calls":true,"tools":[{{"type":"custom","name":"c"}},{{"type":"function","name":"s","strict":true,"parameters":{plain}}},{{"type":"function","name":"t","parameters":{plain}}}]}}"#)),
+            (format!(r#"{{"tool_choice":{{"type":"auto"}},"tools":[{{"name":"é","input_schema":{plain}}}]}}"#),
+             format!(r#"{{"tool_choice":{{"type":"auto"}},"tools":[{{"name":"é","input_schema":{plain},"strict":true}}]}}"#)),
+        ] {
+            assert_eq!(with_call_form(&before).as_deref(), Some(after.as_str()));
+        }
+        // Held already, no call wanted, or no plain tool.
+        let tool = |more: &str, takes: &str| format!(r#"{{"name":"s","parameters":{takes}{more}}}"#);
+        for body in [
+            r#"{"model":"m"}"#.to_string(),
+            r#"{"tools":null}"#.into(),
+            r#"{"tools":[]}"#.into(),
+            "not JSON".into(),
+            format!(r#"{{"tools":[{},{}]}}"#, tool("", plain), tool(r#","strict":true"#, nested)),
+            format!(r#"{{"parallel_tool_calls":false,"tools":[{}]}}"#, tool("", plain)),
+            format!(r#"{{"tool_choice":"none","tools":[{}]}}"#, tool("", plain)),
+            format!(r#"{{"tool_choice":{{"type":"function","name":"s"}},"tools":[{}]}}"#, tool("", plain)),
+            format!(r#"{{"tools":[{}]}}"#, tool("", nested)),
+        ] {
+            assert_eq!(with_call_form(&body), None, "{body}");
+        }
+        for odd in [r#"{"type":"object","properties":{"a":{"$ref":"x"}}}"#, r#"{"type":"object","properties":{"a":{"type":"text"}}}"#, r#"{"type":"object","properties":{"a":{"type":[]}}}"#,
+            r#"{"type":"object","required":["a"]}"#, r#"{"type":"object","anyOf":[]}"#, r#"{"type":"object","additionalProperties":{"type":"string"}}"#, r#"{"properties":{}}"#, "true"]
+        {
+            assert!(!is_plain(&serde_json::from_str(odd).unwrap()), "{odd}");
+        }
+        assert!(is_plain(&json!({"type": "object"})), "a tool that takes nothing");
+    }
+
+    #[test]
+    fn a_mark_that_splash_refuses_is_left_out_and_counts_as_no_failure() {
+        let rig = Rig::new("strict").with_helper();
+        let request = json!({"model": "known", "messages": [{"role": "user", "content": "hello"}], "tools": [{"type": "function", "function": {"name": "s", "parameters": {"type": "object"}}}]});
+        let ways: [&dyn Fn() -> String; 2] = [
+            &|| {
+                let mut said = String::new();
+                rig.runners.chat_stream(&request, &Turn::default()).unwrap().read_to_string(&mut said).unwrap();
+                said
+            },
+            &|| {
+                let mut said = String::new();
+                let mut reply = rig.runners.pass("/v1/chat/completions", "known", &request.to_string(), &Arc::default()).unwrap();
+                assert_eq!(reply.status, 200);
+                reply.body.read_to_string(&mut said).unwrap();
+                said
+            },
+        ];
+        for ask in ways {
+            for (mode, marked) in [("", vec![true]), ("refuse strict", vec![true, false])] {
+                rig.mode(mode);
+                let _ = fs::remove_file(rig.dir.join("requests"));
+                assert!(ask().contains("from splash"), "{mode}");
+                let got = fs::read_to_string(rig.dir.join("requests")).unwrap();
+                let got: Vec<bool> = got.lines().map(|l| serde_json::from_str::<Value>(l).unwrap()["tools"][0]["function"]["strict"] == true).collect();
+                assert_eq!(got, marked, "{mode}");
+            }
+        }
+        assert_eq!(rig.splash().health.lock().unwrap().failures, 0);
     }
 
     #[test]
