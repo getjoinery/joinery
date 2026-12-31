@@ -26,6 +26,11 @@ require_once(__DIR__ . '/api_test_harness.php');
 api_test_boot($argv);
 // A session of its own, opened before anything is printed: the step-up below is kept by session id.
 if (session_id() === '') { @session_start(); }
+$no_session = session_id() === '' ? 'no session opened: ' . (error_get_last()['message'] ?? 'PHP gave no reason') : '';
+
+// The logic called below counts wrong codes by address. An address of its own, as its web
+// requests have, keeps this run's count apart from other runs'.
+$_SERVER['REMOTE_ADDR'] = harness_http_loopback_source();
 
 require_once(PathHelper::getIncludePath('includes/LogicResult.php'));
 require_once(PathHelper::getIncludePath('includes/VaultClientCustody.php'));
@@ -145,6 +150,9 @@ $session->set_api_user((int)$owner->key);
 // The owner's browser has just confirmed a second factor, as linking a device asks of an account that has one.
 $stepup_sid = session_id();
 $session->stamp_second_factor();
+// With no session open nothing is written, and every approval below is refused.
+check($session->has_recent_second_factor(), 'the confirmation just given is on record', $no_session ?: 'a session is open, and holds '
+	. count(new MultiPasskeyCeremony(array('session_id' => $stepup_sid, 'kind' => 'stepup'))) . ' confirmation(s)');
 harness_defer(function () use ($stepup_sid) {
 	foreach (new MultiPasskeyCeremony(array('session_id' => $stepup_sid, 'kind' => 'stepup')) as $marker) { $marker->permanent_delete(); }
 });
