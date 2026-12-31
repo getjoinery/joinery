@@ -6,6 +6,8 @@ A list of Frontier GoWild fares out of Philadelphia, for the owner's own use: ev
 
 **GoWild Flights** in the admin menu (`/plugins/gowild_flights/admin/admin_gowild_flights`) shows every fare found that has not left yet, by destination, cheapest first, with the seats left where Frontier says and when it was checked. A flight's link opens that search on Frontier's site, where it is booked. The page reads stored rows only.
 
+**Hide flights over ($)**, at the top, leaves out every flight that costs more, out and back, and says how many it hid. The amount is a setting (`gowild_flights_max_price`, whole dollars), so it stays until it is changed; **Show all** clears it. It hides only: every fare is still read and stored.
+
 **Find flights back**, under a destination, looks for GoWild flights home from it and opens that destination's page, which lists each flight out with the flights back that go with it: the ones that leave after it lands and, for a domestic trip, within 24 hours of setting out. The days looked at run from the first day with a flight out to tomorrow (domestic) or ten days from today (international). The page fills in as the answers come, 15 seconds apart. What was found is kept for a day; **Look again** reads it afresh.
 
 ## Putting it on a site

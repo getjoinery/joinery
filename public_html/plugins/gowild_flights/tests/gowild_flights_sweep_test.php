@@ -12,6 +12,7 @@
  *
  * Run: php tests/run.php test-db --filter=gowild_flights_sweep
  *
+ * @version 1.2.0 - flights over a price are hidden
  * @version 1.1.0 - the flights back
  * @version 1.0.0
  */
@@ -24,6 +25,7 @@ foreach (array('data/gowild_destinations_class.php', 'data/gowild_checks_class.p
 $clear = function () {
 	foreach (new MultiGowildDestination() as $row) { $row->permanent_delete(); }
 	Setting::put(GowildSweep::FAILURES_SETTING, '0');
+	Setting::put('gowild_flights_max_price', '');
 };
 $clear();
 harness_defer($clear);
@@ -192,6 +194,7 @@ check(GowildDestination::GetByColumn('gwd_code', 'ATL')->get('gwd_back_asked_tim
 $pressed = $press(array('action' => 'find_back', 'to' => 'ATL'));
 check(substr((string)$pressed->redirect, -7) === '?to=ATL', 'the button opens that destination', (string)$pressed->redirect);
 check($press(array('action' => 'find_back', 'to' => 'nowhere'))->redirect === '/plugins/gowild_flights/admin/admin_gowild_flights', 'one that does not exist opens the list');
+check(admin_gowild_flights_logic(array('to' => ''))->data['chosen'] === null, 'and so does an address naming none');
 $trip = function (string $code): array { return admin_gowild_flights_logic(array('to' => $code))->data['chosen']; };
 $back = $trip('ATL')['back'];
 check($back['left'] === $back['days'] && $back['count'] === 0, 'it says it is looking', json_encode($back));
@@ -230,6 +233,41 @@ foreach ($known as $key => $flights) {
 }
 $list = admin_gowild_flights_logic(array())->data;
 check($list['soon']['ATL']['back']['count'] > 0 && $list['soon']['MCO']['back'] === null, 'the list says what was found, for the ones asked about');
+
+section('The page: flights over a price');
+$max = function () { return (string)Globalvars::get_instance()->get_setting('gowild_flights_max_price', true, true); };
+$set = function (string $price, string $to = '') use ($press) {
+	return (string)$press(array('action' => 'max_price', 'gowild_flights_max_price' => $price, 'to' => $to))->redirect;
+};
+$all = $list;   // ATL costs 15.41, every other flight, out or back, 40
+$count = function (array $list): int { return array_sum(array_map(function ($place) { return count($place['flights']); }, $list)); };
+check($all['max'] === 0 && $all['hidden'] === 0, 'none is hidden before a price is chosen');
+admin_gowild_flights_logic(array('action' => 'max_price', 'gowild_flights_max_price' => '20'));
+check($max() === '', 'opening an address chooses none');
+check($set('20') === '/plugins/gowild_flights/admin/admin_gowild_flights' && $max() === '20', 'the box does, and it is kept', $max());
+$list = admin_gowild_flights_logic(array())->data;
+check(array_keys($list['soon']) === array('ATL') && $list['abroad'] === array() && !array_diff_key($list['later'], array('ATL' => 1)), 'only the flights at or under it are listed', json_encode(array_keys($list['soon'])));
+$ids = array();
+foreach (array('soon', 'later', 'abroad') as $name) {
+	foreach ($all[$name] as $code => $place) {
+		foreach ($place['flights'] as $flight) { if ($flight['price'] > 20) { $ids[$code . $flight['leaves']] = true; } }
+	}
+}
+check(count($ids) > 5 && $list['hidden'] === count($ids), 'the hidden are counted, one in two lists once', $list['hidden'] . ' and ' . count($ids));
+check($list['progress'] === $all['progress'], 'how far the checking is stays the same');
+$here = admin_gowild_flights_logic(array('to' => 'ATL'))->data;
+check(count($here['chosen']['out']) > 0 && $here['chosen']['back']['count'] === 0 && $here['hidden'] === $all['soon']['ATL']['back']['count'], 'a flight back over it is hidden too', $here['hidden'] . ' and ' . $all['soon']['ATL']['back']['count']);
+$here = admin_gowild_flights_logic(array('to' => 'CUN'))->data;
+check($here['chosen']['out'] === array() && $here['chosen']['back']['trips'] === array() && $here['hidden'] > 5, 'and a flight out, with its flights back', (string)$here['hidden']);
+check($set('40', 'CUN') === '/plugins/gowild_flights/admin/admin_gowild_flights?to=CUN', 'chosen on a destination\'s page, it opens that page again');
+$list = admin_gowild_flights_logic(array())->data;
+check($list['hidden'] === 0 && $count($list['abroad']) === $count($all['abroad']), 'a flight at exactly the price is shown');
+foreach (array('0', '-5', 'cheap', '39.50') as $wrong) {
+	$set($wrong);
+	check($max() === '40', "'$wrong' is refused, and the price stays", $max());
+}
+$set('');
+check($max() === '' && admin_gowild_flights_logic(array())->data['hidden'] === 0, 'Show all shows them all again');
 
 section('The pace');
 $run = function (array $answers, float $takes = 2.0) {

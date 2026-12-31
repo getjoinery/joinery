@@ -3,8 +3,10 @@
  * GoWild Flights page logic: the stored fares, by destination, and whether the
  * checking is running. With ?to=CODE, one destination: each flight out with the
  * flights back that go with it. Reads stored rows only; the page never asks
- * Frontier, and its buttons only leave a request for the task.
+ * Frontier, and its buttons only leave a request for the task. Flights over the
+ * price chosen at the top (setting gowild_flights_max_price) are left out.
  *
+ * @version 1.2.0 - flights over a price are left out
  * @version 1.1.0 - the flights back
  * @version 1.0.0
  */
@@ -12,6 +14,8 @@ function admin_gowild_flights_logic(array $input): LogicResult {
 	require_once(PathHelper::getIncludePath('plugins/gowild_flights/tasks/CheckGowildFlights.php'));
 	$session = SessionControl::get_instance();
 	$task = CheckGowildFlights::row();
+	$to = $input['to'] ?? '';
+	$chosen = is_string($to) && $to !== '' ? GowildDestination::GetByColumn('gwd_code', $to) : null;
 
 	if (LibraryFunctions::isFormSubmission() && ($input['action'] ?? '') === 'start') {
 		if ($task !== null && !$task->get('sct_is_active')) {
@@ -21,10 +25,18 @@ function admin_gowild_flights_logic(array $input): LogicResult {
 		return LogicResult::redirect('/plugins/gowild_flights/admin/admin_gowild_flights');
 	}
 
+	if (LibraryFunctions::isFormSubmission() && ($input['action'] ?? '') === 'max_price') {
+		SettingsWriter::reportTo(SettingsWriter::write(
+			array('gowild_flights_max_price' => $input['gowild_flights_max_price'] ?? ''),
+			array('page' => 'admin_gowild_flights', 'source' => 'gowild_flights')
+		), '~/plugins/gowild_flights/admin/~');
+		return LogicResult::redirect('/plugins/gowild_flights/admin/admin_gowild_flights' . ($chosen === null ? '' : '?to=' . $chosen->get('gwd_code')));
+	}
+
 	$now = time();
+	$max = (int)Globalvars::get_instance()->get_setting('gowild_flights_max_price', true, true);   // 0: every price
 	$sweep = new GowildSweep(null, $now);
 	$checks = GowildSweep::checks_by_day();
-	$chosen = is_string($input['to'] ?? null) ? GowildDestination::GetByColumn('gwd_code', $input['to']) : null;
 
 	if (LibraryFunctions::isFormSubmission() && ($input['action'] ?? '') === 'find_back') {
 		if ($chosen === null) {
@@ -40,10 +52,11 @@ function admin_gowild_flights_logic(array $input): LogicResult {
 	$abroad = array();
 	$progress = array('domestic' => array('read' => 0, 'days' => 0), 'international' => array('read' => 0, 'days' => 0));
 	$newest = 0;
+	$hidden = 0;
 
 	foreach (new MultiGowildDestination(array(), array('gwd_city' => 'ASC')) as $destination) {
 		$international = (bool)$destination->get('gwd_is_international');
-		$back = gowild_flights_way_back($sweep, $destination, $checks[$destination->key] ?? array(), $now);
+		$back = gowild_flights_way_back($sweep, $destination, $checks[$destination->key] ?? array(), $now, $max);
 		$count = &$progress[$international ? 'international' : 'domestic'];
 		foreach ($sweep->dates($international) as $date) {
 			if ($international && !$destination->flies_on($date)) {
@@ -58,6 +71,10 @@ function admin_gowild_flights_logic(array $input): LogicResult {
 			$count['read']++;
 			$newest = max($newest, $read);
 			foreach (gowild_flights_on_day($check, $date, $now) as $flight) {
+				if (gowild_flights_too_dear($flight, $max)) {
+					$hidden++;
+					continue;
+				}
 				if ($flight['leaves'] <= $now + 86400) {
 					gowild_flights_add($soon, $destination, $flight, $back);
 				} elseif (!$international) {
@@ -71,15 +88,24 @@ function admin_gowild_flights_logic(array $input): LogicResult {
 		unset($count);
 	}
 
+	if ($chosen !== null) {
+		$every = gowild_flights_out($sweep, $chosen, $checks[$chosen->key] ?? array(), $now);
+		$out = array_values(array_filter($every, function ($flight) use ($max) { return !gowild_flights_too_dear($flight, $max); }));
+		$back = gowild_flights_way_back($sweep, $chosen, $checks[$chosen->key] ?? array(), $now, $max);
+		$hidden = count($every) - count($out) + ($back['hidden'] ?? 0);
+	}
+
 	return LogicResult::render(array(
 		'chosen'     => $chosen === null ? null : array(
 			'code' => (string)$chosen->get('gwd_code'),
 			'city' => (string)$chosen->get('gwd_city'),
 			'international' => (bool)$chosen->get('gwd_is_international'),
-			'out' => gowild_flights_out($sweep, $chosen, $checks[$chosen->key] ?? array(), $now),
-			'back' => gowild_flights_way_back($sweep, $chosen, $checks[$chosen->key] ?? array(), $now),
+			'out' => $out,
+			'back' => $back,
 		),
 		'session'    => $session,
+		'max'        => $max,
+		'hidden'     => $hidden,
 		'soon'       => gowild_flights_cheapest_first($soon),
 		'later'      => gowild_flights_cheapest_first($later),
 		'abroad'     => gowild_flights_cheapest_first($abroad),
@@ -102,7 +128,12 @@ function gowild_flights_on_day(?GowildCheck $check, string $date, int $now, bool
 	return $flights;
 }
 
-/** Every flight out to a destination that has not left yet, soonest first. @param array $checks its rows, by day */
+/** Whether a flight costs more than the page shows. @param int $max dollars, 0 for every price */
+function gowild_flights_too_dear(array $flight, int $max): bool {
+	return $max > 0 && $flight['price'] > $max;
+}
+
+/** Every flight out to a destination that has not left yet, at any price, soonest first. @param array $checks its rows, by day */
 function gowild_flights_out(GowildSweep $sweep, GowildDestination $destination, array $checks, int $now): array {
 	$flights = array();
 	foreach ($sweep->dates((bool)$destination->get('gwd_is_international')) as $date) {
@@ -113,15 +144,16 @@ function gowild_flights_out(GowildSweep $sweep, GowildDestination $destination, 
 
 /**
  * What the last asking for the flights back brought, or null when nobody asked
- * lately.
+ * lately. Flights over $max dollars, out or back, are left out (0: none are).
  *
  * @return ?array {asked: Unix time, first, last: the days asked for, days: how
  *   many, left: still to be read, failed: could not be read, trips: [{out:
  *   flight, back: flights, or null while its landing time is not known}],
  *   unknown: how many of those, count: how many flights back go with any
- *   flight out, price: the cheapest of those or null}
+ *   flight out, price: the cheapest of those or null, hidden: how many more
+ *   would go with one but for their price}
  */
-function gowild_flights_way_back(GowildSweep $sweep, GowildDestination $destination, array $checks, int $now): ?array {
+function gowild_flights_way_back(GowildSweep $sweep, GowildDestination $destination, array $checks, int $now, int $max = 0): ?array {
 	$dates = $sweep->back_dates($destination);
 	if (!$dates) {
 		return null;
@@ -142,8 +174,12 @@ function gowild_flights_way_back(GowildSweep $sweep, GowildDestination $destinat
 	}
 	$trips = array();
 	$unknown = 0;
-	$prices = array();
+	$prices = array();   // by flight, so each counts once; and so for the hidden
+	$hidden = array();
 	foreach (gowild_flights_out($sweep, $destination, $checks, $now) as $out) {
+		if (gowild_flights_too_dear($out, $max)) {
+			continue;
+		}
 		if (!isset($out['lands'])) {
 			$trips[] = array('out' => $out, 'back' => null);
 			$unknown++;
@@ -152,11 +188,15 @@ function gowild_flights_way_back(GowildSweep $sweep, GowildDestination $destinat
 		$fits = array_filter($back, function ($flight) use ($out, $destination) {
 			return gowild_flights_go_together($out, $flight, (bool)$destination->get('gwd_is_international'));
 		});
+		$dear = array_filter($fits, function ($flight) use ($max) { return gowild_flights_too_dear($flight, $max); });
+		$fits = array_diff_key($fits, $dear);
+		$hidden += $dear;
 		$trips[] = array('out' => $out, 'back' => array_values($fits));
-		$prices += array_map(function ($flight) { return $flight['price']; }, $fits);   // by flight, so each counts once
+		$prices += array_map(function ($flight) { return $flight['price']; }, $fits);
 	}
 	return array('asked' => $asked, 'first' => $dates[0], 'last' => end($dates), 'days' => count($dates), 'left' => $left, 'failed' => $failed,
-		'trips' => $trips, 'unknown' => $unknown, 'count' => count($prices), 'price' => $prices ? min($prices) : null);
+		'trips' => $trips, 'unknown' => $unknown, 'count' => count($prices), 'price' => $prices ? min($prices) : null,
+		'hidden' => count($hidden));
 }
 
 /**

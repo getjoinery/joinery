@@ -4,6 +4,12 @@
 .gowild-day { font-weight: 600; }
 .gowild-few { color: #b45309; font-weight: 600; }
 .gowild-muted { color: var(--jy-muted, #6b7280); }
+.gowild-filter { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; margin-bottom: 1rem; }
+.gowild-filter .form-group { display: contents; }
+.gowild-filter .form-label { margin: 0; }
+.gowild-filter .form-control { width: 8rem; }
+.gowild-filter .form-group > :not(.form-label):not(.form-control) { flex-basis: 100%; order: 1; margin: 0; }
+@media (max-width: 575px) { .gowild-filter .form-label { flex-basis: 100%; } }
 .gowild-back { clear: both; }
 .gowild-back summary { cursor: pointer; font-weight: 600; }
 .gowild-back summary::before { content: "\25B8\00a0"; }

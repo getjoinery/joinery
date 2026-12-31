@@ -3,8 +3,10 @@
 /**
  * GoWild Flights - every GoWild fare out of Philadelphia the checking has
  * found and that has not left yet, by destination, cheapest first. With
- * ?to=CODE, one destination's flights out, each with the flights back.
+ * ?to=CODE, one destination's flights out, each with the flights back. The box
+ * at the top hides the ones over a price, and stays as it was left.
  *
+ * @version 1.2.0 - flights over a price can be hidden
  * @version 1.1.0 - the flights back
  * @version 1.0.0
  */
@@ -47,6 +49,23 @@ if (!$configured) {
 		. AdminPage::action_button('Start again', $self, array('hidden' => array('action' => 'start'))) . '</div>';
 }
 
+$at_most = $max ? ' at $' . number_format($max) . ' or less' : '';
+$form = $page->getFormWriter('gowild_max_price', array('method' => 'POST', 'action' => $self, 'class' => 'gowild-filter', 'error_summary' => false));
+$form->begin_form();
+$form->hiddeninput('action', '', array('value' => 'max_price'));
+$form->hiddeninput('to', '', array('value' => $chosen ? $chosen['code'] : ''));
+SettingsFieldRenderer::renderGroup($form, 'gowild_flights', array(
+	'source' => 'gowild_flights',
+	'only' => array('gowild_flights_max_price'),
+	'field_options' => array('gowild_flights_max_price' => array('helptext' => '', 'placeholder' => 'Any price', 'min' => 1)),
+));
+$form->submitbutton('btn_max_price', 'Apply');
+$form->end_form();
+if ($max) {
+	echo '<div class="gowild-filter">' . ($hidden ?: 'No') . ($hidden === 1 ? ' flight' : ' flights') . ' hidden. '
+		. AdminPage::action_button('Show all', $self, array('hidden' => array('action' => 'max_price', 'gowild_flights_max_price' => '', 'to' => $chosen ? $chosen['code'] : ''))) . '</div>';
+}
+
 $find_back = function (string $code, string $label) use ($self) {
 	return Markup::of(AdminPage::action_button($label, $self, array('hidden' => array('action' => 'find_back', 'to' => $code))));
 };
@@ -73,7 +92,7 @@ if ($chosen) {
 	$back = $chosen['back'];
 	echo '<p>';
 	if (!$chosen['out']) {
-		echo 'No flight out has GoWild seats right now.';
+		echo 'No flight out has GoWild seats' . $at_most . ' right now.';
 	} elseif ($back === null) {
 		echo 'The flights back have not been looked for in the last day. ' . $find_back($code, 'Find flights back');
 	} elseif ($looking) {
@@ -101,7 +120,7 @@ if ($chosen) {
 				$lines
 					? Markup::format('<details class="gowild-back"%s><summary>%d from $%s</summary><ul class="gowild-list">%s</ul></details>',
 						Markup::of($i === 0 ? ' open' : ''), count($lines), number_format((float)min(array_column($trip['back'], 'price')), 2), Markup::join($lines))
-					: ($back === null ? 'Not looked for' : ($trip['back'] === null ? 'Known when this flight is next checked' : ($looking ? 'None yet' : 'None found'))),
+					: ($back === null ? 'Not looked for' : ($trip['back'] === null ? 'Known when this flight is next checked' : ($looking ? 'None yet' : 'None found' . $at_most))),
 			));
 		}
 		$page->endtable();
@@ -116,13 +135,13 @@ echo '<p>Checked so far: ' . $progress['domestic']['read'] . ' of ' . $progress[
 	. 'Times are local to each airport. Prices include taxes and fees; open a flight to check it and book.</p>';
 
 /** Under a destination: the button that asks for the flights back, or what the asking brought. */
-$way_back = function (string $code, ?array $back) use ($self, $find_back) {
+$way_back = function (string $code, ?array $back) use ($self, $find_back, $at_most) {
 	if ($back === null) {
 		return $find_back($code, 'Find flights back');
 	}
 	return Markup::format('<a href="%s">%s</a>', $self . '?to=' . $code,
 		$back['count'] ? $back['count'] . ' back from $' . number_format((float)$back['price'], 2)
-			: ($back['left'] ? 'Looking for flights back' : ($back['unknown'] ? 'Flights back not known yet' : 'No flights back')));
+			: ($back['left'] ? 'Looking for flights back' : ($back['unknown'] ? 'Flights back not known yet' : 'No flights back' . $at_most)));
 };
 
 $show = function (string $title, array $places, string $none) use ($page, $line, $ago, $way_back) {
@@ -149,8 +168,8 @@ $show = function (string $title, array $places, string $none) use ($page, $line,
 	$page->endtable();
 };
 
-$show('Next 24 hours', $soon, 'No GoWild seats found yet for the next 24 hours.');
-$show('International, next 10 days', $abroad, 'No international GoWild seats found yet.');
+$show('Next 24 hours', $soon, 'No GoWild seats' . $at_most . ' found yet for the next 24 hours.');
+$show('International, next 10 days', $abroad, 'No international GoWild seats' . $at_most . ' found yet.');
 if ($later) {
 	$show('Domestic, later tomorrow', $later, '');
 }
