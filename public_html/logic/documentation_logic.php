@@ -4,6 +4,10 @@
  *
  * Mirrors adm/logic/admin_help_logic.php but with no permission check and a
  * /documentation base URL. Uses the shared DocsScanner.
+ *
+ * $vars['doc_path'] is what follows /documentation in the address asked. A
+ * document has one address (DocsScanner::address()); asked for at another,
+ * ?doc=KEY included, 'moved_to' names it and the view sends the visitor there.
  */
 
 require_once(PathHelper::getIncludePath('includes/LogicResult.php'));
@@ -16,11 +20,17 @@ function documentation_logic($vars) {
 	$session = SessionControl::get_instance();
 	$settings = Globalvars::get_instance();
 	$docs_dir = PathHelper::getIncludePath('docs');
-	$base_url = '/documentation';
+	$base_url = DocsScanner::PUBLIC_PATH;
 
 	$doc_tree = DocsScanner::scan_all($docs_dir);
 
+	$doc_path = trim((string)($vars['doc_path'] ?? ''), '/');
 	$selected_doc = isset($vars['doc']) ? $vars['doc'] : '';
+	if ($doc_path !== '') {
+		// A path that names no document is not found under its own name.
+		$selected_doc = DocsScanner::key_for_slug($doc_path, $doc_tree) ?? $doc_path;
+	}
+	$moved_to = '';
 	$rendered_html = '';
 	$page_title = 'Documentation';
 	$error = '';
@@ -31,6 +41,10 @@ function documentation_logic($vars) {
 		if ($result['error']) {
 			$error = $result['error'];
 		} else {
+			$address = DocsScanner::address($base_url, $selected_doc);
+			if ($address !== $base_url . ($doc_path === '' ? '' : '/' . $doc_path)) {
+				$moved_to = $address;
+			}
 			$current_doc_dir = DocsScanner::link_dir($selected_doc, $docs_dir);
 			$rendered_html = MarkdownRenderer::render($result['content']);
 			$rendered_html = MarkdownRenderer::rewrite_doc_links($rendered_html, $current_doc_dir, $base_url);
@@ -57,6 +71,7 @@ function documentation_logic($vars) {
 	$page_vars['error'] = $error;
 	$page_vars['meta_description'] = $meta_description;
 	$page_vars['base_url'] = $base_url;
+	$page_vars['moved_to'] = $moved_to;
 
 	return LogicResult::render($page_vars);
 }

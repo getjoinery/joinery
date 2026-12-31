@@ -243,7 +243,6 @@ section('Only the server may write during a page view');
 // otherwise have done. A user clicking something is none of those.
 $permitted = array(
 	'data/api_keys_class.php'                                 => 'API key last-used tracking, on read requests',
-	'data/seo_page_metadata_class.php'                        => 'a page that exists recorded on its first view (lazy_auto_create), so the SEO pages list knows it',
 	'data/backup_targets_class.php'                            => 'a Backblaze credential completed with the region and endpoint Backblaze itself reports, written back once on the read that found them missing',
 	'data/general_errors_class.php'                           => 'error rows, recorded on whatever request failed',
 	'data/mail_send_outcomes_class.php'                       => 'a send counted per From-domain (signed, unsigned, handed on), on whatever request sent it: observation of the platform\'s own mail',

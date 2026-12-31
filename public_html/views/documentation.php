@@ -3,7 +3,15 @@ require_once(PathHelper::getIncludePath('includes/LibraryFunctions.php'));
 require_once(PathHelper::getThemeFilePath('PublicPage.php', 'includes'));
 require_once(PathHelper::getIncludePath('logic/documentation_logic.php'));
 
-$page_vars = process_logic(documentation_logic(array_merge($_GET, $params ?? [])));
+$page_vars = process_logic(documentation_logic(array_merge($_GET, array(
+	'doc_path' => substr(RouteHelper::pathAsked((string)$_SERVER['REQUEST_URI']), strlen(DocsScanner::PUBLIC_PATH)),
+))));
+
+// One address for each document: any other spelling, ?doc=KEY included, goes to it.
+if ($page_vars['moved_to'] !== '') {
+	header('Location: ' . RouteHelper::redirectTarget($page_vars['moved_to'], array_diff_key($_GET, array('doc' => ''))), true, 301);
+	exit;
+}
 
 $session = $page_vars['session'];
 $doc_tree = $page_vars['doc_tree'];

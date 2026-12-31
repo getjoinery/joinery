@@ -525,7 +525,7 @@ class MarkdownRenderer {
             $key = DocsScanner::path_to_key($href, $current_doc_dir);
             if ($key === null) return $matches[0];
 
-            return 'href="' . $base_url . '?doc=' . htmlspecialchars($key) . $anchor . '"';
+            return 'href="' . htmlspecialchars(DocsScanner::address($base_url, $key)) . $anchor . '"';
         }, $html);
     }
 

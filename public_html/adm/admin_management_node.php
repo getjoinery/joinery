@@ -8,6 +8,7 @@
  * a person approves the request on the management node after comparing the
  * key fingerprint both screens show (Phase 1.5, decision A6).
  *
+ * @version 1.31 - the list of what is read is linked at its own address
  * @version 1.30 - the Emergency root access card is gone: no management node keeps a root password
  * @version 1.29 - Log access: a service's log is any part of the last week, 200 lines at a time
  * @version 1.28 - Extra permissions: a plain summary of what log access lets the management node read, with Full details
@@ -440,7 +441,7 @@ echo '<ul style="' . $bullets . '">'
 echo '<p class="mb-2">Never: member addresses, what members typed or wrote, their mail or files, or any file holding a '
    . 'password or key. Passwords and tokens are masked on this server before anything leaves it. Your agent enforces '
    . 'this here: while it is off, every request is refused, whatever the management node asks. '
-   . '<a href="' . htmlspecialchars(SupportChatClient::PUBLIC_DOCS_URL . '?doc=management_node_log_access')
+   . '<a href="' . htmlspecialchars(DocsScanner::published_address('management_node_log_access'))
    . '" target="_blank" rel="noopener">Full details</a></p>';
 echo '<form method="POST" action="' . $self . '" class="d-inline">'
    . '<input type="hidden" name="action" value="' . ($log_access ? 'log_access_off' : 'log_access_on') . '">'

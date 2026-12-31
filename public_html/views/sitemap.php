@@ -40,12 +40,13 @@
 			continue;   // listed as '/'
 		}
 
-		// The documentation is listed, every document of it, by the site it is
-		// published at. The copy any other site serves names that one.
-		if ($path === '/documentation') {
-			if (!DocsScanner::is_published_here()) {
-				continue;
-			}
+		// The documentation and the license are listed by the site they are
+		// published at, the documentation with every document of it. The copy
+		// any other site serves names that one.
+		if (in_array($path, array(DocsScanner::PUBLIC_PATH, '/license'), true) && !DocsScanner::is_published_here()) {
+			continue;
+		}
+		if ($path === DocsScanner::PUBLIC_PATH) {
 			foreach (DocsScanner::scan_all(PathHelper::getIncludePath('docs')) as $docs) {
 				foreach ($docs as $doc) {
 					$print_entry(DocsScanner::published_address($doc['key']), '', '0.7');

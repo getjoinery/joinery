@@ -939,11 +939,6 @@ abstract class PublicPageBase {
 		// Screen as its own app (and lets it receive push) only with one.
 		echo '<link rel="manifest" href="/manifest.webmanifest">' . "\n";
 
-		// Lazy auto-create row for any new public path (admin previews included)
-		if (!$override) {
-			SeoPageMetadata::lazy_auto_create($canonical_path, $options);
-		}
-
 		// API CSRF token for signed-in users: page JS reads this meta tag and
 		// sends it as the X-Joinery-Csrf header to authenticate /api/v1 calls
 		// with the browser session (see ApiAuth). Session-wide token, distinct

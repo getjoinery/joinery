@@ -28,6 +28,7 @@ $page = new PublicPage();
 $page->public_header(array(
 	'title' => 'License',
 	'meta_description' => 'Software license terms for this platform.',
+	'canonical_url' => SupportChatClient::PUBLIC_LICENSE_URL,
 ));
 ?>
 

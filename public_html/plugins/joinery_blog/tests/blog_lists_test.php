@@ -65,13 +65,6 @@ $unlisted = $post('unlisted', array($tag['shown'], $tag['unlisted']), array('pst
 $deleted = $post('deleted', array($tag['shown'], $tag['deleted']), array('pst_is_pinned' => true));
 $deleted->soft_delete();
 
-// A page that opens is noted on the SEO Pages list (lazy_auto_create()): the tags' go with them.
-harness_defer(function () use ($tag) {
-	foreach ($tag as $t) {
-		foreach (new MultiSeoPageMetadata(array('path' => SeoPageMetadata::canonicalize_path(Post::tagUrl($t)))) as $row) $row->permanent_delete();
-	}
-});
-
 $child = PathHelper::getIncludePath('tests/integration/fixtures/route_in_child.php');
 $get = function (string $path, string $theme = 'default') use ($child): array {
 	$proc = proc_open(harness_child_php() . ' ' . implode(' ', array_map('escapeshellarg', array($child, 'route', $path, 'blog_active=1', 'alternate_homepage=/welcome', 'theme_template=' . $theme))), array(1 => array('pipe', 'w'), 2 => array('pipe', 'w')), $pipes);

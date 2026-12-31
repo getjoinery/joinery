@@ -85,18 +85,18 @@ The `og_image` size variant (1200×630, cropped) is defined in `theme/joinery-sy
 
 ## Inventory population
 
-Rows in `spm_seo_page_metadata` are maintained through three mechanisms:
+The list holds the site's public pages, and any other path an admin gave SEO text. Rows in `spm_seo_page_metadata` are maintained by the scan; viewing a page adds none:
 
-1. **`update_database` and `upgrade.php`** run `SeoPageMetadata::sync_inventory()` after core seeding. Idempotent — upserts entity rows by `(spm_entity_type, spm_entity_id)` so custom SEO copy follows the entity across slug changes; upserts static rows by `spm_path`. Runs the bounded auto-cleanup pass.
+1. **`update_database` and `upgrade.php`** run `SeoPageMetadata::sync_inventory()` after core seeding. Idempotent — upserts entity rows by `(spm_entity_type, spm_entity_id)` so custom SEO copy follows the entity across slug changes; upserts static rows by `spm_path`. Runs the auto-cleanup pass.
 2. **Admin "Scan now"** button at `/admin/admin_seo_pages` runs the same logic on demand.
-3. **Lazy auto-create on pageview.** First pageview of an eligible path inserts a sparse row via `INSERT ... ON CONFLICT DO NOTHING` (race-safe). Eligible = valid page, non-admin/ajax/api path, non-entity-parameterized route. Fires for all session types including authenticated admins (so admin previews of new pages seed rows immediately).
+3. **"+ Add path"** on the same page adds a row by hand, for a page that is not on the public list, such as `/login`.
 
-### Bounded auto-cleanup
+### Auto-cleanup
 
-Inside each enumeration run, after upsert, any entity-linked row whose `spm_entity_id` is *not* in the public set for `spm_entity_type` (and that type was queried this run) is soft-deleted. An entity that comes back (a page published again, a feature switched back on) gets its own row back, SEO copy included, rather than a new empty one; an untyped row made lazily at its path in between gives way, as it does when an entity moves. **Auto-cleanup does not touch:**
+Inside each enumeration run, after upsert, any entity-linked row whose `spm_entity_id` is *not* in the public set for `spm_entity_type` (and that type was queried this run) is soft-deleted. An entity that comes back (a page published again, a feature switched back on) gets its own row back, SEO copy included, rather than a new empty one; an untyped row at its path in between gives way, as it does when an entity moves. A row with no entity (`spm_entity_type IS NULL`) and nothing written in it, whose path is not one of the public pages, is soft-deleted too. **Auto-cleanup does not touch:**
 
-- Static-path rows (`spm_entity_type IS NULL`) — a missing path could be a removed view, a plugin route, an admin-added path, etc.
-- Rows tagged with entity types outside the core enumeration loop (plugin entities, custom types).
+- A row with no entity that has SEO text of its own or is marked noindex, whatever its path.
+- Rows tagged with entity types outside the enumeration loop (a plugin that is off, custom types).
 
 Both categories show up in the **Find orphans** view on the admin SEO list page so a human can review and bulk-soft-delete.
 
@@ -164,16 +164,16 @@ Both categories show up in the **Find orphans** view on the admin SEO list page 
 
 ## Sitemap
 
-`views/sitemap.php` is a thin XML wrapper around `SeoPageMetadata::enumerate_public_paths()`. Both the sitemap and the SEO row-population step share their discovery code — when a new entity type is added to enumeration, both systems pick it up. Paths with `spm_noindex = true` are excluded, and so is an address that sends its visitors elsewhere (`SeoPageMetadata::without_redirected()`): a path on the URL redirects list, and `/` while `alternate_homepage` names an address it forwards to, such as `/login`. `/documentation` is listed only by the site the documentation is published at, with every document under it. Each path segment is percent-encoded in `<loc>`, so a slug holding `?`, `#` or a non-ASCII character is the page's address and not a query string. `<lastmod>` uses the entity's `modify_time` for entity URLs, `spm_update_time` for static rows, and current date as the final fallback.
+`views/sitemap.php` is a thin XML wrapper around `SeoPageMetadata::enumerate_public_paths()`. Both the sitemap and the SEO row-population step share their discovery code — when a new entity type is added to enumeration, both systems pick it up. Paths with `spm_noindex = true` are excluded, and so is an address that sends its visitors elsewhere (`SeoPageMetadata::without_redirected()`): a path on the URL redirects list, and `/` while `alternate_homepage` names an address it forwards to, such as `/login`. `/documentation` and `/license` are listed only by the site they are published at (`SupportChatClient::PUBLIC_DOCS_URL`, `PUBLIC_LICENSE_URL`), the documentation with every document under it; the copy any other site serves names that one as its canonical address. A document's address is its key with hyphens for underscores, `/documentation/plugin/mailbox/using-your-own-model` (`DocsScanner::address()`), and any other spelling, `?doc=KEY` included, forwards to it. Its title and description come from its file; a row added by hand for its path still applies. Each path segment is percent-encoded in `<loc>`, so a slug holding `?`, `#` or a non-ASCII character is the page's address and not a query string. `<lastmod>` uses the entity's `modify_time` for entity URLs, `spm_update_time` for static rows, and current date as the final fallback.
 
 `/robots.txt` answers the `robots_text` setting followed by the sitemap's address, which is how a search engine finds a sitemap nobody submitted (`SeoPageMetadata::robots_txt()`). Nothing is added to a text that names a sitemap itself, or that keeps every crawler out of the whole site.
 
-## Limitations of the lazy/enumeration approach
+## Limitations of the enumeration approach
 
-- **New entities lag the SEO list** until the next pageview (admin preview counts) or the next enumeration run (`update_database`, `upgrade.php`, or "Scan now").
+- **New entities lag the SEO list** until the next enumeration run (`update_database`, `upgrade.php`, or "Scan now").
 - **Slug changes propagate at enumeration time.** Between an entity's slug change and the next enumeration run, visitors to the new path see entity-content fallback (no row override) instead of the previously-set custom SEO. The row itself isn't lost — it follows the entity to its new path on the next sync.
-- **Static-path orphans persist** until admin removes them via "Find orphans". The trade is: auto-cleanup never deletes a real route just because enumeration missed it.
-- **A path that already has an untyped row** (made lazily by a pageview before its entity type was registered) is adopted by the sweep: the row takes the entity's type and id, and keeps its SEO copy.
+- **A row an operator wrote in persists** until an admin removes it via "Find orphans", though its page is gone.
+- **A path that already has an untyped row** (added by hand before its entity type was registered) is adopted by the sweep: the row takes the entity's type and id, and keeps its SEO copy.
 
 ## Admin UI
 

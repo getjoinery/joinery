@@ -29,6 +29,7 @@
  * or setup step it was asked from and the consent flags. Only when
  * support_chat_consent is yes. Later messages carry the route.
  *
+ * @version 1.3.1 - PUBLIC_LICENSE_URL, where the license is published
  * @version 1.3.0 - askAs() and bundleFor() take the reporter, for a caller with no session of the asker's (an approved AI chat action)
  * @version 1.2.1 - PUBLIC_DOCS_URL names the documentation's real address (getjoinery.com/docs answers 404)
  * @version 1.2.0 - a blank support_url asks the upgrade source
@@ -58,6 +59,9 @@ class SupportChatClient {
 
 	/** Where the public documentation is, for a desk that answers nothing. */
 	const PUBLIC_DOCS_URL = 'https://developers.getjoinery.com/documentation';
+
+	/** Where the platform's license is published; every site serves a copy at /license. */
+	const PUBLIC_LICENSE_URL = 'https://developers.getjoinery.com/license';
 
 	/** @var SafeHttpClient|null a stand-in for the network, for tests */
 	private static $client = null;

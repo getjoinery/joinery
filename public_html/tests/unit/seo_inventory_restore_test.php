@@ -11,13 +11,19 @@
  * the sweep brings that row back, with the SEO copy the operator wrote, rather
  * than making a new empty one.
  *
- * Everything runs inside one transaction that is rolled back.
+ * The list is of pages. A visit adds nothing to it, and the sweep clears a row
+ * with nothing written in it whose path is no public page. Without that, every
+ * address a bot tried stood on the list as a page.
+ *
+ * Everything written is inside one transaction that is rolled back.
  *
  * Run: php tests/run.php db --filter=seo_inventory_restore
  *
+ * @version 1.1 - only pages are on the list
  * @version 1.0
  */
 require_once(__DIR__ . '/../lib/harness.php');
+require_once(__DIR__ . '/../lib/page.php');
 harness_boot();
 
 $db = DbConnector::get_instance()->get_db_link();
@@ -58,8 +64,41 @@ try {
 	check($restore->invoke(null, $db, array('path' => "/page/$tag-held", 'entity_type' => 'page', 'entity_id' => $fake_id - 2)) === false,
 		'a path another entity\'s live row holds is left alone');
 	check($row($gone)['spm_delete_time'] !== null && $row($holder)['spm_delete_time'] === null, 'both rows are as they were');
+
+	section('the sweep keeps the list to pages');
+	$empty = $insert("/blog/.env.$tag", null, null, null, false);
+	$titled = $insert("/$tag-titled", null, null, 'Written by an operator', false);
+	$hidden = $insert("/$tag-hidden", null, null, null, false);
+	$db->prepare('UPDATE spm_seo_page_metadata SET spm_noindex = TRUE WHERE spm_seo_page_metadata_id = ?')->execute(array($hidden));
+	$swept = SeoPageMetadata::sync_inventory();
+	check($swept['errors'] === array(), 'it runs clean', implode('; ', $swept['errors']));
+	check($row($empty)['spm_delete_time'] !== null && $swept['soft_deleted'] > 0, 'an empty row for no public page goes');
+	check($row($titled)['spm_delete_time'] === null, 'one with a title an operator wrote stays');
+	check($row($hidden)['spm_delete_time'] === null, 'and one marked noindex');
+	$q = $db->prepare('SELECT COUNT(*) FROM spm_seo_page_metadata WHERE spm_path = ? AND spm_delete_time IS NULL');
+	$q->execute(array('/site-directory'));
+	check((int)$q->fetchColumn() === 1, 'a public page keeps its row, empty or not');
+	$again = SeoPageMetadata::sync_inventory();
+	check($again['soft_deleted'] === 0 && $again['inserted_static'] === 0, 'a second run changes nothing');
+
+	$insert("/page/$tag-typed", 'page', $fake_id - 4, null, false);
+	check(count(new MultiSeoPageMetadata(array('entity_type' => null, 'path' => "/page/$tag-typed"))) === 0
+		&& count(new MultiSeoPageMetadata(array('entity_type' => null, 'path' => "/$tag-titled"))) === 1,
+		'the "static only" filter leaves out a page of an entity');
 } finally {
 	$db->rollBack();
+}
+
+section('a visit adds nothing');
+$count = function () use ($db) { return (int)$db->query('SELECT COUNT(*) FROM spm_seo_page_metadata')->fetchColumn(); };
+$before = $count();
+foreach (array('/documentation/cloud-storage' => 200, "/$tag-nothing-here" => 404) as $path => $expected) {
+	$proc = proc_open(harness_child_php() . ' ' . implode(' ', array_map('escapeshellarg',
+		array(PathHelper::getIncludePath('tests/integration/fixtures/route_in_child.php'), 'route', $path))),
+		array(1 => array('file', '/dev/null', 'w'), 2 => array('pipe', 'w')), $pipes);
+	$err = stream_get_contents($pipes[2]);
+	proc_close($proc);
+	check(strpos($err, "CHILD_STATUS=$expected") !== false && $count() === $before, "$path ($expected)", trim($err));
 }
 
 harness_finish();

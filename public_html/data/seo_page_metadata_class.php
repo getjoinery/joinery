@@ -187,55 +187,6 @@ class SeoPageMetadata extends SystemBase {
 		}
 	}
 
-	public static function lazy_auto_create($path, $options = array()) {
-		$canonical = self::canonicalize_path($path);
-
-		if (!self::is_eligible_for_lazy_create($canonical, $options)) {
-			return false;
-		}
-
-		try {
-			$dblink = DbConnector::get_instance()->get_db_link();
-			$sql = "INSERT INTO spm_seo_page_metadata (spm_path, spm_create_time)
-			        VALUES (?, now())
-			        ON CONFLICT (spm_path) WHERE spm_delete_time IS NULL DO NOTHING";
-			$q = $dblink->prepare($sql);
-			// Observation: a page that exists is recorded on the view that
-			// found it, so the SEO pages list knows it. The server's own write.
-			SystemBase::server_initiated_write(function () use ($q, $canonical) { $q->execute(array($canonical)); });
-			self::$per_request_lookup_cache[$canonical] = null;
-			return true;
-		} catch (\Throwable $e) {
-			return false;
-		}
-	}
-
-	private static function is_eligible_for_lazy_create($canonical, $options) {
-		if (!isset($options['is_valid_page']) || $options['is_valid_page'] === false) {
-			return false;
-		}
-		if (strpos($canonical, '/admin') === 0 || strpos($canonical, '/ajax') === 0
-			|| strpos($canonical, '/utils') === 0 || strpos($canonical, '/api') === 0) {
-			return false;
-		}
-		if (self::is_entity_path($canonical)) {
-			return false;
-		}
-		return true;
-	}
-
-	public static function is_entity_path($canonical) {
-		foreach (self::entity_classes() as $info) {
-			$base = self::namespace_path($info);
-			if ($base === null) continue;
-			$ns = $base . '/';
-			if (strpos($canonical, $ns) === 0) {
-				return true;
-			}
-		}
-		return false;
-	}
-
 	// --- Inference (Layer 2e) ---
 
 	public static function infer_for_request($path, $options = array()) {
@@ -795,8 +746,8 @@ class SeoPageMetadata extends SystemBase {
 
 					if ($existing) {
 						if ($existing['spm_path'] !== $rec['path']) {
-							// An untyped row made lazily at the new path would block the
-							// move for good (one live row per path); the entity's row,
+							// An untyped row at the new path (one an admin added) would block
+							// the move for good (one live row per path); the entity's row,
 							// which carries its SEO copy, takes the path.
 							$clear = $dblink->prepare("UPDATE spm_seo_page_metadata SET spm_delete_time = now()
 								WHERE spm_path = ? AND spm_delete_time IS NULL AND spm_entity_type IS NULL");
@@ -821,8 +772,8 @@ class SeoPageMetadata extends SystemBase {
 						if ($ins->rowCount() > 0) {
 							$result['inserted_entity']++;
 						} else {
-							// The path already has a row with no entity: one made lazily by a
-							// pageview before this entity type was registered. Adopt it, so
+							// The path already has a row with no entity: one an admin added
+							// before the page was public. Adopt it, so
 							// its SEO copy follows the entity and retirement can reach it.
 							$adopt = $dblink->prepare("UPDATE spm_seo_page_metadata
 								SET spm_entity_type = ?, spm_entity_id = ?, spm_update_time = now()
@@ -865,6 +816,23 @@ class SeoPageMetadata extends SystemBase {
 			}
 		}
 
+		// A row for a path that is no public page, with nothing written in it, does
+		// nothing: a page since removed, or an address somebody once asked for. One
+		// an operator wrote in stays.
+		try {
+			$q = $dblink->prepare("UPDATE spm_seo_page_metadata
+			        SET spm_delete_time = now()
+			        WHERE spm_delete_time IS NULL
+			          AND spm_entity_type IS NULL
+			          AND COALESCE(spm_title, spm_meta_description, spm_og_title, spm_og_description, spm_preview_image_url, spm_og_type) IS NULL
+			          AND spm_noindex IS NOT TRUE
+			          AND spm_path NOT IN (SELECT jsonb_array_elements_text(?::jsonb))");
+			$q->execute(array(json_encode(array_column($records, 'path'), JSON_THROW_ON_ERROR)));
+			$result['soft_deleted'] += $q->rowCount();
+		} catch (\Throwable $e) {
+			$result['errors'][] = $e->getMessage();
+		}
+
 		return $result;
 	}
 
@@ -888,8 +856,8 @@ class SeoPageMetadata extends SystemBase {
 		if ($taken->fetchColumn()) {
 			return false;
 		}
-		// An untyped row made lazily at this path by a pageview while the
-		// entity was off the list gives way, as it does when an entity moves.
+		// An untyped row at this path, added while the entity was off the list,
+		// gives way, as it does when an entity moves.
 		$clear = $dblink->prepare("UPDATE spm_seo_page_metadata SET spm_delete_time = now()
 			WHERE spm_path = ? AND spm_delete_time IS NULL AND spm_entity_type IS NULL");
 		$clear->execute(array($rec['path']));
@@ -923,7 +891,7 @@ class SeoPageMetadata extends SystemBase {
 					'id'          => (int)$row['spm_seo_page_metadata_id'],
 					'path'        => $row['spm_path'],
 					'entity_type' => null,
-					'reason'      => 'Static path no longer resolves to a view',
+					'reason'      => 'Has SEO text of its own, and its path is not one of the public pages',
 				);
 			}
 		}
@@ -960,7 +928,7 @@ class MultiSeoPageMetadata extends SystemMultiBase {
 			$filters['spm_path'] = array($this->options['path'], PDO::PARAM_STR);
 		}
 
-		if (isset($this->options['entity_type'])) {
+		if (array_key_exists('entity_type', $this->options)) {
 			if ($this->options['entity_type'] === null) {
 				$filters['spm_entity_type'] = 'IS NULL';
 			} else {

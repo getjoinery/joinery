@@ -11,6 +11,7 @@
  * call or constant only the new release has would stop the upgrade.
  * tests/integration/plugin_page_addresses_test.php holds it to that.
  *
+ * @version 1.4.8 — each document of the documentation page answers under /documentation/.
  * @version 1.4.7 — a page of views/ answers at its own address only, not a second time under /views/.
  * @version 1.4.6 — a homepage set to a page that is not there any more is the welcome page.
  * @version 1.4.5 — what / does for a homepage setting is RouteHelper::homepageAnswer()'s to say.
@@ -98,6 +99,8 @@ return [
         '/robots.txt' => ['view' => 'views/robots', 'static_cache' => false],
         '/sitemap.xml' => ['view' => 'views/sitemap'],
         '/manifest.webmanifest' => ['view' => 'views/manifest', 'valid_page' => false],
+        // Each document of /documentation at an address of its own (DocsScanner::address()).
+        '/documentation/*' => ['view' => 'views/documentation'],
         '/index' => ['view' => 'views/index'],
         '/register' => ['view' => 'views/register'],
         

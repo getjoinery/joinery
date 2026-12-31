@@ -10,6 +10,48 @@
 
 class DocsScanner {
 
+	/** The public documentation page; each document has an address under it. */
+	const PUBLIC_PATH = '/documentation';
+
+	/**
+	 * A document's address in the viewer at $base_url. The public page has one
+	 * for each document, the key with hyphens for its underscores
+	 * (/documentation/plugin/mailbox/using-your-own-model), which a search engine
+	 * reads as words. The admin viewer is one page that takes the key as ?doc=.
+	 *
+	 * @param string $base_url '/admin/admin_help', or the public page here or on another site
+	 * @param string $doc_key  a key scan_all() lists; '' or 'index' for the overview
+	 */
+	public static function address(string $base_url, string $doc_key): string {
+		if ($doc_key === '' || $doc_key === 'index') return $base_url;
+		return substr($base_url, -strlen(self::PUBLIC_PATH)) === self::PUBLIC_PATH
+			? $base_url . '/' . self::slug($doc_key)
+			: $base_url . '?doc=' . $doc_key;
+	}
+
+	/** A document key as the public page's address writes it. */
+	private static function slug(string $doc_key): string {
+		return strtolower(str_replace('_', '-', $doc_key));
+	}
+
+	/**
+	 * The key of the document a public address names, given what follows
+	 * PUBLIC_PATH in it, or null when there is none. The words are only compared
+	 * with the documents that exist, never made into a file name.
+	 *
+	 * @param array $doc_tree what scan_all() returned
+	 */
+	public static function key_for_slug(string $slug, array $doc_tree): ?string {
+		$slug = self::slug($slug);
+		if ($slug === 'index') return 'index';
+		foreach ($doc_tree as $docs) {
+			foreach ($docs as $doc) {
+				if (self::slug($doc['key']) === $slug) return $doc['key'];
+			}
+		}
+		return null;
+	}
+
 	/**
 	 * The one address a document is published at, for search engines. Every site
 	 * serves a copy of the platform's documentation, and all of them name
@@ -20,17 +62,16 @@ class DocsScanner {
 	 * @param string $doc_key a key load_doc() found, or '' for the index
 	 */
 	public static function published_address($doc_key = ''): string {
-		if ($doc_key === 'index') $doc_key = '';
 		$base = SupportChatClient::PUBLIC_DOCS_URL;
 		$segments = explode('/', $doc_key);
 		if (count($segments) > 2 && $segments[0] === 'plugin') {
 			$manifest = json_decode((string)@file_get_contents(
 				PathHelper::getIncludePath('plugins/' . $segments[1] . '/plugin.json')), true);
 			if (empty($manifest['included_in_publish']) || empty($manifest['receives_upgrades'])) {
-				$base = LibraryFunctions::get_absolute_url('/documentation');
+				$base = LibraryFunctions::get_absolute_url(self::PUBLIC_PATH);
 			}
 		}
-		return $base . ($doc_key === '' ? '' : '?doc=' . $doc_key);
+		return self::address($base, $doc_key);
 	}
 
 	/** Whether this site is the one the documentation is published at. */
@@ -460,7 +501,7 @@ class DocsScanner {
 	private static function render_landing_group($docs, $base_url) {
 		$html = '<ul class="docs-landing-grid">';
 		foreach ($docs as $doc) {
-			$href = $base_url . '?doc=' . htmlspecialchars($doc['key']);
+			$href = htmlspecialchars(self::address($base_url, $doc['key']));
 			$html .= '<li class="docs-landing-item">';
 			$html .= '<h3 class="docs-landing-title"><a href="' . $href . '">' . htmlspecialchars($doc['title']) . '</a></h3>';
 			if (!empty($doc['description'])) {
@@ -487,7 +528,7 @@ class DocsScanner {
 		if (!empty($doc_tree['_top'])) {
 			$out .= '<div class="docs-group-label">Documentation</div>';
 			foreach ($doc_tree['_top'] as $doc) {
-				$out .= self::render_sidebar_link($doc, $selected_doc, $base);
+				$out .= self::render_sidebar_link($doc, $selected_doc, $base_url);
 			}
 		}
 
@@ -497,7 +538,7 @@ class DocsScanner {
 			$group_title = ucwords(str_replace(array('_', '-'), array(' ', ' '), $display_label));
 			$out .= '<div class="docs-group-label">' . htmlspecialchars($group_title) . '</div>';
 			foreach ($docs as $doc) {
-				$out .= self::render_sidebar_link($doc, $selected_doc, $base);
+				$out .= self::render_sidebar_link($doc, $selected_doc, $base_url);
 			}
 		}
 
@@ -519,9 +560,9 @@ class DocsScanner {
 		return $out;
 	}
 
-	private static function render_sidebar_link($doc, $selected_doc, $base) {
+	private static function render_sidebar_link($doc, $selected_doc, $base_url) {
 		$active = ($selected_doc === $doc['key']) ? ' class="active"' : '';
-		return '<a' . $active . ' href="' . $base . '?doc=' . htmlspecialchars($doc['key']) . '">' . htmlspecialchars($doc['title']) . '</a>';
+		return '<a' . $active . ' href="' . htmlspecialchars(self::address($base_url, $doc['key'])) . '">' . htmlspecialchars($doc['title']) . '</a>';
 	}
 
 	/**

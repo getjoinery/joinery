@@ -31,7 +31,7 @@ if ($view === 'orphans') {
 		'title' => 'Orphan SEO rows',
 	));
 	echo '<p style="margin-bottom: 12px; color: #555;">';
-	echo 'Rows that the bounded auto-cleanup pass deliberately leaves alone: static-path rows whose path no longer routes, and rows tagged with entity types outside the core enumeration loop. Review and soft-delete individually.';
+	echo 'Rows the scan leaves alone: rows with SEO text of their own at a path that is not one of the public pages, and rows of a kind no active plugin or core lists. Review and soft-delete individually.';
 	echo '</p>';
 
 	if (empty($orphans)) {

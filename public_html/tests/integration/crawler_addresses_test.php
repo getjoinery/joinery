@@ -9,12 +9,15 @@
 /**
  * What a search engine is told about the pages that share one path:
  *
- *  - each document at /documentation?doc=... names one address as the
- *    canonical one: its own at the site the documentation is published at,
- *    whichever site serves it, with nothing else of the query string. When they
- *    all named /documentation, a search engine kept one page of the whole
- *    manual; when each site named itself, every site's copy competed;
- *  - the sitemap lists every document at that site, and none at any other;
+ *  - each document has one address, /documentation/cloud-storage, and any other
+ *    spelling of it (?doc=cloud_storage) is a permanent forward to that one;
+ *  - it names one address as the canonical one: its own at the site the
+ *    documentation is published at, whichever site serves it, with nothing of
+ *    the query string. When they all named /documentation, a search engine kept
+ *    one page of the whole manual; when each site named itself, every site's
+ *    copy competed. The license page does the same;
+ *  - the sitemap lists every document and the license at that site, and none at
+ *    any other;
  *  - every link in the documentation leads somewhere;
  *  - a document that does not exist is a 404 marked noindex;
  *  - robots.txt is never written to the page cache, which would send it back
@@ -31,6 +34,7 @@
  *
  * Run: php tests/run.php safe --filter=crawler_addresses
  *
+ * @version 1.2 - an address for each document; one license page
  * @version 1.1 - a homepage that forwards is not in the sitemap
  * @version 1.0
  */
@@ -39,11 +43,6 @@ if (php_sapi_name() !== 'cli') { echo "This test must be run from the command li
 require_once(__DIR__ . '/../lib/harness.php');
 require_once(__DIR__ . '/../lib/page.php');
 harness_boot();
-
-/** Ask for /documentation with a query, as ca_child() answers. */
-function ca_doc(string $query): array {
-	return ca_child('/documentation', $query);
-}
 
 /** Ask for a page under settings changed in memory; answers [status, canonical address, whether noindex, the body]. */
 function ca_child(string $path, string $query = '', array $settings = array()): array {
@@ -66,33 +65,70 @@ $base = SupportChatClient::PUBLIC_DOCS_URL;
 $own = LibraryFunctions::get_absolute_url('/documentation');
 
 section('Each document has an address of its own');
-list($status, $canonical, $noindex) = ca_doc('');
+list($status, $canonical, $noindex) = ca_child('/documentation');
 check($status === 200 && $canonical === $base && !$noindex, 'the index names the published one', "$status $canonical");
-list($status, $canonical, $noindex) = ca_doc('doc=index');
+list($status, $canonical, $noindex) = ca_child('/documentation', 'doc=index');
 check($status === 200 && $canonical === $base && !$noindex, 'and so does the same text asked for by its file name', "$status $canonical");
-list($status, $canonical, $noindex) = ca_doc('doc=routing&utm_source=newsletter');
-check($status === 200 && $canonical === $base . '?doc=routing' && !$noindex,
+list($status, $canonical, $noindex, $html) = ca_child('/documentation/cloud-storage', 'utm_source=newsletter');
+check($status === 200 && $canonical === $base . '/cloud-storage' && !$noindex,
 	'a document names its published address, and nothing else the address carried', "$status $canonical");
-list($status, $canonical, $noindex) = ca_doc('doc=plugin/mailbox/overview');
-check($status === 200 && $canonical === $base . '?doc=plugin/mailbox/overview' && !$noindex,
-	"a plugin's document is written as the site links it", "$status $canonical");
+check(strpos($html, 'class="active" href="/documentation/cloud-storage"') !== false && strpos($html, '/documentation?doc=') === false,
+	'its page links the documents at their addresses');
+list($status, $canonical, $noindex) = ca_child('/documentation/plugin/mailbox/using-your-own-model');
+check($status === 200 && $canonical === $base . '/plugin/mailbox/using-your-own-model' && !$noindex,
+	"a plugin's document has one too", "$status $canonical");
 
-check(DocsScanner::published_address('plugin/no_such_plugin/overview') === $own . '?doc=plugin/no_such_plugin/overview',
+check(DocsScanner::published_address('plugin/no_such_plugin/first_steps') === $own . '/plugin/no-such-plugin/first-steps',
 	"the documentation of a plugin Joinery does not publish is this site's");
+check(DocsScanner::address('/admin/admin_help', 'cloud_storage') === '/admin/admin_help?doc=cloud_storage',
+	'the admin viewer takes the document by name');
 
-section('The sitemap lists the documentation where it is published');
+$lost = array();
+$slugs = array();
+$tree = DocsScanner::scan_all(PathHelper::getIncludePath('docs'));
+foreach ($tree as $docs) {
+	foreach ($docs as $doc) {
+		$slug = substr(DocsScanner::address(DocsScanner::PUBLIC_PATH, $doc['key']), strlen(DocsScanner::PUBLIC_PATH) + 1);
+		$slugs[] = $slug;
+		if (DocsScanner::key_for_slug($slug, $tree) !== $doc['key']) $lost[] = $doc['key'];
+	}
+}
+check(count($slugs) > 50 && $lost === array() && count(array_unique($slugs)) === count($slugs),
+	'every document is found again by its address, and no two share one', count($slugs) . ' read; ' . implode(', ', $lost));
+
+section('Any other spelling goes to that address');
+require_once(PathHelper::getIncludePath('logic/documentation_logic.php'));
+foreach (array(
+	array('/documentation', 'doc=cloud_storage', '/documentation/cloud-storage'),
+	array('/documentation', 'doc=plugin/mailbox/overview&utm_source=newsletter', '/documentation/plugin/mailbox/overview'),
+	array('/documentation/cloud_storage', '', '/documentation/cloud-storage'),
+	array('/documentation/Cloud-Storage', '', '/documentation/cloud-storage'),
+	array('/documentation/index', '', '/documentation'),
+	array('/documentation/cloud-storage', '', ''),
+	array('/documentation', '', ''),
+) as list($path, $query, $expected)) {
+	parse_str($query, $asked);
+	$asked['doc_path'] = substr($path, strlen(DocsScanner::PUBLIC_PATH));
+	$moved_to = documentation_logic($asked)->data['moved_to'];
+	list($status) = ca_child($path, $query);
+	check($moved_to === $expected && $status === ($expected === '' ? 200 : 301),
+		$path . ($query === '' ? '' : "?$query") . ($expected === '' ? ' is one itself' : " to $expected"), "$status $moved_to");
+}
+
+section('The sitemap lists the documentation and the license where they are published');
 $docs_host = parse_url($base, PHP_URL_HOST);
 foreach (array($docs_host => true, 'example.com' => false) as $host => $published) {
 	list($status, , , $xml) = ca_child('/sitemap.xml', '', array('webDir=' . $host, 'urls_active=0'));
 	$doc = @simplexml_load_string($xml);
 	$listed = array();
 	foreach ($doc ? $doc->url : array() as $url) {
-		if (strpos((string)$url->loc, '/documentation') !== false) $listed[] = (string)$url->loc;
+		if (preg_match('~/(documentation|license)\b~', (string)$url->loc)) $listed[] = (string)$url->loc;
 	}
 	check($status === 200 && $doc !== false, "$host: the sitemap is valid XML", "$status");
 	if ($published) {
-		check(in_array($base, $listed, true) && in_array($base . '?doc=routing', $listed, true)
-			&& in_array($base . '?doc=plugin/mailbox/overview', $listed, true), "$host: the index, core's documents and the plugins'", count($listed) . ' listed');
+		check(in_array($base, $listed, true) && in_array($base . '/cloud-storage', $listed, true)
+			&& in_array($base . '/plugin/mailbox/overview', $listed, true), "$host: the index, core's documents and the plugins'", count($listed) . ' listed');
+		check(in_array(SupportChatClient::PUBLIC_LICENSE_URL, $listed, true), "$host: the license");
 	} else {
 		check($listed === array(), "$host: none of its copy", implode(' ', array_slice($listed, 0, 3)));
 	}
@@ -111,19 +147,22 @@ foreach (DocsScanner::scan_all($root . '/docs') as $docs) {
 		preg_match_all('/href="([^"]*)"/', $html, $m);
 		foreach ($m[1] as $href) {
 			// Another document, a place on the page, another site, or the license page.
-			if (!preg_match('~^(/documentation\?doc=|#|https?://|mailto:|/license(#|$))~', $href)) $dead[] = $entry['key'] . ': ' . $href;
+			if (!preg_match('~^(/documentation(/|#|$)|#|https?://|mailto:|/license(#|$))~', $href)) $dead[] = $entry['key'] . ': ' . $href;
 		}
 	}
 }
 check($read > 50 && $dead === array(), 'each leads to a document that is there', $read . ' read; ' . implode(', ', $dead));
-list($status, , , $html) = ca_child('/license');
+list($status, $canonical, , $html) = ca_child('/license');
 check($status === 200 && strpos($html, 'href="LICENSE.md"') === false && strpos($html, 'id="plugin-and-theme-exception"') !== false,
 	'the license page has the heading the guide links to, and no link to a file', "$status");
+check($canonical === SupportChatClient::PUBLIC_LICENSE_URL, 'and names the published one', $canonical);
 
 section('A document that is not there');
-list($status, $canonical, $noindex) = ca_doc('doc=no_such_document');
-check($status === 404 && $noindex, 'is a 404 and is not indexed', "$status");
-list($status, $canonical, $noindex) = ca_doc('doc[]=x');
+foreach (array(array('/documentation/no-such-document', ''), array('/documentation/plugin/mailbox', ''), array('/documentation', 'doc=no_such_document')) as list($path, $query)) {
+	list($status, $canonical, $noindex) = ca_child($path, $query);
+	check($status === 404 && $noindex, "$path" . ($query === '' ? '' : "?$query") . ' is a 404 and is not indexed', "$status");
+}
+list($status, $canonical, $noindex) = ca_child('/documentation', 'doc[]=x');
 check($status === 404 && $noindex && $canonical === $own, 'a name sent as a list is a 404, not an error', "$status $canonical");
 
 section('robots.txt');
