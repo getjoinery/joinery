@@ -31,7 +31,7 @@
  * Crypto primitives are WebCrypto (AES-256-GCM, HKDF, SHA-256) plus two vendored, hash-pinned bundles, the platform's
  * sanctioned deviation from vanilla-JS-only, each loaded on demand:
  * X-Wing (assets/vendor/noble/, WebCrypto has no ML-KEM), loaded with its
- * Subresource Integrity hash; and Argon2id WASM (assets/vendor/argon2/) used
+ * Subresource Integrity hash; and Argon2id WASM (assets/vendor/argon2/), loaded the same way and used
  * ONLY for the low-entropy passphrase-fallback KDF. Recovery codes carry
  * >=128 bits of entropy, so their KEK is a fast SHA-256, never Argon2id.
  *
@@ -41,6 +41,8 @@
  * aeadEncryptGcm produce these same bytes. selfCheck() proves that against the
  * shared vectors in tests/vault/fixtures/xwing_vector.json and edge_vector.json.
  *
+ * @version 2.5 - a phrase is never hashed with settings outside KDF_RANGE, whatever the server names
+ *   (vaultKdfParams()); the Argon2 module is loaded with its integrity hash, and asked for again after a load that failed
  * @version 2.4 - answerProof(): a vault proof (FortressProof) opened under its own scope only, answered as an HMAC
  *   of the change; the opened bytes never leave it
  * @version 2.3 - openChallenge opens the recovery key change challenge too (ApprovalChallenge rekey scope): five labels
@@ -62,13 +64,14 @@ window.VaultCrypto = (function () {
 	'use strict';
 
 	var subtle = window.crypto && window.crypto.subtle;
-	var ARGON2_URL = '/assets/vendor/argon2/argon2-bundled.min.js';
 
-	// The vendored X-Wing (assets/vendor/noble/README.md). The integrity hash is
-	// the pin: a file that differs from it is not run. tests/vault/xwing_browser_gate.sh
-	// fails when this, the README and the file disagree.
+	// The two vendored modules (assets/vendor/argon2/README.md, assets/vendor/noble/README.md).
+	// The integrity hash is the pin: a file that differs from it is not run.
+	// tests/vault/xwing_browser_gate.sh fails when this, the README and the file disagree.
 	// The ?v= is the file's hash too (its first 12 hex), so a rebuilt file is a
 	// new URL and no browser holds a cached old copy the new hash refuses.
+	var ARGON2_URL = '/assets/vendor/argon2/argon2-bundled.min.js?v=77c64b946baf';
+	var ARGON2_SRI = 'sha256-d8ZLlGuvGlEW3FkfS5ll1jaxtFX3Xt0tSlh8t14BaHs=';
 	var XWING_URL = '/assets/vendor/noble/noble-post-quantum-xwing.min.js?v=c755cc88401a';
 	var XWING_SRI = 'sha256-x1XMiEAaLtqbGfzHH2xNZRE2VgxKEQiv9/2g61Qxu5g=';
 
@@ -83,6 +86,14 @@ window.VaultCrypto = (function () {
 	// Stored per-user in uev_kdf_params so raising them later re-derives and
 	// re-wraps at the next unlock, leaving content untouched.
 	var DEFAULT_KDF_PARAMS = { alg: 'argon2id', mem: 65536, time: 3, parallelism: 4, hashLen: 32 };
+
+	// What a vault's settings may be, least and most. The least is what every
+	// vault was made with. The stored settings come back from the server, and
+	// half of what the phrase gives is posted: under weaker ones the phrase
+	// could be guessed from that half in moments. The most (4 GB) leaves room
+	// to raise them; the module cuts a number to 32 bits, so one past that
+	// would come out as a small one.
+	var KDF_RANGE = { mem: [65536, 4194304], time: [3, 1000], parallelism: [1, 255] };
 
 	// ---- byte / base64 helpers ------------------------------------------------
 
@@ -180,18 +191,39 @@ window.VaultCrypto = (function () {
 		return importAesKek(await argon2Raw(passphrase, saltB64, kdfParams));
 	}
 
+	// A vault's stored settings, checked before a phrase is hashed with them:
+	// none stored is the default, and anything outside KDF_RANGE (or naming no
+	// whole number, which the module would fill in with its own weak one) is
+	// refused with the phrase unused.
+	function vaultKdfParams(params) {
+		if (!params) return DEFAULT_KDF_PARAMS;
+		var inRange = Object.keys(KDF_RANGE).every(function (name) {
+			var n = params[name];
+			return Number.isInteger(n) && n >= KDF_RANGE[name][0] && n <= KDF_RANGE[name][1];
+		});
+		if (!inRange || (params.hashLen !== undefined && params.hashLen !== 32)) {
+			throw new Error('This site named passphrase settings your vault cannot have been made with, so your passphrase was not used. Tell whoever runs the site.');
+		}
+		return params;
+	}
+
 	var _argon2Loading = null;
 	function loadArgon2() {
 		if (window.argon2 && window.argon2.hash) return Promise.resolve();
 		if (_argon2Loading) return _argon2Loading;
 		_argon2Loading = new Promise(function (resolve, reject) {
+			// A load that failed is not kept: the next try asks again.
+			var failed = function (message) { _argon2Loading = null; reject(new Error(message)); };
 			var s = document.createElement('script');
 			s.src = ARGON2_URL;
+			s.integrity = ARGON2_SRI;
 			s.onload = function () {
 				if (window.argon2 && window.argon2.hash) resolve();
-				else reject(new Error('Argon2 module failed to initialise.'));
+				else failed('The Argon2 module failed to initialise.');
 			};
-			s.onerror = function () { reject(new Error('Could not load the Argon2 module.')); };
+			s.onerror = function () {
+				failed('Could not load the Argon2 module this page needs for a passphrase. Check your connection and try again; if it keeps happening, report it.');
+			};
 			document.head.appendChild(s);
 		});
 		return _argon2Loading;
@@ -330,7 +362,7 @@ window.VaultCrypto = (function () {
 	// The passphrase's two halves from ONE Argon2id run: { account: raw bytes
 	// (posted), root: AES key (kept) }.
 	async function passphraseKeks(passphrase, rootSaltB64, kdfParams) {
-		var h = await argon2Raw(passphrase, rootSaltB64, kdfParams);
+		var h = await argon2Raw(passphrase, rootSaltB64, vaultKdfParams(kdfParams));
 		try {
 			return {
 				account: await hkdf(h, null, PASSPHRASE_ACCOUNT_INFO),
@@ -697,6 +729,7 @@ window.VaultCrypto = (function () {
 		ed25519Supported: ed25519Supported,
 		codeKeks: codeKeks,
 		passphraseKeks: passphraseKeks,
+		vaultKdfParams: vaultKdfParams,
 		scopeKek: scopeKek,
 		importRawKek: importRawKek,
 		generateVaultKeypair: generateVaultKeypair,

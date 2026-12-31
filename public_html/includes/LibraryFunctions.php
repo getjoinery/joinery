@@ -717,13 +717,23 @@ class LibraryFunctions {
 		return '';
 	}
 
-	static function IsValidEmail($email) {
+	/**
+	 * Whether text is written as an email address. Nothing is looked up: for an
+	 * address already on an account, whose domain may since have stopped
+	 * taking mail.
+	 */
+	static function IsEmailShaped($email): bool {
 		if (preg_match('/^[A-Z0-9._%+\\-\\#!$%&\'*\/=?^_`{}|~]+@[A-Z0-9.-]+\.[A-Z][A-Z0-9-]{1,62}$/i', $email) === 0) {
 			return false;
 		}
 		// The rule an account's own email field is saved under (SystemBase), so
 		// nothing passes here that the save then refuses: a..b@, .a@, @-bad.com.
-		if (filter_var($email, FILTER_VALIDATE_EMAIL) === false) {
+		return filter_var($email, FILTER_VALIDATE_EMAIL) !== false;
+	}
+
+	/** Whether an address somebody gives may be taken: written as one, at a domain that takes mail. */
+	static function IsValidEmail($email) {
+		if (!self::IsEmailShaped($email)) {
 			return false;
 		}
 		// DNS MX-with-A-fallback check (fail-open), when it applies.

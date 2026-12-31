@@ -1633,9 +1633,10 @@ class User extends SystemBase {	public static $prefix = 'usr';
 		// A new password or address ends the links mailed before it: a change of
 		// address or a recovery address asked for, a password reset. A first password on an account
 		// that had none counts; a silent rehash at sign-in is the same password.
-		if ($email_changed || ($this->loaded_profile !== NULL && !$this->suppress_session_key_revocation
-				&& in_array('usr_password', $set_by_caller, true) && $this->get('usr_password') !== NULL
-				&& $this->get('usr_password') !== $this->loaded_password_hash)) {
+		$password_set = $this->loaded_profile !== NULL && !$this->suppress_session_key_revocation
+			&& in_array('usr_password', $set_by_caller, true) && $this->get('usr_password') !== NULL
+			&& $this->get('usr_password') !== $this->loaded_password_hash;
+		if ($email_changed || $password_set) {
 			Activation::endAccountLinks($this->key);
 		}
 		// Nor does a link outlive the address it went to: a signup link mailed
@@ -1651,6 +1652,10 @@ class User extends SystemBase {	public static $prefix = 'usr';
 		// A DNS recovery waiting on the old address stops with it.
 		if ($email_changed) {
 			DnsRecovery::cancelFor((int)$this->key, DnsRecovery::REASON_EMAIL_CHANGED);
+		}
+		// One waiting to set a password stops when another is set.
+		if ($password_set) {
+			DnsRecovery::notePasswordChanged((int)$this->key);
 		}
 
 		// A superadmin demoted or disabled by this save: the sandboxed plugins

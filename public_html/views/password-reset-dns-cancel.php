@@ -32,7 +32,7 @@
 
         <?php if ($page_vars['done'] === true): ?>
 
-            <p class="jy-auth-lead"><strong>The recovery was stopped.</strong> Nothing on the account was changed.</p>
+            <p class="jy-auth-lead"><strong>The recovery was stopped.</strong> It changed nothing on the account.</p>
             <p class="text-muted">Someone was able to publish a DNS record on the account's email domain. If that was not you, check who can change that domain's DNS.</p>
             <?php echo $onward; ?>
 

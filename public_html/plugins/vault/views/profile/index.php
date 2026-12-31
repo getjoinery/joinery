@@ -68,9 +68,9 @@ echo PublicPage::BeginPage('Passwords', $hoptions);
 	</div>
 
 	<div id="jy-vault-unsupported" class="jy-vault-centered" hidden>
-		<h2>This browser can't open your vault</h2>
+		<h2>Your vault could not start on this page</h2>
 		<p>Your password vault is encrypted and decrypted entirely in your browser, which needs modern
-		WebCrypto (including X25519). Please use an up-to-date browser.</p>
+		WebCrypto. Reload the page and try again. If it keeps happening, use an up-to-date browser.</p>
 	</div>
 
 	<!-- Closed: setup and unlock are the core vault ceremony (a modal); this is

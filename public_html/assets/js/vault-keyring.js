@@ -23,6 +23,8 @@
  * (assets/js/passkeys.js), joineryApi (assets/js/joinery-api.js), and for
  * ensureUnlocked() JoineryModal (assets/js/base.js).
  *
+ * @version 1.19 - a passphrase is hashed only with settings VaultCrypto.vaultKdfParams() lets through; a browser that
+ *   could not load the encryption is told to reload first
  * @version 1.18 - a right recovery code whose use could not be recorded says so, not that the code is wrong
  * @version 1.17 - sendCodes(): new recovery codes are shown even when the server's answer to them was lost
  * @version 1.16 - a second touch for the root asks only the passkey that just answered; the root learns a passkey that
@@ -265,7 +267,7 @@ window.VaultKeyring = (function () {
 		}
 
 		if (opts.passphrase) {
-			var ppkek = await VaultCrypto.kekFromPassphrase(opts.passphrase, opts.salt, opts.kdfParams);
+			var ppkek = await VaultCrypto.kekFromPassphrase(opts.passphrase, opts.salt, VaultCrypto.vaultKdfParams(opts.kdfParams));
 			var ppblob = await VaultCrypto.wrapSecretKey(secretKeyBytes, ppkek, adFor(scope, 'passphrase'));
 			wrappings.push({ unlocker_type: 'passphrase', wrapped_secret_key: ppblob, salt: opts.salt });
 		}
@@ -326,7 +328,7 @@ window.VaultKeyring = (function () {
 	async function unlockWithPassphrase(scope, passphrase, st) {
 		st = st || await status(scope);
 		if (!st.set_up) throw new Error('Your vault is not set up.');
-		var kek = await VaultCrypto.kekFromPassphrase(passphrase, st.salt, st.kdf_params);
+		var kek = await VaultCrypto.kekFromPassphrase(passphrase, st.salt, VaultCrypto.vaultKdfParams(st.kdf_params));
 		var ad = adFor(scope, 'passphrase');
 		var pp = st.wrappings.filter(function (w) { return w.unlocker_type === 'passphrase'; });
 		for (var i = 0; i < pp.length; i++) {
@@ -707,7 +709,7 @@ window.VaultKeyring = (function () {
 		opts = opts || {};
 		if (!window.JoineryModal) throw new Error('Unlocking is unavailable on this page.');
 		if (!(await VaultCrypto.isSupported())) {
-			await JoineryModal.alertAsync('This browser cannot open encrypted content: it needs modern WebCrypto. A current Chrome, Edge, Firefox or Safari can.');
+			await JoineryModal.alertAsync('This page could not start its encryption. Reload it and try again. If it keeps happening, use a current Chrome, Edge, Firefox or Safari.');
 			throw new Error('This browser cannot open encrypted content.');
 		}
 		var st = await status(scope);

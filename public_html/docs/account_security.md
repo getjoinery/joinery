@@ -990,7 +990,9 @@ default), `password`, or `off`.
 
 **Who may use it.** A live, unsuspended person's account with an email
 address, whose password recovery is not turned off
-(`usr_password_recovery_disabled`). Never a machine account. Getting past a
+(`usr_password_recovery_disabled`). The address counts by how it is written
+(`LibraryFunctions::IsEmailShaped()`): whether its domain still takes mail is
+not asked. Never a machine account. Getting past a
 second factor further needs the address to be verified and unchanged for 30
 days (`usr_email_changed_time`); an account that fails either gets the
 one-hour hold and keeps its factor.
@@ -1045,7 +1047,9 @@ apps are sent a push, and for a three-day wait every top administrator
   (`dns_recovery`) with a Cancel button.
 - `DnsRecoveryWatch` asks the nameservers hourly. One nameserver showing the
   record keeps the wait going. A clean answer without it stops the wait, and
-  so do 24 hours with no confirmation.
+  so do 24 hours with no confirmation. Finish holds the wait to the same
+  limit and to the 48 hours below, so a site whose scheduled tasks stand still
+  finishes nothing the task would have stopped.
 
 **What stops a wait.** Any of these, at any moment before the new password
 is saved:
@@ -1058,6 +1062,7 @@ is saved:
 | The Cancel link in a warning mail (a button on the page it opens) | any wait |
 | Another top administrator opens a session by any door | every three-day wait |
 | The account's email address changes | any wait |
+| A new password is set on the account | a one-hour hold (a three-day wait is for a lost factor, which a password does not bring back) |
 | The record leaves the nameservers, or goes unconfirmed for 24 hours | any wait |
 | The setting is turned off, or to `password` for a three-day wait | the waits it no longer allows |
 | The account stops being eligible | any wait |
@@ -1131,14 +1136,15 @@ at `/profile/recovery_review`, which lists when the recovery completed, the
 authenticator app enrolled since and the passkeys added since:
 
 - **That was me** lifts the 30 days and changes nothing else.
-- **That was not me** replaces the password the recovery set with a random
-  one nobody knows, removes the authenticator app and every passkey added
-  since the recovery, ends every session key, app password, other browser
-  session and remembered device, lifts the 30 days, mails the account, its
-  recovery address and every top administrator, and hands the holder a
-  one-time link to set their own password. Earlier passkeys and the vault are
-  not touched. A passkey whose removal is refused is named, and the 30 days
-  stay.
+- **That was not me** replaces the password the recovery set with a random one
+  nobody knows, removes the authenticator app and every passkey added since
+  the recovery, ends every session key, app password, other browser session
+  and remembered device, and does it all again until no such passkey is found
+  (a second one could sign in while the first is removed); it lifts the 30
+  days, mails the account, its recovery address and every top administrator,
+  and hands the holder a one-time link to set their own password. Earlier
+  passkeys and the vault are not touched. A passkey whose removal is refused
+  is named, and the 30 days stay.
 
 Any other session of the account reads the same facts there and is sent to
 confirm with a passkey; `/profile/verify-stepup` does not skip itself for that

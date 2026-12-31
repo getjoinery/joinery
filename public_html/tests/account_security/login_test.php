@@ -154,13 +154,19 @@ check($strip($bad_pass->redirect) === $strip($bad_user->redirect),
 
 // The same refusal must also take the same time: an unknown email still pays
 // for a password check, or the answer's speed says which emails exist.
-$t0 = microtime(true);
-User::spend_password_check('anything');
-$spent = microtime(true) - $t0;
+// The least of five: one sample on a busy machine can be twice the time it takes.
+$least = function (callable $check): float {
+	$took = array();
+	for ($i = 0; $i < 5; $i++) {
+		$t0 = microtime(true);
+		$check();
+		$took[] = microtime(true) - $t0;
+	}
+	return min($took);
+};
+$spent = $least(function () { User::spend_password_check('anything'); });
 $known = new User($user->key, TRUE);
-$t0 = microtime(true);
-$known->check_password('wrong password');
-$real = microtime(true) - $t0;
+$real = $least(function () use ($known) { $known->check_password('wrong password'); });
 check($spent > 0.25 * $real, 'an unknown email spends a password check\'s time',
 	sprintf('dummy %.0f ms vs real %.0f ms', $spent * 1000, $real * 1000));
 // So does an account whose stored hash is not one PHP makes: one brought from
@@ -169,9 +175,8 @@ require_once(PathHelper::getIncludePath('includes/PasswordHash.php'));
 foreach (array('an older hash' => (new PasswordHash(8, TRUE))->HashPassword('something else'), 'no password' => '', 'a password switched off' => '*0') as $what => $hash) {
 	$old = new User($user->key, TRUE);
 	$old->set('usr_password', $hash);
-	$t0 = microtime(true);
 	$ok = $old->check_password('wrong password');
-	$took = microtime(true) - $t0;
+	$took = $least(function () use ($old) { $old->check_password('wrong password'); });
 	check($ok === false && $took > 0.5 * $spent, "an account with $what spends it too",
 		sprintf('%.1f ms vs %.1f ms', $took * 1000, $spent * 1000));
 }

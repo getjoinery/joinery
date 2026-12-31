@@ -17,8 +17,13 @@
  *     (it opens the box's AES-GCM, the X-Wing shared secret does not); a key
  *     whose fingerprint is not the box's is refused; a v1 box is refused.
  *
+ *   - The Argon2 module (assets/vendor/argon2/) is pinned the same way; a load
+ *     that failed is tried again; and passphrase settings no vault can have been
+ *     made with are refused before the phrase is hashed.
+ *
  *   node tests/vault/xwing_vector.mjs     (run by xwing_browser_gate.sh)
  *
+ * @version 1.2 - the Argon2 module's pin, its second try, and the floor under a vault's passphrase settings
  * @version 1.1 - v1 retired (v1_key_retirement WP2): opening with a 32-byte key and a v1 key box are refused
  * @version 1.0
  */
@@ -124,6 +129,52 @@ console.log('\n== a key box the agent finishes opening ==');
 	check(await refuses(VC.halfOpenKeyBox({ version: 2, ciphertext: b64(ct) }, b64(VC.randomBytes(31)), fpr)) !== null, 'a key that is not 32 bytes is refused');
 	const noVersion = await refuses(VC.halfOpenKeyBox({ ciphertext: b64(ct) }, b64(seed), fpr));
 	check(noVersion !== null && /version/.test(noVersion), 'a box naming no seal version is refused', noVersion);
+}
+
+console.log('\n== the passphrase module ==');
+{
+	const file = readFileSync(join(root, 'assets', 'vendor', 'argon2', 'argon2-bundled.min.js'));
+	const pins = readFileSync(join(root, 'assets', 'vendor', 'argon2', 'README.md'), 'utf8');
+	const own = 'sha256-' + sha256(file).toString('base64');
+	check((vcText.match(/ARGON2_SRI = '([^']+)'/) || [])[1] === own, 'vault-crypto.js names the integrity hash of the file');
+	check(pins.includes(sha256(file).toString('hex')) && pins.includes(own), 'the README pins the same hash, in both forms');
+	check((vcText.match(/ARGON2_URL = '[^'?]+\?v=([0-9a-f]+)'/) || [])[1] === sha256(file).toString('hex').slice(0, 12), 'its URL carries the hash');
+
+	// A page whose script tags fail or load as told, and a module that notes what it was asked.
+	const tags = [], hashed = [];
+	let network = false;
+	globalThis.document = {
+		createElement: () => ({}),
+		head: { appendChild(s) {
+			tags.push(s);
+			setTimeout(() => {
+				if (!network) return s.onerror();
+				globalThis.window.argon2 = { ArgonType: { Argon2id: 2 }, hash: async (o) => { hashed.push(o); return { hash: new Uint8Array(32) }; } };
+				s.onload();
+			}, 0);
+		} },
+	};
+	const salt = b64(new Uint8Array(16));
+	check(/Could not load/.test(await refuses(VC.passphraseKeks('a phrase', salt, null))), 'a load that fails is said');
+	network = true;
+	check(await refuses(VC.passphraseKeks('a phrase', salt, null)) === null && tags.length === 2, 'and the next try asks for the module again');
+	check(tags.every((s) => s.integrity === own), 'both times with the integrity hash');
+	check(hashed.length === 1 && hashed[0].mem === 65536 && hashed[0].time === 3, 'a vault with no stored settings uses the default');
+	check(await refuses(VC.passphraseKeks('a phrase', salt, VC.DEFAULT_KDF_PARAMS)) === null, 'the settings every vault is made with are taken');
+	check(await refuses(VC.passphraseKeks('a phrase', salt, { mem: 262144, time: 4, parallelism: 4 })) === null, 'and so are raised ones');
+	hashed.length = 0;
+	for (const weak of [{}, [], { alg: 'argon2id' }, { mem: 8, time: 1, parallelism: 1 }, { mem: 65536, time: 2, parallelism: 4 },
+			{ mem: 65536, time: 3, parallelism: 4, hashLen: 4 },
+			// The module cuts a number to 32 bits: these come out as 8, 1 and 1.
+			{ mem: 2 ** 32 + 8, time: 2 ** 32 + 1, parallelism: 2 ** 32 + 1 },
+			{ mem: [65536], time: 3, parallelism: 4 }, { mem: '65536', time: 3, parallelism: 4 }, { mem: 65536.5, time: 3, parallelism: 4 }]) {
+		const why = await refuses(VC.passphraseKeks('a phrase', salt, weak));
+		check(why !== null && /passphrase settings your vault cannot have/.test(why), 'refused: ' + JSON.stringify(weak), why);
+	}
+	check(hashed.length === 0, 'and the phrase was never hashed with them');
+	const ring = readFileSync(join(root, 'assets', 'js', 'vault-keyring.js'), 'utf8');
+	const uses = ring.match(/kekFromPassphrase\([^;]*;/g) || [];
+	check(uses.length > 0 && uses.every((u) => u.includes('vaultKdfParams(')), 'vault-keyring.js checks stored settings wherever it derives a key', uses.join(' | '));
 }
 
 console.log('');

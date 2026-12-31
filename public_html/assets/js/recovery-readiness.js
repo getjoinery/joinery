@@ -89,7 +89,7 @@ window.recoveryReadiness = window.recoveryReadiness || (function () {
 	async function generateKeypair() {
 		var vc = VC();
 		if (!(await vc.isSupported())) {
-			throw new Error('This browser cannot make a recovery key — use the command shown below instead.');
+			throw new Error('This page could not make a recovery key. Reload it and try again, or use the command shown below.');
 		}
 		var pair = await vc.generateVaultKeypair();
 		var out = { privateKeyB64: vc.b64encode(pair.secretKeyBytes), publicKeyB64: pair.publicKeyB64 };

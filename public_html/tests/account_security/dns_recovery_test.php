@@ -1,7 +1,7 @@
 <?php
 /** @joinery-test
  * name: dns_recovery
- * tier: db
+ * tier: test-db
  * env: dev-only
  * needs: []
  * timeout: 300
@@ -22,12 +22,15 @@
  * may not strip the old ones for 30 days; and no vault row or window is
  * touched anywhere.
  *
- * Run: php tests/run.php db --filter=dns_recovery
+ * Run: php tests/run.php test-db --filter=dns_recovery
  */
 
 require_once(__DIR__ . '/../lib/harness.php');
 require_once(__DIR__ . '/../lib/tree_walk.php');
 harness_boot();
+// A top administrator who signs in stops every three-day wait of the site, and attempts
+// are counted by address: on the box's own database other suites would do both to this one.
+harness_test_mode();
 require_once(PathHelper::getIncludePath('tests/lib/mail_capture.php'));
 // This suite proves the address rule itself: the strict one, as a web request has it.
 IpAddress::$test_documentation_is_public = false;
@@ -65,11 +68,14 @@ function dr_log_clear(): void {
 
 // Each run comes from an address of its own, so the pages' attempt limits
 // count only this run.
-$_SERVER['REMOTE_ADDR'] = '203.0.113.' . random_int(1, 254);
+$_SERVER['REMOTE_ADDR'] = '198.' . random_int(18, 19) . '.' . random_int(0, 255) . '.' . random_int(1, 254);
 $_SERVER['REQUEST_METHOD'] = 'POST';
 
 $session = SessionControl::get_instance();
 $db = DbConnector::get_instance()->get_db_link();
+// One copy of this suite at a time on this database: it counts every account's requests, and its
+// top administrator stops every three-day wait. Held until the process ends.
+$db->query("SELECT pg_advisory_lock(hashtext('dns_recovery_test'))");
 DnsRecovery::$count_cli_sessions = true;
 harness_defer(function () { DnsRecovery::$count_cli_sessions = false; AuthoritativeDns::reset(); });
 
@@ -624,6 +630,34 @@ $db->prepare("UPDATE drw_dns_recovery_waits SET drw_wait_until = NOW() - INTERVA
 DnsRecovery::watch();
 check(dr_wait($holder)->get('drw_cancel_reason') === DnsRecovery::REASON_EXPIRED, 'a wait nobody finished in two days is stopped');
 
+// The hourly task stood still: Finish holds the wait to the same two limits.
+foreach (array(
+	array("drw_wait_until = NOW() - INTERVAL '49 hours'", DnsRecovery::REASON_EXPIRED, 'Finish refuses a wait nobody finished in two days'),
+	array("drw_wait_until = NOW() - INTERVAL '1 minute', drw_last_confirmed_time = NOW() - INTERVAL '25 hours'",
+		DnsRecovery::REASON_UNCONFIRMED, 'and one whose record nobody saw for a day'),
+) as list($set, $reason, $label)) {
+	dr_forget($holder);
+	$request = dr_start($holder);
+	$db->prepare("UPDATE drw_dns_recovery_waits SET $set WHERE drw_usr_user_id = ?")->execute(array((int)$holder->key));
+	dr_publish($request['value']);
+	$r = DnsRecovery::finish($request['address'], $request['secret']);
+	check($r['state'] === 'cancelled' && dr_wait($holder)->get('drw_cancel_reason') === $reason, $label, json_encode($r));
+}
+
+// A domain that takes no mail: losing the mail is why people come here.
+$no_mail = new class { public int $asked = 0; public function getRecords($name, $type) { $this->asked++; return array(); } };
+$mx_before = (string)Globalvars::get_instance()->get_setting('email_validation_mx_check', false, true);
+harness_set_setting_mem('email_validation_mx_check', '1');
+DnsResolver::setBackend($no_mail);
+dr_forget($holder);
+$request = dr_start($holder);
+check($request['status']['state'] === 'waiting', 'a wait starts for a domain that takes no mail', json_encode($request['status']));
+DnsRecovery::watch();
+check(dr_wait($holder)->get('drw_state') === 'waiting', 'and the watch does not stop it for that');
+check($no_mail->asked === 0, 'nobody asks where the mail of the domain goes', (string)$no_mail->asked);
+DnsResolver::setBackend(null);
+harness_set_setting_mem('email_validation_mx_check', $mx_before);
+
 // ---------------------------------------------------------------------------
 section('7. Finish alone changes nothing on the account');
 
@@ -875,6 +909,24 @@ $minted = ApiKey::CreateSessionKey((int)$holder->key, 'Signed in since the recov
 $minted_key = is_array($minted) ? ($minted['api_key'] ?? reset($minted)) : $minted;
 harness_register_key_id((int)$minted_key->key);
 $password_before = (string)$holder->get('usr_password');
+// The other person is still at it: they hold a second passkey, and the moment
+// the first is removed they are back in with it and leave every way in they can.
+$second = vault_fixture_passkey((int)$holder->key, 'The other one added since');
+$back_in = null;
+PasskeyService::onPostRevoke(function (int $user_id, int $credential_id) use (&$back_in, $holder, $second) {
+	if ($back_in !== null || $user_id !== (int)$holder->key) { return; }
+	$back_in = array();
+	$other = new User($user_id, TRUE);
+	$other->set('usr_password', User::GeneratePassword('Back_In_Again_1!'));
+	$other->save();
+	$other->enable_totp('JBSWY3DPEHPK3PXP');
+	$third = vault_fixture_passkey($user_id, 'Added while the first was removed');
+	$key = ApiKey::CreateSessionKey($user_id, 'Back in with the second passkey');
+	$key = is_array($key) ? ($key['api_key'] ?? reset($key)) : $key;
+	harness_register_key_id((int)$key->key);
+	$back_in = array('passkeys' => array((int)$second->key, (int)$third->key), 'key' => (int)$key->key,
+		'generation' => (int)(new User($user_id, TRUE))->get('usr_session_generation'));
+});
 dr_log_clear();
 $r = recovery_review_logic(array('action' => 'not_mine'));
 $holder = dr_reload($holder);
@@ -887,6 +939,10 @@ $live = array();
 foreach (new MultiPasskey(array('user_id' => (int)$holder->key, 'any_domain' => true)) as $pk) { $live[] = (int)$pk->key; }
 check(!in_array((int)$added->key, $live, true) && in_array((int)$holder_passkey->key, $live, true),
 	'the passkey added since is removed, the earlier one is not');
+check($back_in && !array_intersect($live, $back_in['passkeys']), 'and so are the second, and one added while the first was being removed');
+check($back_in && (new ApiKey($back_in['key'], TRUE))->get('apk_delete_time') !== null
+	&& (int)$holder->get('usr_session_generation') > $back_in['generation'], 'the app and browser sign-ins made meanwhile are ended');
+check(!$holder->check_password('Back_In_Again_1!'), 'the password set meanwhile does not work');
 check((int)$holder->get('usr_session_generation') > $generation, 'every other session of the account is ended');
 check(!DnsRecovery::recentlyRecovered($holder) && !DnsRecovery::factorWaived($holder), 'the 30 days end');
 check(strpos((string)$r->data['reset_url'], '/password-reset-2?act_code=') === 0, 'the holder is handed a link to set a new password');
@@ -1031,6 +1087,32 @@ $request = dr_start($capped);
 check($request['status']['state'] === 'limit', 'a third in one day is refused', json_encode($request['status']));
 
 // ---------------------------------------------------------------------------
+section('14b. That was not me, answered on two of the holder\'s devices at once');
+
+$two = dr_user('DrTwoDevices');
+$earlier = vault_fixture_passkey((int)$two->key, 'The holder, from before');
+$db->prepare("UPDATE pkc_passkey_credentials SET pkc_create_time = NOW() - INTERVAL '90 days' WHERE pkc_passkey_credential_id = ?")->execute(array((int)$earlier->key));
+$since = array(vault_fixture_passkey((int)$two->key, 'Added since'), vault_fixture_passkey((int)$two->key, 'Added since too'));
+$db->prepare("UPDATE usr_users SET usr_dns_recovered_until = NOW() + INTERVAL '29 days' WHERE usr_user_id = ?")->execute(array((int)$two->key));
+$two = dr_reload($two);
+$session->store_session_variables($two);
+$session->stamp_second_factor();
+$other_answered = false;
+PasskeyService::onPostRevoke(function (int $user_id, int $credential_id) use (&$other_answered, $two, $db) {
+	if ($other_answered || $user_id !== (int)$two->key) { return; }
+	$other_answered = true;                  // the other device's answer has just ended the 30 days
+	$db->prepare('UPDATE usr_users SET usr_dns_recovered_until = NULL WHERE usr_user_id = ?')->execute(array($user_id));
+});
+$kept = DnsRecovery::disown($two);
+$live = array();
+foreach (new MultiPasskey(array('user_id' => (int)$two->key, 'any_domain' => true)) as $pk) { $live[] = (int)$pk->key; }
+check($other_answered && in_array((int)$earlier->key, $live, true), 'the passkey from before the recovery stays');
+check($kept === array() && !array_intersect($live, array((int)$since[0]->key, (int)$since[1]->key)), 'the ones added since go');
+$password_now = (string)dr_reload($two)->get('usr_password');
+check(DnsRecovery::disown(dr_reload($two)) === array() && (string)dr_reload($two)->get('usr_password') === $password_now,
+	'an account with no recovery to answer for is left as it is');
+
+// ---------------------------------------------------------------------------
 section('15. A wait stopped while Finish is under way leaves no code that works');
 
 dr_sign_out();
@@ -1055,6 +1137,25 @@ check($result->error !== null && strpos((string)$result->error, 'stopped') !== f
 	'a live code of a stopped wait is refused by the password page', (string)$result->error);
 $q->execute(array($code_id));
 check($q->fetchColumn() !== null, 'and is ended there');
+
+// A password set meanwhile by the account itself, or by an administrator.
+dr_forget($race);
+$request = dr_start(dr_reload($race));
+check(!dr_wait($race)->get('drw_waives_factor'), 'a one-hour hold is for a password alone');
+$race = dr_reload($race);
+$race->set('usr_password', User::GeneratePassword('Race_Password_3!'));
+$race->save();
+check(dr_wait($race)->get('drw_cancel_reason') === DnsRecovery::REASON_PASSWORD_CHANGED, 'a new password on the account stops it');
+dr_forget($race);
+$race = dr_reload($race);
+$race->enable_totp('JBSWY3DPEHPK3PXP');
+$request = dr_start(dr_reload($race));
+check((bool)dr_wait($race)->get('drw_waives_factor'), 'a three-day wait is for a lost factor');
+$race = dr_reload($race);
+$race->set('usr_password', User::GeneratePassword('Race_Password_4!'));
+$race->save();
+check(dr_wait($race)->get('drw_state') === 'waiting', 'and goes on: a password does not bring the factor back');
+
 $finish_src = (string)file_get_contents(PathHelper::getIncludePath('includes/DnsRecovery.php'));
 $fn = substr($finish_src, strpos($finish_src, 'public static function finish('));
 check(strpos($fn, 'self::proof(') < strpos($fn, 'FOR UPDATE'), 'Finish asks the nameservers before it locks the wait');

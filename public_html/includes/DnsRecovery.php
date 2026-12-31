@@ -40,6 +40,10 @@
  * Every state change writes one [DNS_RECOVERY] log line: account, domain,
  * state. Never the secret, and never the record's value.
  *
+ * @version 1.7 - an address counts by how it is written, whether or not its domain still takes mail; Finish refuses a wait
+ *               nobody finished in time or nobody saw the record of for a day, whatever the hourly task did; a new
+ *               password stops a wait that is for a password alone; disown() shuts everyone out again after each removal, until
+ *               it finds no passkey added since
  * @version 1.6 - the earlier holder's mark is kept by the session's fingerprint (PasskeyCeremony::sessionKey())
  * @version 1.5 - waiveFactor(): the server's own reset, or an administrator, may let a sign-in past a passkey that must be kept
  * @version 1.4 - its reset code names the account's address: who controls the domain's DNS controls its mail
@@ -75,6 +79,8 @@ final class DnsRecovery {
 	const STARTS_PER_DAY = 2;
 	/** Hours a wait may go without its record being seen. */
 	const UNCONFIRMED_HOURS = 24;
+	/** Times disown() removes the passkeys it finds before it calls what is left kept. */
+	const DISOWN_ROUNDS = 10;
 
 	/** Nameserver addresses asked in one check, and the seconds one check may take. */
 	const MAX_ADDRESSES = 8;
@@ -87,6 +93,7 @@ final class DnsRecovery {
 	const REASON_ACCOUNT_CANCELLED = 'account_cancelled';
 	const REASON_LINK_CANCELLED    = 'link_cancelled';
 	const REASON_EMAIL_CHANGED     = 'email_changed';
+	const REASON_PASSWORD_CHANGED  = 'password_changed';
 	const REASON_SETTING           = 'setting_changed';
 	const REASON_INELIGIBLE        = 'account_ineligible';
 	const REASON_RECORD_REMOVED    = 'record_removed';
@@ -102,10 +109,11 @@ final class DnsRecovery {
 		self::REASON_ACCOUNT_CANCELLED => 'it was stopped from the account',
 		self::REASON_LINK_CANCELLED    => 'it was stopped from the link in the warning email',
 		self::REASON_EMAIL_CHANGED     => 'the account\'s email address changed',
+		self::REASON_PASSWORD_CHANGED  => 'a new password was set on the account',
 		self::REASON_SETTING           => 'the site no longer offers this recovery',
 		self::REASON_INELIGIBLE        => 'the account can no longer be recovered this way',
 		self::REASON_RECORD_REMOVED    => 'the DNS record was taken down or changed',
-		self::REASON_UNCONFIRMED       => 'the DNS record could not be seen for a day',
+		self::REASON_UNCONFIRMED       => 'the DNS record was not seen for a day',
 		self::REASON_EXPIRED           => 'it was not finished in time',
 	);
 
@@ -188,12 +196,13 @@ final class DnsRecovery {
 
 	/**
 	 * The domain of an email address, lowercase, or '' when the text is not
-	 * an address whose domain a record can be asked under.
+	 * an address whose domain a record can be asked under. Whether the domain
+	 * takes mail is not asked: mail that no longer arrives is why people come.
 	 */
 	public static function domainOf(string $email): string {
 		$email = self::normalizeAddress($email);
 		$at = strrpos($email, '@');
-		if ($at === false || $at === 0 || !LibraryFunctions::IsValidEmail($email)) {
+		if ($at === false || $at === 0 || !LibraryFunctions::IsEmailShaped($email)) {
 			return '';
 		}
 		$domain = rtrim(substr($email, $at + 1), '.');
@@ -571,6 +580,11 @@ final class DnsRecovery {
 				$cancelled = array($wait, $user, self::REASON_INELIGIBLE);
 				return null;
 			}
+			$overdue = self::overdue($wait);
+			if ($overdue !== null) {
+				$cancelled = array($wait, $user, $overdue);
+				return null;
+			}
 			if (!Login2fa::mayBeVouched($user)) {
 				return array('state' => 'refused');
 			}
@@ -779,6 +793,22 @@ final class DnsRecovery {
 	}
 
 	/**
+	 * A new password was set on the account (User::save()). A wait that is for
+	 * a password alone stops: the person has one, or is shutting somebody out.
+	 * One that gets past a lost factor goes on, since a password does not.
+	 */
+	public static function notePasswordChanged(int $user_id): void {
+		try {
+			$wait = self::waitingFor($user_id);
+			if ($wait && !$wait->get('drw_waives_factor')) {
+				self::cancel($wait, self::REASON_PASSWORD_CHANGED);
+			}
+		} catch (Throwable $e) {
+			error_log('[DNS_RECOVERY] notePasswordChanged for user ' . $user_id . ': ' . $e->getMessage());
+		}
+	}
+
+	/**
 	 * The kind of the row that marks a browser session as the earlier
 	 * holder's (notePasskeyProved()), in pks_passkey_ceremonies beside the
 	 * step-up marker and for the same reason: a passkey answers in an API
@@ -897,19 +927,21 @@ final class DnsRecovery {
 	/**
 	 * What the recovery left on the account, for the review page: when it
 	 * completed, the authenticator app enrolled since (its time, or null) and
-	 * the passkeys added since (id, name, time).
+	 * the passkeys added since (id, name, time). $at is for a caller that read
+	 * the recovery's time before it began changing the account. With no
+	 * recovery to measure from, nothing is from since.
 	 */
-	public static function reviewFacts(User $user): array {
-		$at = self::recoveredAt($user);
+	public static function reviewFacts(User $user, ?int $at = null): array {
+		$at = $at ?? self::recoveredAt($user);
 		$app = $user->get('usr_totp_enabled_time') ? (int)strtotime($user->get('usr_totp_enabled_time') . ' UTC') : 0;
 		$passkeys = array();
 		foreach (new MultiPasskey(array('user_id' => (int)$user->key, 'any_domain' => true)) as $passkey) {
 			$made = (int)strtotime((string)$passkey->get('pkc_create_time') . ' UTC');
-			if ($made >= $at) {
+			if ($at > 0 && $made >= $at) {
 				$passkeys[] = array('id' => (int)$passkey->key, 'name' => (string)$passkey->get('pkc_label'), 'time' => $made);
 			}
 		}
-		return array('recovered_at' => $at, 'app_since' => $app >= $at && $app > 0 ? $app : null, 'passkeys_since' => $passkeys);
+		return array('recovered_at' => $at, 'app_since' => $at > 0 && $app >= $at ? $app : null, 'passkeys_since' => $passkeys);
 	}
 
 	/** The holder says the recovery was theirs: the 30 days end. For a caller that checked holderPresent(). */
@@ -932,46 +964,67 @@ final class DnsRecovery {
 	 * the same, that passkey is named and the 30 days stay. For a caller
 	 * that checked holderPresent().
 	 *
+	 * A passkey added since signs in until it is removed, so somebody holding
+	 * two is back in while the first goes. Everybody is shut out again after
+	 * every removal, and it is done when none is found after that.
+	 *
 	 * @return array names of passkeys added since that could not be removed
 	 */
 	public static function disown(User $user): array {
-		$facts = self::reviewFacts($user);
-		$kept = array();
-		if ($facts['passkeys_since']) {
-			VaultUnlock::registerRevocationHooks();
-			$service = new PasskeyService();
-			foreach ($facts['passkeys_since'] as $row) {
+		// Read once: each save below reads the row back, and the holder's
+		// answer on another device may have ended the 30 days meanwhile.
+		$at = self::recoveredAt($user);
+		if ($at <= 0) {
+			return array();
+		}
+		VaultUnlock::registerRevocationHooks();
+		$service = new PasskeyService();
+		$refused = $facts = $left = array();
+		$removed = 0;
+		for ($round = 1; ; $round++) {
+			self::shutOut($user);
+			$facts = self::reviewFacts($user, $at);
+			$left = $facts['passkeys_since'];
+			$removable = array_filter($left, fn($row) => !isset($refused[$row['id']]));
+			if (!$removable || $round > self::DISOWN_ROUNDS) {
+				break;
+			}
+			foreach ($removable as $row) {
 				try {
 					$service->revoke($row['id'], $user);
+					$removed++;
 				} catch (Throwable $e) {
-					$kept[] = $row['name'] !== '' ? $row['name'] : ('passkey ' . $row['id']);
+					$refused[$row['id']] = true;
 					error_log('[DNS_RECOVERY] user ' . (int)$user->key . ' passkey ' . $row['id'] . ' not removed: ' . $e->getMessage());
 				}
 			}
 		}
-		// The app enrolled since goes (the recovery removed the one before
-		// it, so any app is from since), and with it the key every remembered
-		// device was signed with. The new password, saved with it, ends every
-		// session key, app password and other browser session (User::save()).
-		$user->clear_totp();
-		$user->set('usr_password', User::GeneratePassword(bin2hex(random_bytes(32))));
-		$user->set('usr_factor_recovery_until', null);
+		$kept = array_map(fn($row) => $row['name'] !== '' ? $row['name'] : ('passkey ' . $row['id']), array_values($left));
 		if (!$kept) {
-			$user->set('usr_dns_recovered_until', null);
+			self::lift($user);
 		}
-		$user->save();
-		// Belt to the save's braces: both are what "out" means here.
-		ApiKey::RevokeSessionKeysForUser((int)$user->key);
-		SessionControl::get_instance()->end_other_sessions($user, false);
-		SessionControl::forget_user((int)$user->key);
-		if (!$kept) {
-			self::forgetHolderSession();
-		}
-		error_log('[DNS_RECOVERY] user ' . (int)$user->key . ' disowned its recovery: the password, the app and ' . count($facts['passkeys_since'])
+		error_log('[DNS_RECOVERY] user ' . (int)$user->key . ' disowned its recovery: the password, the app and ' . $removed
 			. ' passkey(s) added since are removed (' . count($kept) . ' kept), session keys and other sessions ended, the 30 days '
 			. ($kept ? 'stay' : 'lifted'));
 		self::notifyDisowned($user, $facts);
 		return $kept;
+	}
+
+	/**
+	 * Everything but a passkey that lets somebody into the account goes: the
+	 * password (a random one nobody knows takes its place), the app (the
+	 * recovery removed the one before it, so any app is from since) and with it
+	 * the key every remembered device was signed with, every session key, app
+	 * password and other browser session.
+	 */
+	private static function shutOut(User $user): void {
+		$user->clear_totp();
+		$user->set('usr_password', User::GeneratePassword(bin2hex(random_bytes(32))));
+		$user->set('usr_factor_recovery_until', null);
+		$user->save();
+		// Belt to the save's braces: both are what "out" means here.
+		ApiKey::RevokeSessionKeysForUser((int)$user->key);
+		SessionControl::get_instance()->end_other_sessions($user, false);
 	}
 
 	private static function lift(User $user): void {
@@ -1135,8 +1188,9 @@ final class DnsRecovery {
 		if (self::mode() === 'off' || ($waives && self::mode() !== 'password_and_factor')) {
 			return self::REASON_SETTING;
 		}
-		if ($wait->time_of('drw_wait_until') + self::FINISH_HOURS * 3600 <= time()) {
-			return self::REASON_EXPIRED;
+		$overdue = self::overdue($wait);
+		if ($overdue !== null) {
+			return $overdue;
 		}
 		$q = $db->prepare('SELECT act_usr_email FROM act_activation_codes WHERE act_activation_code_id = ?');
 		$q->execute(array((int)$wait->get('drw_act_activation_code_id')));
@@ -1156,8 +1210,21 @@ final class DnsRecovery {
 				->execute(array((int)$wait->key));
 			return null;
 		}
+		return '';
+	}
+
+	/**
+	 * Why a waiting row's time is up, or null: nobody finished it, or its
+	 * record went unseen for a day, whether it could not be seen or nobody
+	 * looked. Asked by the watch and by finish(), so a site whose hourly task
+	 * stands still finishes nothing the task would have stopped.
+	 */
+	private static function overdue(DnsRecoveryWait $wait): ?string {
+		if ($wait->time_of('drw_wait_until') + self::FINISH_HOURS * 3600 <= time()) {
+			return self::REASON_EXPIRED;
+		}
 		return $wait->time_of('drw_last_confirmed_time') <= time() - self::UNCONFIRMED_HOURS * 3600
-			? self::REASON_UNCONFIRMED : '';
+			? self::REASON_UNCONFIRMED : null;
 	}
 
 	// ==================================================================
@@ -1356,7 +1423,7 @@ final class DnsRecovery {
 				$reason = (string)$wait->get('drw_cancel_reason');
 				$subject = $site . ': the account recovery through DNS was stopped';
 				$body = "The recovery of " . $account . " through DNS was stopped: "
-					. (self::REASON_WORDS[$reason] ?? 'it was stopped') . ".\n\nNothing on the account was changed.";
+					. (self::REASON_WORDS[$reason] ?? 'it was stopped') . ".\n\nThe recovery changed nothing on the account.";
 			} else {
 				$subject = $site . ' security alert: an account was recovered through DNS';
 				$body = "The account " . $account . " on " . $site . " was recovered through a DNS record, and a new password was set."

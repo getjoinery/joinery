@@ -88,7 +88,7 @@
         <?php elseif ($state === 'cancelled'): ?>
 
             <p class="jy-auth-lead"><strong>This recovery was stopped:</strong> <?php echo $h($status['reason_words'] ?? 'it was stopped'); ?>.</p>
-            <p class="text-muted">Nothing on the account was changed. Take the DNS record down.</p>
+            <p class="text-muted">The recovery changed nothing on the account. Take the DNS record down.</p>
             <a href="/password-reset-dns" class="btn btn-secondary">Start again</a>
 
         <?php elseif ($state === 'completed'): ?>

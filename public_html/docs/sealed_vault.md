@@ -157,7 +157,10 @@ KDF params; HKDF splits the result into the account half
 root half (`…:root:v1`, kept). What it costs, said plainly: both wrappings sit
 in the database beside their salt, so a copy of the database is enough to guess
 phrases offline, one Argon2id run a guess. The account vault is therefore as
-strong as the phrase, and the passphrase form says so.
+strong as the phrase, and the passphrase form says so. The browser refuses
+stored KDF params outside the range a vault can be made with
+(`VaultCrypto.vaultKdfParams()`), so a site cannot name cheap ones and guess
+the phrase from the half it is posted.
 
 **Nothing is kept under a root a passphrase opens.** What opens the root opens
 every content vault under it, so a guessable phrase must never be a way in to
@@ -2263,7 +2266,7 @@ no ceremony and no session code:
 - **`assets/js/vault-crypto.js`** — the browser crypto module: WebCrypto
   AES-GCM, X-Wing from the vendored `@noble/post-quantum` bundle
   (`assets/vendor/noble/`, loaded on demand and pinned by its Subresource
-  Integrity hash), the vendored hash-pinned Argon2id WASM for the passphrase KDF,
+  Integrity hash), the vendored Argon2id WASM for the passphrase KDF, pinned the same way,
   KEK derivation (passkey PRF / recovery / passphrase), wrap/unwrap of the vault
   secret key, ECIES seal/open of a data key, and `encrypt(str, key, ad?)` /
   `decrypt(blob, key, ad?)`. `selfCheck()` proves this engine and the server
