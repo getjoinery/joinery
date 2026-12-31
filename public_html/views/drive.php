@@ -2,6 +2,7 @@
 /**
  * Drive — member file storage page.
  *
+ * @version 1.11 - loads the text editor (FilePreview::editorTags()), and New is always a menu in a folder
  * @version 1.10 - loads the preview window (FilePreview::tags()); each file row has room for its eye and pencil
  * @version 1.9 - version history rows hold their buttons together (the owner's Delete beside Restore)
  * @version 1.8 - loads the shared upload transport (assets/js/drive-upload.js)
@@ -85,7 +86,7 @@ $new_file_fw   = $page->getFormWriter('drive_new_file', array('action' => '/driv
 					<nav class="drv-breadcrumb" id="drvBreadcrumb" aria-label="folder path"></nav>
 					<div class="drv-actions">
 						<input type="search" id="drvSearch" class="drv-search" placeholder="Search files" aria-label="Search files" autocomplete="off" data-1p-ignore data-lpignore="true" data-bwignore data-form-type="other">
-						<button type="button" id="drvNewFolderBtn" class="btn btn-secondary">New folder</button>
+						<button type="button" id="drvNewFolderBtn" class="btn btn-secondary">New</button>
 						<button type="button" id="drvUploadBtn" class="btn btn-primary">Upload</button>
 						<button type="button" id="drvViewToggle" class="btn btn-secondary" title="Toggle list / grid" aria-label="Toggle list or grid view">Grid</button>
 					</div>
@@ -141,8 +142,8 @@ $new_file_fw   = $page->getFormWriter('drive_new_file', array('action' => '/driv
 <dialog id="drvNewFileDialog" class="jy-ui drv-dialog">
 	<h3 id="drvNewFileTitle">New file</h3>
 	<?php
-	// For the New menu's plugin creators (a document, a spreadsheet); drive.js
-	// posts the name to the creator's action and opens what it made.
+	// For the New menu's text file and plugin creators (a document, a
+	// spreadsheet); drive.js makes it under this name and opens it.
 	$new_file_fw->begin_form();
 	$new_file_fw->textinput('drv_new_file_name', 'Name', array('id' => 'drvNewFileName', 'required' => true, 'maxlength' => 200));
 	?>
@@ -357,11 +358,10 @@ $new_file_fw   = $page->getFormWriter('drive_new_file', array('action' => '/driv
 </style>
 
 <?php echo PageScript::json('drive-initial', $initial), PageScript::json('drive-config', $config); ?>
-<?php echo FilePreview::tags(true); ?>
+<?php echo FilePreview::tags(true), FilePreview::editorTags(); ?>
 <script defer src="/assets/js/drive-crypto.js?v=<?php echo @filemtime(PathHelper::getIncludePath('assets/js/drive-crypto.js')) ?: '1'; ?>"></script>
 <script defer src="/assets/js/zip-writer.js?v=<?php echo @filemtime(PathHelper::getIncludePath('assets/js/zip-writer.js')) ?: '1'; ?>"></script>
 <script defer src="/assets/js/ceremony-batch.js?v=<?php echo @filemtime(PathHelper::getIncludePath('assets/js/ceremony-batch.js')) ?: '1'; ?>"></script>
-<script defer src="/assets/js/drive-upload.js?v=<?php echo @filemtime(PathHelper::getIncludePath('assets/js/drive-upload.js')) ?: '1'; ?>"></script>
 <script defer src="/assets/js/drive.js?v=<?php echo @filemtime(PathHelper::getIncludePath('assets/js/drive.js')) ?: '1'; ?>"></script>
 
 <?php

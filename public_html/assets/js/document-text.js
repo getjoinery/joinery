@@ -7,6 +7,8 @@
  * the text out of the opened bytes on the device, and nothing leaves it.
  *
  *   kindFor(contentType, filename)  'text' when this can read the file, else null
+ *   editorFor(contentType, filename)  'markdown' or 'text' when the text editor
+ *                                   (JoineryTextEditor) can edit the file, else null
  *   read(bytes, contentType, filename, {maxBytes, maxChars})
  *                                   a promise of {status, category, text, truncated},
  *                                   status one of ok / empty / failed / secured / too_large
@@ -34,6 +36,7 @@
  *
  * No dependence on the page: it is evaluated as-is under Node by the tests.
  *
+ * @version 1.4.0 - code and settings files are known by name; editorFor()
  * @version 1.3.0 - core's (assets/js/document-text.js), for Drive's Fortress files as well as mail's
  * @version 1.2.0 - Word 97-2003 (.doc): the compound file and piece table read here, as DocumentText::docText()
  * @version 1.1.0 - review fixes (reviewer2): trimming walks indexes (a long run of spaces was quadratic
@@ -87,11 +90,28 @@
 		ods: 'application/vnd.oasis.opendocument.spreadsheet',
 		odp: 'application/vnd.oasis.opendocument.presentation',
 		epub: 'application/epub+zip',
-		doc: 'application/msword'
+		doc: 'application/msword',
+		css: 'text/plain', scss: 'text/plain', sass: 'text/plain', less: 'text/plain', mjs: 'text/plain',
+		cjs: 'text/plain', ts: 'text/plain', tsx: 'text/plain', jsx: 'text/plain', vue: 'text/plain',
+		svelte: 'text/plain', php: 'text/plain', phtml: 'text/plain', twig: 'text/plain', py: 'text/plain',
+		rb: 'text/plain', pl: 'text/plain', pm: 'text/plain', lua: 'text/plain', r: 'text/plain', c: 'text/plain',
+		h: 'text/plain', cc: 'text/plain', cpp: 'text/plain', hpp: 'text/plain', cs: 'text/plain',
+		java: 'text/plain', kt: 'text/plain', scala: 'text/plain', groovy: 'text/plain', gradle: 'text/plain',
+		go: 'text/plain', rs: 'text/plain', swift: 'text/plain', dart: 'text/plain', bash: 'text/plain',
+		zsh: 'text/plain', fish: 'text/plain', bat: 'text/plain', cmd: 'text/plain', ps1: 'text/plain',
+		psm1: 'text/plain', awk: 'text/plain', env: 'text/plain', properties: 'text/plain',
+		editorconfig: 'text/plain', gitignore: 'text/plain', gitattributes: 'text/plain', dockerignore: 'text/plain',
+		htaccess: 'text/plain', dockerfile: 'text/plain', makefile: 'text/plain', mk: 'text/plain',
+		cmake: 'text/plain', tf: 'text/plain', proto: 'text/plain', graphql: 'text/plain', jsonl: 'text/plain',
+		ndjson: 'text/plain', json5: 'text/plain', jsonc: 'text/plain', geojson: 'text/plain', diff: 'text/plain',
+		patch: 'text/plain', tex: 'text/plain', bib: 'text/plain', rst: 'text/plain', adoc: 'text/plain',
+		org: 'text/plain', readme: 'text/plain', license: 'text/plain', changelog: 'text/plain'
 	};
 
 	/** The categories this file reads; every other one keeps no preview here. */
 	var READS = { docx: 1, xlsx: 1, pptx: 1, odf: 1, text: 1, doc: 1 };
+	/** The categories a file is edited in as text: FilePreview::EDITED_CATEGORIES. */
+	var EDITED = { text: 1, html: 1, xml: 1, ics: 1 };
 	var ZIP_CATEGORIES = { docx: 1, xlsx: 1, pptx: 1, odf: 1 };
 
 	var LIMITS = {
@@ -151,6 +171,14 @@
 	function kindFor(contentType, filename) {
 		var c = readCategory(contentType, filename);
 		return (c && READS[c]) ? 'text' : null;
+	}
+
+	/** What a file can be edited as, by the rule of FilePreview::editorFor(). */
+	function editorFor(contentType, filename) {
+		var mime = bestMimeGuess(contentType, filename);
+		var byExt = categoryForMime(mimeForExtension(filename));
+		if (!EDITED[categoryForMime(mime)] || (byExt && !EDITED[byExt])) return null;
+		return mimeForExtension(filename) === 'text/markdown' || /^text\/(x-)?markdown$/.test(mime) ? 'markdown' : 'text';
 	}
 
 	// ---- outcomes ------------------------------------------------------------
@@ -1036,6 +1064,7 @@
 
 	root.JoineryDocText = {
 		kindFor: kindFor,
+		editorFor: editorFor,
 		read: read,
 		limits: LIMITS,
 		truncationMarker: TRUNCATION_MARKER

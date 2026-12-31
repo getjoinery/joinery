@@ -1,6 +1,7 @@
-/* file-preview.css - the file preview window (assets/js/file-preview.js) and the
- * eye and pencil buttons that lead to it. Loaded by FilePreview::tags().
- * @version 1.0.0 */
+/* file-preview.css - the file preview window (assets/js/file-preview.js), the text
+ * editor in the same frame (assets/js/text-editor.js), and the eye and pencil
+ * buttons that lead to them. Loaded by FilePreview::tags().
+ * @version 1.1.0 - the text editor */
 
 dialog.jy-ui.jy-fp {
 	box-sizing: border-box;
@@ -76,6 +77,32 @@ dialog.jy-ui.jy-fp {
 .jy-fp .jy-fp-pdf .jy-pdf-page { flex: none; background: #fff; box-shadow: 0 1px 3px rgba(0, 0, 0, .18); }
 
 .jy-fp .jy-fp-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: .5rem; margin-top: .9rem; }
+
+/* ---- the text editor: the box takes all the height the window has ---------- */
+
+dialog.jy-ui.jy-fp.jy-te { width: min(1000px, 96vw); height: min(820px, 92vh); max-height: none; }
+dialog.jy-ui.jy-fp.jy-te[open] { display: flex; flex-direction: column; }
+.jy-te .jy-te-field { flex: 1 1 auto; min-height: 0; }
+.jy-te .jy-te-field .form-group { height: 100%; margin: 0; }
+.jy-te .jy-te-field textarea {
+	box-sizing: border-box;
+	width: 100%;
+	height: 100%;
+	min-height: 0;
+	resize: none;
+	font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+	font-size: .875rem;
+	line-height: 1.55;
+	tab-size: 4;
+}
+.jy-te .jy-te-field textarea[wrap="off"] { white-space: pre; overflow-x: auto; }
+.jy-te .jy-ed { display: flex; flex-direction: column; height: 100%; }
+.jy-te .jy-ed .jy-ed-panes { flex: 1 1 auto; min-height: 0; }
+.jy-te .jy-ed[data-jy-editor="markdown"] .jy-ed-panes > textarea { height: auto; min-height: 0; }
+.jy-te .jy-ed .jy-ed-preview { min-height: 0; }
+.jy-te .jy-fp-actions { margin-top: auto; padding-top: .9rem; }
+/* iOS zooms the page into a box with smaller letters. */
+@media (max-width: 640px) { .jy-te .jy-te-field textarea { font-size: 16px; } }
 
 /* ---- the eye and the pencil ------------------------------------------------ */
 

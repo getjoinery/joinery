@@ -254,6 +254,8 @@ async function timed(label, fn, ms) {
 		const kind = DocText.kindFor('application/octet-stream', 'file.' + ext);
 		const want = (server.preview && reads[server.category]) ? 'text' : null;
 		check('kindFor(.' + ext + ') = ' + want + ' (server: ' + server.category + ', preview ' + server.preview + ')', kind === want, 'got ' + kind);
+		const editor = DocText.editorFor('application/octet-stream', 'file.' + ext);
+		check('editorFor(.' + ext + ') = ' + server.edit + ', as on the server', editor === server.edit, 'got ' + editor);
 	}
 	for (const ext of ['pdf', 'rtf', 'html', 'eml', 'ics', 'epub', 'zip']) {
 		check('kindFor(.' + ext + ') is null: the server reads it, this does not', DocText.kindFor('', 'x.' + ext) === null);

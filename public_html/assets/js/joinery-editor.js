@@ -28,9 +28,14 @@
  *   data-jy-ed-preview-doc="key"  the help doc being edited; links to other docs
  *                                 in the preview open them.
  *
+ *   data-jy-ed-own-images="1"     the preview draws only this site's own images,
+ *                                 any other as a link (a file somebody else may
+ *                                 have written; the text editor sets it).
+ *
  * Self-initialises on DOMContentLoaded and on `jy-repeater-row-added`; no
  * inline script, so it lives under the Content-Security-Policy as is.
  *
+ * @version 1.3.0 - data-jy-ed-own-images
  * @version 1.2.0 - preview links open in a new tab; the preview of a help doc opens its links to other docs
  * @version 1.1.0 - restricted preview and the @ mention picker
  */
@@ -658,7 +663,9 @@
 		if (!window.joineryApi) return;
 
 		var seq = ++state.seq;
-		window.joineryApi.post('markdown_preview', { markdown: markdown, restricted: state.restricted, doc: state.previewDoc })
+		window.joineryApi.post('markdown_preview', {
+			markdown: markdown, restricted: state.restricted, own_images: state.ownImages, doc: state.previewDoc
+		})
 			.then(function (data) {
 				if (seq !== state.seq) return;   // a later keystroke already won
 				state.rendered = markdown;
@@ -820,6 +827,7 @@
 			state.timer = null;
 			state.restricted = state.root.getAttribute('data-jy-ed-restricted') === '1';
 			state.mentionSpace = state.root.getAttribute('data-jy-ed-mention-space') || '';
+			state.ownImages = state.root.getAttribute('data-jy-ed-own-images') === '1';
 			state.previewDoc = state.root.getAttribute('data-jy-ed-preview-doc') || '';
 			state.mentionList = null;
 			state.mentionItems = [];

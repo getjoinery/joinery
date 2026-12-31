@@ -8,6 +8,7 @@
  * The page's #drive-config and #drive-initial JSON blocks carry its settings and
  * first listing.
  *
+ * @version 1.8 - a text file is edited in the page (JoineryTextEditor), and New makes one
  * @version 1.7 - a file is read in the page (JoineryFilePreview): an eye on each file that can be shown and a pencil on
  *   each an opener edits; clicking a file with no opener previews it, and one that cannot be shown downloads
  * @version 1.6 - the file's owner deletes old versions from the version history, one or all, after a confirm
@@ -205,8 +206,8 @@
 	function renderToolbar() {
 		var isSource = state.view === 'source';
 		$('drvNewFolderBtn').hidden = isSource;
-		// With something a plugin can create, the button opens a New menu.
-		$('drvNewFolderBtn').textContent = state.createOptions.length ? 'New' : 'New folder';
+		// In a folder the button opens a New menu; elsewhere it makes a folder.
+		$('drvNewFolderBtn').textContent = state.view === 'mine' ? 'New' : 'New folder';
 		$('drvUploadBtn').hidden = isSource;
 		var note = $('drvSourceNote');
 		if (note) {
@@ -391,9 +392,12 @@
 			box.appendChild(eye);
 		}
 		var op = state.view === 'trash' ? null : (openerOf(it) || (it.open_with || [])[0]);
-		if (!op) return;
-		var pencil = JoineryFilePreview.tool('pencil', op.label, shownName(it));
-		if (op.url) {
+		var text = !(op && op.url) && textEditorOf(it);
+		if (!op && !text) return;
+		var pencil = JoineryFilePreview.tool('pencil', text ? 'Edit' : op.label, shownName(it));
+		if (text) {
+			pencil.onclick = function (e) { e.stopPropagation(); openTextEditor(it); };
+		} else if (op.url) {
 			pencil.onclick = function (e) { e.stopPropagation(); window.location.href = op.url; };
 		} else {
 			pencil.setAttribute('aria-disabled', 'true');
@@ -473,7 +477,9 @@
 			fileKeyFor(it).then(function (entry) {
 				it._name = entry.meta.name || it.name;
 				it._mime = entry.meta.mime || '';
-				if (previewKind(it)) openPreview(it); else downloadEncrypted(it);
+				if (previewKind(it)) openPreview(it);
+				else if (textEditorOf(it)) openTextEditor(it);
+				else downloadEncrypted(it);
 			}).catch(function (e) { toast(e.message || 'Could not decrypt file.', e); });
 		} else if (previewKind(it)) {
 			openPreview(it);
@@ -506,10 +512,12 @@
 
 	function openPreview(it) {
 		var op = openerOf(it);
+		var edit = op ? { label: op.label, url: op.url } : null;
+		if (!op && textEditorOf(it)) edit = { label: 'Edit', press: function () { openTextEditor(it); } };
 		var file = {
 			id: it.id, name: shownName(it), size: it.size, kind: previewKind(it), url: it.download_url,
 			sealed: it.protection_level === 'private' || !!it.requires_window,
-			edit: op ? { label: op.label, url: op.url } : null
+			edit: edit
 		};
 		// A sealed file's download needs the vault open; any other is its address.
 		if (it.encrypted || file.sealed) file.download = function () { downloadItem(it); };
@@ -532,6 +540,59 @@
 		};
 		shownEncrypted = JoineryFilePreview.open(file);
 	}
+
+	// ---- the text editor -----------------------------------------------------
+
+	// What the text editor opens this file as ('markdown' or 'text'), or null.
+	// The listing says; for a Fortress file it says 'device', and the answer is
+	// known here once its name has been opened.
+	function textEditorOf(it) {
+		if (it.entity_type !== 'file' || state.view === 'trash' || !it.text_editor) return null;
+		if (it.text_editor !== 'device') return it.text_editor;
+		return it._name ? JoineryDocText.editorFor(it._mime, it._name) : null;
+	}
+
+	function openTextEditor(it) {
+		JoineryTextEditor.open({
+			id: it.id, name: shownName(it), editor: textEditorOf(it), sealed: it.protection_level === 'private',
+			device: it.encrypted ? DEVICE_TEXT : null,
+			onClose: function (saved) {
+				if (!saved) return;
+				delete fkCache[it.id]; // its metadata has the new size
+				load();
+			}
+		});
+	}
+
+	// How the text editor reads and writes a Fortress file: opened and sealed here.
+	var DEVICE_TEXT = {
+		scope: SCOPE,
+		unlock: ensureUnlocked,
+		open: decryptedBytes,
+		seal: async function (item, blob) {
+			// A copy of the key: a lock wipes the cached one, and bytes sealed
+			// under a wiped key would be lost.
+			var entry = await fileKeyFor(item);
+			var key = entry.fkBytes.slice();
+			try {
+				// A new version keeps the file's key and content id, and the name it
+				// has now: another device may have renamed it since the listing.
+				var meta = await DC.decryptMetadata(item.encrypted_metadata, entry.fkKey);
+				var packed = await DC.encryptFileWith(blob, key, meta.cid);
+				packed.meta.name = meta.name;
+				packed.meta.mime = meta.mime || packed.meta.mime;
+				return {
+					body: packed.blob,
+					complete: {
+						encrypted_metadata: await DC.encryptMetadata(packed.meta, packed.fkKey),
+						base_metadata_sha256: await JoineryDriveUpload.sha256Hex(new Blob([item.encrypted_metadata]))
+					}
+				};
+			} finally {
+				key.fill(0);
+			}
+		}
+	};
 
 	/** An encrypted file's plaintext, opened in this browser. */
 	async function decryptedBytes(it) {
@@ -875,6 +936,7 @@
 				if (op.url) opts.push([op.label, function () { window.location.href = op.url; }]);
 				else opts.push([op.label, null, false, op.explain]);
 			});
+			if (!openerOf(it) && textEditorOf(it)) opts.push(['Edit', function () { openTextEditor(it); }]);
 			if (previewKind(it)) opts.push(['Preview', function () { openPreview(it); }]);
 			if (it.entity_type === 'file') opts.push(['Download', function () { downloadItem(it); }]);
 			if (it.entity_type === 'folder') opts.push(['Download as zip', function () { downloadFolder(it); }]);
@@ -983,12 +1045,12 @@
 		else document.addEventListener('DOMContentLoaded', attach);
 	}
 
-	// The New button: straight to the folder dialog, or with plugin creators
-	// registered, a menu of Folder and each creator.
+	// The New button: in a folder, a menu of Folder, Text file and each creator
+	// a plugin registered; elsewhere straight to the folder dialog.
 	function onNewButton(e) {
-		if (!state.createOptions.length) { openNewFolder(); return; }
+		if (state.view !== 'mine') { openNewFolder(); return; }
 		e.stopPropagation();
-		var opts = [['Folder', openNewFolder]];
+		var opts = [['Folder', openNewFolder], ['Text file', function () { openNewFile(TEXT_FILE); }]];
 		state.createOptions.forEach(function (c) {
 			if (c.action) opts.push([c.label, function () { openNewFile(c); }]);
 			else opts.push([c.label, null, false, c.explain]);
@@ -997,7 +1059,22 @@
 		showMenu(r.left, r.bottom + 4, opts);
 	}
 
-	var newFileCreator = null;
+	// Drive's own creator: an empty file, uploaded as any other is, then opened
+	// to type in. A name the text editor would not open gets .txt.
+	var TEXT_FILE = {
+		label: 'Text file',
+		make: async function (name) {
+			if (!JoineryDocText.editorFor('', name)) name += '.txt';
+			var made = (await sendNew(new File([], name), null)).file;
+			$('drvNewFileDialog').close();
+			load();
+			made._name = name;
+			made.text_editor = made.encrypted ? 'device' : JoineryDocText.editorFor('', name);
+			openTextEditor(made);
+		}
+	};
+
+	var newFileCreator = null, making = false;
 	function openNewFile(creator) {
 		newFileCreator = creator;
 		$('drvNewFileTitle').textContent = 'New ' + creator.label.toLowerCase();
@@ -1009,6 +1086,14 @@
 		e.preventDefault();
 		var name = $('drvNewFileName').value.trim();
 		if (!name || !newFileCreator) return;
+		if (newFileCreator.make) {
+			if (making) return;
+			making = true;
+			newFileCreator.make(name)
+				.catch(function (err) { toast(err.message || 'Could not create the file.', err); })
+				.then(function () { making = false; });
+			return;
+		}
 		var body = { name: name };
 		var params = newFileCreator.params || {};
 		Object.keys(params).forEach(function (k) { body[k] = params[k]; });
@@ -1545,55 +1630,61 @@
 
 		if (CFG.maxFileBytes && file.size > CFG.maxFileBytes) { fail('too large'); return; }
 
-		var encrypted = state.view === 'mine' && state.folderId && state.folderEncrypted;
-
 		try {
-			var body;          // upload body (Blob): ciphertext when encrypted, else the file
-			var initBody = { size_bytes: file.size, mime_type: file.type || 'application/octet-stream' };
-			var completeExtra = {};
-
-			if (encrypted) {
-				var session = await ensureUnlocked();
-				var packed = await DC.encryptFile(file);
-				// Seal the file key to the destination's FULL reader set — the
-				// folder owner plus every grantee — so the file lands readable by
-				// everyone who can already reach it (an uploader-only key would
-				// permanently lock the owner out of a file in their own vault;
-				// the server requires the owner's entry).
-				var pk = await api.post('drive_public_keys', { folder_id: state.folderId });
-				var wrappedKeys = {};
-				var haveSelf = false, missingVault = 0;
-				var readers = pk.keys || [];
-				for (var ri = 0; ri < readers.length; ri++) {
-					var rk = readers[ri];
-					if (!rk.user_id) continue;
-					if (!rk.public_key) { missingVault++; continue; }
-					wrappedKeys[rk.user_id] = await DC.wrapFileKeyTo(packed.fkBytes, rk.public_key);
-					if (rk.user_id === CFG.userId) haveSelf = true;
-				}
-				if (!haveSelf) wrappedKeys[CFG.userId] = await session.sealTo(packed.fkBytes);
-				if (missingVault) toast('Some members of this folder have no Drive vault yet and can\'t open this file.');
-				body = packed.blob;
-				initBody.name = 'enc-' + packed.contentId;      // opaque; real name is in metadata
-				initBody.size_bytes = body.size;                 // ciphertext size (billed)
-				initBody.mime_type = 'application/octet-stream';
-				completeExtra.encrypted_metadata = await DC.encryptMetadata(packed.meta, packed.fkKey);
-				completeExtra.wrapped_file_keys = wrappedKeys;
-				if (packed.thumbB64) completeExtra.encrypted_thumbnail = packed.thumbB64;
-			} else {
-				body = file;
-				initBody.name = file.name;
-				// Hash small/medium files client-side to enable the dedup short-circuit.
-				var sha = file.size <= 64 * 1024 * 1024 ? await JoineryDriveUpload.sha256Hex(file) : null;
-				if (sha) initBody.sha256 = sha;
-			}
-			if (state.view === 'mine' && state.folderId) initBody.folder_id = state.folderId;
-
-			await JoineryDriveUpload.send(body, initBody, completeExtra, progress);
+			await sendNew(file, progress);
 			done();
 		} catch (e) {
 			fail((e && e.message) ? e.message : 'failed');
 		}
+	}
+
+	/** Put a new file in the folder shown, at the level that folder has: a promise of JoineryDriveUpload.send()'s answer. */
+	async function sendNew(file, progress) {
+		// Read once: the person may open another folder while this one's keys are fetched.
+		var folderId = state.view === 'mine' ? state.folderId : 0;
+		var encrypted = folderId && state.folderEncrypted;
+		var body;          // upload body (Blob): ciphertext when encrypted, else the file
+		var initBody = { size_bytes: file.size, mime_type: file.type || 'application/octet-stream' };
+		var completeExtra = {};
+
+		if (encrypted) {
+			var session = await ensureUnlocked();
+			var packed = await DC.encryptFile(file);
+			// Seal the file key to the destination's FULL reader set — the
+			// folder owner plus every grantee — so the file lands readable by
+			// everyone who can already reach it (an uploader-only key would
+			// permanently lock the owner out of a file in their own vault;
+			// the server requires the owner's entry).
+			var pk = await api.post('drive_public_keys', { folder_id: folderId });
+			var wrappedKeys = {};
+			var haveSelf = false, missingVault = 0;
+			var readers = pk.keys || [];
+			for (var ri = 0; ri < readers.length; ri++) {
+				var rk = readers[ri];
+				if (!rk.user_id) continue;
+				if (!rk.public_key) { missingVault++; continue; }
+				wrappedKeys[rk.user_id] = await DC.wrapFileKeyTo(packed.fkBytes, rk.public_key);
+				if (rk.user_id === CFG.userId) haveSelf = true;
+			}
+			if (!haveSelf) wrappedKeys[CFG.userId] = await session.sealTo(packed.fkBytes);
+			if (missingVault) toast('Some members of this folder have no Drive vault yet and can\'t open this file.');
+			body = packed.blob;
+			initBody.name = 'enc-' + packed.contentId;      // opaque; real name is in metadata
+			initBody.size_bytes = body.size;                 // ciphertext size (billed)
+			initBody.mime_type = 'application/octet-stream';
+			completeExtra.encrypted_metadata = await DC.encryptMetadata(packed.meta, packed.fkKey);
+			completeExtra.wrapped_file_keys = wrappedKeys;
+			if (packed.thumbB64) completeExtra.encrypted_thumbnail = packed.thumbB64;
+		} else {
+			body = file;
+			initBody.name = file.name;
+			// Hash small/medium files client-side to enable the dedup short-circuit.
+			var sha = file.size <= 64 * 1024 * 1024 ? await JoineryDriveUpload.sha256Hex(file) : null;
+			if (sha) initBody.sha256 = sha;
+		}
+		if (folderId) initBody.folder_id = folderId;
+
+		return JoineryDriveUpload.send(body, initBody, completeExtra, progress);
 	}
 
 	// ---- nav / view --------------------------------------------------------

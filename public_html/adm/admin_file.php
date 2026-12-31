@@ -229,7 +229,7 @@
 	</div>
 
 	<?php
-	echo FilePreview::tags();
+	echo FilePreview::tags(), FilePreview::editorTags();
 	$page->admin_footer();
 ?>
 

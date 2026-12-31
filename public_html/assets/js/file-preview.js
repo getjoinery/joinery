@@ -22,7 +22,8 @@
  *     file.text(say)       a promise of {previewable, reason, status, category, text,
  *                          truncated, size_bytes}, for text
  *     file.download        a function, or the address to download it from
- *     file.edit            optional {label, url}: a button to the page that edits it
+ *     file.edit            optional {label, url}: a button to the page that edits it, or
+ *                          {label, press}: a function that opens an editor here; the window closes first
  *     file.onDevice        the bytes were opened in this browser: the window says so
  *     file.sealed          its owner's vault opens it: the window closes when the vault locks
  *     file.onClose         called once, when the window goes
@@ -46,6 +47,7 @@
  * file opened in this browser, and file-preview.css. FilePreview::tags()
  * writes the tags.
  *
+ * @version 1.1.0 - the edit button can open an editor in the page (JoineryTextEditor)
  * @version 1.0.1 - a file's bytes are fetched for the window alone
  * @version 1.0.0
  */
@@ -156,8 +158,12 @@
 		if (isPdf) actions.appendChild(toggle);
 		// Copy copies the words, so a picture has none rather than a dead one.
 		if (!isImage) actions.appendChild(copy);
-		if (file.edit && file.edit.url) {
-			actions.appendChild(button(file.edit.label || 'Edit', function () { window.location.href = file.edit.url; }));
+		if (file.edit && (file.edit.url || file.edit.press)) {
+			actions.appendChild(button(file.edit.label || 'Edit', function () {
+				if (!file.edit.press) { window.location.href = file.edit.url; return; }
+				close();
+				file.edit.press();
+			}));
 		}
 		if (file.download) {
 			actions.appendChild(button('Download', function () {
@@ -324,8 +330,13 @@
 	}
 
 	function serverFile(d) {
+		var edit = d.edit || null;
+		// What a server-drawn page says the text editor opens (FilePreview::buttons()).
+		if (edit && edit.text) {
+			edit = { label: edit.label, press: function () { JoineryTextEditor.fromPage(d.edit.text); } };
+		}
 		return {
-			name: d.name, size: d.size, kind: d.kind, sealed: !!d.sealed, edit: d.edit || null,
+			name: d.name, size: d.size, kind: d.kind, sealed: !!d.sealed, edit: edit,
 			download: d.download || d.url,
 			bytes: async function (say) {
 				try {

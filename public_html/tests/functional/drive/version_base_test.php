@@ -18,7 +18,9 @@
  *   - a head already holding the upload's content is a landed retry: success,
  *     no new version row, nothing charged;
  *   - an encrypted file's metadata blob rewritten since (a rename) refuses
- *     `moved_since`, and the new blob is written with the version.
+ *     `moved_since`, and the new blob is written with the version;
+ *   - a Private file is guarded the same way, by the hash of its sealed copy,
+ *     and its date becomes the new content's.
  *
  * Run: php tests/functional/drive/version_base_test.php
  */
@@ -26,6 +28,8 @@ if (php_sapi_name() !== 'cli') { echo "This test must be run from the command li
 
 require_once(__DIR__ . '/../../lib/harness.php');
 harness_boot();
+require_once(__DIR__ . '/../../lib/vault_fixtures.php');
+$window_ok = vault_ensure_session(); // before any output
 
 require_once(PathHelper::getIncludePath('logic/drive_upload_init_logic.php'));
 require_once(PathHelper::getIncludePath('logic/drive_upload_complete_logic.php'));
@@ -203,5 +207,49 @@ $wrote = FileVersion::save_new_content($file, $blob, $owner->key, array(
 	'encrypted_metadata' => 'sealed-after-the-rename',
 ));
 check($wrote === true && $read_metadata() === 'sealed-after-the-rename', 'the blob it was sealed from takes it, with its new blob');
+
+section('a Private file: the base is the hash of its sealed copy');
+
+if (!$window_ok) {
+	harness_skip('a Private file\'s base', 'no CLI session could be started for an unlock window');
+} else {
+	VaultUnlock::loadConsumerBootstraps(); // DriveSealed loads only through the loader
+	$kp = vault_fixture_server_vault((int)$owner->key);
+	vault_fixture_open_window((int)$owner->key, $kp['secret'], 'user', array('idle' => null, 'absolute' => null));
+	$src = tempnam(sys_get_temp_dir(), 'vbase_');
+	file_put_contents($src, 'sealed one');
+	$private = DriveSealed::createSealedFile($src, 'private.txt', 'text/plain', (int)$owner->key,
+		array('fil_private' => true, 'fil_source' => File::SOURCE_DRIVE, 'fil_content_modified_time' => '2020-01-02 03:04:05'));
+	@unlink($src);
+	$pid = (int)$private->key;
+	$made_files[] = $pid;
+	$words = function () use ($pid) { return (string)(new File($pid, true))->read_plain_bytes(); };
+	$opened = $head_sha($pid);
+	check($opened !== null && $opened !== hash('sha256', 'sealed one'), 'its listing names the sealed copy\'s hash, not the words\'');
+
+	$up = version_base_upload($pid, 'sealed two', array('base_sha256' => $opened));
+	check($up['result']->error === null && $words() === 'sealed two', 'a head still holding the base takes the version', var_export($up['result']->error, true));
+	check((new File($pid, true))->get('fil_content_modified_time') === null, 'and the first content\'s date does not stay on the second');
+
+	$early = version_base_upload($pid, 'sealed late', array('base_sha256' => $opened));
+	check($early['stage'] === 'init' && ($early['result']->data['reason'] ?? null) === 'head_moved', 'a head that moved refuses before the bytes', var_export($early['result']->data ?? null, true));
+
+	$base = $head_sha($pid);
+	$init = drive_upload_init_logic(array('file_id' => $pid, 'size_bytes' => strlen('sealed raced'), 'base_sha256' => $base));
+	check($init->error === null, 'init accepts a base that still holds', var_export($init->error, true));
+	version_base_fill($init->data['upload_token'], 'sealed raced');
+	$peer = version_base_upload($pid, 'sealed peer', array('base_sha256' => $base));
+	check($peer['result']->error === null, 'another save lands meanwhile', var_export($peer['result']->error, true));
+	$before = array('versions' => $versions($pid), 'usage' => $usage());
+	$refused = drive_upload_complete_logic(array('upload_token' => $init->data['upload_token'], 'base_sha256' => $base));
+	check(($refused->data['reason'] ?? null) === 'head_moved' && $words() === 'sealed peer', 'the completion is refused head_moved, and that save stays', var_export($refused->data ?? $refused->error, true));
+	check($versions($pid) === $before['versions'] && $usage() === $before['usage'], 'with no version written and nothing charged');
+	check(FileUpload::load_by_token($init->data['upload_token']) === null, 'and the staged words are gone');
+
+	$plain = version_base_upload($pid, 'sealed browser');
+	check($plain['result']->error === null && $words() === 'sealed browser', 'no base replaces it, as for any file', var_export($plain['result']->error, true));
+	VaultUnlock::close((int)$owner->key, 'user');
+	SealedEgressGuard::reset();
+}
 
 harness_finish();

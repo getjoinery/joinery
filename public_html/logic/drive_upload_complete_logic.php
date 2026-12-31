@@ -23,6 +23,7 @@
  * @version 1.4 - the warning also covers sizes not made just then (the image decoder could not start): File::resize_for_upload()
  * @version 1.5 - a new version refuses a file whose level or key changed since it was read (level_changing, 409); a
  *                sealed version's plaintext size is written with its head, its thumbnail only under the same key (B670)
+ * @version 1.6 - base_sha256 guards a new version of a Private file too, and its date is the new content's
  */
 
 function drive_upload_complete_logic(array $input): LogicResult {
@@ -300,15 +301,17 @@ function drive_upload_complete_logic(array $input): LogicResult {
 					// under the row hold, that the file still has the level and the
 					// key these bytes were sealed under.
 					try {
-						SystemBase::rule_checked_write(function () use ($target_file, $blob, $user_id, $info) {
+						SystemBase::rule_checked_write(function () use ($target_file, $blob, $user_id, $info, $base) {
 							FileVersion::save_new_content($target_file, $blob, $user_id,
-								array('plain_size_bytes' => (int)$info['plain_size']));
+								array('plain_size_bytes' => (int)$info['plain_size'], 'base_sha256' => $base));
 						});
 					} catch (FileHeadMovedException $moved) {
-						// A level change since the file was read (level_changing):
-						// the bytes are sealed for a file that is no longer so.
-						// Nothing keeps them, and the staged plaintext goes too:
-						// asked again, the upload is made for the file as it is.
+						// The head is not the one this edit was based on
+						// (head_moved), or a level change since the file was read
+						// (level_changing): the bytes are sealed for a file that is
+						// no longer so. Nothing keeps them, and the staged plaintext
+						// goes too: asked again, the upload is made for the file as
+						// it is.
 						FileBlob::release($blob->key);
 						$up->discard();
 						return LogicResult::error($moved->getMessage(), $moved->refusal_data());
@@ -324,6 +327,11 @@ function drive_upload_complete_logic(array $input): LogicResult {
 						SystemBase::rule_checked_write(function () use ($fresh_target, $part, $fk) {
 							DriveSealed::storeSealedThumbnail($fresh_target, $part, $fk);
 						});
+					}
+					// The date is this upload's, or none, as for a Standard file below.
+					if ($fresh_target && (string)$fresh_target->get('fil_content_modified_time') !== (string)$modified_time) {
+						$fresh_target->set('fil_content_modified_time', $modified_time);
+						SystemBase::rule_checked_write(function () use ($fresh_target) { $fresh_target->save(); });
 					}
 				} finally {
 					if (is_file($sealed_tmp)) { @unlink($sealed_tmp); }

@@ -590,6 +590,10 @@ $formwriter->textbox('body', 'Your reply', [
 so links to other docs open them from the preview. The `markdown_preview` action
 honours it for superadmins only.
 
+`data-jy-ed-own-images="1"` on the editor's `.jy-ed` element makes its preview draw
+this site's own images only, any other as a link: for text somebody else may have
+written, as in Drive's text editor.
+
 The server still decides: a post's save normalizes its mentions and renders
 through the restricted profile whatever the browser sent.
 

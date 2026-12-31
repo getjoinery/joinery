@@ -222,9 +222,14 @@ FilePreview::kindFor($declared_type, $filename);       // 'pdf' | 'text' | 'imag
 FilePreview::kindForFile($file, $user_id);             // the same for a stored File, null where this person cannot be shown it
 FilePreview::buttons($file, $session, $labelled);      // the eye and the pencil for a page the server draws
 FilePreview::tags($on_device);                         // the scripts and stylesheet, once per page
+FilePreview::editorFor($declared_type, $filename);     // 'markdown' | 'text' | null: what the text editor opens
+FilePreview::editorForFile($file, $user_id);           // the same for a stored Drive file this person may write
+FilePreview::editorTags();                             // the text editor's scripts and fields, after tags()
 ```
 
 `kindFor()` decides which button to offer, from the declared type and the filename; the extractor sniffs the bytes regardless. SVG is `text`, never `image`: it is markup.
+
+The same window edits a Drive text file: `JoineryTextEditor` (`assets/js/text-editor.js`), described in [Drive](drive.md#editing-a-text-file-in-the-page). The names that are text (`.py`, `.css`, `.env`, `Makefile` and the rest) are `DocumentText::EXTENSION_MIME`'s `text/plain` entries, mirrored in `document-text.js`; the parity test below fails when the two differ.
 
 A stored file's words come from the API action `file_text` (`file_id`), which answers `{previewable, status, category, text, truncated, filename, size_bytes}`. Whoever may download the file may read its words, and nobody else: the gate is `File::is_viewable()`, and a file the caller may not see gets the answer a missing file gets. It refuses a file over `FilePreview::MAX_BYTES` from its recorded size, cuts the text at `FilePreview::MAX_CHARS`, and is throttled at 30 per five minutes per address. A Private file whose owner's vault is shut answers `{content_locked: true}`, and the window offers the unlock. Nothing is cached.
 
@@ -236,7 +241,7 @@ The reader's Preview button calls `mailbox/attachment_text`, which gates on mail
 
 ## Tests
 
-`tests/functional/drive/file_preview_test.php` covers which files offer a preview and who may read a stored file's words. `tests/unit/document_text_browser_gate.sh` holds the browser reader's output to the server's over `tests/unit/fixtures/doc_text/` (rebuilt from PHP with `node tests/unit/document_text_browser.mjs --write`).
+`tests/functional/drive/file_preview_test.php` covers which files offer a preview or the text editor and who may read a stored file's words. `tests/unit/text_editor_window_gate.sh` runs the text editor: what a save changes, what it refuses to overwrite, and what a locked vault leaves on the page. `tests/unit/document_text_browser_gate.sh` holds the browser reader's output to the server's over `tests/unit/fixtures/doc_text/` (rebuilt from PHP with `node tests/unit/document_text_browser.mjs --write`).
 
 `tests/unit/document_text_test.php` (safe tier). Fixtures are generated at run time by `tests/fixtures/documents/generate_fixtures.php`, so the suite carries no binary blobs and each fixture's tricky bit stays visible in source: the `sharedStrings` indirection, the RTF `\info` group, the XML that tries to read `/etc/passwd`, the 61KB zip that expands to 60MB. Its last sections exercise `parseWith()`/`parseWithMany()` through `JailProbeParser`, a fixture class that reports what the subprocess can do, and — where the launcher is installed — prove the fence from inside: the uid, no socket, no fork, no write into the tree, no read of the site config, staging `0600`. Two more sections cover a handler's declared folders (each refused shape of declaration, and from inside the fence that only the declaring handler reads the folder) and `runTool()` handing a program a file (each launcher age, the caller's own file, the sweep).
 

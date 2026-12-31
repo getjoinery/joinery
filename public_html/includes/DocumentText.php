@@ -36,6 +36,7 @@
  *
  * See specs/safe_attachment_preview.md and docs/document_text.md.
  *
+ * @version 1.9.4 - code and settings files (css, py, php, ts, .env, Makefile and their kind) are known by name
  * @version 1.9.3 - a read whose class map was removed between the look and the launch (a plugin switched, an upgrade)
  *                runs once more instead of failing (classMapWentAway())
  * @version 1.9.2 - jailRuns() keeps one answer per entrance to the launcher (jailEntrance(): run directly, or through
@@ -261,6 +262,27 @@ class DocumentText {
 		'ods'  => 'application/vnd.oasis.opendocument.spreadsheet',
 		'odp'  => 'application/vnd.oasis.opendocument.presentation',
 		'epub' => 'application/epub+zip',
+		// Code and settings files, read as plain text. A name with no dot
+		// (Makefile, README) and one that starts with it (.env) are looked up whole.
+		'css'  => 'text/plain', 'scss' => 'text/plain', 'sass' => 'text/plain', 'less' => 'text/plain',
+		'mjs'  => 'text/plain', 'cjs'  => 'text/plain', 'ts'   => 'text/plain', 'tsx'  => 'text/plain',
+		'jsx'  => 'text/plain', 'vue'  => 'text/plain', 'svelte' => 'text/plain',
+		'php'  => 'text/plain', 'phtml' => 'text/plain', 'twig' => 'text/plain', 'py'   => 'text/plain',
+		'rb'   => 'text/plain', 'pl'   => 'text/plain', 'pm'   => 'text/plain', 'lua'  => 'text/plain',
+		'r'    => 'text/plain', 'c'    => 'text/plain', 'h'    => 'text/plain', 'cc'   => 'text/plain',
+		'cpp'  => 'text/plain', 'hpp'  => 'text/plain', 'cs'   => 'text/plain', 'java' => 'text/plain',
+		'kt'   => 'text/plain', 'scala' => 'text/plain', 'groovy' => 'text/plain', 'gradle' => 'text/plain',
+		'go'   => 'text/plain', 'rs'   => 'text/plain', 'swift' => 'text/plain', 'dart' => 'text/plain',
+		'bash' => 'text/plain', 'zsh'  => 'text/plain', 'fish' => 'text/plain', 'bat'  => 'text/plain',
+		'cmd'  => 'text/plain', 'ps1'  => 'text/plain', 'psm1' => 'text/plain', 'awk'  => 'text/plain',
+		'env'  => 'text/plain', 'properties' => 'text/plain', 'editorconfig' => 'text/plain',
+		'gitignore' => 'text/plain', 'gitattributes' => 'text/plain', 'dockerignore' => 'text/plain',
+		'htaccess' => 'text/plain', 'dockerfile' => 'text/plain', 'makefile' => 'text/plain',
+		'mk'   => 'text/plain', 'cmake' => 'text/plain', 'tf'  => 'text/plain', 'proto' => 'text/plain',
+		'graphql' => 'text/plain', 'jsonl' => 'text/plain', 'ndjson' => 'text/plain', 'json5' => 'text/plain',
+		'jsonc' => 'text/plain', 'geojson' => 'text/plain', 'diff' => 'text/plain', 'patch' => 'text/plain',
+		'tex'  => 'text/plain', 'bib'  => 'text/plain', 'rst'  => 'text/plain', 'adoc' => 'text/plain',
+		'org'  => 'text/plain', 'readme' => 'text/plain', 'license' => 'text/plain', 'changelog' => 'text/plain',
 	);
 
 	// Zip-container bounds, enforced before any member is read. These sit INSIDE

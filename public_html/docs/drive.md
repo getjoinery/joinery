@@ -551,10 +551,9 @@ left out.
 In the page, clicking a file goes to its first opener's `url` in the same tab; a
 file with none is previewed (below), and one that cannot be shown downloads. The
 row's pencil goes to the opener too, greyed with the reason when there is only an
-`explain`; the ⋯ menu lists each opener above Preview and Download; and with any creator
-registered the toolbar's New folder button becomes a New menu — Folder, then
-each creator, which asks for a name, calls its action and goes to the `url` it
-returns.
+`explain`; the ⋯ menu lists each opener above Preview and Download. The toolbar's
+New menu has Folder, Text file (below), then each registered creator, which asks for a
+name, calls its action and goes to the `url` it returns.
 
 ### Reading a file in the page
 
@@ -576,6 +575,39 @@ The admin Files pages (`/admin/admin_files`, `/admin/admin_file`) carry the same
 files from every source. The pencil is there only on a Drive file the admin owns or was
 given, since the editor refuses anyone else. A member's Private or Fortress file has no eye
 there: only its owner's vault opens it.
+
+### Editing a text file in the page
+
+A text file has a pencil on its row, **Edit** in its ⋯ menu and in its preview, and opens
+in the same window as its preview, as its exact text, with **Save** and **Cancel**
+(`assets/js/text-editor.js`, `JoineryTextEditor`). Markdown opens in the Markdown editor,
+with its Write, Split and Preview; everything else (`.txt`, `.csv`, `.json`, `.html`,
+code) in a plain box. **Text file** in the New menu asks for a name, makes an empty file
+in the open folder and opens it; a name that is not a text file's gets `.txt`.
+
+- **Which files.** `FilePreview::editorForFile()`: what is text by both its type and its
+  name, up to 2 MB (`FilePreview::EDIT_MAX_BYTES`), for somebody who may write it.
+  `drive_list` says so as `text_editor`: `markdown`, `text`, or `device` for a Fortress
+  file, whose name only the browser knows (`JoineryDocText.editorFor()` decides there, by
+  the same rule). A file whose bytes are not UTF-8 text is refused when it opens. A file
+  an opener takes keeps the opener's pencil.
+- **What a save changes.** Only what was typed: every untouched line keeps the line ending
+  it had, and a byte-order mark stays.
+- **What a save overwrites.** Nothing the person did not see. It is a new version, sent
+  with `base_sha256`, so a file saved by somebody else meanwhile refuses it. The text stays
+  in the window, which says so and offers **Save mine anyway**. One person edits at a time:
+  two sets of changes are not merged.
+- **Private.** Inside the owner's unlock window, and only for the owner.
+- **Fortress.** Decrypted and encrypted in the browser, for anyone who holds its key and
+  may write it. Its Markdown has no Split or Preview, which the server renders, and the
+  browser's spelling checker is off. A save is refused if the file's level changed
+  meanwhile.
+- **When the vault locks**, an unchanged file closes. Unsaved text is taken off the page
+  and kept in the tab until the vault is unlocked again or the person discards it.
+
+A Markdown preview draws this site's own images only; any other is a link, so opening a
+file somebody shared tells no other site that it was opened. The admin Files pages carry
+the same pencil, for a Drive file the admin may write.
 
 ## Downloading a folder
 
@@ -931,16 +963,17 @@ and never reads a name clash into a refusal that names its reason.
 
 A new version says what it was based on. `drive_upload_init` and
 `drive_upload_complete` take `base_sha256`, the head content the edit started
-from (for an encrypted file, the ciphertext's hash, as `content_sha256` gives
-it), and for an encrypted file `base_metadata_sha256`, the hash of the metadata
-blob the new one was sealed from. A head holding other content refuses with
+from as `content_sha256` gives it (for an encrypted file, the ciphertext's
+hash; for a Private one, its sealed copy's), and for an encrypted file
+`base_metadata_sha256`, the hash of the metadata blob the new one was sealed
+from. A head holding other content refuses with
 `head_moved`, a metadata blob rewritten since by a rename with `moved_since`;
 both carry the head as it stands (`head_sha256`, `head_size`,
 `head_change_id`) and are not standing. Init asks before a byte is sent, when
-the upload names its hash; the answer that counts is given where the version is
-written, under the file's row lock, and a refused completion discards its
-staged bytes. A head already holding the upload's content is no new version:
-the upload landed before, or two devices saved the same bytes, and the call
+the upload names its hash or the file is Private; the answer that counts is
+given where the version is written, under the file's row lock, and a refused
+completion discards its staged bytes. A head already holding the upload's
+content is no new version: the upload landed before, or two devices saved the same bytes, and the call
 succeeds with nothing written. A version that sends no base is not checked: it
 replaces whatever the head holds, as a browser's replace does. A success does
 not say whether the server checked a base.

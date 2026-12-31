@@ -193,6 +193,12 @@ function drive_list_logic(array $input): LogicResult {
 			if ($kind !== null) {
 				$item['preview_kind'] = $kind;
 			}
+			// How the page's text editor opens it, when this person may write it;
+			// 'device' for a Fortress file, which the browser decides for itself.
+			$editor = FilePreview::editorForFile($f, $user_id, isset($size_map[$fid]) ? (int)$size_map[$fid] : null);
+			if ($editor !== null) {
+				$item['text_editor'] = $editor;
+			}
 			$items[] = $item;
 			$count++;
 		}

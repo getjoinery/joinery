@@ -37,7 +37,7 @@ class OfficeEditor {
 	 * included (a file saves back in its own format). The service's discovery
 	 * has the last word: a type it does not list is refused at open
 	 * (editorUrl() answers null). Plain text and CSV are left out on purpose:
-	 * clicking one in Drive downloads it rather than opening a word processor.
+	 * Drive previews and edits those itself, without a word processor.
 	 */
 	const EXTENSIONS = array(
 		'docx', 'doc', 'docm', 'dotx', 'dot', 'dotm', 'odt', 'ott', 'rtf',

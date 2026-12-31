@@ -177,8 +177,8 @@ function dtf_build(string $dir): array {
 	ksort($expected);
 	file_put_contents("$dir/expected.json", json_encode($expected, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE) . "\n");
 
-	// The preview button: what the server would offer, for every extension
-	// the browser reader takes or leaves to the server, declared and not.
+	// The preview button and the text editor: what the server would offer, for
+	// every extension the browser reader takes or leaves to the server.
 	$exts = array('docx', 'xlsx', 'pptx', 'odt', 'ods', 'odp', 'pdf', 'rtf', 'html', 'htm', 'eml', 'ics',
 		'epub', 'zip', 'xml', 'svg', 'png', 'doc', 'xls', 'bin');
 	foreach (DocumentText::EXTENSION_MIME as $ext => $mime) {
@@ -189,6 +189,7 @@ function dtf_build(string $dir): array {
 		$can[$ext] = array(
 			'category'  => DocumentText::categoryForMime(DocumentText::bestMimeGuess('application/octet-stream', 'file.' . $ext)),
 			'preview'   => DocumentText::canPreview('application/octet-stream', 'file.' . $ext),
+			'edit'      => FilePreview::editorFor('application/octet-stream', 'file.' . $ext),
 		);
 	}
 	ksort($can);

@@ -14,7 +14,10 @@
  * encrypted file `base_metadata_sha256`): one whose file has moved past that is
  * refused here, before a byte is sent (head_moved / moved_since), and again,
  * authoritatively, where the version is written (FileVersion::save_new_content).
+ * For a Private file the base is the content_sha256 of its listing entry, the
+ * hash of the sealed container.
  *
+ * @version 1.7 - base_sha256 guards a new version of a Private file too
  * @version 1.6 - a new version made from stored bytes refuses a file whose level changed since it was read
  *                (level_changing, 409, from FileVersion::save_new_content) (B670)
  * @version 1.5 - a name of only . or .. is refused (S46)
@@ -126,13 +129,13 @@ function drive_upload_init_logic(array $input): LogicResult {
 		// the answer that counts is given where the version is written, under the
 		// file's row lock. A head that already holds this upload's content is its
 		// own landed retry, not a move — which only an upload naming its hash can
-		// be told apart by, so one that names none is left to that answer. Private
-		// files are never synced: their stored hash is the container's, which no
-		// client can name.
-		if (!$sealed && $sha256 !== '') {
+		// be told apart by, so one that names none is left to that answer. A
+		// Private file's hash is its sealed container's, different on every save,
+		// so its base alone decides: no upload can be recognised as the head.
+		if ($sha256 !== '' || $sealed) {
 			$moved = null;
 			$head_sha = DriveHelper::sync_meta_for($file_id)['content_sha256'];
-			if ($base !== '' && $head_sha !== null && $head_sha !== $base && $head_sha !== $sha256) {
+			if ($base !== '' && $head_sha !== null && $head_sha !== $base && ($sealed || $head_sha !== $sha256)) {
 				$moved = 'head_moved';
 			} elseif ($base_metadata !== '' && $encrypted
 				&& !hash_equals(hash('sha256', (string)$target_file->get('fil_encrypted_metadata')), $base_metadata)) {

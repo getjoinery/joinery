@@ -1,162 +1,562 @@
 {
+    "adoc": {
+        "category": "text",
+        "preview": true,
+        "edit": "text"
+    },
+    "awk": {
+        "category": "text",
+        "preview": true,
+        "edit": "text"
+    },
+    "bash": {
+        "category": "text",
+        "preview": true,
+        "edit": "text"
+    },
+    "bat": {
+        "category": "text",
+        "preview": true,
+        "edit": "text"
+    },
+    "bib": {
+        "category": "text",
+        "preview": true,
+        "edit": "text"
+    },
     "bin": {
         "category": null,
-        "preview": false
+        "preview": false,
+        "edit": null
+    },
+    "c": {
+        "category": "text",
+        "preview": true,
+        "edit": "text"
+    },
+    "cc": {
+        "category": "text",
+        "preview": true,
+        "edit": "text"
     },
     "cfg": {
         "category": "text",
-        "preview": true
+        "preview": true,
+        "edit": "text"
+    },
+    "changelog": {
+        "category": "text",
+        "preview": true,
+        "edit": "text"
+    },
+    "cjs": {
+        "category": "text",
+        "preview": true,
+        "edit": "text"
+    },
+    "cmake": {
+        "category": "text",
+        "preview": true,
+        "edit": "text"
+    },
+    "cmd": {
+        "category": "text",
+        "preview": true,
+        "edit": "text"
     },
     "conf": {
         "category": "text",
-        "preview": true
+        "preview": true,
+        "edit": "text"
+    },
+    "cpp": {
+        "category": "text",
+        "preview": true,
+        "edit": "text"
+    },
+    "cs": {
+        "category": "text",
+        "preview": true,
+        "edit": "text"
+    },
+    "css": {
+        "category": "text",
+        "preview": true,
+        "edit": "text"
     },
     "csv": {
         "category": "text",
-        "preview": true
+        "preview": true,
+        "edit": "text"
+    },
+    "dart": {
+        "category": "text",
+        "preview": true,
+        "edit": "text"
+    },
+    "diff": {
+        "category": "text",
+        "preview": true,
+        "edit": "text"
     },
     "doc": {
         "category": "doc",
-        "preview": true
+        "preview": true,
+        "edit": null
+    },
+    "dockerfile": {
+        "category": "text",
+        "preview": true,
+        "edit": "text"
+    },
+    "dockerignore": {
+        "category": "text",
+        "preview": true,
+        "edit": "text"
     },
     "docx": {
         "category": "docx",
-        "preview": true
+        "preview": true,
+        "edit": null
+    },
+    "editorconfig": {
+        "category": "text",
+        "preview": true,
+        "edit": "text"
     },
     "eml": {
         "category": "eml",
-        "preview": true
+        "preview": true,
+        "edit": null
+    },
+    "env": {
+        "category": "text",
+        "preview": true,
+        "edit": "text"
     },
     "epub": {
         "category": "epub",
-        "preview": true
+        "preview": true,
+        "edit": null
+    },
+    "fish": {
+        "category": "text",
+        "preview": true,
+        "edit": "text"
+    },
+    "geojson": {
+        "category": "text",
+        "preview": true,
+        "edit": "text"
+    },
+    "gitattributes": {
+        "category": "text",
+        "preview": true,
+        "edit": "text"
+    },
+    "gitignore": {
+        "category": "text",
+        "preview": true,
+        "edit": "text"
+    },
+    "go": {
+        "category": "text",
+        "preview": true,
+        "edit": "text"
+    },
+    "gradle": {
+        "category": "text",
+        "preview": true,
+        "edit": "text"
+    },
+    "graphql": {
+        "category": "text",
+        "preview": true,
+        "edit": "text"
+    },
+    "groovy": {
+        "category": "text",
+        "preview": true,
+        "edit": "text"
+    },
+    "h": {
+        "category": "text",
+        "preview": true,
+        "edit": "text"
+    },
+    "hpp": {
+        "category": "text",
+        "preview": true,
+        "edit": "text"
+    },
+    "htaccess": {
+        "category": "text",
+        "preview": true,
+        "edit": "text"
     },
     "htm": {
         "category": "html",
-        "preview": true
+        "preview": true,
+        "edit": "text"
     },
     "html": {
         "category": "html",
-        "preview": true
+        "preview": true,
+        "edit": "text"
     },
     "ics": {
         "category": "ics",
-        "preview": true
+        "preview": true,
+        "edit": "text"
     },
     "ini": {
         "category": "text",
-        "preview": true
+        "preview": true,
+        "edit": "text"
+    },
+    "java": {
+        "category": "text",
+        "preview": true,
+        "edit": "text"
     },
     "js": {
         "category": "text",
-        "preview": true
+        "preview": true,
+        "edit": "text"
     },
     "json": {
         "category": "text",
-        "preview": true
+        "preview": true,
+        "edit": "text"
+    },
+    "json5": {
+        "category": "text",
+        "preview": true,
+        "edit": "text"
+    },
+    "jsonc": {
+        "category": "text",
+        "preview": true,
+        "edit": "text"
+    },
+    "jsonl": {
+        "category": "text",
+        "preview": true,
+        "edit": "text"
+    },
+    "jsx": {
+        "category": "text",
+        "preview": true,
+        "edit": "text"
+    },
+    "kt": {
+        "category": "text",
+        "preview": true,
+        "edit": "text"
+    },
+    "less": {
+        "category": "text",
+        "preview": true,
+        "edit": "text"
+    },
+    "license": {
+        "category": "text",
+        "preview": true,
+        "edit": "text"
     },
     "log": {
         "category": "text",
-        "preview": true
+        "preview": true,
+        "edit": "text"
+    },
+    "lua": {
+        "category": "text",
+        "preview": true,
+        "edit": "text"
+    },
+    "makefile": {
+        "category": "text",
+        "preview": true,
+        "edit": "text"
     },
     "markdown": {
         "category": "text",
-        "preview": true
+        "preview": true,
+        "edit": "markdown"
     },
     "md": {
         "category": "text",
-        "preview": true
+        "preview": true,
+        "edit": "markdown"
+    },
+    "mjs": {
+        "category": "text",
+        "preview": true,
+        "edit": "text"
+    },
+    "mk": {
+        "category": "text",
+        "preview": true,
+        "edit": "text"
+    },
+    "ndjson": {
+        "category": "text",
+        "preview": true,
+        "edit": "text"
     },
     "odp": {
         "category": "odf",
-        "preview": true
+        "preview": true,
+        "edit": null
     },
     "ods": {
         "category": "odf",
-        "preview": true
+        "preview": true,
+        "edit": null
     },
     "odt": {
         "category": "odf",
-        "preview": true
+        "preview": true,
+        "edit": null
+    },
+    "org": {
+        "category": "text",
+        "preview": true,
+        "edit": "text"
+    },
+    "patch": {
+        "category": "text",
+        "preview": true,
+        "edit": "text"
     },
     "pdf": {
         "category": "pdf",
-        "preview": true
+        "preview": true,
+        "edit": null
+    },
+    "php": {
+        "category": "text",
+        "preview": true,
+        "edit": "text"
+    },
+    "phtml": {
+        "category": "text",
+        "preview": true,
+        "edit": "text"
+    },
+    "pl": {
+        "category": "text",
+        "preview": true,
+        "edit": "text"
+    },
+    "pm": {
+        "category": "text",
+        "preview": true,
+        "edit": "text"
     },
     "png": {
         "category": null,
-        "preview": false
+        "preview": false,
+        "edit": null
     },
     "pptx": {
         "category": "pptx",
-        "preview": true
+        "preview": true,
+        "edit": null
+    },
+    "properties": {
+        "category": "text",
+        "preview": true,
+        "edit": "text"
+    },
+    "proto": {
+        "category": "text",
+        "preview": true,
+        "edit": "text"
+    },
+    "ps1": {
+        "category": "text",
+        "preview": true,
+        "edit": "text"
+    },
+    "psm1": {
+        "category": "text",
+        "preview": true,
+        "edit": "text"
+    },
+    "py": {
+        "category": "text",
+        "preview": true,
+        "edit": "text"
+    },
+    "r": {
+        "category": "text",
+        "preview": true,
+        "edit": "text"
+    },
+    "rb": {
+        "category": "text",
+        "preview": true,
+        "edit": "text"
+    },
+    "readme": {
+        "category": "text",
+        "preview": true,
+        "edit": "text"
+    },
+    "rs": {
+        "category": "text",
+        "preview": true,
+        "edit": "text"
+    },
+    "rst": {
+        "category": "text",
+        "preview": true,
+        "edit": "text"
     },
     "rtf": {
         "category": "rtf",
-        "preview": true
+        "preview": true,
+        "edit": null
+    },
+    "sass": {
+        "category": "text",
+        "preview": true,
+        "edit": "text"
+    },
+    "scala": {
+        "category": "text",
+        "preview": true,
+        "edit": "text"
+    },
+    "scss": {
+        "category": "text",
+        "preview": true,
+        "edit": "text"
     },
     "sh": {
         "category": "text",
-        "preview": true
+        "preview": true,
+        "edit": "text"
     },
     "sql": {
         "category": "text",
-        "preview": true
+        "preview": true,
+        "edit": "text"
     },
     "srt": {
         "category": "text",
-        "preview": true
+        "preview": true,
+        "edit": "text"
+    },
+    "svelte": {
+        "category": "text",
+        "preview": true,
+        "edit": "text"
     },
     "svg": {
         "category": "xml",
-        "preview": true
+        "preview": true,
+        "edit": "text"
+    },
+    "swift": {
+        "category": "text",
+        "preview": true,
+        "edit": "text"
+    },
+    "tex": {
+        "category": "text",
+        "preview": true,
+        "edit": "text"
     },
     "text": {
         "category": "text",
-        "preview": true
+        "preview": true,
+        "edit": "text"
+    },
+    "tf": {
+        "category": "text",
+        "preview": true,
+        "edit": "text"
     },
     "toml": {
         "category": "text",
-        "preview": true
+        "preview": true,
+        "edit": "text"
+    },
+    "ts": {
+        "category": "text",
+        "preview": true,
+        "edit": "text"
     },
     "tsv": {
         "category": "text",
-        "preview": true
+        "preview": true,
+        "edit": "text"
+    },
+    "tsx": {
+        "category": "text",
+        "preview": true,
+        "edit": "text"
+    },
+    "twig": {
+        "category": "text",
+        "preview": true,
+        "edit": "text"
     },
     "txt": {
         "category": "text",
-        "preview": true
+        "preview": true,
+        "edit": "text"
     },
     "vcf": {
         "category": "text",
-        "preview": true
+        "preview": true,
+        "edit": "text"
     },
     "vtt": {
         "category": "text",
-        "preview": true
+        "preview": true,
+        "edit": "text"
+    },
+    "vue": {
+        "category": "text",
+        "preview": true,
+        "edit": "text"
     },
     "xls": {
         "category": null,
-        "preview": false
+        "preview": false,
+        "edit": null
     },
     "xlsx": {
         "category": "xlsx",
-        "preview": true
+        "preview": true,
+        "edit": null
     },
     "xml": {
         "category": "xml",
-        "preview": true
+        "preview": true,
+        "edit": "text"
     },
     "yaml": {
         "category": "text",
-        "preview": true
+        "preview": true,
+        "edit": "text"
     },
     "yml": {
         "category": "text",
-        "preview": true
+        "preview": true,
+        "edit": "text"
     },
     "zip": {
         "category": "archive",
-        "preview": true
+        "preview": true,
+        "edit": null
+    },
+    "zsh": {
+        "category": "text",
+        "preview": true,
+        "edit": "text"
     }
 }

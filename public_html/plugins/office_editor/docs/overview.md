@@ -11,8 +11,8 @@ site, so a file never leaves it.
   `.ppt`, `.odp`, their templates and macro-enabled forms
   (`OfficeEditor::EXTENSIONS`). A file saves back in its own format. The
   editor's own list of what it edits (its discovery) has the last word: a type
-  it does not list is refused when opened. Plain text and CSV are left out, so
-  clicking one in Drive downloads it. New blank documents (`.docx`) and
+  it does not list is refused when opened. Plain text and CSV are left out:
+  Drive previews and edits those itself. New blank documents (`.docx`) and
   spreadsheets (`.xlsx`) from Drive's New menu.
 - **Only Standard files.** A Private or Fortress file would put its plaintext in
   the editor's memory and temp files, outside what those levels promise. Their

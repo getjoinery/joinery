@@ -10,7 +10,8 @@
  * does. A link in a doc is written as a file name (api.md); the preview is told
  * which doc is being edited and points such links at the help page, for a core
  * doc and a plugin's. Anyone below superadmin, or a doc that is not there, gets
- * the plain rendering.
+ * the plain rendering. With own_images the preview fetches no other site's
+ * pictures.
  *
  * Run: php tests/run.php db --filter=markdown_preview_doc_links
  */
@@ -66,6 +67,13 @@ section('Anyone else');
 $sign_in(0);
 $html = $preview(array('markdown' => $text, 'doc' => 'routing'));
 check(strpos($html, 'admin_help') === false && strpos($html, 'api.md') !== false, 'a member gets the plain rendering', $html);
+
+section('A file somebody else may have written');
+$pictures = '![a](https://example.com/seen.png) and ![b](/uploads/b.png)';
+$html = $preview(array('markdown' => $pictures, 'own_images' => true));
+check(strpos($html, '<img src="https://example.com') === false && strpos($html, 'href="https://example.com/seen.png"') !== false, 'own_images: another site\'s picture is a link, not fetched by being shown', $html);
+check(strpos($html, '<img src="/uploads/b.png"') !== false, 'and this site\'s own is drawn', $html);
+check(strpos($preview(array('markdown' => $pictures)), '<img src="https://example.com/seen.png"') !== false, 'without it, both are');
 
 $_SESSION = array();
 harness_finish();

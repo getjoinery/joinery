@@ -1223,7 +1223,7 @@ See [Passkeys](passkeys.md) for the WebAuthn ceremonies behind the `passkey_*` a
 The member Drive exposes its verbs as sessioned `drive_*` actions —
 `drive_folder_create`, `drive_rename`, `drive_move`, `drive_trash`,
 `drive_restore`, `drive_delete_forever`, `drive_list` (each file it can show in
-the page carries `preview_kind`), `drive_shares`,
+the page carries `preview_kind`, and each the caller can edit there `text_editor`), `drive_shares`,
 `drive_share_sync`, `drive_link_create`, `drive_link_revoke`, `drive_versions`,
 `drive_version_restore`, `drive_version_delete`, `drive_changes`, and the two
 upload actions below.

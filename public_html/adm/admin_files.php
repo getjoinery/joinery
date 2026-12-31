@@ -241,7 +241,7 @@
 	$page->endtable($pager);
 	echo '</div>'; // .jy-files-pane
 	echo '</div>'; // #jyFilesBrowser
-	echo FilePreview::tags();
+	echo FilePreview::tags(), FilePreview::editorTags();
 ?>
 <script src="/assets/js/file-browser.js?v=<?php echo @filemtime(PathHelper::getIncludePath('assets/js/file-browser.js')) ?: '1'; ?>"></script>
 <?php
