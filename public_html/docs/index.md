@@ -39,6 +39,7 @@ Welcome to the Joinery platform documentation. Select a topic from the sidebar, 
 - [REST API](api.md) -- API authentication, endpoints, and usage
 - [Joinery AI Plugin](/plugins/joinery_ai/docs/overview.md) -- LLM-driven recipes and the generic `query_model` read surface
 - [ScrollDaddy Plugin](/plugins/dns_filtering/docs/overview.md) -- DNS filtering: unified block model, tier gating, editor UI, resolver flow
+- [DNS Servers](/plugins/dns_filtering/docs/dns_servers.md) -- The machines that answer filtered DNS: how one is set up, keeps itself current, and what to look at when something is wrong
 
 ## Security
 

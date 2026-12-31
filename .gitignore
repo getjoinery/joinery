@@ -47,6 +47,10 @@ public_html/plugins/mailbox/provisioning/bin/
 # directory, ReleaseCommit::JOINERY_GENERATED_DIRS) but they are build output,
 # regenerated from the tracked .go sources in provisioning/mail-gateway/.
 public_html/plugins/mail_apps/provisioning/bin/
+# The DNS servers' two programs - compiled into the dns_filtering plugin by
+# DnsServerPublisher and DnsCaddyPublisher, in the same way.
+public_html/plugins/dns_filtering/provisioning/dns-server-bin/
+public_html/plugins/dns_filtering/provisioning/caddy-bin/
 
 # Data directories (not tracked in git)
 /backups/

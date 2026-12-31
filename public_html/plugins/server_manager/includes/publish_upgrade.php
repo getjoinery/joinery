@@ -642,7 +642,9 @@
 		// The machines that run them have no compiler: a relay installs the
 		// mailbox plugin's relay sealer from provisioning/bin/relay-sealer-<uname -m>,
 		// a server installs the mail_apps gateway from
-		// provisioning/bin/mail-gateway-<uname -m>. The publish is the only place
+		// provisioning/bin/mail-gateway-<uname -m>, a DNS server takes its DNS
+		// program and its Caddy from the dns_filtering plugin's
+		// provisioning/dns-server-bin and caddy-bin. The publish is the only place
 		// that has the source and knows a release is being cut, so it builds them
 		// (GoBinaryPublisher::PLUGIN_PUBLISHERS lists them).
 		//

@@ -2,7 +2,7 @@
 
 ScrollDaddy is a DNS filtering service. Devices (phone, laptop, etc.) query ScrollDaddy's DNS resolver instead of their ISP's, and the resolver decides block / allow / rewrite for every lookup based on the user's policy.
 
-This plugin (`public_html/plugins/dns_filtering/`) provides the admin UI and data model. The actual DNS resolver is a separate Go service at `/home/user1/scrolldaddy-dns/` that reads each Joinery site it filters for over HTTPS, through the site's resolver snapshot action and a scoped machine key — see "Resolver Configuration" below.
+This plugin (`public_html/plugins/dns_filtering/`) provides the admin UI and data model. The DNS servers run a Go program of their own, whose source and updater are in the plugin's `provisioning/` folder ([DNS servers](dns_servers.md)), that reads each Joinery site it filters for over HTTPS, through the site's resolver snapshot action and a scoped machine key — see "Resolver Configuration" below.
 
 ## Block Model
 
@@ -158,7 +158,7 @@ behaves identically regardless of how the UID reached the device.
 
 ## DNS Resolver Flow
 
-The Go resolver (`/home/user1/scrolldaddy-dns/`) asks each site for its snapshot every `SCD_RELOAD_INTERVAL` seconds (60 by default), sending the version it already holds; an unchanged site answers with one small reply (`internal/source`). It downloads the category blocklists the snapshot names itself, one URL at a time, whenever a list is missing or older than `SCD_BLOCKLIST_REFRESH_HOURS` (24 by default); a list that fails to download or parses to too few domains keeps its previous copy. Every good snapshot and list is written to `/var/lib/scrolldaddy/cache/` and read back at startup, so a restarted server filters from its first query even while a site is unreachable (`/health` then answers 200 `stale`). On each DNS query:
+The DNS program (`provisioning/dns-server/`) asks each site for its snapshot every `SCD_RELOAD_INTERVAL` seconds (60 by default), sending the version it already holds; an unchanged site answers with one small reply (`internal/source`). It downloads the category blocklists the snapshot names itself, one URL at a time, whenever a list is missing or older than `SCD_BLOCKLIST_REFRESH_HOURS` (24 by default), trying the list's mirrors in order when its own address fails; a list that fails to download or parses to too few domains keeps its previous copy, and a category given new URLs keeps its old lists until every new URL has loaded once. Every good snapshot and list is written to `/var/lib/scrolldaddy/cache/` and read back at startup, so a restarted server filters from its first query even while a site is unreachable (`/health` then answers 200 `stale`). On each DNS query:
 
 1. Identify the device from its resolver UID (unique per device, embedded in DoH/DoT URL or set in the config profile).
 2. Iterate the device's blocks. For each block, check `isBlockActive()` — always-on short-circuits to `true`, scheduled blocks evaluate the current time against their schedule + timezone.
@@ -177,7 +177,7 @@ SCD_JOINERY_SITES=https://scrolldaddy.app|public_…|secret_…,https://networks
 ```
 The entry is shown once, when the key is issued on that site's **DNS server access** panel (below). The base must be an `https://` origin with no path, and each site may be listed once. Nothing reads a site's database from another machine: a site's PostgreSQL answers only its own host.
 
-See the resolver's `README.md` and `/etc/scrolldaddy/OPS_GUIDE.md` for ops details.
+Setting a server up, how it updates itself, its files, endpoints and troubleshooting: [DNS servers](dns_servers.md).
 
 ### Resolver snapshot and DNS server access
 
@@ -185,7 +185,7 @@ See the resolver's `README.md` and `/etc/scrolldaddy/OPS_GUIDE.md` for ops detai
 
 - `devices`: `id`, `uid`, `timezone`, `log_queries` — active, undeleted, with a resolver UID;
 - `blocks`: `id`, `device_id`, `name`, `always_on`, `start`, `end`, `days`, `timezone`, and `filters`, `services` and `domains` lists of `{key, action}` — active, undeleted blocks; domain rules active only;
-- `blocklist_sources`: the category → URL list and the skip list from `blocklist_sources.json` (`BlocklistSources`), which the DNS servers download and parse themselves;
+- `blocklist_sources`: the category → URL list, each URL's mirrors where it has any, and the skip list from `blocklist_sources.json` (`BlocklistSources`), which the DNS servers download and parse themselves;
 - `version`: sha256 of the canonical JSON of those three, and `generated_at`.
 
 A caller sends the `if_version` it holds; when it still matches, the answer is `{version, unchanged: true}`.
@@ -204,10 +204,10 @@ Only a machine key scoped to this action can call it (`requires_scoped_key`; see
 - **Business logic:** `plugins/dns_filtering/logic/` — page logic (`scheduled_block_edit_logic.php`, `devices_logic.php`, …) plus the API action logic (`block_rule_add_logic.php`, `scan_url_logic.php`, `catalog_logic.php`, …)
 - **API actions:** `POST /api/v1/action/dns_filtering/{scan_url|test_domain|purge_querylog|block_rule_add|block_rule_delete|block_filter_set}` — the editor's page JS calls these with the browser-session credential; each has a `_logic_descriptor()` on its logic file
 - **Resolver snapshot & keys:** `plugins/dns_filtering/logic/resolver_snapshot_logic.php`, `resolver_key_issue_logic.php`, `resolver_key_revoke_logic.php`, `includes/DnsResolverAccess.php`, `includes/settings_actions.php`
-- **Blocklist sources:** `plugins/dns_filtering/blocklist_sources.json`, read by `includes/BlocklistSources.php`
+- **Blocklist sources:** `plugins/dns_filtering/blocklist_sources.json`, read by `includes/BlocklistSources.php`: `categories` (category → URLs), `mirrors` (URL → the other addresses that serve the same list), `skip_domains` (names never blocked)
 - **Sunday lock:** `plugins/dns_filtering/includes/DeviceLock.php`
 - **Category list & API exports:** `plugins/dns_filtering/includes/ScrollDaddyHelper.php` (`$filters`, `$services`, `exportDevice()`, `exportBlock()`, `getHardBlockHostnames()`)
-- **DNS resolver source:** `/home/user1/scrolldaddy-dns/` (Go)
+- **DNS server programs:** `plugins/dns_filtering/provisioning/` — `dns-server/` (the DNS program, Go), `caddy/` (its Caddy), `install_dns_server.sh`, `dns_server_update.sh`; built at publish by `includes/DnsServerPublisher.php` and `includes/DnsCaddyPublisher.php`
 
 ## Marketing Infrastructure
 

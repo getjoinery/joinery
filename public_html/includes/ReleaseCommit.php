@@ -20,9 +20,9 @@
  * - HELD paths (heldPath()), whose uncommitted change still refuses, because
  *   the release reads them from somewhere other than the commit: the install
  *   SQL is dumped from this box's database, so a data class or migration
- *   update_database already applied is in it; the parser jail, the relay
- *   sealer and the mail gateway are compiled from their source on this
- *   disk; the release key lists are read from this disk into the agent bundle; a plugin or theme manifest
+ *   update_database already applied is in it; the parser jail and the Go
+ *   programs plugins ship prebuilt (GoBinaryPublisher::PLUGIN_PUBLISHERS) are
+ *   compiled from their source on this disk; the release key lists are read from this disk into the agent bundle; a plugin or theme manifest
  *   is where publish writes its version bump and commits the whole file;
  *   publish's own code (publish_upgrade.php, this class, every *Publisher
  *   class) runs from this disk and decides what the release holds - which
@@ -45,8 +45,8 @@
  * What SHIPS from the joinery repository is narrower than what sits on disk:
  * a file git knows (tracked, or untracked and not ignored - the second kind
  * is a blocker above, so at build time it is always the first), or one of the
- * few files publish builds itself (D2: the agent bundle, the relay sealer and
- * mail gateway binaries, the license copies, each release statement). An ignored file is
+ * few files publish builds itself (D2: the agent bundle, the Go programs
+ * plugins ship prebuilt, the license copies, each release statement). An ignored file is
  * never shipped, whatever directory it sits in: a screenshot left in
  * public_html, a stray build output beside its source, a local test corpus.
  * knownFiles() and joineryFileShips() are that rule; the manifest builder,
@@ -61,6 +61,8 @@
  * and commits and pushes exactly those itself (commitRelease()), as
  * 'Release <version>', so one run goes from a committed tree to a release.
  *
+ * @version 1.22 - the DNS servers' two programs: their sources are held, the folders they are built into are
+ *                 generated (specs/dns_servers_update_themselves.md WP2)
  * @version 1.21 - onRemote(), commitRelease() and fastForward() fetch through fetchBranch(), which reads what it
  *                 fetched from a ref of its own and writes neither FETCH_HEAD, the remote-tracking branch nor a tag:
  *                 follow_main.sh's fetch of the same minute emptied FETCH_HEAD under a publish's last check,
@@ -128,6 +130,8 @@ class ReleaseCommit {
 		'public_html/agent_dist/',
 		'public_html/plugins/mailbox/provisioning/bin/',    // RelaySealerPublisher::BIN_SUBDIR
 		'public_html/plugins/mail_apps/provisioning/bin/',  // MailGatewayPublisher::BIN_SUBDIR
+		'public_html/plugins/dns_filtering/provisioning/dns-server-bin/', // DnsServerPublisher::BIN_SUBDIR
+		'public_html/plugins/dns_filtering/provisioning/caddy-bin/',      // DnsCaddyPublisher::BIN_SUBDIR
 	);
 
 	/** Repository-relative files publish writes into the core: the root license files, copied in. */
@@ -437,6 +441,8 @@ class ReleaseCommit {
 		'maintenance_scripts/install_tools/fixes/',                // PackageFixPublisher::SOURCE_SUBDIR, built here
 		'public_html/plugins/mailbox/provisioning/relay-sealer/',  // RelaySealerPublisher::SOURCE_SUBDIR, compiled here
 		'public_html/plugins/mail_apps/provisioning/mail-gateway/', // MailGatewayPublisher::SOURCE_SUBDIR, compiled here
+		'public_html/plugins/dns_filtering/provisioning/dns-server/', // DnsServerPublisher::SOURCE_SUBDIR, compiled here
+		'public_html/plugins/dns_filtering/provisioning/caddy/',      // DnsCaddyPublisher::SOURCE_SUBDIR, compiled here
 	);
 
 	/**

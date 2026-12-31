@@ -1,5 +1,5 @@
 {
-    "description": "Blocklist sources: each category key (a filter key in sdf_filters) maps to the URLs whose domains it blocks. The DNS servers download and parse these; the site hands the list to them in the resolver_snapshot action.",
+    "description": "Blocklist sources: each category key (a filter key in sdf_filters) maps to the URLs whose domains it blocks. The DNS servers download and parse these; the site hands the list to them in the resolver_snapshot action. mirrors names the other addresses a URL's list is published at by the same author, tried in order when the URL does not answer; check each by hand before adding it.",
     "categories": {
         "ads_small": [
             "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/wildcard/light-onlydomains.txt"
@@ -53,6 +53,28 @@
         ],
         "dnsvpn": [
             "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/wildcard/doh-onlydomains.txt"
+        ]
+    },
+    "mirrors": {
+        "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/wildcard/light-onlydomains.txt": [
+            "https://gitlab.com/hagezi/mirror/-/raw/main/dns-blocklists/wildcard/light-onlydomains.txt",
+            "https://codeberg.org/hagezi/mirror2/raw/branch/main/dns-blocklists/wildcard/light-onlydomains.txt"
+        ],
+        "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/wildcard/multi-onlydomains.txt": [
+            "https://gitlab.com/hagezi/mirror/-/raw/main/dns-blocklists/wildcard/multi-onlydomains.txt",
+            "https://codeberg.org/hagezi/mirror2/raw/branch/main/dns-blocklists/wildcard/multi-onlydomains.txt"
+        ],
+        "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/wildcard/pro-onlydomains.txt": [
+            "https://gitlab.com/hagezi/mirror/-/raw/main/dns-blocklists/wildcard/pro-onlydomains.txt",
+            "https://codeberg.org/hagezi/mirror2/raw/branch/main/dns-blocklists/wildcard/pro-onlydomains.txt"
+        ],
+        "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/wildcard/tif-onlydomains.txt": [
+            "https://gitlab.com/hagezi/mirror/-/raw/main/dns-blocklists/wildcard/tif-onlydomains.txt",
+            "https://codeberg.org/hagezi/mirror2/raw/branch/main/dns-blocklists/wildcard/tif-onlydomains.txt"
+        ],
+        "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/wildcard/doh-onlydomains.txt": [
+            "https://gitlab.com/hagezi/mirror/-/raw/main/dns-blocklists/wildcard/doh-onlydomains.txt",
+            "https://codeberg.org/hagezi/mirror2/raw/branch/main/dns-blocklists/wildcard/doh-onlydomains.txt"
         ]
     },
     "skip_domains": [

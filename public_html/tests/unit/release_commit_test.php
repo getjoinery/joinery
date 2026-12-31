@@ -30,6 +30,7 @@
  */
 
 require_once(__DIR__ . '/../lib/harness.php');
+require_once(__DIR__ . '/../lib/tree_walk.php');
 harness_boot();
 
 require_once(PathHelper::getIncludePath('plugins/server_manager/includes/AgentDistPublisher.php'));
@@ -241,6 +242,9 @@ $file_ships = array(
 	'public_html/plugins/mailbox/provisioning/bin/relay-sealer-x86_64'   => true,
 	'public_html/plugins/mail_apps/provisioning/bin/mail-gateway-aarch64' => true,
 	'public_html/plugins/mail_apps/provisioning/mail-gateway/mail-gateway' => false,
+	'public_html/plugins/dns_filtering/provisioning/dns-server-bin/scrolldaddy-dns-x86_64' => true,
+	'public_html/plugins/dns_filtering/provisioning/caddy-bin/scrolldaddy-caddy-x86_64' => true,
+	'public_html/plugins/dns_filtering/provisioning/dns-server/scrolldaddy-dns' => false,
 	'public_html/agent_dist/manifest.json'                               => true,
 	'public_html/agent_dist.old/manifest.json'                           => false,
 	'public_html/LICENSE.md'                                             => true,
@@ -320,6 +324,9 @@ $held = array(
 	'maintenance_scripts/install_tools/joinery_jail/src/main.rs'        => true,  // compiled on this box
 	'maintenance_scripts/install_tools/site_engine/versions.env'        => true,  // the engine is built from it here
 	'public_html/plugins/mailbox/provisioning/relay-sealer/src/main.rs' => true,
+	'public_html/plugins/dns_filtering/provisioning/dns-server/internal/source/source.go' => true,
+	'public_html/plugins/dns_filtering/provisioning/caddy/go.mod'       => true,
+	'public_html/plugins/dns_filtering/provisioning/dns_server_update.sh' => false,
 	// publish's own code runs from this disk and decides what the release holds (B70)
 	'public_html/plugins/server_manager/includes/publish_upgrade.php'   => true,
 	'public_html/includes/ReleaseCommit.php'                            => true,
@@ -362,13 +369,22 @@ check(in_array(UnsealDaemonPublisher::SOURCE_SUBDIR . '/', ReleaseCommit::JOINER
 check(in_array(SiteEnginePublisher::SOURCE_SUBDIR . '/', ReleaseCommit::JOINERY_HELD_DIRS, true),
 	'the site container engine source held is the one its publisher builds');
 $plugin_publishers = GoBinaryPublisher::pluginPublishers();
-check(in_array('RelaySealerPublisher', $plugin_publishers, true) && in_array('MailGatewayPublisher', $plugin_publishers, true),
-	'the relay sealer and the mail gateway are both plugin Go programs publish builds', json_encode($plugin_publishers));
+check(array_diff(array('RelaySealerPublisher', 'MailGatewayPublisher', 'DnsServerPublisher', 'DnsCaddyPublisher'), $plugin_publishers) === array(),
+	'the relay sealer, the mail gateway and the DNS servers\' two programs are plugin Go programs publish builds', json_encode($plugin_publishers));
 foreach ($plugin_publishers as $publisher) {
 	check(in_array($publisher::SOURCE_SUBDIR . '/', ReleaseCommit::JOINERY_HELD_DIRS, true),
 		'  ' . $publisher::LABEL . ': the source held is the one its publisher compiles');
 	check(in_array($publisher::BIN_SUBDIR . '/', ReleaseCommit::JOINERY_GENERATED_DIRS, true),
 		'  ' . $publisher::LABEL . ': the bin/ it writes ships as a generated directory');
+	// A package names its folders as it likes, and the platform signs none called
+	// cache, logs or uploads: the source would ship without it.
+	$source_dir = $publisher_root . '/' . $publisher::SOURCE_SUBDIR;
+	$unsigned = array();
+	foreach (tree_walk($source_dir) as $f) {
+		$in_plugin = preg_replace('#^public_html/plugins/[^/]+/#', '', substr($f->getPathname(), strlen($publisher_root) + 1));
+		if (substr($in_plugin, -3) === '.go' && PackageSignature::excluded($in_plugin)) { $unsigned[] = $in_plugin; }
+	}
+	check($unsigned === array(), '  ' . $publisher::LABEL . ': every source file is one the plugin\'s signed list names', json_encode($unsigned));
 	check($publisher::artifactName('x86_64') === $publisher::BINARY . '/x86_64',
 		'  ' . $publisher::LABEL . ': the statement names its binaries ' . $publisher::BINARY . '/<uname -m>');
 }

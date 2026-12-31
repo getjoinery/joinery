@@ -46,6 +46,8 @@ $builder = function ($dir) use (&$calls, &$version, &$mode, $src) {
 	if ($mode === 'moves') { file_put_contents($src . '/build.sh', "#!/bin/bash\n# changed while it built\n"); }
 };
 $opts = array('builder' => $builder, 'cache_dir' => $cache);
+// The one name an engine of this version and hash is published under.
+$named = function ($version, $sha) { return 'joinery-site-engine-' . $version . '-amd64-' . substr($sha, 0, 12) . '.tar.xz'; };
 $published = function ($name) use ($site) { return $site . '/' . SiteEnginePublisher::STATIC_SUBDIR . '/' . $name; };
 
 section('Nothing to build without the engine\'s source');
@@ -56,11 +58,11 @@ check($r['status'] === SiteEnginePublisher::STATUS_ABSENT && $calls === 0, 'no s
 section('The first publish builds, publishes and records');
 
 $r = SiteEnginePublisher::publish($site, null, $opts);
-$name = 'joinery-site-engine-6.1.4-amd64.tar.xz';
+$name = $named('6.1.4', $r['sha256']);
 $stamp = SiteEnginePublisher::readStamp($src);
 check($r['status'] === SiteEnginePublisher::STATUS_BUILT && $calls === 1, 'no ENGINE yet: built once', $r['message']);
 check(is_file($published($name)) && hash_file('sha256', $published($name)) === $r['sha256'], 'the archive is published under static_files/site_engine with the hash reported');
-check(is_file($published($name) . '.sha256'), 'its .sha256 is published beside it');
+check(trim((string)@file_get_contents($published($name) . '.sha256')) === $r['sha256'] . '  ' . $name, 'its .sha256, which names it, is published beside it');
 check($stamp !== null && $stamp['archive'] === $name && $stamp['sha256'] === $r['sha256']
 	&& $stamp['source_sha256'] === SiteEnginePublisher::sourceHash($src), 'ENGINE names the archive, its hash and the source it was built from', json_encode($stamp));
 check(substr(sprintf('%o', fileperms($src . '/ENGINE')), -3) === '644', 'ENGINE is 644, like every shipped file');
@@ -87,18 +89,20 @@ file_put_contents($src . '/versions.env', "PODMAN_TAG=\"v6.1.5\"\n");
 $version = '6.1.5';
 $r = SiteEnginePublisher::publish($site, null, $opts);
 $stamp = SiteEnginePublisher::readStamp($src);
-check($r['status'] === SiteEnginePublisher::STATUS_BUILT && $calls === 3 && $stamp['archive'] === 'joinery-site-engine-6.1.5-amd64.tar.xz',
+check($r['status'] === SiteEnginePublisher::STATUS_BUILT && $calls === 3 && $stamp['archive'] === $named('6.1.5', $r['sha256']) && is_file($published($stamp['archive'])),
 	'versions.env changed: built, and ENGINE names the new archive', $r['message']);
+$before = $r;
 file_put_contents($src . '/build.sh', "#!/bin/bash\n# changed\n");
 $r = SiteEnginePublisher::publish($site, null, $opts);
-check($r['status'] === SiteEnginePublisher::STATUS_BUILT && $calls === 4, 'build.sh changed: built (the same version rebuilt over its old archive)', $r['message']);
-check(SiteEnginePublisher::readStamp($src)['sha256'] === hash_file('sha256', $published('joinery-site-engine-6.1.5-amd64.tar.xz')),
-	'  ENGINE has the rebuilt archive\'s hash, not the old one\'s');
+check($r['status'] === SiteEnginePublisher::STATUS_BUILT && $calls === 4, 'build.sh changed: the same version is built again', $r['message']);
+check($r['archive'] === $named('6.1.5', $r['sha256']) && hash_file('sha256', $published($r['archive'])) === $r['sha256']
+	&& SiteEnginePublisher::readStamp($src)['archive'] === $r['archive'], '  ENGINE names the new engine, by a name of its own');
+check($before['archive'] !== $r['archive'] && @hash_file('sha256', $published($before['archive'])) === $before['sha256'],
+	'  and the engine before it is still served, for the hosts whose release names it');
 
 section('A publish that stops after the build leaves it for the next one');
 
 $engine_bytes = file_get_contents($src . '/ENGINE');
-$name = 'joinery-site-engine-6.1.5-amd64.tar.xz';
 file_put_contents($src . '/build.sh', "#!/bin/bash\n# changed again\n");
 $first = SiteEnginePublisher::publish($site, null, $opts);
 check($first['status'] === SiteEnginePublisher::STATUS_BUILT && $calls === 5, 'a changed source is built', $first['message']);
@@ -107,18 +111,19 @@ $r = SiteEnginePublisher::publish($site, null, $opts);
 check($calls === 5 && $r['sha256'] === $first['sha256'], 'the next publish takes that build, and does not build again', $r['message']);
 $stamp = SiteEnginePublisher::readStamp($src);
 check($stamp['sha256'] === $first['sha256'] && $stamp['source_sha256'] === SiteEnginePublisher::sourceHash($src)
-	&& hash_file('sha256', $published($name)) === $first['sha256'], '  ENGINE names it and its source, and it is the one published');
+	&& hash_file('sha256', $published($first['archive'])) === $first['sha256'], '  ENGINE names it and its source, and it is the one published');
 $changed_again = file_get_contents($src . '/build.sh');
-file_put_contents($src . '/build.sh', "#!/bin/bash\n# changed\n");
+file_put_contents($src . '/build.sh', "#!/bin/bash\n# changed a third time\n");
 file_put_contents($src . '/ENGINE', "archive=none\n");
 $r = SiteEnginePublisher::publish($site, null, $opts);
 check($r['status'] === SiteEnginePublisher::STATUS_BUILT && $calls === 6, 'an engine of this version built from other source is not taken', $r['message']);
 file_put_contents($src . '/ENGINE', "archive=none\n");
-file_put_contents($cache . '/' . $name, 'damaged');
+file_put_contents($cache . '/' . $r['archive'], 'damaged');
 $r = SiteEnginePublisher::publish($site, null, $opts);
 check($r['status'] === SiteEnginePublisher::STATUS_BUILT && $calls === 7, 'nor one that no longer matches its SHA-256', $r['message']);
 file_put_contents($src . '/ENGINE', "archive=none\n");
-file_put_contents($src . '/build.sh', $changed_again);
+file_put_contents($src . '/build.sh', "#!/bin/bash\n# changed a fourth time\n");
+$changed_again = file_get_contents($src . '/build.sh');
 $mode = 'lying';
 $r = SiteEnginePublisher::publish($site, null, $opts);
 check($r['status'] === SiteEnginePublisher::STATUS_FAILED && $calls === 8, 'a build that fails after it leaves nothing to take for its own source', $r['message']);
@@ -135,7 +140,7 @@ $r = SiteEnginePublisher::publish($site, null, $opts);
 check($r['status'] === SiteEnginePublisher::STATUS_BUILT && $calls === 11, '  and that engine is not kept under the source it was started from', $r['message']);
 $cls = file_get_contents(PathHelper::getIncludePath('includes/SiteEnginePublisher.php'));
 $at = array_map(function ($line) use ($cls) { return strpos($cls, $line); },
-	array("unlink(\$archive . '.source')", "rename(\$build_dir . '/' . \$name, \$archive)", "file_put_contents(\$archive . '.source', \$source_hash"));
+	array("unlink(\$archive . '.source')", "rename(\$built, \$archive)", "file_put_contents(\$archive . '.source', \$source_hash"));
 check(!in_array(false, $at, true) && $at[0] < $at[1] && $at[1] < $at[2],
 	'the old source record goes before the new archive comes, and the new one is written after: a kill in between leaves none', json_encode($at));
 
@@ -150,11 +155,11 @@ foreach (array('throws' => 'the build fails', 'nothing' => 'the build leaves no 
 	check($r['status'] === SiteEnginePublisher::STATUS_FAILED, $label . ': failed', $r['message']);
 	check(file_get_contents($src . '/ENGINE') === $engine_bytes, '  ENGINE still names the engine before');
 }
-check(!is_file($published('joinery-site-engine-6.1.6-amd64.tar.xz')), 'nothing that failed was published');
+check(glob($published('joinery-site-engine-6.1.6-*')) === array(), 'nothing that failed was published');
 $mode = 'good';
 file_put_contents($src . '/ENGINE', "archive=../../etc/passwd\nsha256=x\n");
 $r = SiteEnginePublisher::publish($site, null, $opts);
-check($r['status'] === SiteEnginePublisher::STATUS_BUILT && SiteEnginePublisher::readStamp($src)['archive'] === 'joinery-site-engine-6.1.6-amd64.tar.xz',
+check($r['status'] === SiteEnginePublisher::STATUS_BUILT && SiteEnginePublisher::readStamp($src)['archive'] === $named('6.1.6', $r['sha256']),
 	'an ENGINE that is not whole counts as none: built and rewritten', $r['message']);
 
 section('A republishing site serves the received engine, never builds');
@@ -165,7 +170,7 @@ $rsrc = $relay . '/' . SiteEnginePublisher::SOURCE_SUBDIR;
 copy($src . '/versions.env', $rsrc . '/versions.env');
 copy($src . '/build.sh', $rsrc . '/build.sh');
 $fetched = array();
-$serve = $published('joinery-site-engine-6.1.6-amd64.tar.xz');   // what the origin serves
+$serve = $published($r['archive']);   // what the origin serves
 $fetch_ok = function ($url, $dest) use (&$fetched, $serve) { $fetched[] = $url; copy($serve, $dest); };
 $ropts = array('republish' => true, 'builder' => $builder, 'cache_dir' => $cache, 'upstream' => 'https://origin.example', 'fetcher' => $fetch_ok);
 $calls_before = $calls;

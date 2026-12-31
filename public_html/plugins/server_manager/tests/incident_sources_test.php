@@ -4,6 +4,7 @@
  * tier: db
  * env: dev-only
  * needs: []
+ * covers: [public_html/plugins/dns_filtering/provisioning/dns_server_update.sh]
  */
 /**
  * This management node's own incident sources (incident_triage.md WP3).
@@ -19,6 +20,7 @@
  *
  * Run: php plugins/server_manager/tests/incident_sources_test.php
  *
+ * @version 1.20 - plane:dns_server: a DNS server's updates, its old lists and the sites it gets no answer from
  * @version 1.19 - plane:recovery_key_changed: two checks half an hour apart that say the keys differ, or that the record cannot be read
  * @version 1.18 - a node with no backup yet is told its first run comes at once
  * @version 1.17 - its rows are named by harness_fixture_name(), so another run leaves them alone while this one lives
@@ -92,7 +94,7 @@ foreach (array('plane:site_down', 'plane:backup_failed', 'plane:backups_stopped'
 	'plane:release_log_entry', 'plane:release_log_tail_blind', 'plane:mail_gateway', 'plane:site_code_unverified',
 	'plane:cloud_account_key', 'plane:kernel_warning', 'plane:kernel_settings', 'plane:site_refresh',
 	'plane:security_fix_pending', 'plane:old_code_serving', 'plane:parser_jail', 'plane:docker_series', 'plane:copy_holds_updates',
-	'plane:recovery_key_changed', 'plane:fork_security') as $want) {
+	'plane:recovery_key_changed', 'plane:fork_security', 'plane:dns_server') as $want) {
 	check(in_array($want, $names, true), $want . ' is registered');
 }
 
@@ -1156,6 +1158,84 @@ if ($fk !== null) {
 		'a site that stops saying clears it with words that do not say fixed', $cleared_words);
 }
 IncidentReconciler::$dispatch = $fk_dispatch;
+$set(array('mgn_last_status_data' => array('php' => array())));
+
+// ---------------------------------------------------------------------------
+section('A DNS server and its own updates (dns_servers_update_themselves.md)');
+
+$dnss = new IncidentSourceDnsServer();
+$dns_ok = array('status' => 'ok', 'source_ok' => true, 'service_uptime_seconds' => 900, 'service_version' => '2.1.0', 'blocklists_stale' => 0,
+	'caddy_version' => '2.11.9', 'update_state' => 'current', 'update_package' => '0.9.20',
+	'update_since' => '2027-01-02T06:15:00Z', 'update_checked' => '2027-01-10T09:15:00Z');
+$dns_says = function (array $more, array $without = array(), $at = '2027-01-10 12:00:00') use ($set, $dns_ok, $dnss, $node) {
+	$set(array('mgn_last_status_data' => JobResultProcessor::fold_status_data(null,
+		array_diff_key(array_merge($dns_ok, $more), array_flip($without)), NodeHealthProbe::TRANSPORT, $at)));
+	return $dnss->evaluate($node);
+};
+$dns_page = function () use ($node) { return implode(' / ', IncidentSourceDnsServer::page_lines(NodeHealthProbe::last_said($node->get('mgn_last_status_data')))); };
+$all_updates = array('update_state', 'update_since', 'update_checked', 'update_package', 'caddy_version', 'service_version', 'blocklists_stale');
+
+check($dns_says(array()) === null, 'a server that is current says nothing');
+check($dns_page() === 'DNS program 2.1.0 · Caddy 2.11.9 · from package 0.9.20 / Up to date. Last looked 2027-01-10 09:15 UTC.', 'its page says what it runs', $dns_page());
+check($dnss->cleared_text($node) === 'The server reports its updates, its lists and its sites are in order.', 'and a clear says it is in order');
+check($dns_says(array('service_uptime_seconds' => 9999999), $all_updates) === null && $dns_page() === ''
+	&& $dnss->cleared_text($node) === 'The server no longer says how its updates, its lists and its sites are.', 'an older program says none of it: nothing');
+check($dns_says(array('update_state' => 'held', 'update_reason' => 'held', 'update_checked' => '2027-01-01T06:00:00Z')) === null
+	&& strpos($dns_page(), 'Updates are held on the server') !== false, 'a held server: nothing, and the page says it is held');
+
+$v = $dns_says(array('update_state' => 'rolled_back', 'update_reason' => 'dns', 'update_tried' => '0.9.21', 'update_since' => '2027-01-10T09:15:00Z'));
+check($v !== null && $v['title'] === 'A DNS server put an update back: package 0.9.21' && $v['severity'] === 'warning' && $v['parts'] === array('put back 0.9.21')
+	&& strpos($v['detail']['Put back'], 'the previous one is back and serving') !== false && $v['detail']['Runs'] === 'DNS program 2.1.0, Caddy 2.11.9, package 0.9.20',
+	'an update put back: at once, a warning', json_encode($v));
+$v = $dns_says(array('update_state' => 'rolled_back', 'update_reason' => 'caddy_down', 'update_tried' => '0.9.21'));
+check($v !== null && $v['severity'] === 'critical', 'and critical when the old one does not serve either', json_encode($v));
+$v = $dns_says(array('update_state' => 'refused', 'update_reason' => 'signature'));
+check($v !== null && $v['parts'] === array('refused signature'), 'a refused package: at once', json_encode($v));
+
+foreach (array(array('waiting', 'peer_down'), array('not_ready', 'prime'), array('cannot_look', 'server')) as list($state, $reason)) {
+	$new = $dns_says(array('update_state' => $state, 'update_reason' => $reason, 'update_since' => '2027-01-07T12:00:01Z'));
+	$old = $dns_says(array('update_state' => $state, 'update_reason' => $reason, 'update_since' => '2027-01-07T11:59:59Z'));
+	check($new === null && $old !== null && $old['parts'] === array('behind') && $old['title'] === 'A DNS server has not been able to update for 3 days'
+		&& strpos($old['detail']['Not updated'], IncidentSourceDnsServer::REASONS[$state][$reason]) !== false, "$state: only after three days", json_encode($old));
+}
+check($dns_says(array('update_state' => 'waiting', 'update_reason' => 'peer_put_back', 'update_since' => '2027-01-01T06:00:00Z')) === null,
+	'one that waits because the other put it back: the other one\'s incident says it');
+
+check($dns_says(array('update_state' => 'swapping', 'update_reason' => 'dns', 'update_since' => '2027-01-01T06:00:00Z')) === null
+	&& strpos($dns_page(), 'An update is being put in.') !== false, 'one that is changing a program: nothing, and the page says so', $dns_page());
+
+check($dns_says(array('update_checked' => '2027-01-07T12:00:01Z')) === null, 'three days without a look are not yet told');
+$v = $dns_says(array('update_checked' => '2027-01-07T11:59:59Z'));
+check($v !== null && $v['parts'] === array('not looking') && strpos($v['detail']['Not looking'], '2027-01-07 11:59 UTC') !== false, 'more are', json_encode($v));
+$v = $dns_says(array('service_uptime_seconds' => 259201), array('update_state', 'update_since', 'update_checked', 'update_package'));
+check($v !== null && strpos($v['detail']['Not looking'], 'never looked') !== false, 'and an updater that never looked, once the program has run three days', json_encode($v));
+check($dns_says(array('service_uptime_seconds' => 3600), array('update_state', 'update_since', 'update_checked', 'update_package')) === null, '  but not on its first day');
+
+$v = $dns_says(array('blocklists_stale' => 1, 'blocklists_stale_names' => 'malware'));
+check($v !== null && $v['parts'] === array('old lists') && strpos($v['detail']['Old lists'], 'malware: ') === 0, 'an old list, by its category', json_encode($v));
+check($dns_says(array('source_down_since' => '2027-01-10T11:30:00Z')) === null, 'a site that has not answered for half an hour: nothing');
+$v = $dns_says(array('source_down_since' => '2027-01-10T10:30:00Z'));
+check($v !== null && $v['parts'] === array('site'), '  for an hour and a half: told', json_encode($v));
+$set(array('mgn_last_status_data' => JobResultProcessor::fold_status_data($node->get('mgn_last_status_data'), $dns_ok, NodeHealthProbe::TRANSPORT, '2027-01-10 12:05:00')));
+check($dnss->evaluate($node) === null, '  and it ends when the server no longer says so');
+$v = $dns_says(array('update_state' => 'refused', 'update_reason' => 'something_new', 'blocklists_stale' => 1, 'source_down_since' => '2027-01-10T10:30:00Z'));
+check($v !== null && $v['title'] === 'A DNS server refused the released package, and 2 more' && $v['parts'] === array('refused something_new', 'old lists', 'site')
+	&& strpos($v['detail']['Refused'], 'no reason given') !== false && strpos($v['detail']['Old lists'], '1 categories') === 0,
+	'several at once: one incident with a part for each; a reason without words is said to have none', json_encode($v));
+// The words cover what the updater writes, both ways.
+$updater = (string)file_get_contents(PathHelper::getIncludePath('plugins/dns_filtering/provisioning/dns_server_update.sh'));
+preg_match_all('/(?:finish (waiting|cannot_look|rolled_back)|(not_ready)|(refuse)|record (waiting)) ([a-z_]+)(?= |$)/m', $updater, $m, PREG_SET_ORDER);
+$written = array('rolled_back' => array('dns', 'caddy', 'dns_down', 'caddy_down'));
+foreach ($m as $w) {
+	$state = $w[1] ?: ($w[2] ?: ($w[3] ? 'refused' : $w[4]));
+	$written[$state][] = $w[5];
+}
+foreach (IncidentSourceDnsServer::REASONS as $state => $words) {
+	$has = array_unique($written[$state] ?? array());
+	$known = array_keys($words);
+	sort($has); sort($known);
+	check($has === $known, "every reason the updater gives for $state has words, and none has words it never gives", json_encode(array($has, $known)));
+}
 $set(array('mgn_last_status_data' => array('php' => array())));
 
 // ---------------------------------------------------------------------------

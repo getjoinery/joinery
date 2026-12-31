@@ -179,9 +179,10 @@ foreach (['approve', 'decline'] as $resolution) {
 $action->load();
 check((string)$action->get('aqa_status') === AiQueuedAction::STATUS_PENDING
 	&& (int)$db->query("SELECT count(*) FROM rcn_notes")->fetchColumn() === $before_notes, 'nothing ran and the card is still pending');
+// Let go in words: a dropped connection's locks are free only once its server process has ended.
+$other_request->query('SELECT pg_advisory_unlock_all()');
 $other_request = null;
 $hold = null;
-gc_collect_cycles();
 
 // -----------------------------------------------------------------------------
 section('Approve executes in-request; the note exists only after the yes');

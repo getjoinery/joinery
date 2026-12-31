@@ -1,0 +1,29 @@
+[Unit]
+Description=ScrollDaddy DNS Server (DoH/DoT)
+Documentation=https://github.com/getjoinery/joinery
+After=network.target
+
+[Service]
+Type=simple
+User=scrolldaddy
+Group=scrolldaddy
+EnvironmentFile=/etc/scrolldaddy/scrolldaddy.env
+ExecStart=/usr/local/bin/scrolldaddy-dns
+ExecReload=/bin/kill -HUP $MAINPID
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=30
+
+# Harden the service
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ReadWritePaths=/var/log/scrolldaddy /etc/scrolldaddy
+# /var/lib/scrolldaddy: the last good snapshots and blocklists (SCD_CACHE_DIR).
+# systemd creates it and hands it to the service user; ProtectSystem=strict
+# leaves it writable.
+StateDirectory=scrolldaddy
+StateDirectoryMode=0750
+
+[Install]
+WantedBy=multi-user.target

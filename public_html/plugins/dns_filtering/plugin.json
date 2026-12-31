@@ -1,6 +1,6 @@
 {
     "name": "DNS Filtering",
-    "version": "0.9.14",
+    "version": "0.9.15",
     "security_fixes": {
         "0.9.11": "The AI is told that a device's type and time zone are its owner's words.",
         "0.9.13": "A member's DNS history takes level 8 to read, and emptying it is written down.",

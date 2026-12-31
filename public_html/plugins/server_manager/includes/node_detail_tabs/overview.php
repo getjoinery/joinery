@@ -9,6 +9,7 @@
  * In scope: $node, $page, $session, $base_url, $node_name, $page_regex,
  * $skip_joinery, $tab.
  *
+ * @version 1.151 - the Service box says what a DNS server runs and how its own updates went
  * @version 1.150 - the security fixes line says how long the package lists it is read from have not all been refreshed
  * @version 1.149 - the Backups row says a backup waits while its machine is busy, and when it is tried again
  * @version 1.148 - the last backup that worked is asked of the node's own record (last_good_backup());
@@ -2272,6 +2273,10 @@
 			}
 			if ($svc_bits) {
 				echo '<div class="text-muted small mt-2">' . htmlspecialchars(implode(' · ', $svc_bits)) . '</div>';
+			}
+			// A DNS server keeps its own programs current and says how that went.
+			foreach (IncidentSourceDnsServer::page_lines(NodeHealthProbe::last_said($status_data)) as $dns_line) {
+				echo '<div class="text-muted small mt-1">' . htmlspecialchars($dns_line) . '</div>';
 			}
 			$status_rows[] = array('title' => 'Service', 'tone' => $probe_ok ? 'ok' : 'warn',
 				'summary' => isset($status_data['port_reachable']) ? 'Answering on port ' . (int)$status_data['port_reachable']

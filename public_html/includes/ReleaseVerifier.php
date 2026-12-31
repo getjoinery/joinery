@@ -25,7 +25,8 @@
  *     C with the same bytes, or a file publish builds that passes its own
  *     check (below).
  *  6. With the pinned Go toolchain, the agent rebuilt from A and each Go
- *     program a plugin ships prebuilt (the relay sealer, the mail gateway),
+ *     program a plugin ships prebuilt (the relay sealer, the mail gateway,
+ *     the DNS servers' two programs),
  *     rebuilt from C, are byte-identical to what the statement records.
  *
  * WHAT PUBLISH BUILDS, and how each is checked: the agent binaries
@@ -438,7 +439,7 @@ class ReleaseVerifier {
 	/**
 	 * The prebuilt Go binaries an extension ships (GoBinaryPublisher::
 	 * PLUGIN_PUBLISHERS: the relay sealer in mailbox, the mail gateway in
-	 * mail_apps): each binary as the statement records it, and the stamp of the
+	 * mail_apps, the DNS servers' two programs in dns_filtering): each binary as the statement records it, and the stamp of the
 	 * source in C it was built from. A release that predates a program records
 	 * none of its binaries and shipped none, so nothing is added for it; one that
 	 * records some must record every architecture. Returns '' or why it cannot.

@@ -10,8 +10,8 @@
  * The replacement is not another way to run commands on them. It is to read what
  * they already publish. The DNS boxes run a Go service of ours that answers
  * /health; that service reports the machine's own disk and memory alongside its
- * service facts (see internal/machine/facts.go in the scrolldaddy-dns repo), so
- * a plain HTTP GET answers everything the SSH steps used to. The mail relay
+ * service facts (internal/machine/facts.go in the dns_filtering plugin's
+ * provisioning/dns-server), so a plain HTTP GET answers everything the SSH steps used to. The mail relay
  * publishes the same document: it dials its own Postfix and answers 200 or 503.
  *
  * Two callers, one implementation, deliberately: the uptime task decides up or
@@ -19,6 +19,9 @@
  * node. They used to be separate code and could disagree about whether a
  * machine was reachable.
  *
+ * @version 1.9 - a DNS server's version, its updates, its old blocklists and since when a site has not answered
+ *                (SERVICE_WORDS), each held to its shape as it is read; last_said(), what a service said in its
+ *                last answer (specs/dns_servers_update_themselves.md WP4)
  * @version 1.8 - a node named by an IPv6 address is dialled on its port, and pinned to itself behind a shared name
  * @version 1.7 - every result says whether the machine answered at all ('answered'): an HTTP status, locked
  *                or up did; a refused, timed-out or unreachable connection did not
@@ -61,11 +64,40 @@ class NodeHealthProbe {
 	const SERVICE_KEYS = ['status', 'source_ok', 'uptime_seconds', 'last_reload'];
 
 	/**
+	 * More a service may say about itself, each with the shape it must have. It
+	 * is the machine's own word, shown on pages and in incidents, so a value of
+	 * any other shape is not kept.
+	 *
+	 * A DNS server says all of these: its program's version; how many blocklist
+	 * categories it blocks from an old list, and their names; since when a site
+	 * has not answered; and its updater's last look (dns_server_update.sh): how
+	 * it went and why, since when, when it looked, the dns_filtering package it
+	 * runs, the one it had to put back, and its Caddy's version. A field that
+	 * has nothing to say is left out of the answer: read them with last_said().
+	 */
+	const SERVICE_WORDS = [
+		'version'                => self::SHAPE_VERSION,
+		'blocklists_stale'       => '/^\d{1,4}$/',
+		'blocklists_stale_names' => '/^[A-Za-z0-9 ,._-]{1,300}$/',
+		'source_down_since'      => self::SHAPE_TIME,
+		'update_state'           => '/^(current|waiting|held|not_ready|refused|rolled_back|cannot_look|swapping)$/',
+		'update_reason'          => '/^[a-z_]{1,40}$/',
+		'update_since'           => self::SHAPE_TIME,
+		'update_checked'         => self::SHAPE_TIME,
+		'update_package'         => self::SHAPE_VERSION,
+		'update_tried'           => self::SHAPE_VERSION,
+		'caddy_version'          => self::SHAPE_VERSION,
+	];
+	const SHAPE_VERSION = '/^\d{1,5}(\.\d{1,6}){1,3}$/';
+	const SHAPE_TIME    = '/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/';
+
+	/**
 	 * Keys a service may publish about the MACHINE it runs on.
 	 *
 	 * This list is a contract with two Go implementations that produce it:
 	 * primitives/observe_check_status.go in joinery-agent, and
-	 * internal/machine/facts.go in scrolldaddy-dns. Both emit these names in
+	 * internal/machine/facts.go in the DNS program (plugins/dns_filtering/
+	 * provisioning/dns-server). Both emit these names in
 	 * these formats so the fold below does not care which one answered. Renaming
 	 * one here does not show up as a wrong figure; it shows up as a fact that
 	 * quietly stops being reported, which is why the Go side asserts the names
@@ -246,7 +278,7 @@ class NodeHealthProbe {
 	/**
 	 * Pull the recognised facts out of a health document.
 	 *
-	 * Anything not on the two lists is ignored rather than folded. A health
+	 * Anything not on the lists is ignored rather than folded. A health
 	 * endpoint is free to publish whatever it likes for its own operators; this
 	 * plane stores the keys it knows how to display and date, and an unknown key
 	 * arriving in the blob would age there for thirty days as furniture nobody
@@ -267,6 +299,12 @@ class NodeHealthProbe {
 				$measured[$key] = $decoded[$key];
 			}
 		}
+		foreach (self::SERVICE_WORDS as $key => $shape) {
+			$value = $decoded[$key] ?? null;
+			if ((is_string($value) || is_int($value)) && preg_match($shape . 'D', (string)$value) === 1) {
+				$measured[$key] = $value;
+			}
+		}
 
 		// The service's own uptime is not the machine's, and the status blob's
 		// `uptime` is a machine figure everywhere else in the fleet. Keeping the
@@ -276,7 +314,43 @@ class NodeHealthProbe {
 			$measured['service_uptime_seconds'] = $measured['uptime_seconds'];
 			unset($measured['uptime_seconds']);
 		}
+		if (array_key_exists('version', $measured)) {
+			$measured['service_version'] = $measured['version'];
+			unset($measured['version']);
+		}
 		return $measured;
+	}
+
+	/**
+	 * What the service said about itself in its last answer, with 'said_at' (UTC
+	 * 'Y-m-d H:i:s'), or null when it never answered a probe.
+	 *
+	 * The status blob keeps a key for weeks after a machine last said it
+	 * (fold_status_data()), because most readings are not in every answer. A
+	 * health document is whole every time: what it said last time and does not
+	 * say now is over. So only the keys measured with the last 'status' count.
+	 *
+	 * @param string|array|null $status_data mgn_last_status_data
+	 */
+	public static function last_said($status_data): ?array {
+		if (is_string($status_data)) {
+			$status_data = json_decode($status_data, true);
+		}
+		if (!is_array($status_data)) {
+			return null;
+		}
+		$meta = JobResultProcessor::status_meta($status_data);
+		$at   = $meta['status']['m'] ?? null;
+		if (!is_string($at) || ($meta['status']['t'] ?? '') !== self::TRANSPORT) {
+			return null;
+		}
+		$said = ['said_at' => $at];
+		foreach (array_merge(self::SERVICE_KEYS, array_keys(self::SERVICE_WORDS), ['service_uptime_seconds', 'service_version']) as $key) {
+			if (array_key_exists($key, $status_data) && ($meta[$key]['m'] ?? null) === $at) {
+				$said[$key] = $status_data[$key];
+			}
+		}
+		return $said;
 	}
 
 	/**

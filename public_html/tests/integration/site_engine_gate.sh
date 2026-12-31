@@ -286,6 +286,10 @@ FIRST8="$(slot 6.1.8 "$SRV/$(basename "$A9")")"
 A8b=$(make_archive 6.1.8 6.1.8 "" "" "rebuilt with a newer Go"); cp "$A8b" "$SRV/"; stamp_for "$A8b"
 chk "the same version rebuilt is another engine" "$([ "$FIRST8" != "$(slot 6.1.8 "$A8b")" ] && echo differs)" "differs"
 chk "  and converge makes it current" "$(conv) $(readlink "$LIB/current")" "0 $(slot 6.1.8 "$A8b")"
+A12=$(make_archive 6.1.12); N12="joinery-site-engine-6.1.12-amd64-$(sha "$A12" | cut -c1-12).tar.xz"; mv "$A12" "$SRV/$N12"; stamp_for "$SRV/$N12"
+chk "an archive named by its hash too, as the publish names it: fetched and installed" "$(conv) $(readlink "$LIB/current")" "0 $(slot 6.1.12 "$SRV/$N12")"
+cp "$A8b" "$T/joinery-site-engine-6.1.8-amd64-nothexdigits.tar.xz"
+chk "  a name that ends in anything else is refused" "$(run install "$T/joinery-site-engine-6.1.8-amd64-nothexdigits.tar.xz" "$(sha "$A8b")") $(grep -c 'is not named like an engine archive' "$T/out")" "1 1"
 
 echo "Where converge fetches from when no server is named (B32, reviewer2 F1)"
 # Host housekeeping names no server: the management node this host's agent

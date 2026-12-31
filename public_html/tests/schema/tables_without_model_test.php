@@ -5,6 +5,7 @@
  * parallel: true
  * env: dev-only
  * needs: []
+ * covers: [public_html/data/*_class.php, public_html/plugins/**data/*_class.php]
  */
 /**
  * Every table the platform holds is declared by a model, or is on the list
@@ -52,11 +53,24 @@ foreach ($classes as $class) {
 $live = $dblink->query(
 	"SELECT tablename FROM pg_tables WHERE schemaname = 'public' ORDER BY tablename")->fetchAll(PDO::FETCH_COLUMN);
 
+// A run in a private copy has the last commit's classes, and the live database
+// has every table update_database made from the shared tree: a class there that
+// is not committed yet declares its table too.
+$in_shared_tree = array();
+$shared = (string)getenv('JOINERY_TEST_SHARED_ROOT');
+if ($shared !== '') {
+	foreach (array_merge(glob($shared . '/data/*_class.php') ?: array(), glob($shared . '/plugins/*/data/*_class.php') ?: array()) as $file) {
+		if (preg_match_all('/\$tablename\s*=\s*[\'"]([a-z0-9_]+)[\'"]/', (string)@file_get_contents($file), $m)) {
+			$in_shared_tree += array_fill_keys($m[1], true);
+		}
+	}
+}
+
 section('Every live table is a model, or on the list with its reason');
 
 $unlisted = array();
 foreach ($live as $table) {
-	if (isset($declared[$table]) || isset($without_model[$table])) continue;
+	if (isset($declared[$table]) || isset($without_model[$table]) || isset($in_shared_tree[$table])) continue;
 	$unlisted[] = $table;
 }
 check(empty($unlisted),

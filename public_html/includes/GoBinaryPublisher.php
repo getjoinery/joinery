@@ -16,7 +16,7 @@
  *
  * Behaviour contract, the same shape as AgentDistPublisher:
  * - Source present, its hash differs from the recorded stamp (or a binary is
- *   missing): cross-compile both architectures, record the stamp.
+ *   missing): cross-compile every architecture in ARCHES, record the stamp.
  * - Source present, stamp matches, binaries plausible: leave bin/ BYTE
  *   IDENTICAL. A needless rebuild would move a tree hash and auto-bump a
  *   version on every publish.
@@ -31,6 +31,8 @@
  * publish() never throws — a broken build must not abort an unrelated platform
  * publish by exception; it reports a status and the caller decides.
  *
+ * @version 1.9 - sourceHash() reads the packages in subfolders too; the DNS servers' two programs are on
+ *                PLUGIN_PUBLISHERS (specs/dns_servers_update_themselves.md WP2)
  * @version 1.8 - a root publish compiles as the repository's owner, in that account's own cache, and root copies
  *                the binary back: buildAccount(), asAccount(), goBuild(), takeBack()
  *                (specs/root_loads_no_plugin_class.md WP8a part 2)
@@ -327,6 +329,8 @@ abstract class GoBinaryPublisher {
 	const PLUGIN_PUBLISHERS = array(
 		'RelaySealerPublisher' => 'mailbox/includes/RelaySealerPublisher.php',
 		'MailGatewayPublisher' => 'mail_apps/includes/MailGatewayPublisher.php',
+		'DnsServerPublisher'   => 'dns_filtering/includes/DnsServerPublisher.php',
+		'DnsCaddyPublisher'    => 'dns_filtering/includes/DnsCaddyPublisher.php',
 	);
 
 	/** @return string[] the plugin publisher classes present on this box, loaded */
@@ -481,24 +485,30 @@ abstract class GoBinaryPublisher {
 	}
 
 	/**
-	 * Hash of the sources that actually go into the binary.
+	 * Hash of the sources that actually go into the binary: go.mod, go.sum and
+	 * every .go file, those in subfolders (a program's own packages) included.
 	 *
 	 * `*_test.go` is excluded on purpose: it never reaches the binary, and
 	 * including it would rebuild bin/, move a tree hash and auto-bump a
 	 * version every time somebody edited a test.
 	 */
 	public static function sourceHash($src) {
-		$files = glob($src . '/*.go') ?: array();
-		foreach (array('go.mod', 'go.sum') as $extra) {
-			if (file_exists($src . '/' . $extra)) { $files[] = $src . '/' . $extra; }
+		$names = array();
+		if (is_dir($src)) {
+			$files = new RecursiveIteratorIterator(new RecursiveDirectoryIterator($src, FilesystemIterator::SKIP_DOTS));
+			foreach ($files as $file) {
+				$name = substr($file->getPathname(), strlen(rtrim($src, '/')) + 1);
+				if ((substr($name, -3) === '.go' && substr($name, -8) !== '_test.go')
+					|| in_array($name, array('go.mod', 'go.sum'), true)) {
+					$names[] = $name;
+				}
+			}
 		}
-		sort($files);
+		sort($names, SORT_STRING);
 
 		$parts = array();
-		foreach ($files as $file) {
-			$name = basename($file);
-			if (substr($name, -8) === '_test.go') { continue; }
-			$parts[] = $name . ':' . hash_file('sha256', $file);
+		foreach ($names as $name) {
+			$parts[] = $name . ':' . hash_file('sha256', rtrim($src, '/') . '/' . $name);
 		}
 		return hash('sha256', implode("\n", $parts));
 	}

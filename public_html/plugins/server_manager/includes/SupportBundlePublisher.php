@@ -40,6 +40,8 @@
  * hash of the manifest body answers "has the content changed" directly, with
  * nothing to keep in step.
  *
+ * @version 1.56 - carries the DNS server's installer and updater (HOST_PLUGIN_INSTALLERS,
+ *                 specs/dns_servers_update_themselves.md WP3)
  * @version 1.55 - carries _site_supervisor.sh, which a site's image holds a copy of
  * @version 1.54 - carries _site_db.sh, which install_package_fixes.sh names
  * @version 1.53 - carries multi_tenant_host.sh, whose refresh host_housekeeping.sh runs on a multi-tenant host
@@ -434,6 +436,17 @@ class SupportBundlePublisher {
 		'public_html/plugins/mail_apps/provisioning/install_mail_gateway.sh',
 		'public_html/plugins/mail_apps/provisioning/bin/mail-gateway-x86_64',
 		'public_html/plugins/mail_apps/provisioning/bin/mail-gateway-aarch64',
+		// A DNS server: the runner's HOST_PLUGIN_INSTALLERS runs the installer
+		// --machine, which keeps the update timer in place, and the timer runs
+		// the updater from here. The two programs are not carried: every machine
+		// would take 64 MB for the few that run them. The updater fetches the
+		// signed dns_filtering package instead
+		// (specs/dns_servers_update_themselves.md WP3). The two examples are
+		// what the installer's setup writes a new server's settings from.
+		'public_html/plugins/dns_filtering/provisioning/install_dns_server.sh',
+		'public_html/plugins/dns_filtering/provisioning/dns_server_update.sh',
+		'public_html/plugins/dns_filtering/provisioning/scrolldaddy.env.example',
+		'public_html/plugins/dns_filtering/provisioning/dns.json.example',
 	);
 
 	/**

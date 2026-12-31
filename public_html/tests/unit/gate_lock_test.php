@@ -353,17 +353,15 @@ check($below['exit'] === 0 && strpos($below['out'], 'below the cutoff, no lock')
 
 // A run above the cutoff waits: start it, watch it wait, free the gate by
 // killing the holder outright, and see it proceed.
-$out = tmpfile();
+$out = $gate_dir . '/waiter.out'; // read by name: a handle shared with the run would move where it writes
 $cmd = 'exec env JOINERY_GATE_DIR=' . escapeshellarg($gate_dir) . ' JOINERY_GATE_CUTOFF=0 ' . escapeshellarg(PHP_BINARY) . ' '
 	. escapeshellarg($ROOT . '/tests/run.php') . ' --only=' . $CHEAP . ' --fresh';
-$wp = proc_open($cmd, array(1 => $out, 2 => $out), $wpipes);
+$wp = proc_open($cmd, array(1 => array('file', $out, 'a'), 2 => array('file', $out, 'a')), $wpipes);
 $wpid = proc_get_status($wp)['pid'];
 $waiting = false;
 for ($i = 0; $i < 100; $i++) {
 	usleep(100000);
-	clearstatcache();
-	rewind($out);
-	if (strpos((string)stream_get_contents($out), 'Gate held by gatetest-holder') !== false) { $waiting = true; break; }
+	if (strpos((string)file_get_contents($out), 'Gate held by gatetest-holder') !== false) { $waiting = true; break; }
 }
 check($waiting, 'a run above the cutoff waits, naming the holder');
 $stat = @file_get_contents('/proc/' . $wpid . '/stat');
@@ -374,16 +372,17 @@ proc_terminate($h['proc'], 9); // SIGKILL: no teardown, the kernel frees the loc
 fclose($h['pipe']); proc_close($h['proc']);
 $t0 = microtime(true);
 $exit = null;
-for ($i = 0; $i < 300; $i++) {
+$waited = null; // until it has the gate; how long its suite then takes is the box's load
+for ($i = 0; $i < 600; $i++) {
 	$st = proc_get_status($wp);
+	if ($waited === null && strpos((string)file_get_contents($out), 'Gate acquired after') !== false) $waited = microtime(true) - $t0;
 	if (!$st['running']) { $exit = $st['exitcode']; break; }
 	usleep(100000);
 }
-$waited = microtime(true) - $t0;
-rewind($out); $wout = stream_get_contents($out); fclose($out);
+$wout = (string)file_get_contents($out); unlink($out);
 proc_close($wp);
 check($exit === 0 && strpos($wout, 'Gate acquired after') !== false, 'a killed holder frees the gate and the waiter runs', $wout);
-check($waited < 10, 'it proceeded within seconds of the kill', round($waited, 1) . 's');
+check($waited !== null && $waited < 10, 'it had the gate within seconds of the kill', $waited === null ? 'never' : round($waited, 1) . 's');
 check(file_exists($gate_dir . '/gate.holder.json') === false, 'the waiter cleared the holder file when it finished');
 check(gate_holder_read($gate_dir) === null, 'nobody holds the gate now');
 // A stale holder file (a killed holder's) is not believed.

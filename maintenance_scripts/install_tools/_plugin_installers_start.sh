@@ -3,6 +3,7 @@
 # _plugin_installers_start.sh - run the platform's host installers: core's
 # first, then every active plugin's.
 #
+# Version: 2.83 - HOST_PLUGIN_INSTALLERS: the DNS server's update timer (specs/dns_servers_update_themselves.md WP3)
 # Version: 2.82 - a site whose code the web user owns or can write to is no longer given back to its owner and
 #                 then run as root: nothing of it runs, before a line of it is read, until a person has taken it back
 #                 (--take-tree-back) and put the release's files in it. The folders above a site are held as root's.
@@ -425,11 +426,13 @@ HOST_INSTALLERS="host_housekeeping.sh host_swap.sh render_vhost.sh install_host_
 
 # A plugin's host installer that a machine with no site runs too, from the
 # bundle (plugin/path under public_html/plugins), after the host installers.
-# Only for a plugin whose host half serves the machine's container sites: the
-# mail gateway, which a Docker host runs for every site in a container
-# (specs/mail_apps_plugin.md § A4). Each is told --machine ROOT and decides for
-# itself whether this machine is one it serves. The bundle carries each.
-HOST_PLUGIN_INSTALLERS="mail_apps/provisioning/install_mail_gateway.sh"
+# Only for a plugin with a part such a machine runs: the mail gateway, which a
+# Docker host runs for every site in a container (specs/mail_apps_plugin.md
+# § A4), and the timer that keeps a DNS server's programs current
+# (specs/dns_servers_update_themselves.md WP3). Each is told --machine ROOT and
+# decides for itself whether this machine is one it serves. The bundle carries
+# each.
+HOST_PLUGIN_INSTALLERS="mail_apps/provisioning/install_mail_gateway.sh dns_filtering/provisioning/install_dns_server.sh"
 
 # Where a siteless machine's tree is: the support bundle the agent verified
 # and unpacked (bundle.go bundleRootDefault). --site-root= overrides it for a

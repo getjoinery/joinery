@@ -107,6 +107,48 @@ check(!array_key_exists('db_connected', $old), 'and a db_connected a document st
 check(!array_key_exists('sources', $v2) && !array_key_exists('blocklists_missing', $v2),
 	'the per-site and per-list arrays are not folded as scalar facts');
 
+// Its program, its lists and its own updates (specs/dns_servers_update_themselves.md WP4).
+$dns = array(
+	'status'                 => 'stale',
+	'version'                => '2.1.0',
+	'source_ok'              => false,
+	'blocklists_stale'       => 2,
+	'blocklists_stale_names' => 'ads_small, malware',
+	'source_down_since'      => '2027-01-10T04:00:00Z',
+	'update_state'           => 'rolled_back',
+	'update_reason'          => 'dns',
+	'update_since'           => '2027-01-10T06:15:00Z',
+	'update_checked'         => '2027-01-10T09:15:00Z',
+	'update_package'         => '0.9.20',
+	'update_tried'           => '0.9.21',
+	'caddy_version'          => '2.11.9',
+);
+$said = NodeHealthProbe::facts_from_body(json_encode($dns));
+check(($said['service_version'] ?? null) === '2.1.0' && !array_key_exists('version', $said), 'the program\'s version is kept as service_version', json_encode($said));
+$rest = array_diff_key($dns, array('version' => 1));
+check(array_intersect_key($said, $rest) == $rest, 'and everything else as the server said it');
+check($said['blocklists_stale'] === 2, 'a number stays one');
+$bad = NodeHealthProbe::facts_from_body(json_encode(array(
+	'status' => 'ok', 'version' => '<b>2</b>', 'blocklists_stale' => -1, 'blocklists_stale_names' => '<script>', 'source_down_since' => 'yesterday',
+	'update_state' => 'fine', 'update_reason' => "dns\n", 'update_since' => array('2027-01-10T06:15:00Z'), 'update_checked' => true,
+	'update_package' => '0.9.20; rm', 'update_tried' => 21, 'caddy_version' => str_repeat('2.1', 40))));
+check($bad === array('status' => 'ok'), 'a value of another shape is not kept', json_encode($bad));
+
+$blob = JobResultProcessor::fold_status_data(null, $said, NodeHealthProbe::TRANSPORT, '2027-01-10 09:20:00');
+$last = NodeHealthProbe::last_said(json_encode($blob));
+check(($last['said_at'] ?? '') === '2027-01-10 09:20:00' && ($last['update_state'] ?? '') === 'rolled_back' && ($last['source_down_since'] ?? '') === '2027-01-10T04:00:00Z',
+	'last_said() is the last answer, with when it was given', json_encode($last));
+$blob = JobResultProcessor::fold_status_data($blob, array('status' => 'ok', 'source_ok' => true, 'blocklists_stale' => 0, 'update_state' => 'current'),
+	NodeHealthProbe::TRANSPORT, '2027-01-10 09:25:00');
+$last = NodeHealthProbe::last_said($blob);
+check(($blob['source_down_since'] ?? '') === '2027-01-10T04:00:00Z' && !isset($last['source_down_since']) && !isset($last['update_reason'])
+	&& ($last['update_state'] ?? '') === 'current', 'what the server no longer says is over, though the blob still holds it', json_encode($last));
+$blob = JobResultProcessor::fold_status_data($blob, array('disk_usage_percent' => 20), 'primitive', '2027-01-10 10:00:00');
+check((NodeHealthProbe::last_said($blob)['said_at'] ?? '') === '2027-01-10 09:25:00', 'another reading of the machine is not its answer');
+check(NodeHealthProbe::last_said(null) === null && NodeHealthProbe::last_said(array('status' => 'ok')) === null
+	&& NodeHealthProbe::last_said(JobResultProcessor::fold_status_data(null, array('status' => 'ok'), 'primitive')) === null,
+	'a machine that never answered a probe has said nothing');
+
 // ---------------------------------------------------------------------------
 section('A reading that could not be taken is absent, never zero');
 

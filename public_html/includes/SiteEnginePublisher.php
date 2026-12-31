@@ -14,6 +14,11 @@
  * that fetches the archive by that name installs it only when the hash matches
  * (install_site_engine.sh converge).
  *
+ * The archive's name ends in the first twelve digits of its SHA-256
+ * (publishedName()), so two engines never share one: the same Podman built
+ * with a newer Go leaves the engine before it in place, for the hosts whose
+ * release names that one, and for everybody when the publish then stops.
+ *
  * The build runs in the Ubuntu 26.04 build root the owner makes once by hand
  * (site_engine/build_root.sh create). Entering it takes root, which publish
  * already is; inside it root installs Ubuntu's packages, and the fetch and
@@ -46,6 +51,8 @@
  *
  * publish() never throws; it reports a status and the caller decides.
  *
+ * @version 1.4 - an archive's name carries its hash: an engine built again under the same Podman version took the
+ *                place of the one the public release names (card 454)
  * @version 1.3 - an engine the cache holds for this source is reused: a commit landing during a long build no
  *                longer costs the publish the same build again
  * @version 1.2 - writes in static_files/ as the web user, whose folder it is (WebFolder)
@@ -61,7 +68,7 @@ class SiteEnginePublisher {
 	const STAMP_FILE = 'ENGINE';
 	const STATIC_SUBDIR = 'static_files/site_engine';
 	const CACHE_DIR = '/var/lib/joinery-site-engine-build/out';
-	const ARCHIVE_PATTERN = '/^joinery-site-engine-\d+\.\d+\.\d+-[a-z0-9]+\.tar\.xz$/';
+	const ARCHIVE_PATTERN = '/^joinery-site-engine-\d+\.\d+\.\d+-[a-z0-9]+(-[0-9a-f]{12})?\.tar\.xz$/';
 
 	const STATUS_BUILT = 'built';
 	const STATUS_SKIPPED = 'skipped';
@@ -161,18 +168,20 @@ class SiteEnginePublisher {
 				if ($sha === null || !self::fileHas($build_dir . '/' . $name, $sha)) {
 					throw new Exception($name . ' does not match the SHA-256 its build wrote beside it');
 				}
+				$built = $build_dir . '/' . $name;
+				$name = self::publishedName($name, $sha);
 				$archive = $cache_dir . '/' . $name;
 				// The build reads the files itself, minutes after the hash above was
 				// taken: changed in between, this engine is not what the hash says.
 				if (self::sourceHash($src) !== $source_hash) {
 					throw new Exception('versions.env or build.sh changed while the engine was being built; publish again');
 				}
-				// A version rebuilt from other source keeps its name: the record of
-				// the old source goes before the new archive comes.
+				// The same bytes may have come from other source before: the record
+				// of the old source goes before the new archive comes.
 				if (is_file($archive . '.source') && !unlink($archive . '.source')) {
 					throw new Exception('cannot remove the old source hash of ' . $name . ' from the build cache');
 				}
-				if (!rename($build_dir . '/' . $name . '.sha256', $archive . '.sha256') || !rename($build_dir . '/' . $name, $archive)) {
+				if (@file_put_contents($archive . '.sha256', $sha . '  ' . $name . "\n") === false || !rename($built, $archive)) {
 					throw new Exception('cannot move ' . $name . ' into the build cache');
 				}
 				// The source it was built from, so a later publish can take it.
@@ -351,6 +360,11 @@ class SiteEnginePublisher {
 		if ($code !== 0) {
 			throw new Exception('the build exited ' . $code . ': ' . implode(' | ', array_slice($build_out, -5)));
 		}
+	}
+
+	/** The name an archive build.sh made is published under: its own, and its hash. */
+	public static function publishedName($built_name, $sha) {
+		return preg_replace('/\.tar\.xz$/', '-' . substr($sha, 0, 12) . '.tar.xz', $built_name);
 	}
 
 	/** @return array<string,true> engine archive names in $dir */

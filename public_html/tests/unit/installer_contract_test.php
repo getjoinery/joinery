@@ -4057,15 +4057,19 @@ foreach (array_merge(array('render_vhost.sh', '_vhost_render.sh', 'default_proxy
 }
 check(strpos($bundle_src, "'maintenance_scripts/install_tools/host_swap.sh'") !== false,
     'and the support bundle carries the swap installer a machine runs');
-check(preg_match('/^HOST_PLUGIN_INSTALLERS="mail_apps\/provisioning\/install_mail_gateway\.sh"$/m', $runner_machine) === 1,
-	'a machine runs one plugin host installer too: the mail gateway, for its container sites');
+check(strpos($runner_machine, "\n" . 'HOST_PLUGIN_INSTALLERS="mail_apps/provisioning/install_mail_gateway.sh dns_filtering/provisioning/install_dns_server.sh"' . "\n") !== false,
+	'a machine runs two plugin host installers too: the mail gateway, for its container sites, and a DNS server\'s update timer');
 check(strpos($runner_machine, 'bash "${HOST_PLUGIN_PATH}" --machine "${SITE_ROOT}"') !== false
 	&& strpos($runner_machine, 'installer_is_trusted "${HOST_PLUGIN_PATH}"') !== false,
 	'  told --machine ROOT, and only once it passes the trust check every installer does');
 $bundle_src = (string)file_get_contents(PathHelper::getIncludePath('plugins/server_manager/includes/SupportBundlePublisher.php'));
 foreach (array('public_html/plugins/mail_apps/provisioning/install_mail_gateway.sh',
 		'public_html/plugins/mail_apps/provisioning/bin/mail-gateway-x86_64',
-		'public_html/plugins/mail_apps/provisioning/bin/mail-gateway-aarch64') as $carried) {
+		'public_html/plugins/mail_apps/provisioning/bin/mail-gateway-aarch64',
+		'public_html/plugins/dns_filtering/provisioning/install_dns_server.sh',
+		'public_html/plugins/dns_filtering/provisioning/dns_server_update.sh',
+		'public_html/plugins/dns_filtering/provisioning/scrolldaddy.env.example',
+		'public_html/plugins/dns_filtering/provisioning/dns.json.example') as $carried) {
 	check(strpos($bundle_src, "'" . $carried . "'") !== false, '  the support bundle carries ' . basename($carried));
 }
 check(strpos($runner_machine, 'MACHINE_ROOT_DEFAULT="/opt/joinery-agent/tree"') !== false,

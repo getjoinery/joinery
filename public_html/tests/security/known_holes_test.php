@@ -14,9 +14,8 @@
  * composer_audit_test.php.)
  *
  * What is looked up, each at the version this tree pins:
- *  - the Go modules and the Go release of every go.mod here, of the agent's, and of
- *    ScrollDaddy's DNS server and the Caddy built for it (~/scrolldaddy-dns, a
- *    repository of its own);
+ *  - the Go modules and the Go release of every go.mod here (the DNS server's and
+ *    its Caddy's in dns_filtering included) and of the agent's;
  *  - every crate in sync/Cargo.lock (Drive and the Local AI app);
  *  - the libraries the Android apps' build.gradle files name. Those a library
  *    brings along are not pinned in the tree, so they are not looked up;
@@ -43,7 +42,7 @@
  *
  * Run: php tests/run.php --filter=known_holes
  *
- * @version 1.3
+ * @version 1.4
  * @version 1.1
  */
 
@@ -96,13 +95,6 @@ if (is_file($agent)) {
 	$go_mods['joinery-agent/go.mod'] = $agent;
 } else {
 	harness_skip('the agent\'s go.mod', 'no agent source at ' . $agent);
-}
-$dns = '/home/user1/scrolldaddy-dns';
-if (is_file($dns . '/go.mod')) {
-	$go_mods['scrolldaddy-dns/go.mod'] = $dns . '/go.mod';
-	$go_mods['scrolldaddy-dns/caddy/go.mod'] = $dns . '/caddy/go.mod';
-} else {
-	harness_skip('the DNS server\'s go.mod', 'no source at ' . $dns);
 }
 check(count($go_mods) >= 5, 'the Go programs are found', implode(', ', array_keys($go_mods)));
 foreach ($go_mods as $where => $file) {

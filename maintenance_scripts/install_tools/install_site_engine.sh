@@ -3,6 +3,8 @@
 # install_site_engine.sh - install or converge the site container engine on a
 # container host (specs/site_container_engine.md D2, D3).
 #
+# Version: 1.11 - an engine archive's name may end in the start of its SHA-256, as the publish names it: an engine
+#               built again under the same Podman version took the place of the one a release names
 # Version: 1.10 - a container that should be running and is not is started within half a minute
 #               (joinery-site-start.timer): the engine does not start one with an id block of its own
 #               again after its main process is killed (podman issue 29925). The first install starts
@@ -46,7 +48,8 @@
 # The engine is our own build of Podman, netavark and aardvark-dns
 # (site_engine/build.sh, from the pinned sources in site_engine/versions.env).
 # Each release publishes it as static_files/site_engine/joinery-site-engine-
-# <version>-<arch>.tar.xz, and the tree carries site_engine/ENGINE naming that
+# <version>-<arch>-<sha12>.tar.xz (the start of its SHA-256, so two engines
+# never share a name; without it is accepted too), and the tree carries site_engine/ENGINE naming that
 # archive and its SHA-256, covered by the release's signed manifest. Ubuntu's
 # own Podman is never used: it has had no security update since 26.04 shipped.
 #
@@ -131,7 +134,7 @@ UBUNTU_KEPT_PACKAGES="runc conmon"
 # The Ubuntu release every engine is built on: build.sh refuses any other
 # (site_engine_gate holds the two together).
 ENGINE_UBUNTU="26.04"
-ARCHIVE_RE='^(joinery-site-engine-([0-9]+\.[0-9]+\.[0-9]+)-([a-z0-9]+))\.tar\.xz$'
+ARCHIVE_RE='^(joinery-site-engine-([0-9]+\.[0-9]+\.[0-9]+)-([a-z0-9]+))(-[0-9a-f]{12})?\.tar\.xz$'
 SLOT_RE='^[0-9]+\.[0-9]+\.[0-9]+-[0-9a-f]{12}$'
 
 die() { echo "site engine: $*" >&2; exit 1; }
@@ -394,7 +397,7 @@ install_engine() {  # ARCHIVE SHA256
     [[ -f "$archive" ]] || die "no archive at ${archive}"
     [[ "$want_sha" =~ ^[0-9a-f]{64}$ ]] || die "SHA256 must be 64 lowercase hex digits"
     base="$(basename "$archive")"
-    [[ "$base" =~ $ARCHIVE_RE ]] || die "${base} is not named like an engine archive (joinery-site-engine-<version>-<arch>.tar.xz)"
+    [[ "$base" =~ $ARCHIVE_RE ]] || die "${base} is not named like an engine archive (joinery-site-engine-<version>-<arch>[-<sha12>].tar.xz)"
     name="${BASH_REMATCH[1]}"; version="${BASH_REMATCH[2]}"; arch="${BASH_REMATCH[3]}"
     [[ -n "$ROOT" || "$arch" == "$(dpkg --print-architecture)" ]] || die "${base} is for ${arch}, this machine is $(dpkg --print-architecture)"
     have_sha="$(sha256sum "$archive" | awk '{print $1}')"

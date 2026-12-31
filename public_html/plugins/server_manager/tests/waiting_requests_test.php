@@ -123,7 +123,9 @@ try {
 	check($in === 100, 'a hundred wait, from thirty networks', (string)$in);
 	check($join('198.51.100.77')[0] === 429, 'the next stranger waits outside');
 	check($join('203.0.113.90')[0] === 200 && $join('203.0.113.91')[0] === 200, 'a paid order\'s machine and a host on record get in');
-	$age(array_map(function ($r) { return (string)$r->get('ajr_public_key'); }, array_slice(AgentJoinRequest::pending(), 10, 1)));
+	// Rows made in the same second come in any order, so a stranger's is picked by its address.
+	$strangers = array_values(array_filter(AgentJoinRequest::pending(), function ($r) { return strpos((string)$r->get('ajr_source_ip'), '192.0.2.') === 0; }));
+	$age(array((string)$strangers[0]->get('ajr_public_key')));
 	check($join('198.51.100.77')[0] === 200, 'and a stranger, once one of the hundred has run out: the known machines take none of it');
 
 	section('Asking this management node to keep a disk\'s key');
