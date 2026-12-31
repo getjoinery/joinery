@@ -1473,7 +1473,10 @@ as a deliberate rotation. Three properties make it safe:
 - **A restore never undoes it.** A database restored from before a rotation
   holds the key rotated away from. `restore_database.sh` reads the proven key
   the database holds before the load and writes it back after, saying so; an
-  unproven key (none yet, or one mid-rotation) gives way to the backup's.
+  unproven key (none yet, or one mid-rotation) gives way to the backup's. A
+  load that fails leaves the key noted in the database's comment, so the restore
+  tried again still has it; a key proven after that note was written wins. A
+  comment the database had is part of the note and is put back by a good load.
 
 Standing re-verification lives on **Recovery Readiness**, so "did I really save
 it?" has an answer on demand rather than only at setup time.
@@ -2120,6 +2123,22 @@ restore names (`--restored-run`, which `restore_chain.sh` reads from the
 manifest) is recorded as finished, with its chain, run, size and time, because
 its archive is the one just loaded; it is the newest row running at or before
 that time. Any other running row is marked never finished.
+
+**No id is given out twice.** A backup holds every table's id counter as it stood
+when it was taken, and an id outlives its row: the Fortress anchor's list of
+files, a stored object's name, a payment's reference and a log all name rows by
+it. `restore_database.sh` reads the counters of the database it replaces, and
+after the load each one the backup holds further back goes on from where it had
+come. So the ids of rows made since the backup stay unused. A counter past half
+of what it can count to is left as the backup has it. While the database loads,
+the counters are noted in its comment, so a restore tried again after a failed
+load still has them.
+
+**The counter of Drive's change log is the backup's.** A device that syncs asks for
+the changes after the last number it read. One that has read further than the
+restored log's counter is answered with a reset by `drive_changes`, and looks at
+all its files once, if it asks before the log has come that far again. Carried
+over, the counter would hide from it that the site went back.
 
 **Bring the offloaded files home.** The archives carry no file the site
 offloaded to its file bucket, so once the chain restore completes the plane

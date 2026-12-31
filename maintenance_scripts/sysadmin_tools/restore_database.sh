@@ -1,4 +1,9 @@
 #!/usr/bin/env bash
+#Version 3.29 - No id is handed out twice: the id counters of the database being replaced are read before it is
+#                dropped, and one the backup holds further back is moved on to where it had come (card 440); a
+#                load that fails leaves them, and the proven recovery key, noted on the database for the next
+#                try, which forgot that key (card 447). The counter of Drive's change log is the backup's: a
+#                device that syncs is told to look at everything when it has read further than that
 #Version 3.28 - A backup can only put back data. The dump is read whole before anything is dropped (_dump_check.php):
 #                tables, rows, sequences, indexes, comments and grants on them, and any other statement is refused by
 #                name (RESTORE_DUMP_REFUSED, exit 12; --allow-unlisted lets a person at a shell load it anyway). It
@@ -729,28 +734,45 @@ fi
 # to that key, and its management node would re-seal every machine's
 # break-glass copy to it. So it is put back after the load. A key that is not
 # proven (none yet, or one being rotated to) gives way to the dump's.
+# A load that fails has dropped the settings already, and may have put the
+# backup's in their place. So the drop notes what this restore keeps, this key
+# and the id counters below, in the database's comment: the next try reads it,
+# and a load that ends well takes it away and puts back the comment the database
+# had. A key proven later than the note was written (the site was mended another
+# way, and its key rotated) wins over it: both times are read off the database's
+# clock, in its time zone, which is how the settings are stamped.
+RESTORE_NOTE="(SELECT substr(shobj_description(oid, 'pg_database'), 14)::json FROM pg_database
+    WHERE datname = current_database() AND shobj_description(oid, 'pg_database') LIKE 'restore note {%')"
 KEPT_KEY=""; KEPT_PROOF=""
-recovery_key_settings() {  # -> "KEY<TAB>PROOF" from DB_NAME, or nothing
-    load_psql -d "$LOAD_DB" -tA -F $'\t' -c "SELECT
+recovery_key_settings() {  # -> "KEY|PROOF|WHEN IT WAS LAST SET" from LOAD_DB, or nothing
+    load_psql -d "$LOAD_DB" -tA -F '|' -c "SELECT
         (SELECT stg_value FROM public.stg_settings WHERE stg_name = 'backup_recovery_public_key'),
-        (SELECT stg_value FROM public.stg_settings WHERE stg_name = 'backup_recovery_public_key_proven_fpr')" 2>/dev/null || true
+        (SELECT stg_value FROM public.stg_settings WHERE stg_name = 'backup_recovery_public_key_proven_fpr'),
+        (SELECT floor(extract(epoch FROM max(stg_update_time))) FROM public.stg_settings WHERE stg_name IN ('backup_recovery_public_key', 'backup_recovery_public_key_proven_fpr'))" 2>/dev/null || true
 }
-if [ "$DB_EXISTS" = "1" ]; then
+key_is_proven() {  # KEY PROOF. A key has some 1,600 letters; one no command could be given is none.
+    [[ "$1" =~ ^[A-Za-z0-9+/=]+$ ]] && [ "${#1}" -le 10000 ] && [ "$(printf '%s' "$1" | base64 -d 2>/dev/null | sha256sum | awk '{ print $1 }')" = "$2" ]
+}
+if [ "$DB_EXISTS" = "1" ] || [ "$LOAD_DB" = "$WORK_DB" ]; then
     # Lent this one read, which ends with the schema. The table is the site's to
     # shape, so it is not read as postgres either.
     [ "$OWN_ROLE" = true ] || printf '%s\n' 'GRANT CONNECT ON DATABASE :"d" TO :"l";' 'GRANT USAGE ON SCHEMA public TO :"l";' 'GRANT SELECT ON TABLE public.stg_settings TO :"l";' \
         | psql -U "$DB_USER" -d "$LOAD_DB" -qA -v d="$LOAD_DB" -v l="$LOAD_ROLE" >/dev/null 2>&1 || true
-    IFS=$'\t' read -r CUR_KEY CUR_PROOF < <(recovery_key_settings) || true
+    IFS='|' read -r CUR_KEY CUR_PROOF CUR_TIME < <(recovery_key_settings) || true
     CUR_KEY="$(printf '%s' "${CUR_KEY:-}" | tr -d '[:space:]')"
-    if [ -n "$CUR_KEY" ] && [ -n "${CUR_PROOF:-}" ] \
-        && [ "$(printf '%s' "$CUR_KEY" | base64 -d 2>/dev/null | sha256sum | awk '{ print $1 }')" = "$CUR_PROOF" ]; then
+    if key_is_proven "$CUR_KEY" "${CUR_PROOF:-}"; then
         KEPT_KEY="$CUR_KEY"; KEPT_PROOF="$CUR_PROOF"
+    fi
+    IFS='|' read -r NOTE_KEY NOTE_PROOF NOTE_TIME < <(psql -U "$DB_USER" -d "$LOAD_DB" -tA -F '|' -c "SELECT n->>'key', n->>'proof', n->>'at' FROM (SELECT $RESTORE_NOTE AS n) a" 2>/dev/null) || true
+    if key_is_proven "${NOTE_KEY:-}" "${NOTE_PROOF:-}" && [[ "${NOTE_TIME:-}" =~ ^[0-9]{1,12}$ ]] \
+        && { [ -z "$KEPT_KEY" ] || ! [[ "${CUR_TIME:-}" =~ ^[0-9]{1,12}$ ]] || [ "$CUR_TIME" -le "$NOTE_TIME" ]; }; then
+        KEPT_KEY="$NOTE_KEY"; KEPT_PROOF="$NOTE_PROOF"
     fi
 fi
 keep_recovery_key() {
     [ -n "$KEPT_KEY" ] || return 0
     local loaded loaded_fpr
-    IFS=$'\t' read -r loaded _ < <(recovery_key_settings) || true
+    IFS='|' read -r loaded _ < <(recovery_key_settings) || true
     loaded="$(printf '%s' "${loaded:-}" | tr -d '[:space:]')"
     [ "$loaded" = "$KEPT_KEY" ] && return 0
     loaded_fpr="$(printf '%s' "$loaded" | base64 -d 2>/dev/null | sha256sum | awk '{ print $1 }')"
@@ -767,6 +789,66 @@ keep_recovery_key() {
     fi
 }
 
+# What an id was given to does not go back with the database: the Fortress
+# anchor's list of files, a stored object's name, a payment's reference, a log.
+# A backup sets every id counter back to when it was taken, so the next rows
+# would get ids those still name. The counters are read once the database is
+# closed, and after the load each one the backup holds further back goes on from
+# where it had come. A counter past the middle of what it can count to is not
+# carried over: a site that broke that way must be mended by its restore.
+# What a load that failed left in the note (RESTORE_NOTE) counts too.
+# Drive's change log is left out: a device that has read further than its counter
+# (drive_changes) looks at everything again, and so finds what the restore changed,
+# if it asks before the log has come that far again.
+ID_COUNTERS=""
+read_id_counters() {
+    if ! ID_COUNTERS="$(psql -U "$DB_USER" -d "$LOAD_DB" -tA -c "SELECT json_object_agg(n, v) FROM (SELECT n, max(v) AS v FROM (
+            SELECT sequencename::text AS n, last_value AS v FROM pg_sequences
+                WHERE schemaname = 'public' AND increment_by > 0 AND last_value > 0 AND last_value < least(max_value, 1000000000000) / 2
+                    AND sequencename <> 'fch_file_changes_fch_file_change_id_seq'
+            UNION ALL
+            SELECT k.key, k.value::bigint FROM json_each_text($RESTORE_NOTE->'counters') k
+        ) a GROUP BY n) b" 2>/dev/null | tail -n1)"; then
+        info "⚠ The id counters of the database being replaced could not be read (is its comment one of this script's?): new rows may get ids that rows made after this backup had."
+    fi
+    [[ "$ID_COUNTERS" == "{"*"}" ]] || ID_COUNTERS=""
+    # One argument of a command holds 128 KB: some 2,000 counters, where a full site has 300.
+    local LC_ALL=C   # counted in bytes
+    if [ "${#ID_COUNTERS}" -gt 100000 ]; then
+        info "⚠ This database has too many id counters to carry over: new rows may get ids that rows made after this backup had."
+        ID_COUNTERS=""
+    fi
+}
+keep_id_counters() {
+    [ -n "$ID_COUNTERS" ] || return 0
+    local moved
+    if moved="$(printf '%s\n' "SELECT count(setval(format('public.%I', s.sequencename)::regclass, k.value::bigint)) FROM pg_sequences s
+            JOIN json_each_text(:'c'::json) k ON k.key = s.sequencename
+            WHERE s.schemaname = 'public' AND s.increment_by > 0 AND k.value::bigint > coalesce(s.last_value, 0) AND k.value::bigint < s.max_value / 2;" \
+            | load_psql -d "$LOAD_DB" -tA -v ON_ERROR_STOP=1 -v c="$ID_COUNTERS")"; then
+        moved="${moved##*$'\n'}"
+        [ "${moved:-0}" -gt 0 ] 2>/dev/null && info "🔢 Moved ${moved} id counter(s) on to where the replaced database had come, so no id is given out twice."
+    else
+        info "⚠ The id counters could not be moved on: new rows may get ids that rows made after this backup had."
+    fi
+    return 0
+}
+# What the drop writes down for the next try, should this load fail, with the
+# comment it takes the place of: the whole statement, on one line.
+note_statement() {
+    [ -n "$KEPT_KEY$ID_COUNTERS" ] || return 0
+    printf '%s\n' "SELECT format('COMMENT ON DATABASE %I IS %L;', current_database(), 'restore note ' || json_build_object(
+            'at', floor(extract(epoch FROM localtimestamp)), 'key', :'k'::text, 'proof', :'p'::text, 'counters', :'c'::json,
+            'was', CASE WHEN was LIKE 'restore note {%' THEN $RESTORE_NOTE->>'was' ELSE was END))
+            FROM (SELECT shobj_description(oid, 'pg_database') AS was FROM pg_database WHERE datname = current_database()) a;" \
+        | psql -U "$DB_USER" -d "$LOAD_DB" -qtA -v ON_ERROR_STOP=1 -v k="$KEPT_KEY" -v p="$KEPT_PROOF" -v c="${ID_COUNTERS:-{\}}" 2>/dev/null | tail -n1 \
+        || info "⚠ What this restore keeps could not be noted on the database: should this load fail, the next try will not know the id counters or the recovery key."
+}
+drop_note() {
+    printf '%s\n' "SELECT format('COMMENT ON DATABASE %I IS %L', current_database(), n->>'was') FROM (SELECT $RESTORE_NOTE AS n) a WHERE n IS NOT NULL \\gexec" \
+        | psql -U "$DB_USER" -d "$LOAD_DB" -qA -v ON_ERROR_STOP=1 1>&2 \
+        || info "⚠ The note this restore left in the database's comment is still there. Take it away before the recovery key is rotated: COMMENT ON DATABASE \"$DB_NAME\" IS NULL;"
+}
 # The drop below holds a lock on every table, index, constraint and default
 # until it ends: about 5,300 for a full site, where a stock PostgreSQL has room
 # for some 10,000 among all its databases. Past that the drop fails, and so does
@@ -795,10 +877,13 @@ if [ "$DB_EXISTS" = "1" ]; then
     LOAD_DB="$WORK_DB"
 fi
 if [ "$LOAD_DB" = "$WORK_DB" ]; then
+    read_id_counters
+    NOTE="$(note_statement)"
     info "🧹 Replacing schema (DROP SCHEMA public CASCADE; CREATE SCHEMA public)..."
     # Everybody may look names up in public, as in any new database: a dump says
     # nothing of it, only that a site had taken it away.
     if ! printf '%s\n' 'DROP SCHEMA public CASCADE;' 'CREATE SCHEMA public AUTHORIZATION :"l";' 'GRANT USAGE ON SCHEMA public TO PUBLIC;' 'GRANT CONNECT ON DATABASE :"d" TO :"l";' \
+                ${NOTE:+"$NOTE"} \
             | psql -U "$DB_USER" -d "$LOAD_DB" -qA -v ON_ERROR_STOP=1 --single-transaction -v l="${LOAD_ROLE:-$DB_USER}" -v d="$LOAD_DB" 1>&2; then
         info "✗ Schema replace failed. Load not attempted."
         echo "RESTORE_LOAD_FAILED"
@@ -992,6 +1077,8 @@ hand_over() {
 info "📥 Loading dump under ON_ERROR_STOP..."
 if load_psql -d "$LOAD_DB" -v ON_ERROR_STOP=1 -c "\\restrict $RESTRICT_KEY" -f "$SQL_TMP" 1>&2; then
     keep_recovery_key
+    keep_id_counters
+    drop_note
     settle_running_backups
     # A dump carries no planner statistics: until ANALYZE, every table reads as
     # never analyzed and the site plans its queries blind (the nightly Database

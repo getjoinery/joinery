@@ -23,12 +23,21 @@
  *     table restores as before;
  *   - restore_chain.sh passes the run it restores from the manifest;
  *   - nothing but the restore reaches the database while it loads: it is
- *     renamed out of the way and back (B24).
+ *     renamed out of the way and back (B24);
+ *   - no id is given out twice: a counter the backup holds further back goes on
+ *     from where the replaced database had come (card 440), also when a load
+ *     failed in between;
+ *   - the recovery key the site has proven outlives a load that failed, and one
+ *     it was rotated to since then outlives that, whatever the server's time
+ *     zone; the database's own comment comes back (card 447);
+ *   - the counter of Drive's change log is the backup's, so a device that
+ *     read changes the backup does not hold is told to look at everything.
  *
  * Runs the script, from a copy in a throwaway tree, into a scratch database.
  *
  * Run: php tests/backups/restore_settles_running_backups_test.php
  *
+ * @version 1.5 - the id counters of the replaced database are kept (card 440)
  * @version 1.4 - its dumps are written as pg_dump writes them, which is all the engine loads
  * @version 1.3 - a warning psql prints before its answer is not taken for the answer
  * @version 1.2 - the engine's helper _dump_without_owners.sh is copied beside it (mail_access_hardening WP4)
@@ -97,7 +106,7 @@ function rsrb_restore($engine, $scratch, $dump, $home, $db_user, $db_pass, array
 	foreach ($extra as $a) { $cmd .= ' ' . escapeshellarg($a); }
 	$pipes = array();
 	$proc = proc_open($cmd, array(0 => array('pipe', 'r'), 1 => array('pipe', 'w'), 2 => array('pipe', 'w')), $pipes, null,
-		array('PATH' => getenv('PATH'), 'HOME' => $home, 'PGPASSWORD' => $db_pass));
+		array('PATH' => getenv('PATH'), 'HOME' => $home, 'PGPASSWORD' => $db_pass, 'LC_ALL' => 'C.UTF-8'));
 	fclose($pipes[0]);
 	$stdout = stream_get_contents($pipes[1]); fclose($pipes[1]);
 	$stderr = stream_get_contents($pipes[2]); fclose($pipes[2]);
@@ -159,6 +168,153 @@ rsrb_dump($dump, false);
 list($marker, $err) = rsrb_restore($engine, $scratch, $dump, $tmp . '/home', $db_user, $db_pass,
 	array('--restored-run', 'chain-20261019_235211:7:1:123456:' . $recorded));
 check($marker === 'RESTORE_OK', 'a dump with no backup history table restores', $marker . ' ' . mb_substr($err, -300));
+
+section('No id is given out twice');
+
+// As pg_dump writes it: the tables' counters as they stood when the backup was taken.
+file_put_contents($dump, "-- PostgreSQL database dump\n"
+	. "CREATE TABLE public.files (id bigserial PRIMARY KEY);\nCREATE TABLE public.ahead (id bigserial PRIMARY KEY);\n"
+	. "CREATE TABLE public.broken (id bigserial PRIMARY KEY);\nCREATE TABLE public.narrow (id serial PRIMARY KEY);\nCREATE TABLE public.unused (id serial PRIMARY KEY);\n"
+	. "SELECT pg_catalog.setval('public.files_id_seq', 10, true);\nSELECT pg_catalog.setval('public.ahead_id_seq', 90, true);\n"
+	. "SELECT pg_catalog.setval('public.broken_id_seq', 7, true);\n-- PostgreSQL database dump complete\n");
+$next = function () use ($scratch, $db_user, $db_pass): string {
+	list(, $out) = rsrb_psql("SELECT nextval('files_id_seq') || ',' || nextval('ahead_id_seq') || ',' || nextval('broken_id_seq') || ',' || nextval('narrow_id_seq') || ',' || nextval('unused_id_seq')",
+		$scratch, $db_user, $db_pass);
+	return $out;
+};
+list($marker, $err) = rsrb_restore($engine, $scratch, $dump, $tmp . '/home', $db_user, $db_pass);
+$first = $next();
+check($marker === 'RESTORE_OK' && $first === '11,91,8,1,1', 'over a database without those tables the backup\'s counters stand', $marker . ' ' . $first);
+// Rows made since, and one counter somebody ran to its end.
+rsrb_psql("SELECT setval('files_id_seq', 5000), setval('ahead_id_seq', 20), setval('broken_id_seq', 9223372036854775807), setval('narrow_id_seq', 300)", $scratch, $db_user, $db_pass);
+list($marker, $err) = rsrb_restore($engine, $scratch, $dump, $tmp . '/home', $db_user, $db_pass);
+$then = $next();
+check($marker === 'RESTORE_OK' && $then === '5001,91,8,301,2',
+	'restored over itself, a counter goes on from where it had come, never back, and one run to its end is mended', $marker . ' ' . $then . ' ' . mb_substr($err, -400));
+check(strpos($err, 'Moved 3 id counter(s)') !== false, 'and the restore says so', mb_substr($err, -500));
+
+$good = file_get_contents($dump);
+rsrb_psql("SELECT setval('files_id_seq', 6000)", $scratch, $db_user, $db_pass);
+file_put_contents($dump, str_replace("-- PostgreSQL database dump complete\n",
+	"COPY public.files (id) FROM stdin;\n1\n1\n\\.\n-- PostgreSQL database dump complete\n", $good));
+list($failed, ) = rsrb_restore($engine, $scratch, $dump, $tmp . '/home', $db_user, $db_pass);
+file_put_contents($dump, $good);
+list($marker, $err) = rsrb_restore($engine, $scratch, $dump, $tmp . '/home', $db_user, $db_pass);
+$then = $next();
+list(, $note) = rsrb_psql("SELECT coalesce(shobj_description(oid, 'pg_database'), 'none') FROM pg_database WHERE datname = current_database()", $scratch, $db_user, $db_pass);
+check($failed === 'RESTORE_LOAD_FAILED' && $marker === 'RESTORE_OK' && $then === '6001,92,9,302,3' && $note === 'none',
+	'a load that failed in between forgets no counter, and the note it left is gone after a good one', $failed . ' ' . $marker . ' ' . $then . ' ' . $note);
+
+section('The proven recovery key outlives a load that failed');
+
+$keys = array();
+foreach (array('old', 'now', 'later') as $which) {
+	$raw = random_bytes(32);
+	$keys[$which] = array(base64_encode($raw), hash('sha256', $raw));
+}
+$settings_dump = function (bool $breaks) use ($dump, $keys) {
+	file_put_contents($dump, "-- PostgreSQL database dump\nCREATE TABLE public.stg_settings (stg_setting_id serial PRIMARY KEY, stg_name varchar(100), stg_value text, stg_group_name varchar(100), stg_update_time timestamp(6) DEFAULT now());\n"
+		. "COPY public.stg_settings (stg_name, stg_value, stg_update_time) FROM stdin;\n"
+		. "backup_recovery_public_key\t{$keys['old'][0]}\t2026-01-05 01:00:00\nbackup_recovery_public_key_proven_fpr\t{$keys['old'][1]}\t2026-01-05 01:00:00\n\\.\n"
+		. "CREATE TABLE public.marker (id int);\n" . ($breaks ? "CREATE TABLE public.marker (id int);\n" : '') . "-- PostgreSQL database dump complete\n");
+};
+$set_key = fn(string $which) => rsrb_psql("UPDATE stg_settings SET stg_update_time = now(), stg_value = CASE stg_name WHEN 'backup_recovery_public_key' THEN '{$keys[$which][0]}' ELSE '{$keys[$which][1]}' END", $scratch, $db_user, $db_pass);
+$has_key = function () use ($scratch, $db_user, $db_pass, $keys): string {
+	list(, $out) = rsrb_psql("SELECT string_agg(stg_value, ',' ORDER BY stg_name) FROM stg_settings", $scratch, $db_user, $db_pass);
+	foreach ($keys as $which => $k) { if ($out === implode(',', $k)) return $which; }
+	return 'none of them';
+};
+$note = function () use ($scratch, $db_user, $db_pass): string {
+	return rsrb_psql("SELECT coalesce(shobj_description(oid, 'pg_database'), 'none') FROM pg_database WHERE datname = current_database()", $scratch, $db_user, $db_pass)[1];
+};
+$restore = fn() => rsrb_restore($engine, $scratch, $dump, $tmp . '/home', $db_user, $db_pass);
+$settings_dump(false);
+$restore();
+$from_backup = $has_key();
+$set_key('now');
+$restore();
+check($from_backup === 'old' && $has_key() === 'now' && $note() === 'none', 'a restore keeps the key the site has proven, not the backup\'s', $from_backup . ' ' . $has_key());
+$settings_dump(true);
+list($failed, ) = $restore();
+$half = $has_key();
+list($again, ) = $restore();
+$settings_dump(false);
+list($marker, $err) = $restore();
+check($failed === 'RESTORE_LOAD_FAILED' && $half === 'old' && $again === 'RESTORE_LOAD_FAILED' && $marker === 'RESTORE_OK' && $has_key() === 'now',
+	'so does the one tried again after two loads that failed and left the backup\'s key', implode(' ', array($failed, $half, $again, $marker, $has_key(), mb_substr($err, -300))));
+check($note() === 'none', 'and its note is gone', $note());
+// A note an hour old, of a site mended another way that rotated its key since.
+$an_hour_ago = (int)rsrb_psql('SELECT floor(extract(epoch FROM localtimestamp)) - 3600', $scratch, $db_user, $db_pass)[1];
+rsrb_psql('COMMENT ON DATABASE ' . $scratch . ' IS ' . "'restore note " . json_encode(array('at' => $an_hour_ago, 'key' => $keys['now'][0], 'proof' => $keys['now'][1], 'counters' => new stdClass()), JSON_UNESCAPED_SLASHES) . "'",
+	$scratch, $db_user, $db_pass);
+$set_key('later');
+list($marker, ) = $restore();
+check($marker === 'RESTORE_OK' && $has_key() === 'later' && $note() === 'none', 'a key proven after the note was written wins over it', $marker . ' ' . $has_key());
+// West of UTC the settings' times lie behind the host's clock, east of it ahead.
+rsrb_psql("ALTER DATABASE {$scratch} SET timezone = 'America/New_York'", $scratch, $db_user, $db_pass);
+$set_key('now');
+$settings_dump(true);
+$restore();
+sleep(1);
+$set_key('later');   // mended by hand, and rotated at once
+$settings_dump(false);
+$restore();
+$west = $has_key();
+rsrb_psql("ALTER DATABASE {$scratch} SET timezone = 'Asia/Tokyo'", $scratch, $db_user, $db_pass);
+$two_hours_ago = rsrb_psql("SELECT to_char(localtimestamp - interval '2 hours', 'YYYY-MM-DD HH24:MI:SS')", $scratch, $db_user, $db_pass)[1];
+$set_key('now');
+foreach (array(true, false) as $breaks) {
+	$settings_dump($breaks);
+	file_put_contents($dump, str_replace('2026-01-05 01:00:00', $two_hours_ago, file_get_contents($dump)));
+	$restore();
+}
+check($west === 'later' && $has_key() === 'now', 'on a server in another time zone too', $west . ' ' . $has_key());
+rsrb_psql("ALTER DATABASE {$scratch} RESET timezone", $scratch, $db_user, $db_pass);
+$own = "Ana's \"shop\" \\ :'c'\nsecond line";
+rsrb_psql("COMMENT ON DATABASE {$scratch} IS '" . str_replace("'", "''", $own) . "'", $scratch, $db_user, $db_pass);
+$settings_dump(true);
+$restore();
+$restore();
+$noted = strpos($note(), 'restore note {') === 0;
+$settings_dump(false);
+$restore();
+check($noted && $note() === $own && $has_key() === 'now', 'the comment the database had is back after it', $note());
+// A value no command could be given must not stop the restore that would mend it.
+$raw = random_bytes(150000);
+file_put_contents($tmp . '/big.sql', "UPDATE stg_settings SET stg_value = CASE stg_name WHEN 'backup_recovery_public_key' THEN '" . base64_encode($raw) . "' ELSE '" . hash('sha256', $raw) . "' END;\n"
+	. "DO \$\$ BEGIN FOR i IN 1..2000 LOOP EXECUTE format('CREATE SEQUENCE public.%I', repeat('漢', 16) || i); PERFORM setval(format('public.%I', repeat('漢', 16) || i)::regclass, 9); END LOOP; END \$\$;\n");
+putenv('PGPASSWORD=' . $db_pass);
+exec('psql -XqU ' . escapeshellarg($db_user) . ' -d ' . escapeshellarg($scratch) . ' -v ON_ERROR_STOP=1 -f ' . escapeshellarg($tmp . '/big.sql') . ' 2>&1', $said, $rc);
+putenv('PGPASSWORD');
+list($marker, $err) = $restore();
+check($rc === 0 && $marker === 'RESTORE_OK' && $has_key() === 'old' && strpos($err, 'too many id counters') !== false
+		&& strpos($err, 'could not be') === false && $note() === $own,
+	'a key and counters too long to carry are left out, and the restore goes on', $rc . ' ' . $marker . ' ' . $has_key() . ' ' . mb_substr($err, 0, 300));
+rsrb_psql('COMMENT ON DATABASE ' . $scratch . " IS 'The shop of Ana'", $scratch, $db_user, $db_pass);
+rsrb_psql('DROP TABLE stg_settings', $scratch, $db_user, $db_pass);
+file_put_contents($dump, "-- PostgreSQL database dump\nCREATE TABLE public.marker (id int);\n-- PostgreSQL database dump complete\n");
+list($marker, ) = $restore();
+check($marker === 'RESTORE_OK' && $note() === 'The shop of Ana', 'with nothing to keep, a comment of the site\'s own stays', $marker . ' ' . $note());
+rsrb_psql('COMMENT ON DATABASE ' . $scratch . ' IS NULL', $scratch, $db_user, $db_pass);
+
+section('A device that read past the backup is told to look at everything');
+
+require_once(PathHelper::getIncludePath('logic/drive_changes_logic.php'));
+file_put_contents($dump, "-- PostgreSQL database dump\nCREATE TABLE public.fch_file_changes (fch_file_change_id bigserial PRIMARY KEY, fch_entity_id int8);\n"
+	. "COPY public.fch_file_changes (fch_file_change_id, fch_entity_id) FROM stdin;\n40\t1\n100\t2\n\\.\n"
+	. "SELECT pg_catalog.setval('public.fch_file_changes_fch_file_change_id_seq', 100, true);\n-- PostgreSQL database dump complete\n");
+$told = function (array $cursors) use ($scratch, $db_user, $db_pass): string {
+	list(, $out) = rsrb_psql('SELECT min(fch_file_change_id), (SELECT last_value FROM fch_file_changes_fch_file_change_id_seq) FROM fch_file_changes', $scratch, $db_user, $db_pass);
+	list($min, $head) = array_map('intval', explode('|', $out));
+	return implode(',', array_map(fn($c) => _drive_changes_must_reset($c, $min, $head) ? 'reset' : 'goes on', $cursors));
+};
+$restore();
+rsrb_psql('INSERT INTO fch_file_changes (fch_entity_id) SELECT 3 FROM generate_series(1, 20)', $scratch, $db_user, $db_pass);
+$before = $told(array(100, 110, 120));
+list($marker, $err) = $restore();
+$after = $told(array(100, 110, 120));
+check($marker === 'RESTORE_OK' && $before === 'goes on,goes on,goes on' && $after === 'goes on,reset,reset',
+	'the log is numbered on from the backup, and a device that read further is reset', $marker . ' ' . $before . ' ' . $after . ' ' . mb_substr($err, -300));
 
 section('Nothing but the restore reaches the database while it loads (B24)');
 

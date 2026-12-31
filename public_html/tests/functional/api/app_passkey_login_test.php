@@ -10,10 +10,13 @@
  * App passkey sign-in (specs/app_passkey_sign_in.md): an Android app the site
  * vouches for signs in with a user-verified passkey and gets a session key;
  * any other app, an unverified touch, a replayed or foreign ceremony token, a
- * vault holder and a disabled account get none. Assertions are signed by the
+ * vault holder and a disabled account get none. A password sign-in to an
+ * account whose only second factor is a passkey is refused with a way in that
+ * works for that account. Assertions are signed by the
  * software authenticator (tests/lib/soft_authenticator.php) with the origin
  * an Android app's assertion carries.
  *
+ * @version 1.1 - the password door's words for a passkey-only account (card 449)
  * @version 1.0
  */
 
@@ -25,6 +28,7 @@ require_once(PathHelper::getComposerAutoloadPath());
 require_once(PathHelper::getIncludePath('includes/PasskeyService.php'));
 require_once(PathHelper::getIncludePath('includes/ApiAuth.php'));
 require_once(__DIR__ . '/../../lib/soft_authenticator.php');
+require_once(__DIR__ . '/../../lib/http.php');
 
 if (session_id() === '') @session_start();
 if (session_id() === '') {
@@ -166,6 +170,21 @@ harness_register_row('uev_user_encryption_vaults', 'uev_user_encryption_vault_id
 $r = $app_sign_in($holder_key, $holder, $app_origin($trusted_print));
 check(empty($r['ok']) && ($r['reason'] ?? '') === 'vault_holder' && $keys_of($holder) === 0,
 	'a vault holder is refused and no key is made', json_encode($r['reason'] ?? null));
+
+// The password on either account: refused, with a way in that works for it.
+// The passkey button opens no vault holder's account, so it is not named there.
+$password_door = function (User $u, string $suffix): array {
+	$r = harness_request('POST', '/api/v1/auth/login', array('encode' => 'json',
+		'body' => array('email' => $u->get('usr_email'), 'password' => 'TestPassword_' . $suffix)));
+	return array($r['status'], $r['json']['data']['reason'] ?? '', (string)($r['json']['error'] ?? ''));
+};
+foreach (array(array($member, 'AppPk', true), array($holder, 'AppPkVault', false)) as list($u, $suffix, $names_button)) {
+	list($status, $reason, $words) = $password_door($u, $suffix);
+	check($status === 401 && $reason === 'second_factor_unavailable' && strpos($words, 'set up an authenticator app') !== false
+			&& (strpos($words, 'passkey button') !== false) === $names_button,
+		$names_button ? 'the password alone is refused, naming the authenticator app and the passkey button'
+			: 'a vault holder is told of the authenticator app only', $status . ' ' . $reason . ' ' . $words);
+}
 
 // A disabled account: the shared account checks (ApiAuth::accountRefusal()).
 $member->set('usr_is_disabled', true);

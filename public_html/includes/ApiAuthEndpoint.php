@@ -22,6 +22,7 @@
  * class owns only the transport concerns — method checks, request parsing,
  * request logging, and response shaping (user_summary).
  *
+ * @version 1.16.3 - an account whose only second factor is a passkey is told how to get in from an app (card 449)
  * @version 1.16.2 - too many wrong second-factor codes for the account answer second_factor_limited too, with the longer wait
  * @version 1.16.1 - text cut to a length is cut between characters, never inside one
  * @version 1.16.0 - auth/login holds the website's sign-in limits on the same counts: per network, per name typed, per account
@@ -175,7 +176,7 @@ class ApiAuthEndpoint {
 			// with totp_code. A wrong code is one, here and under 'totp'.
 			$factor_messages = array(
 				'second_factor_required'    => 'Enter the 6-digit code from your authenticator app, or a backup code.',
-				'second_factor_unavailable' => 'This account confirms each sign-in with a passkey. Sign in on the website and link this device from there.',
+				'second_factor_unavailable' => ($result['reason'] ?? '') === 'second_factor_unavailable' ? self::passkeyOnlyWords($result['user']) : '',
 				'second_factor_limited'     => 'Too many verification attempts. Please wait 5 minutes and try again.',
 				'second_factor_limited_account' => SecondFactorCode::ACCOUNT_LIMITED,
 				'second_factor_used'        => 'That code was already used to sign in. Wait for the next code in your app and enter that one.',
@@ -349,6 +350,20 @@ class ApiAuthEndpoint {
 		if (!RequestLogger::check_attempt_limit('passkey_login', 20, 900, false)) {
 			api_error('Too many attempts. Please wait a few minutes and try again.', 'RateLimitError', 429);
 		}
+	}
+
+	/**
+	 * What to do when the password is right and the account's only second
+	 * factor is a passkey, which a password sign-in here cannot ask for. The
+	 * passkey itself opens no account with a vault (vault_holder).
+	 */
+	private static function passkeyOnlyWords(User $user): string {
+		$words = 'This account confirms each sign-in with a passkey, and a password sign-in here cannot ask for one. '
+			. 'On the website, open Security and set up an authenticator app. Then sign in here with your password and its code.';
+		if (!UserEncryptionVault::loadForUser((int)$user->key)) {
+			$words .= ' If this screen has a passkey button, you can use that instead.';
+		}
+		return $words;
 	}
 
 	/**
