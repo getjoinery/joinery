@@ -2,6 +2,7 @@
 /**
  * OfficeEditorHealth — the provisioning check behind the Plugins page badge.
  *
+ * @version 0.3.0 - checkCurrent(): a newer version of the editor that has been held back for a week
  * @version 0.2.0 - checkMembersMay(): unmet when the tiers leave no member able to use the editor
  * @version 0.1.2 - a container site's refusal offers no installer to run (ProvisioningCheckRefused)
  * @version 0.1.0
@@ -33,6 +34,22 @@ class OfficeEditorHealth {
 		// queue cannot be asked.
 		if (RootRequest::actorState() === 'absent') {
 			throw new ProvisioningCheckFailed('The site cannot reach the server to manage the editor: ' . RootRequest::actorWarning());
+		}
+	}
+
+	/** Written by the installer when it leaves a newer version of the editor alone: the day it first did, then why. */
+	const UPDATE_HELD_MARK = '/etc/joinery/office_editor/update-held';
+	const HELD_DAYS = 7;
+
+	/**
+	 * The editor is kept up to date: the installer takes a newer version each
+	 * day it finds one. One it has had to leave alone for a week is said here;
+	 * a day or two is a download that failed.
+	 */
+	public static function checkCurrent(string $mark = self::UPDATE_HELD_MARK) {
+		$held = is_file($mark) ? explode("\n", trim((string)@file_get_contents($mark)), 2) : array();
+		if (count($held) === 2 && $held[0] <= gmdate('Y-m-d', time() - self::HELD_DAYS * 86400)) {
+			throw new ProvisioningCheckFailed(trim($held[1]) . '. This has been so since ' . $held[0] . '.');
 		}
 	}
 

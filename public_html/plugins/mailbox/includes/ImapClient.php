@@ -12,7 +12,7 @@
  * pure builders and pass through as method arguments — the seam fakes the socket
  * I/O, not the query builders.
  *
- * @version 1.0
+ * @version 1.1 - uids() lists a folder's UIDs; vanished() is gone, the library never answered it
  */
 
 require_once(PathHelper::getComposerAutoloadPath());
@@ -40,8 +40,8 @@ interface ImapClient {
 	/** APPEND a message (array of [data, flags]) to a mailbox. Returns new ids. */
 	public function append(string $mailbox, array $data, array $options = array());
 
-	/** QRESYNC VANISHED: UIDs that left $mailbox since $modseq. Returns Horde_Imap_Client_Ids. */
-	public function vanished(string $mailbox, int $modseq, array $options = array());
+	/** The UIDs up to $highUid that are in $mailbox at this moment, as integers. */
+	public function uids(string $mailbox, int $highUid): array;
 
 	/** LIST mailboxes (with attributes / special-use). Returns Horde's list array. */
 	public function listMailboxes($pattern, int $mode = Horde_Imap_Client::MBOX_ALL, array $options = array()): array;
@@ -99,8 +99,20 @@ class HordeImapClient implements ImapClient {
 		return $this->socket->append($mailbox, $data, $options);
 	}
 
-	public function vanished(string $mailbox, int $modseq, array $options = array()) {
-		return $this->socket->vanished($mailbox, $modseq, $options);
+	/**
+	 * A search, not a fetch: a server with ESEARCH answers in ranges, so a folder
+	 * of any size costs a line or two. (Horde's own vanished() answers nothing at
+	 * all unless its message cache is in use, and it is not here.)
+	 */
+	public function uids(string $mailbox, int $highUid): array {
+		if ($highUid < 1) {
+			return array();
+		}
+		// A numeric range, not '1:*' (Gmail and Horde mishandle the '*' form).
+		$query = new Horde_Imap_Client_Search_Query();
+		$query->ids(new Horde_Imap_Client_Ids('1:' . $highUid));
+		$found = $this->socket->search($mailbox, $query, array('results' => array(Horde_Imap_Client::SEARCH_RESULTS_MATCH)));
+		return array_map('intval', $found['match']->ids);
 	}
 
 	public function listMailboxes($pattern, int $mode = Horde_Imap_Client::MBOX_ALL, array $options = array()): array {

@@ -6434,11 +6434,12 @@ default**:
 - **Two-way** — full reconciliation: acting in either place is reflected in the other.
 
 Read-only and Two-way require the server to advertise **CONDSTORE** (incremental
-flag/membership pull via `CHANGEDSINCE`). Detecting messages that *left* a folder
-uses **QRESYNC**'s `VANISHED` when the server also has it; on a CONDSTORE-only server
-(notably **Gmail**, which has CONDSTORE but not QRESYNC) it falls back to diffing the
-folder's current UID set against the stored membership UIDs — same result, a little
-more bandwidth. A server without CONDSTORE offers only Off. Capabilities are detected
+flag/membership pull via `CHANGEDSINCE`). Messages that *left* a folder are found the
+same way on every server: the folder's current UIDs, listed by one `UID SEARCH`
+(`ImapClient::uids()`), against the UIDs stored for it. A server with `ESEARCH` answers
+that in ranges, so the size of the folder hardly matters. `VANISHED` is not used: the
+IMAP library asks for it only when its own message cache is in use, and answers nothing
+otherwise. A server without CONDSTORE offers only Off. Capabilities are detected
 on connect/**Test** and cached on the feed. No OAuth re-consent is needed — the
 granted IMAP scope already permits the `STORE`/`COPY`/`MOVE`/`APPEND`/`EXPUNGE`
 writes. **Gmail is reconciled by the same folder model as every other host** — no
@@ -6494,10 +6495,12 @@ read as a removal. A moved message's locator carries the destination folder's
 as the folder's `STATUS MESSAGES`, so a short or failed answer removes nothing. A
 push the server keeps refusing (its folder deleted at the source) backs off —
 doubling from a minute to a day (`iem_push_retry_after`) — instead of holding the
-head of the queue. With QRESYNC, a message that vanishes from INBOX or another
-non-label folder is looked for in the feed's other tracked folders and followed, or,
-when all of them could be searched and none holds it, kept and marked gone from the
-source (`iem_source_gone_time`).
+head of the queue. A message that vanishes from INBOX or another non-label folder is
+looked for in the feed's other tracked folders and followed, or, when all of them could
+be searched and none holds it, kept and marked gone from the source
+(`iem_source_gone_time`). That is looked at when the folder changed, on servers with
+**QRESYNC**, which raise a folder's change number for a removal too; 25 messages a
+cycle. Elsewhere (Gmail) a stale place is caught when something is fetched from it.
 
 **Changing labels from the reader.** The open-thread toolbar has a **Move to** (folder
 icon, exclusive feeds) / **Labels** (tag icon, non-exclusive feeds, e.g. Gmail) control:

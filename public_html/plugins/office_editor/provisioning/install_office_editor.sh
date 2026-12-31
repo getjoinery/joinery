@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 # install_office_editor.sh - host installer for the office_editor plugin.
+# Version: 0.3.0 - a newer version of the editor is taken once a day, while it is stopped, if its packaged
+#                configuration is one this installer understands; it was never updated after its first install
 # Version: 0.2.3 - the errors of the site's own address for the editor are written by a process that is the web user,
 #                as the site vhost's are: Apache opened logs/error.log as root in the web user's folder
 # Version: 0.2.2 - a yes or no is asked with nothing piped into grep -q: under pipefail that now and then read as no
@@ -134,6 +136,66 @@ if (( MEM_MB < 1800 && SWAP_MB < 512 )); then
     refuse "This server has ${MEM_MB} MB of memory and no swap; the editor needs 2 GB, or 1 GB with swap"
 fi
 
+# ------------------------------------------- what the package must let us set
+# The packaged file with this server's settings written in. They go in the
+# file, never on the command line: the editor's own releases have dropped
+# command-line overrides before (26.04.5.2 ignores the WOPI host, the spare
+# count and the log level there).
+#   - listening on loopback, IPv4, plain http (TLS is Apache's);
+#   - the one WOPI host it trusts, the loopback listener below;
+#   - one spare child, home mode, warnings only in the log (starting too:
+#     the packaged start-up level is trace, ~1,000 journal lines a start);
+#   - the metrics answered without a login (the admin console that serves them
+#     admits nobody: no admin user is configured);
+#   - the inside of lok_allow and post_allow taken out: they let a document
+#     pull data from (and REST callers reach) loopback and every private range,
+#     which on a shared cloud network is other people's machines. The WOPI host
+#     is still allowed - storage entries always are.
+write_editor_config() {  # PACKAGED_FILE OUT_FILE
+    "${PHP_BIN}" -r '
+    $doc = new DOMDocument();
+    if (!@$doc->load($argv[1])) { echo "it could not be read"; exit(1); }
+    $xp = new DOMXPath($doc);
+    $one = function ($path) use ($xp) {
+        $nodes = $xp->query($path);
+        if ($nodes->length !== 1) { echo "it has no single " . $path; exit(1); }
+        return $nodes->item(0);
+    };
+    $values = array(
+        "/config/net/listen" => "loopback",
+        "/config/net/proto" => "IPv4",
+        "/config/ssl/enable" => "false",
+        "/config/ssl/termination" => "true",
+        "/config/num_prespawn_children" => "1",
+        "/config/home_mode/enable" => "true",
+        "/config/admin_console/enable" => "true",
+        "/config/security/enable_metrics_unauthenticated" => "true",
+        "/config/logging/level" => "warning",
+        "/config/logging/level_startup" => "warning",
+    );
+    foreach ($values as $path => $value) {
+        $one($path)->textContent = $value;
+    }
+    foreach (array("/config/net/lok_allow", "/config/net/post_allow") as $path) {
+        $node = $one($path);
+        while ($node->firstChild) { $node->removeChild($node->firstChild); }
+    }
+    $groups = $one("/config/storage/wopi/alias_groups");
+    $groups->setAttribute("mode", "groups");
+    foreach (iterator_to_array($xp->query("group", $groups)) as $old) { $groups->removeChild($old); }
+    $group = $groups->appendChild($doc->createElement("group"));
+    $host = $group->appendChild($doc->createElement("host", "http://127.0.0.1:9981"));
+    $host->setAttribute("allow", "true");
+    if ($doc->save($argv[2]) === false) { echo "it could not be written"; exit(1); }
+' "$1" "$2"
+}
+
+# The packaged service unit's command line; nothing when it has none this
+# installer understands.
+packaged_exec() {  # UNIT_FILE
+    sed -n 's/^ExecStart=\(\/.*coolwsd .*\)$/\1/p' "$1" 2>/dev/null | head -n 1 || true
+}
+
 # ---------------------------------------------------------------- packages
 KEYRING="/usr/share/keyrings/collaboraonline-release-keyring.gpg"
 SOURCES="/etc/apt/sources.list.d/collaboraonline.sources"
@@ -179,14 +241,117 @@ fi
 if ! grep -q "install ok installed" < <(dpkg-query -W -f='${Status}' coolwsd 2>/dev/null); then
     APT_UPDATE=1
 fi
+# Error-Mode=any: without it apt-get update answers success with the vendor out
+# of reach, and with a list signed by a key this server does not trust.
+read_package_list() {
+    apt-get update -qq -o APT::Update::Error-Mode=any -o Dir::Etc::sourcelist="${SOURCES}" -o Dir::Etc::sourceparts="-" -o APT::Get::List-Cleanup="0"
+}
 if [[ "${APT_UPDATE:-0}" == "1" ]]; then
-    apt-get update -qq -o Dir::Etc::sourcelist="${SOURCES}" -o Dir::Etc::sourceparts="-" -o APT::Get::List-Cleanup="0" \
+    read_package_list \
         || refuse "The editor's package list could not be read; try again later"
     # Recommends left out: the vendor's branding package is recommended and is
     # not ours to install (spec § 1, licensing).
     apt-get install -y -qq --no-install-recommends coolwsd \
         || refuse "The editor's packages could not be installed; see the installer log"
     FRESH_INSTALL=1
+fi
+
+# A newer version. The server's automatic updates leave this repository out:
+# they would restart the editor under an open document, and would not ask
+# whether the settings above still fit. So it is taken here, once a day, while
+# the editor is stopped. The new package is looked into first: one whose
+# configuration or service unit this installer does not understand is not
+# installed, the version in place stays in use, and the reason stands in
+# UPDATE_HELD, which the site's health check reads. Nothing here ends the run.
+UPDATE_LOOKED="${STATE_DIR}/update-looked"
+UPDATE_HELD="${STATE_DIR}/update-held"
+START_WATCH="joinery-office-editor-start.path"
+hold_update() {
+    # First line: since when, kept from the first day on.
+    local since
+    since="$(head -n 1 "${UPDATE_HELD}" 2>/dev/null || true)"
+    [[ "${since}" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] || since="$(date -u +%Y-%m-%d)"
+    printf '%s\n%s\n' "${since}" "$1" > "${UPDATE_HELD}"
+    chmod 644 "${UPDATE_HELD}"
+    say "$1"
+}
+take_newer_version() {
+    local have want dir deb why waits packages
+    [[ -z "$(find "${UPDATE_LOOKED}" -mmin -1200 2>/dev/null)" ]] || return 0
+    install -d -m 755 "${STATE_DIR}"
+    have="$(dpkg-query -W -f='${Version}' coolwsd 2>/dev/null)" || return 0
+    if ! read_package_list; then
+        hold_update "The editor stays at version ${have}: the vendor's package list could not be read, or is signed by a key this server does not trust"
+        return 0
+    fi
+    want="$(apt-cache policy coolwsd 2>/dev/null | awk '$1 == "Candidate:" {print $2}')" || want=""
+    if [[ -z "${want}" || "${want}" == "(none)" ]] || ! dpkg --compare-versions "${want}" gt "${have}"; then
+        touch "${UPDATE_LOOKED}"
+        rm -f "${UPDATE_HELD}"
+        return 0
+    fi
+    # Not marked as looked at, so any run of this installer may find it closed.
+    waits="The editor stays at version ${have}: version ${want} waits for a time when nobody has a document open"
+    if systemctl is-active --quiet coolwsd; then
+        hold_update "${waits}"
+        return 0
+    fi
+    touch "${UPDATE_LOOKED}"
+    dir="$(mktemp -d)"
+    why=""
+    if ! (cd "${dir}" && apt-get download -qq "coolwsd=${want}") >/dev/null 2>&1; then
+        why="it could not be downloaded"
+    else
+        deb="$(find "${dir}" -maxdepth 1 -name 'coolwsd_*.deb' | head -n 1)"
+        dpkg-deb -x "${deb}" "${dir}/new" 2>/dev/null || why="its package could not be read"
+        if [[ -z "${why}" ]]; then
+            why="$(write_editor_config "${dir}/new/etc/coolwsd/coolwsd.xml" "${dir}/coolwsd.xml" 2>&1)" \
+                && why="" || why="its configuration is not one this installer understands: ${why:-no reason given}"
+        fi
+        if [[ -z "${why}" && -z "$(packaged_exec "$(find "${dir}/new" -name coolwsd.service -type f | head -n 1)")" ]]; then
+            why="its service unit has no command line this installer understands"
+        fi
+    fi
+    rm -rf "${dir:?}"
+    if [[ -n "${why}" ]]; then
+        hold_update "The editor stays at version ${have}: version ${want} was not installed, ${why}"
+        return 0
+    fi
+    # The version looked into and no other, and the office engine by name: it is
+    # what reads people's documents, and coolwsd asks only for the engine of its
+    # release, not for that release's later builds.
+    mapfile -t packages < <(dpkg-query -W -f='${db:Status-Status} ${Package}\n' 'collaboraoffice*' 2>/dev/null \
+        | awk '$1 == "installed" {print $2}')
+    packages=("coolwsd=${want}" "${packages[@]}")
+    # Fetched before the start watch is taken off, so it is off for the
+    # unpacking alone. The end of this installer puts it back, and so does the
+    # trap should the script end before that. Somebody who opened a document
+    # meanwhile keeps the editor as it is.
+    if ! apt-get install -y -qq --only-upgrade --no-install-recommends -o DPkg::Lock::Timeout=120 --download-only "${packages[@]}" >/dev/null; then
+        hold_update "The editor stays at version ${have}: version ${want} could not be downloaded"
+        return 0
+    fi
+    trap 'systemctl start "${START_WATCH}" >/dev/null 2>&1 || true' EXIT
+    systemctl stop "${START_WATCH}" >/dev/null 2>&1 || true
+    if systemctl is-active --quiet coolwsd; then
+        rm -f "${UPDATE_LOOKED}"
+        hold_update "${waits}"
+        return 0
+    fi
+    # The packaged configuration is never edited, so a changed one is simply
+    # the new package's.
+    if apt-get install -y -qq --only-upgrade --no-install-recommends -o DPkg::Lock::Timeout=120 \
+            -o APT::Keep-Downloaded-Packages=false -o Dpkg::Options::=--force-confnew "${packages[@]}"; then
+        rm -f "${UPDATE_HELD}"
+        say "the editor was updated from version ${have} to ${want}"
+    else
+        hold_update "The editor's version ${want} could not be installed over ${have}; see the installer log"
+    fi
+    # The package starts the editor as it installs; the steps below stop it.
+    FRESH_INSTALL=1
+}
+if [[ "${FRESH_INSTALL:-0}" != "1" ]]; then
+    take_newer_version
 fi
 if grep -q "install ok installed" < <(dpkg-query -W -f='${Status}' code-brand 2>/dev/null); then
     apt-get remove -y -qq code-brand || true
@@ -199,57 +364,9 @@ install -d -m 755 "${STATE_DIR}"
 PACKAGED_CONF="/etc/coolwsd/coolwsd.xml"
 CONF="${STATE_DIR}/coolwsd.xml"
 [[ -f "${PACKAGED_CONF}" ]] || refuse "The editor's packaged configuration is missing"
-# The packaged file with this server's settings written in. They go in the
-# file, never on the command line: the editor's own releases have dropped
-# command-line overrides before (26.04.5.2 ignores the WOPI host, the spare
-# count and the log level there).
-#   - listening on loopback, IPv4, plain http (TLS is Apache's);
-#   - the one WOPI host it trusts, the loopback listener below;
-#   - one spare child, home mode, warnings only in the log (starting too:
-#     the packaged start-up level is trace, ~1,000 journal lines a start);
-#   - the metrics answered without a login (the admin console that serves them
-#     admits nobody: no admin user is configured);
-#   - the inside of lok_allow and post_allow taken out: they let a document
-#     pull data from (and REST callers reach) loopback and every private range,
-#     which on a shared cloud network is other people's machines. The WOPI host
-#     is still allowed - storage entries always are.
 CANDIDATE="$(mktemp)"
-CONF_ERROR="$("${PHP_BIN}" -r '
-    $doc = new DOMDocument();
-    if (!@$doc->load($argv[1])) { echo "it could not be read"; exit(1); }
-    $xp = new DOMXPath($doc);
-    $one = function ($path) use ($xp) {
-        $nodes = $xp->query($path);
-        if ($nodes->length !== 1) { echo "it has no single " . $path; exit(1); }
-        return $nodes->item(0);
-    };
-    $values = array(
-        "/config/net/listen" => "loopback",
-        "/config/net/proto" => "IPv4",
-        "/config/ssl/enable" => "false",
-        "/config/ssl/termination" => "true",
-        "/config/num_prespawn_children" => "1",
-        "/config/home_mode/enable" => "true",
-        "/config/admin_console/enable" => "true",
-        "/config/security/enable_metrics_unauthenticated" => "true",
-        "/config/logging/level" => "warning",
-        "/config/logging/level_startup" => "warning",
-    );
-    foreach ($values as $path => $value) {
-        $one($path)->textContent = $value;
-    }
-    foreach (array("/config/net/lok_allow", "/config/net/post_allow") as $path) {
-        $node = $one($path);
-        while ($node->firstChild) { $node->removeChild($node->firstChild); }
-    }
-    $groups = $one("/config/storage/wopi/alias_groups");
-    $groups->setAttribute("mode", "groups");
-    foreach (iterator_to_array($xp->query("group", $groups)) as $old) { $groups->removeChild($old); }
-    $group = $groups->appendChild($doc->createElement("group"));
-    $host = $group->appendChild($doc->createElement("host", "http://127.0.0.1:9981"));
-    $host->setAttribute("allow", "true");
-    if ($doc->save($argv[2]) === false) { echo "it could not be written"; exit(1); }
-' "${PACKAGED_CONF}" "${CANDIDATE}" 2>&1)" || { rm -f "${CANDIDATE}"; refuse "The editor's packaged configuration is not one this installer understands: ${CONF_ERROR}"; }
+CONF_ERROR="$(write_editor_config "${PACKAGED_CONF}" "${CANDIDATE}" 2>&1)" \
+    || { rm -f "${CANDIDATE}"; refuse "The editor's packaged configuration is not one this installer understands: ${CONF_ERROR}"; }
 if ! cmp -s "${CANDIDATE}" "${CONF}"; then
     install -m 640 -o root -g cool "${CANDIDATE}" "${CONF}"
     RESTART=1
@@ -263,7 +380,7 @@ rm -f "${CANDIDATE}"
 UNIT_FILE="$(systemctl show -p FragmentPath --value coolwsd 2>/dev/null || true)"
 PACKAGED_EXEC=""
 if [[ -n "${UNIT_FILE}" && -f "${UNIT_FILE}" ]]; then
-    PACKAGED_EXEC="$(sed -n 's/^ExecStart=\(\/.*coolwsd .*\)$/\1/p' "${UNIT_FILE}" | head -n 1)"
+    PACKAGED_EXEC="$(packaged_exec "${UNIT_FILE}")"
 fi
 [[ -n "${PACKAGED_EXEC}" ]] || refuse "The editor's service unit has no command line this installer understands"
 # A memory cap: past it the editor's overflow goes to swap and opens slow

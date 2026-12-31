@@ -33,6 +33,8 @@
  *
  * See specs/two_way_imap_sync.md and specs/inbound_email_labels.md.
  *
+ * @version 2.6 - mail removed at the source is noticed on every server, by comparing UID lists: a
+ *                server with QRESYNC (Dovecot) was asked in a way the library never answers
  * @version 2.5 - a read, star or spam change made while the one before it is being pushed is pushed too: the
  *   row is marked sent up to the change that was read, never up to the time the push ended
  * @version 2.4 - pushSpam: a member's spam correction moves the message into or out of the
@@ -202,16 +204,20 @@ class ImapSyncer {
 		}
 
 		$flags = $this->reconcileFlags($name, $cursor, $highUid, $serverUidValidity);
+		$settled = true;
 		if ($folder->isMembership()) {
 			$this->rebindStaleMemberships($folder, $serverUidValidity);
-			$vanished = $this->reconcileVanished($folder, $cursor, $highUid, $serverUidValidity,
+			$vanished = $this->reconcileVanished($folder, $highUid, $serverUidValidity,
 				intval($status['messages'] ?? -1));
 		} else {
 			$vanished = 0;
-			$this->relocateVanishedPointers($name, $cursor, $serverUidValidity);
+			if ($highestModseq > $cursor && $this->account->supportsQresync()) {
+				$settled = $this->relocateVanishedPointers($name, $highUid, $serverUidValidity,
+					intval($status['messages'] ?? -1));
+			}
 		}
 
-		if ($highestModseq > 0) {
+		if ($highestModseq > 0 && $settled) {
 			// Advance only to a real value: overwriting a good cursor with 0 (a
 			// STATUS that failed to report modseq) would un-baseline the folder.
 			$folder->set('iif_last_sync_modseq', $highestModseq);
@@ -268,22 +274,21 @@ class ImapSyncer {
 	 * Clear membership for messages whose UID left this folder since $cursor
 	 * (remote-remove, §7.2/§7.4), skipping dirty elements (push handles them).
 	 * Re-points the iem_ locator off a vanished folder.
-	 *
-	 * Removal detection uses QRESYNC VANISHED when the server advertises it; on a
-	 * CONDSTORE-only server (e.g. Gmail) it falls back to diffing this folder's
-	 * known membership UIDs against the UIDs currently present in the folder.
 	 */
-	private function reconcileVanished(InboundImapFolder $folder, int $cursor, int $highUid,
-			int $uidvalidity, int $messageCount = -1): int {
+	private function reconcileVanished(InboundImapFolder $folder, int $highUid,
+			int $uidvalidity, int $messageCount): int {
 		$name = (string)$folder->get('iif_name');
 		$folderId = intval($folder->key);
 
-		$vanishedUids = $this->account->supportsQresync()
-			? $this->vanishedViaQresync($name, $cursor)
-			: $this->vanishedViaUidDiff($name, $folderId, $highUid, $uidvalidity, $messageCount);
+		// Known shadow UIDs for this folder, in its current generation only.
+		$stmt = $this->db()->prepare(
+			'SELECT ilm_imap_uid FROM ilm_inbound_label_members
+			 WHERE ilm_iif_inbound_imap_folder_id = ? AND ilm_imap_uid IS NOT NULL
+			   AND ilm_imap_uidvalidity = ?');
+		$stmt->execute(array($folderId, $uidvalidity));
 
 		$count = 0;
-		foreach ($vanishedUids as $uid) {
+		foreach ($this->goneFrom($name, $highUid, $messageCount, $stmt->fetchAll(PDO::FETCH_COLUMN)) ?? array() as $uid) {
 			$row = InboundLabelMember::findByFolderUid($folderId, $uid);
 			if ($row === null) {
 				continue;
@@ -306,59 +311,41 @@ class ImapSyncer {
 		return $count;
 	}
 
-	/** QRESYNC fast path: the UIDs the server reports vanished since $cursor. */
-	private function vanishedViaQresync(string $name, int $cursor): array {
-		$out = array();
-		foreach ($this->client->vanished($name, $cursor) as $uid) {
-			$out[] = intval($uid);
-		}
-		return $out;
-	}
-
 	/**
-	 * CONDSTORE-only fallback: a UID left the folder iff it is in our stored
-	 * membership but no longer in the folder's current UID set. (One full UID-only
-	 * fetch per tracked folder per cycle — cheap, just less efficient than VANISHED.)
+	 * Which of the UIDs we hold for a folder are no longer in it: our list against
+	 * the server's, which works on every server and misses nothing a cycle that
+	 * failed left behind. NULL when the server's list cannot be trusted, so that
+	 * nothing is taken for removed.
+	 *
+	 * @param array $known UIDs of the folder's current UIDVALIDITY
+	 * @return int[]|null
 	 */
-	private function vanishedViaUidDiff(string $name, int $folderId, int $highUid, int $uidvalidity,
-			int $messageCount = -1): array {
-		// A folder with no messages (or whose UIDNEXT we couldn't read) is treated as
-		// "unknown" — return nothing rather than risk clearing every membership.
+	private function goneFrom(string $name, int $highUid, int $messageCount, array $known): ?array {
+		// No highest UID: the folder is empty from the start, or could not be read.
 		if ($highUid < 1) {
+			return null;
+		}
+		if (!$known) {
 			return array();
 		}
-		// Current UIDs in the folder. Numeric range, not '1:*' (Gmail/Horde mishandle
-		// the '*' form — it can return nothing), matching the ingest path.
-		$query = new Horde_Imap_Client_Fetch_Query();
-		$query->uid();
-		$res = $this->client->fetch($name, $query, array('ids' => new Horde_Imap_Client_Ids('1:' . $highUid)));
-		$present = array();
-		foreach ($res as $uid => $data) {
-			$present[intval($uid)] = true;
-		}
+		$present = array_flip($this->client->uids($name, $highUid));
 		// A short answer is not a removal (F10). The server said how many messages
 		// the folder holds; a UID list with fewer than that is a truncated or
 		// failed response (Yahoo answers "exists" and then returns nothing), and
-		// diffing against it would drop the label from every message it left out.
+		// going by it would drop the label from every message it left out.
 		if ($messageCount >= 0 && count($present) < $messageCount) {
 			error_log('ImapSyncer: ' . $name . ' (account ' . $this->account->key . ') answered '
 				. count($present) . ' UIDs for ' . $messageCount . ' messages; removals skipped this cycle');
-			return array();
+			return null;
 		}
-
-		// Known shadow UIDs for this folder, in its current generation only.
-		$db = $this->db();
-		$stmt = $db->prepare(
-			'SELECT ilm_imap_uid FROM ilm_inbound_label_members
-			 WHERE ilm_iif_inbound_imap_folder_id = ? AND ilm_imap_uid IS NOT NULL
-			   AND ilm_imap_uidvalidity = ?');
-		$stmt->execute(array($folderId, $uidvalidity));
-
+		// With no count to hold it against, an empty list says nothing either.
+		if ($messageCount < 0 && !$present) {
+			return null;
+		}
 		$gone = array();
-		foreach ($stmt->fetchAll(PDO::FETCH_COLUMN) as $uid) {
-			$uid = intval($uid);
-			if (!isset($present[$uid])) {
-				$gone[] = $uid;
+		foreach ($known as $uid) {
+			if (!isset($present[intval($uid)])) {
+				$gone[] = intval($uid);
 			}
 		}
 		return $gone;
@@ -393,36 +380,56 @@ class ImapSyncer {
 	}
 
 	/**
-	 * A folder that is a message's locator but not a label (INBOX, All Mail, Sent,
-	 * Trash): a message the server reports gone from it was moved or deleted at
-	 * the source. Find it in another tracked folder and follow it, or mark it
-	 * source-gone — the row itself is kept (F15, Q2). Needs QRESYNC's VANISHED to
-	 * learn of removals cheaply; without it a stale locator is caught the first
-	 * time something is fetched through it (ImapIngestor::locate). Bounded.
+	 * A folder that is a message's locator but not a label (INBOX, Sent, Trash): a
+	 * message no longer in it was moved or deleted at the source. Find it in
+	 * another tracked folder and follow it, or mark it source-gone; the row itself
+	 * is kept (F15, Q2).
+	 *
+	 * Asked only of a server with QRESYNC, and only when the folder changed: such
+	 * a server raises the folder's modseq for a removal too (RFC 7162 §3.2.5), so
+	 * an unchanged one needs no look. On any other server a stale locator is caught
+	 * the first time something is fetched through it (ImapIngestor::locate).
+	 *
+	 * A Message-ID with a letter outside ASCII cannot be searched for (Horde builds
+	 * no such search), so those rows are left out: they could never be settled, and
+	 * would take the places of the ones that can.
+	 *
+	 * @return bool FALSE when more had gone than one cycle takes, or its time was
+	 *              up: one message can cost a search in every tracked folder. The caller
+	 *              then leaves the folder's cursor where it is, so the next cycle goes on.
+	 *              What could not be settled for another reason is found again at the
+	 *              folder's next change: the lists are compared whole.
 	 */
-	private function relocateVanishedPointers(string $name, int $cursor, int $uidvalidity): void {
-		if (!$this->account->supportsQresync()) {
-			return;
-		}
-		$uids = $this->vanishedViaQresync($name, $cursor);
-		if (!count($uids)) {
-			return;
-		}
-		$uids = array_slice(array_values(array_unique(array_map('intval', $uids))), 0, 1000);
-		$in = implode(',', array_fill(0, count($uids), '?'));
-		$stmt = $this->db()->prepare(
-			"SELECT iem_imap_uid AS uid, iem_message_id_header AS mid FROM iem_inbound_email_messages
+	private function relocateVanishedPointers(string $name, int $highUid, int $uidvalidity, int $messageCount): bool {
+		$held = $this->db()->prepare(
+			"SELECT iem_imap_uid FROM iem_inbound_email_messages
 			 WHERE iem_iia_inbound_imap_account_id = ? AND iem_imap_folder = ? AND iem_imap_uidvalidity = ?
-			   AND iem_imap_uid IN ($in)
-			 LIMIT " . self::RELOCATE_PER_CYCLE);
-		$stmt->execute(array_merge(array(intval($this->account->key), $name, $uidvalidity), $uids));
+			   AND iem_imap_uid IS NOT NULL AND iem_source_gone_time IS NULL
+			   AND COALESCE(iem_message_id_header, '') <> '' AND iem_message_id_header !~ '[^[:ascii:]]'");
+		$held->execute(array(intval($this->account->key), $name, $uidvalidity));
+		$gone = $this->goneFrom($name, $highUid, $messageCount, $held->fetchAll(PDO::FETCH_COLUMN));
+		if (!$gone) {
+			return true;
+		}
+		$now = array_slice(array_values(array_unique($gone)), 0, self::RELOCATE_PER_CYCLE);
+		$stmt = $this->db()->prepare(
+			'SELECT iem_imap_uid AS uid, iem_message_id_header AS mid FROM iem_inbound_email_messages
+			 WHERE iem_iia_inbound_imap_account_id = ? AND iem_imap_folder = ? AND iem_imap_uidvalidity = ?
+			   AND iem_imap_uid IN (' . implode(',', array_fill(0, count($now), '?')) . ')');
+		$stmt->execute(array_merge(array(intval($this->account->key), $name, $uidvalidity), $now));
+		$settled = 0;
 		foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $r) {
+			if ($this->ingestor->pastDeadline()) {
+				return false;
+			}
 			try {
 				$this->ingestor->relocateOrMarkGone($name, intval($r['uid']), (string)$r['mid']);
+				$settled++;
 			} catch (Throwable $e) {
 				error_log('ImapSyncer: relocating uid ' . intval($r['uid']) . ' of ' . $name . ' failed: ' . $e->getMessage());
 			}
 		}
+		return count($gone) <= count($now) || $settled === 0;
 	}
 
 	// ── Push (Two-way only) ────────────────────────────────────────────────

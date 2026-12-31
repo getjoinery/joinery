@@ -247,6 +247,27 @@ root by the host converger once the plugin is active):
 The provisioning check `OfficeEditorHealth::checkInstalled` passes when the mark
 is there and the site can reach root's request queue (`RootRequest::actorState()`).
 
+### Newer versions
+
+The installer keeps the editor up to date. On its daily run it reads the
+vendor's package list. When there is a newer version and the editor is stopped,
+it downloads the package and checks that its configuration holds every setting
+the installer writes and that its service unit has a command line it can use.
+Only then is that version installed, together with the office engine's packages
+(`collaboraoffice*`), and the configuration is written again from the new one.
+The watch that starts the editor is off for the minute the unpacking takes; a
+document opened in that minute has to be opened again.
+
+A newer version is left alone, and the one in place stays in use, when it does
+not pass, when somebody has a document open, or when the vendor's list cannot be
+read or is signed by another key. The reason stands in
+`/etc/joinery/office_editor/update-held`, and after a week the provisioning check
+`OfficeEditorHealth::checkCurrent` shows it on the Plugins page. For a version
+that does not pass, the remedy is a change to `write_editor_config()` in the
+installer; for another key, to `KEY_FPR` there. The
+server's own automatic updates leave the vendor's repository out: they would
+restart the editor under an open document.
+
 ### Switching off and uninstalling
 
 - **Switching the plugin off** (`deactivate.php`) runs `office-editor-ctl off`:

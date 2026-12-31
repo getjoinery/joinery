@@ -91,7 +91,7 @@ class SparseSeekImapClient implements ImapClient {
 	public function copy(string $source, string $dest, array $options = array()) { return new Horde_Imap_Client_Ids(array()); }
 	public function expunge(string $mailbox, array $options = array()) { return new Horde_Imap_Client_Ids(array()); }
 	public function append(string $mailbox, array $data, array $options = array()) { return new Horde_Imap_Client_Ids(array()); }
-	public function vanished(string $mailbox, int $modseq, array $options = array()) { return new Horde_Imap_Client_Ids(array()); }
+	public function uids(string $mailbox, int $highUid): array { return array(); }
 	public function listMailboxes($pattern, int $mode = Horde_Imap_Client::MBOX_ALL, array $options = array()): array { return array(); }
 	public function createMailbox(string $mailbox): void {}
 	public function queryCapability(string $capability): bool { return false; }

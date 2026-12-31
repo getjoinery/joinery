@@ -91,7 +91,6 @@ class FakeFetchResults implements IteratorAggregate, ArrayAccess {
  */
 class FakeImapClient implements ImapClient {
 	public $folders = array();          // name => ['uidvalidity'=>,'highestmodseq'=>,'uidnext'=>,'messages'=>[uid=>[...]]]
-	public $vanishedByFolder = array(); // name => [uids]
 	public $caps = array('QRESYNC' => true, 'X-GM-EXT-1' => false);
 	public $ops = array();              // recorded writes
 	public $during = null;              // called once, while the next STORE or MOVE/COPY is under way
@@ -195,8 +194,10 @@ class FakeImapClient implements ImapClient {
 		return new Horde_Imap_Client_Ids(array());
 	}
 
-	public function vanished(string $mailbox, int $modseq, array $options = array()) {
-		return new Horde_Imap_Client_Ids($this->vanishedByFolder[$mailbox] ?? array());
+	/** What is in the folder, as a real server says it: nothing here can claim a removal the folder does not show. */
+	public function uids(string $mailbox, int $highUid): array {
+		return array_values(array_filter(array_map('intval', array_keys($this->folders[$mailbox]['messages'] ?? array())),
+			function (int $uid) use ($highUid) { return $uid <= $highUid; }));
 	}
 
 	public function listMailboxes($pattern, int $mode = 0, array $options = array()): array {
@@ -267,7 +268,7 @@ class ImapSyncerTest {
 			$this->testMembershipPushExclusiveMove();
 			$this->testVanishedClearsCleanMembership();
 			$this->testVanishedSkipsDirty();
-			$this->testVanishedUidDiffFallback();
+			$this->testVanishedWithoutQresync();
 			$this->testSoftDeletePushesToTrash();
 			$this->testSpamCorrectionReachesJunk();
 			$this->testFoldersExcludeCoverage();
@@ -321,7 +322,7 @@ class ImapSyncerTest {
 		$acc->set('iia_username', 'harnesstest_me@sync-test.example');
 		$acc->set('iia_is_enabled', true);
 		$acc->set('iia_supports_condstore', true); // the sync gate
-		$acc->set('iia_supports_qresync', true);   // fast VANISHED path (toggled off in the fallback test)
+		$acc->set('iia_supports_qresync', true);   // such a server's change number rises for a removal too
 		$acc->set('iia_sync_mode', 'both');
 		$acc->set('iia_folders_exclusive', false); // default non-exclusive for membership tests
 		$acc->prepare(); $acc->save();
@@ -711,16 +712,17 @@ class ImapSyncerTest {
 		$work = $this->makeFolder('Work', 'custom');
 		$work2 = $this->makeFolder('Work2', 'custom');
 		$msg = $this->makeMessage('Work', 40); // locator in Work
-		$client->folders['Work'] = array('uidvalidity' => 1, 'highestmodseq' => 9, 'messages' => array());
+		$client->folders['Work'] = array('uidvalidity' => 1, 'highestmodseq' => 9, 'uidnext' => 41, 'messages' => array());
 		$client->folders['Work2'] = array('uidvalidity' => 1, 'highestmodseq' => 9, 'messages' => array());
 
 		$this->seed(intval($msg->key), $work, true, true, 40, 1);
 		$this->seed(intval($msg->key), $work2, true, true, 50, 1);
-		$client->vanishedByFolder['Work'] = array(40); // Work copy vanished remotely
+		// Work no longer holds uid 40; Work2 still holds uid 50.
+		$client->folders['Work2']['messages'][50] = array('flags' => array(), 'message_id' => '<w50@x>');
 
 		$this->syncer($client)->pull();
 		$this->ok($this->isAbsent(intval($msg->key), $work),
-			'VANISHED clears a clean membership');
+			'a message gone from its folder loses that label');
 		$this->ok($this->isMember(intval($msg->key), $work2),
 			'other membership untouched by the vanish');
 		$this->ok($this->reload($msg)->get('iem_imap_folder') === 'Work2',
@@ -733,19 +735,17 @@ class ImapSyncerTest {
 		$msg = $this->makeMessage('Work2', 41);
 		$client->folders['Work2'] = array('uidvalidity' => 1, 'highestmodseq' => 9, 'messages' => array());
 		// Dirty element (a local add not yet pushed) — pull must not clobber it. A
-		// not-yet-synced add has no shadow UID, so VANISHED can't even target it.
+		// not-yet-synced add is not on the server yet: that is no removal.
 		$this->seed(intval($msg->key), $work, true, false, 41, 1);
-		$client->vanishedByFolder['Work2'] = array(41);
 
 		$this->syncer($client)->pull();
 		$this->ok($this->isMember(intval($msg->key), $work) && $this->isDirtyEl(intval($msg->key), $work),
-			'VANISHED skips a dirty element (local-wins)');
+			'a label not pushed yet is not taken for a removal (local-wins)');
 	}
 
-	private function testVanishedUidDiffFallback() {
+	private function testVanishedWithoutQresync() {
 		$client = new FakeImapClient();
 		$client->caps['QRESYNC'] = false; // CONDSTORE-only server (e.g. Gmail)
-		// The feed itself must report no QRESYNC so the engine takes the diff path.
 		$this->account->set('iia_supports_qresync', false);
 		$this->account->set('iia_supports_condstore', true);
 		$this->account->prepare(); $this->account->save();
@@ -753,17 +753,15 @@ class ImapSyncerTest {
 
 		$work = $this->makeFolder('WorkDiff', 'custom');
 		$msg = $this->makeMessage('WorkDiff', 80);
-		// Membership recorded at uid 80; the folder no longer contains uid 80 — and
-		// there is no VANISHED feed, so only the UID-set diff can detect it.
+		// Membership recorded at uid 80; the folder no longer contains uid 80.
 		$this->seed(intval($msg->key), $work, true, true, 80, 1);
 		$client->folders['WorkDiff'] = array('uidvalidity' => 1, 'highestmodseq' => 9,
 			'messages' => array(81 => array('flags' => array(), 'message_id' => '<other@x>')));
 
 		$this->syncer($client)->pull();
 		$this->ok($this->isAbsent(intval($msg->key), $work),
-			'CONDSTORE-only fallback: UID-set diff detects the vanished membership (no QRESYNC)');
+			'a server without QRESYNC: the removal is found the same way');
 
-		// Restore the fast path for the remaining tests.
 		$this->account->set('iia_supports_qresync', true);
 		$this->account->prepare(); $this->account->save();
 		$this->account = new InboundImapAccount($this->account->key, TRUE);

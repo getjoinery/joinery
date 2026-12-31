@@ -64,7 +64,6 @@ class HardeningImapServer implements ImapClient {
 	public $folders = array();
 	public $caps = array('CONDSTORE' => true, 'QRESYNC' => false, 'X-GM-EXT-1' => false);
 	public $ops = array();
-	public $vanishedByFolder = array();
 	/** uid => true: a structure fetch whose range covers this uid fails to parse. */
 	public $batchPoison = array();
 	/** folder => true: every write touching it fails (the folder is gone). */
@@ -76,6 +75,8 @@ class HardeningImapServer implements ImapClient {
 	public $createFails = array();
 	/** folder => Horde exception code: every search there fails with it. */
 	public $searchFails = array();
+	/** Microseconds each search takes. */
+	public $searchTakes = 0;
 
 	function addFolder($name, $uidvalidity = 1) {
 		$this->folders[$name] = array('uidvalidity' => $uidvalidity, 'messages' => array(), 'omit' => array());
@@ -186,6 +187,10 @@ class HardeningImapServer implements ImapClient {
 		if (isset($this->searchFails[$mailbox])) {
 			throw new Horde_Imap_Client_Exception('The search failed.', $this->searchFails[$mailbox]);
 		}
+		if ($query instanceof Horde_Imap_Client_Search_Query) {
+			$query->build(); // refuses what the real client would refuse
+		}
+		if ($this->searchTakes) { usleep($this->searchTakes); }
 		$want = null;
 		if ($query instanceof Horde_Imap_Client_Search_Query) {
 			$prop = new ReflectionProperty('Horde_Imap_Client_Search_Query', '_search');
@@ -235,8 +240,12 @@ class HardeningImapServer implements ImapClient {
 		return $options['ids'];
 	}
 	public function append(string $mailbox, array $data, array $options = array()) { return new Horde_Imap_Client_Ids(array()); }
-	public function vanished(string $mailbox, int $modseq, array $options = array()) {
-		return new Horde_Imap_Client_Ids($this->vanishedByFolder[$mailbox] ?? array());
+	/** What is in the folder, as a real server says it: nothing here can claim a removal the folder does not show. */
+	public function uids(string $mailbox, int $highUid): array {
+		$this->ops[] = array('op' => 'uids', 'mailbox' => $mailbox);
+		if (!empty($this->shortUidList[$mailbox])) { return array(); }
+		return array_values(array_filter(array_map('intval', array_keys($this->folders[$mailbox]['messages'] ?? array())),
+			function (int $uid) use ($highUid) { return $uid <= $highUid; }));
 	}
 	/** LIST with real pattern semantics: '*' and '%' are wildcards. */
 	public function listMailboxes($pattern, int $mode = 0, array $options = array()): array {
@@ -325,9 +334,9 @@ class ImapHardeningTest {
 		try { return $ing->poll($max); } catch (Throwable $e) { return array('error' => $e->getMessage()); } finally { $ing->close(); }
 	}
 
-	private function cycle($fx, $srv, int $n = 1, int $max = 50): void {
+	private function cycle($fx, $srv, int $n = 1, int $max = 50, ?float $seconds = null): void {
 		for ($i = 0; $i < $n; $i++) {
-			try { ImapFetch::run(new InboundImapAccount($fx['account']->key, TRUE), $max, null, $srv); }
+			try { ImapFetch::run(new InboundImapAccount($fx['account']->key, TRUE), $max, $seconds === null ? null : microtime(true) + $seconds, $srv); }
 			catch (Throwable $e) { /* the assertions say what matters */ }
 		}
 	}
@@ -377,6 +386,7 @@ class ImapHardeningTest {
 		$this->testBodyFetchIsBounded();
 		$this->testFailingFeedBacksOff();
 		$this->testMovedMessagesAreFollowedOrMarkedGone();
+		$this->testAnEmptyListWithoutACountTakesNoLabels();
 		$this->testMarkedGoneOnlyWhenCertain();
 		$this->testWhatTheSourceAnswersAPageIsKept();
 		$this->testAMoveMissedByTheSearchHealsAtTheNextSight();
@@ -740,7 +750,9 @@ class ImapHardeningTest {
 		$srv->folders['Kept']['messages'][5] = $srv->folders['INBOX']['messages'][1];
 		$srv->folders['Archive']['messages'][3] = $srv->folders['INBOX']['messages'][2];
 		unset($srv->folders['INBOX']['messages'][1], $srv->folders['INBOX']['messages'][2]);
-		$srv->vanishedByFolder['INBOX'] = array(1, 2);
+		// A removal raises the folder's change number and leaves the next UID alone.
+		$srv->folders['INBOX']['uidnext'] = 3;
+		$srv->folders['INBOX']['highestmodseq'] = 11;
 		$this->cycle($fx, $srv, 1);
 		$F = $this->row($al, '<follow@x.test>');
 		check($F['iem_imap_folder'] === 'Kept' && intval($F['iem_imap_uid']) === 5 && $F['iem_source_gone_time'] === null,
@@ -748,6 +760,78 @@ class ImapHardeningTest {
 		$G = $this->row($al, '<gone@x.test>');
 		check($G !== null && $G['iem_delete_time'] === null, 'moved out of reach: the message is kept');
 		check($G !== null && $G['iem_source_gone_time'] !== null, 'and marked gone from the source');
+		$srv->ops = array();
+		$this->cycle($fx, $srv, 1);
+		check($srv->opsOf('uids', 'INBOX') === array(), 'an unchanged folder is not listed again');
+
+		// More at once than one cycle takes, then a list that comes back short.
+		for ($i = 11; $i <= 40; $i++) { $srv->addMessage('INBOX', $i, $this->raw("B$i", "<b$i@x.test>")); }
+		$srv->folders['INBOX']['uidnext'] = 41; $srv->folders['INBOX']['highestmodseq'] = 12;
+		$this->cycle($fx, $srv, 1);
+		$gone = function () use ($al) {
+			$s = $this->db()->prepare("SELECT count(*) FROM iem_inbound_email_messages WHERE iem_iea_inbound_email_alias_id = ? AND iem_message_id_header LIKE '<b%' AND iem_source_gone_time IS NOT NULL");
+			$s->execute(array($al));
+			return intval($s->fetchColumn());
+		};
+		$srv->shortUidList['INBOX'] = true; $srv->folders['INBOX']['highestmodseq'] = 13;
+		$this->cycle($fx, $srv, 1);
+		check($gone() === 0, 'a short answer marks nothing', $gone());
+		unset($srv->shortUidList['INBOX']);
+		for ($i = 11; $i <= 39; $i++) { unset($srv->folders['INBOX']['messages'][$i]); }
+		$srv->folders['INBOX']['highestmodseq'] = 14;
+		$this->cycle($fx, $srv, 1);
+		check($gone() === ImapSyncer::RELOCATE_PER_CYCLE, 'twenty-nine deleted at once: a cycle takes twenty-five', $gone());
+		$this->cycle($fx, $srv, 1);
+		check($gone() === 29, 'and the next takes the rest, though the folder did not change again', $gone());
+
+		// The time a cycle may take ends this work too.
+		for ($i = 51; $i <= 70; $i++) { $srv->addMessage('INBOX', $i, $this->raw("B$i", "<b$i@x.test>")); }
+		$srv->folders['INBOX']['uidnext'] = 71; $srv->folders['INBOX']['highestmodseq'] = 15;
+		$this->cycle($fx, $srv, 1);
+		for ($i = 51; $i <= 70; $i++) { unset($srv->folders['INBOX']['messages'][$i]); }
+		$srv->folders['INBOX']['highestmodseq'] = 16; $srv->searchTakes = 50000;
+		$this->cycle($fx, $srv, 1, 50, 0.5);
+		$cut = $gone();
+		check($cut > 29 && $cut < 49, 'a cycle out of time stops between two messages', $cut);
+		$srv->searchTakes = 0;
+		$this->cycle($fx, $srv, 1);
+		check($gone() === 49, 'and the next goes on from there', $gone());
+
+		// Message-IDs nobody can search for do not hold up the others.
+		for ($i = 81; $i <= 110; $i++) { $srv->addMessage('INBOX', $i, $this->raw("B$i", "<b$i@x.test>")); }
+		$srv->folders['INBOX']['uidnext'] = 111; $srv->folders['INBOX']['highestmodseq'] = 17;
+		$this->cycle($fx, $srv, 1);
+		$this->db()->prepare("UPDATE iem_inbound_email_messages SET iem_message_id_header = replace(iem_message_id_header, '@x', '@\u{e9}')
+			WHERE iem_iea_inbound_email_alias_id = ? AND iem_imap_folder = 'INBOX' AND iem_imap_uid BETWEEN 81 AND 107")->execute(array($al));
+		for ($i = 81; $i <= 110; $i++) { unset($srv->folders['INBOX']['messages'][$i]); }
+		$srv->folders['INBOX']['highestmodseq'] = 18;
+		$this->cycle($fx, $srv, 1);
+		check($gone() === 52, 'twenty-seven that cannot be searched for: the three others are marked', $gone());
+	}
+
+	private function testAnEmptyListWithoutACountTakesNoLabels() {
+		section('A folder that answers no count and an empty list keeps its labels');
+		$fx = $this->syncFixture(array('iia_folders_exclusive' => true));
+		$srv = new HardeningImapServer();
+		$srv->addFolder('INBOX', 100); $srv->addFolder('Kept', 600);
+		for ($i = 1; $i <= 3; $i++) { $srv->addMessage('Kept', $i, $this->raw("K$i", "<k$i@x.test>")); }
+		$this->track($fx['account'], 'INBOX', 'inbox'); $this->track($fx['account'], 'Kept');
+		$this->cycle($fx, $srv, 2);
+		$labels = function () use ($fx): int {
+			$s = $this->db()->prepare('SELECT count(*) FROM ilm_inbound_label_members JOIN iem_inbound_email_messages ON iem_inbound_email_message_id = ilm_iem_inbound_email_message_id
+				WHERE iem_iea_inbound_email_alias_id = ?');
+			$s->execute(array($fx['alias']));
+			return intval($s->fetchColumn());
+		};
+		$had = $labels();
+		$srv->folders['Kept']['omit'] = array('messages'); $srv->shortUidList['Kept'] = true;
+		$srv->folders['Kept']['highestmodseq'] = 11;
+		$this->cycle($fx, $srv, 1);
+		check($had === 3 && $labels() === 3, 'nothing is taken off', $had . ' -> ' . $labels());
+		$srv->shortUidList = array(); unset($srv->folders['Kept']['messages'][3]);
+		$srv->folders['Kept']['uidnext'] = 4; $srv->folders['Kept']['highestmodseq'] = 12;
+		$this->cycle($fx, $srv, 1);
+		check($labels() === 2, 'a list with something in it is believed', $labels());
 	}
 
 	private function testMarkedGoneOnlyWhenCertain() {

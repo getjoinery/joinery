@@ -1,6 +1,6 @@
 {
     "name": "Office Editor",
-    "version": "0.8.11",
+    "version": "0.8.12",
     "description": "Open Word and Excel files from Drive in the browser, edit them and save them back, alone or together. The editor runs on this server, so the files never leave it. Standard-level files only.",
     "author": "Joinery",
     "license": "PolyForm-Noncommercial-1.0.0",
@@ -13,6 +13,7 @@
     "contracts": {
         "provisioner": [
             {"key": "editor_installed", "label": "Document editor installed on this server", "details": "The installer puts the editor on this server and lets the site start it. It refuses a server with under 2 GB of memory and no swap.", "check": {"type": "code", "call": "OfficeEditorHealth::checkInstalled"}, "fixed_by_installer": true},
+            {"key": "editor_current", "label": "Document editor kept up to date", "details": "The server takes a newer version of the editor by itself, once a day, while nobody has a document open. A version whose settings the installer does not understand is left alone, and said here after a week.", "check": {"type": "code", "call": "OfficeEditorHealth::checkCurrent"}},
             {"key": "members_may_use", "label": "Members can use the editor", "details": "At least one member has no tier, or is on a tier that leaves Edit Documents in Drive on. Otherwise Drive offers the editor to nobody.", "check": {"type": "code", "call": "OfficeEditorHealth::checkMembersMay"}}
         ],
         "drive_opener": [
