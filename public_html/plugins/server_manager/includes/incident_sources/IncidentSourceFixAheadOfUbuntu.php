@@ -26,6 +26,8 @@
  * Clears when Ubuntu's tracker shows every CVE it named released on 26.04,
  * an active recipe carries it, or the build is on its way again.
  *
+ * @version 1.8 - 'parts': each failed fix by name, so one that fails later is news on an incident someone ignored or
+ *                snoozed for the fixes it had
  * @version 1.7 - an incident only when the build or the rollout failed (owner, 2026-12-18): a fix found, being built,
  *                on its way, waiting for upstream or not rated yet raises nothing; a build pulled back from the test
  *                servers and a runner that has finished no run in twelve hours are raised
@@ -229,6 +231,9 @@ class IncidentSourceFixAheadOfUbuntu implements IncidentSourceQuiet, IncidentSou
 						. ($n > 30 ? "\n...and " . ($n - 30) . ' more' : ''),
 					'Clears'        => 'when our build is on its way again, or Ubuntu ships each fix',
 				),
+				// One incident holds every failed fix: named, so one that joins
+				// an ignored or snoozed incident is told (IncidentReconciler::grew()).
+				'parts'    => array_map(function ($u) { return self::package_name($u['source']) . ' ' . $u['cve']; }, $failed),
 			);
 		}
 		if ($c['blind'] || $c['driver_errors']) {

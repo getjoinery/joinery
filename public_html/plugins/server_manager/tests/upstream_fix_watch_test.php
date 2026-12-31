@@ -15,6 +15,7 @@
  *
  * Run: php tests/run.php --only=plugins/server_manager/tests/upstream_fix_watch_test.php
  *
+ * @version 1.5 - each failed fix is a part of the incident
  * @version 1.4 - the incident says what the runner does about each fix, and is a warning when nothing needs anyone (B9)
  * @version 1.3 - a package no longer watched leaves the stored state
  * @version 1.2 - ImageMagick is not watched
@@ -121,6 +122,8 @@ check(($inc['severity'] ?? '') === IncidentRecord::SEVERITY_CRITICAL
 	&& strpos($inc['detail']['What happens'], 'Not tried: the automatic builder last finished a run 13 hours ago') === 0
 	&& strpos($inc['detail']['What happens'], 'PHP 8.5: CVE-2026-115560, CVE-2026-129289') !== false,
 	'not tried and no run finished in thirteen hours: critical, the builder is not running', json_encode($inc));
+check(($inc['parts'] ?? null) === array('PHP 8.5 CVE-2026-115560', 'PHP 8.5 CVE-2026-129289'),
+	'each failed fix is a part, so one that joins an ignored incident is news', json_encode($inc['parts'] ?? null));
 $inc = IncidentSourceFixAheadOfUbuntu::from_state($state, $now, array(), array());
 check(($inc['severity'] ?? '') === IncidentRecord::SEVERITY_CRITICAL && strpos($inc['detail']['What happens'], 'has never finished a run') !== false,
 	'not tried and the runner has no record: critical, it never ran', json_encode($inc));
