@@ -49,6 +49,7 @@
  * File::is_viewable() (its owner alone), so a session-gated /uploads URL can
  * never authorize this content.
  *
+ * @version 1.77 - what an attachment can be shown as is FilePreview::kindFor(), the rule for every file on the site
  * @version 1.76 - purgeFromTrash() ends the drain of a lowered mailbox whose last sealed message it deleted
  * @version 1.75 - text cut to a length is cut between characters, never inside one
  * @version 1.74 - a list row whose newest message the member sent carries recipients (its To list)
@@ -56,7 +57,7 @@
  * @version 1.72 - a message carries reply_to (iem_reply_to, or its retained header block's Reply-To)
  * @version 1.71 - the list preview never shows an AI summary of a sent message
  * @version 1.70 - the sender-check readout knows a Joinery Direct row (InboundEmailMessage::authOrigin)
- * @version 1.69 - previewMaxBytes() and PREVIEW_MAX_CHARS: the text preview's limits, one place for the server's
+ * @version 1.69 - previewMaxBytes(): the text preview's limit, one place for the server's
  *                preview and the browser's (Fortress) one
  * @version 1.68 - end-to-end mail still waiting for its owner's browser to open it lists nowhere and counts as no unread
  *                (awaitingDeviceSql); the list carries `fortress_pending` so the reader opens it and shows the waiting line
@@ -2263,9 +2264,6 @@ class MailboxService {
 		return $out;
 	}
 
-	/** Characters the text preview returns, on the server and in the browser alike. */
-	const PREVIEW_MAX_CHARS = 200000;
-
 	/**
 	 * The largest attachment the text preview reads, in bytes (the
 	 * mailbox_preview_max_bytes setting, 15 MiB when unset): refused before a
@@ -2273,58 +2271,7 @@ class MailboxService {
 	 */
 	public static function previewMaxBytes(): int {
 		$v = intval(Globalvars::get_instance()->get_setting('mailbox_preview_max_bytes'));
-		return $v > 0 ? $v : 15728640;
-	}
-
-	/**
-	 * Raster image types the reader will show in the preview modal. SVG is
-	 * deliberately absent: it is markup wearing an image's name, and it already
-	 * previews as text through the extractor, which is the safer answer.
-	 */
-	const PREVIEW_IMAGE_MIMES = array(
-		'image/png', 'image/jpeg', 'image/gif', 'image/webp', 'image/avif', 'image/bmp',
-	);
-
-	/** Extensions that name one of those, for the same reason the text side
-	 *  consults the filename: senders declare octet-stream constantly. */
-	const PREVIEW_IMAGE_EXTENSIONS = array(
-		'png' => 'image/png',  'jpg'  => 'image/jpeg', 'jpeg' => 'image/jpeg',
-		'gif' => 'image/gif',  'webp' => 'image/webp', 'avif' => 'image/avif',
-		'bmp' => 'image/bmp',
-	);
-
-	/**
-	 * What Preview can offer for one attachment: 'pdf', 'text', 'image', or null.
-	 *
-	 * A PDF is 'pdf': the reader draws its pages, and reads its words, in the
-	 * browser with pdf.js (assets/js/joinery-pdf-pages.js), the same way on
-	 * every security level; nothing in it is run.
-	 *
-	 * A UI HINT ONLY. It draws a button; it never decides what anything is
-	 * handed. The text path re-sniffs the bytes inside its sandbox. The image
-	 * path fetches them through the gated download endpoint and gives them an
-	 * image type in the browser, so a sender's declared type never decides how
-	 * the response is treated and a file that is not a picture simply fails to
-	 * decode.
-	 *
-	 * A picture is the one preview that is not extraction — there is no text in
-	 * it to pull out. Showing it here is still the smaller exposure than the
-	 * alternative, which is downloading it and opening it on your own computer;
-	 * the modal says plainly that this one is decoded as an image.
-	 */
-	public static function previewKind($declared, ?string $filename): ?string {
-		if (DocumentText::bestMimeGuess($declared, $filename) === 'application/pdf') {
-			return 'pdf';
-		}
-		if (DocumentText::canPreview($declared, $filename)) {
-			return 'text';
-		}
-		$mime = DocumentText::normalizeMime($declared);
-		if (in_array($mime, self::PREVIEW_IMAGE_MIMES, true)) {
-			return 'image';
-		}
-		$ext = strtolower((string)pathinfo((string)$filename, PATHINFO_EXTENSION));
-		return isset(self::PREVIEW_IMAGE_EXTENSIONS[$ext]) ? 'image' : null;
+		return $v > 0 ? $v : FilePreview::MAX_BYTES;
 	}
 
 	/**
@@ -2363,8 +2310,8 @@ class MailboxService {
 				'content_type' => $declared,
 				'size_bytes'   => intval($r['ima_size_bytes']),
 				// What the Preview button offers, if anything: 'text', 'image',
-				// or null. See previewKind().
-				'preview_kind' => self::previewKind($declared, $filename),
+				// or null.
+				'preview_kind' => FilePreview::kindFor($declared, $filename),
 			);
 		}
 		return $by_msg;

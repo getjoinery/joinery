@@ -8,6 +8,8 @@
  * The page's #drive-config and #drive-initial JSON blocks carry its settings and
  * first listing.
  *
+ * @version 1.7 - a file is read in the page (JoineryFilePreview): an eye on each file that can be shown and a pencil on
+ *   each an opener edits; clicking a file with no opener previews it, and one that cannot be shown downloads
  * @version 1.6 - the file's owner deletes old versions from the version history, one or all, after a confirm
  * @version 1.5 - an encrypted file's stored bytes are held to their recorded length and hash before it is opened (S101)
  * @version 1.4 - an encrypted file's windows show its real name (B659); a person no longer shared with is said so, not "no member found" (S45)
@@ -245,6 +247,7 @@
 			fileKeyFor(it).then(function (entry) {
 				it._name = entry.meta.name || it.name;
 				it._mime = entry.meta.mime || '';
+				fillTools(row.querySelector('.drv-item-tools'), it);
 				var nameEl = row.querySelector('.drv-item-name');
 				if (nameEl) nameEl.textContent = it._name;
 				// The listing's size is the ciphertext the server holds; the
@@ -270,6 +273,7 @@
 	// (zeroed), the decrypted names and thumbnails. The list redraws as the
 	// locked placeholders it started as, without asking to unlock again.
 	function wipeDecrypted() {
+		if (shownEncrypted) { shownEncrypted.close(); shownEncrypted = null; }
 		Object.keys(fkCache).forEach(function (id) {
 			var e = fkCache[id];
 			if (e && e.fkBytes && e.fkBytes.fill) e.fkBytes.fill(0);
@@ -348,6 +352,12 @@
 		else meta.textContent = fmtDate(it.create_time);
 		row.appendChild(meta);
 
+		if (it.entity_type === 'file') {
+			var tools = el('div', 'drv-item-tools jy-fp-tools');
+			fillTools(tools, it);
+			row.appendChild(tools);
+		}
+
 		if (it.entity_type === 'file' && state.view !== 'trash' && state.view !== 'source') {
 			var star = el('button', 'drv-star' + (it.starred ? '' : ' off'));
 			star.type = 'button';
@@ -367,6 +377,30 @@
 		row.onclick = function () { activate(it); };
 		row.oncontextmenu = function (e) { e.preventDefault(); openMenu(e, it); };
 		return row;
+	}
+
+	// The eye and the pencil: read it here, or open it where it can be edited.
+	// Filled again once an encrypted file is opened, which is when its name and
+	// type are known.
+	function fillTools(box, it) {
+		if (!box) return;
+		box.innerHTML = '';
+		if (previewKind(it)) {
+			var eye = JoineryFilePreview.tool('eye', 'Preview', shownName(it));
+			eye.onclick = function (e) { e.stopPropagation(); openPreview(it); };
+			box.appendChild(eye);
+		}
+		var op = state.view === 'trash' ? null : (openerOf(it) || (it.open_with || [])[0]);
+		if (!op) return;
+		var pencil = JoineryFilePreview.tool('pencil', op.label, shownName(it));
+		if (op.url) {
+			pencil.onclick = function (e) { e.stopPropagation(); window.location.href = op.url; };
+		} else {
+			pencil.setAttribute('aria-disabled', 'true');
+			pencil.title = op.explain;
+			pencil.onclick = function (e) { e.stopPropagation(); toast(op.explain); };
+		}
+		box.appendChild(pencil);
 	}
 
 	function renderMeter() {
@@ -430,26 +464,80 @@
 		if (it.entity_type === 'folder') {
 			if (state.view === 'trash') return; // trashed folders are not browsable
 			openFolder(it.id);
-		} else if (state.view !== 'trash' && openerUrl(it)) {
+		} else if (state.view !== 'trash' && openerOf(it)) {
 			// Something can open it here: go there, the way a document opens in
-			// any online drive. Download stays in the menu.
-			window.location.href = openerUrl(it);
-		} else if (it.encrypted) {
-			downloadEncrypted(it);
-		} else if (it.protection_level === 'private' || it.requires_window) {
-			openSealed(it);
+			// any online drive. Preview and Download stay in the menu.
+			window.location.href = openerOf(it).url;
+		} else if (it.encrypted && state.view !== 'trash') {
+			// What it is shows once it is opened.
+			fileKeyFor(it).then(function (entry) {
+				it._name = entry.meta.name || it.name;
+				it._mime = entry.meta.mime || '';
+				if (previewKind(it)) openPreview(it); else downloadEncrypted(it);
+			}).catch(function (e) { toast(e.message || 'Could not decrypt file.', e); });
+		} else if (previewKind(it)) {
+			openPreview(it);
 		} else {
-			if (it.download_url) window.open(it.download_url, '_blank');
+			downloadItem(it);
 		}
 	}
 
 	// The first opener that can open this file now, or null.
-	function openerUrl(it) {
+	function openerOf(it) {
 		var list = it.open_with || [];
 		for (var i = 0; i < list.length; i++) {
-			if (list[i].url) return list[i].url;
+			if (list[i].url) return list[i];
 		}
 		return null;
+	}
+
+	// ---- preview -----------------------------------------------------------
+
+	// What the preview window can show this file as, or null. The listing says
+	// for a file the server can read; an encrypted one is known here, once it
+	// has been opened.
+	function previewKind(it) {
+		if (it.entity_type !== 'file' || state.view === 'trash') return null;
+		if (!it.encrypted) return it.preview_kind || null;
+		return it._name ? JoineryFilePreview.kindFor(it._mime, it._name) : null;
+	}
+
+	var shownEncrypted = null; // the open preview of an encrypted file, closed when the vault locks
+
+	function openPreview(it) {
+		var op = openerOf(it);
+		var file = {
+			id: it.id, name: shownName(it), size: it.size, kind: previewKind(it), url: it.download_url,
+			sealed: it.protection_level === 'private' || !!it.requires_window,
+			edit: op ? { label: op.label, url: op.url } : null
+		};
+		// A sealed file's download needs the vault open; any other is its address.
+		if (it.encrypted || file.sealed) file.download = function () { downloadItem(it); };
+		if (!it.encrypted) { JoineryFilePreview.open(JoineryFilePreview.serverFile(file)); return; }
+		var meta = (fkCache[it.id] || { meta: {} }).meta;
+		if (typeof meta.size === 'number') file.size = meta.size;
+		file.onDevice = true;
+		file.bytes = function () { return decryptedBytes(it); };
+		file.text = async function () {
+			var out;
+			// Refused from its recorded size, before it is fetched or opened.
+			if (file.size > CFG.previewMaxBytes) {
+				out = { status: 'too_large' };
+			} else {
+				out = await JoineryDocText.read(await decryptedBytes(it), it._mime, file.name,
+					{ maxBytes: CFG.previewMaxBytes, maxChars: CFG.previewMaxChars });
+			}
+			out.size_bytes = file.size;
+			return out;
+		};
+		shownEncrypted = JoineryFilePreview.open(file);
+	}
+
+	/** An encrypted file's plaintext, opened in this browser. */
+	async function decryptedBytes(it) {
+		var entry = await fileKeyFor(it);
+		var buf = await storedBytes(it, fetchByLink);
+		return new Uint8Array(await DC.decryptContent(buf, entry.fkKey, entry.meta.cid));
 	}
 
 	// The one action every file has, whatever custody it is under.
@@ -519,9 +607,7 @@
 		try {
 			var entry = await fileKeyFor(it);
 			toast('Decrypting ' + (entry.meta.name || 'file') + '…');
-			var buf = await storedBytes(it, fetchByLink);
-			var plain = await DC.decryptContent(buf, entry.fkKey, entry.meta.cid);
-			var blob = new Blob([plain], { type: entry.meta.mime || 'application/octet-stream' });
+			var blob = new Blob([await decryptedBytes(it)], { type: entry.meta.mime || 'application/octet-stream' });
 			var url = URL.createObjectURL(blob);
 			var a = document.createElement('a');
 			a.href = url; a.download = entry.meta.name || 'download';
@@ -779,7 +865,8 @@
 			opts.push(['Restore', function () { doRestore(it); }]);
 			opts.push(['Delete forever', function () { confirmDelete(it); }, true]);
 		} else if (state.view === 'source') {
-			// Another feature's file: Drive can hand it over, nothing more.
+			// Another feature's file: Drive can show it and hand it over, nothing more.
+			if (previewKind(it)) opts.push(['Preview', function () { openPreview(it); }]);
 			opts.push(['Download', function () { downloadItem(it); }]);
 		} else {
 			// What can open it, above Download. One that cannot right now shows
@@ -788,6 +875,7 @@
 				if (op.url) opts.push([op.label, function () { window.location.href = op.url; }]);
 				else opts.push([op.label, null, false, op.explain]);
 			});
+			if (previewKind(it)) opts.push(['Preview', function () { openPreview(it); }]);
 			if (it.entity_type === 'file') opts.push(['Download', function () { downloadItem(it); }]);
 			if (it.entity_type === 'folder') opts.push(['Download as zip', function () { downloadFolder(it); }]);
 			opts.push(['Rename', function () { openRename(it); }]);

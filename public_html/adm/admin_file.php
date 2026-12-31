@@ -55,8 +55,9 @@
 
 			<!-- File Information Card -->
 			<div class="card mb-3">
-				<div class="card-header bg-body-tertiary">
+				<div class="card-header bg-body-tertiary d-flex justify-content-between align-items-center">
 					<h5 class="mb-0">File Information</h5>
+					<?php echo FilePreview::buttons($file, $session, true); ?>
 				</div>
 				<div class="card-body">
 					<table class="table table-borderless mb-0" style="font-size: 0.875rem;">
@@ -228,6 +229,7 @@
 	</div>
 
 	<?php
+	echo FilePreview::tags();
 	$page->admin_footer();
 ?>
 

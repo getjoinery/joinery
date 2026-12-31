@@ -7,6 +7,7 @@
  *   ceremony       the protection change's checklist and submit gating, with
  *                  the domain's current level and add-ons.
  *
+ * @version 1.4 - choosing Fortress with the mail vault already open saves on the first press
  * @version 1.3 - the passkey prompt is JoineryPasskeys.confirming(), which names the passkeys that can answer
  * @version 1.2 - an unfinished checklist holds back Save, never the checklist's own fix buttons
  * @version 1.1 - the passkey confirmation calls go through joineryApi.post
@@ -29,7 +30,11 @@ if (CFG.fortress_gate) {
 		var submitter = e.submitter || null;
 		JoinerySealed.session('mail', { reason: 'to make the key Fortress mail is sealed to' }).then(function () {
 			opened = true;
-			form.requestSubmit(submitter && submitter.form === form ? submitter : undefined);
+			// A task later: a vault already open answers inside this submit
+			// event, and the browser drops a requestSubmit() made there.
+			setTimeout(function () {
+				form.requestSubmit(submitter && submitter.form === form ? submitter : undefined);
+			}, 0);
 		}, function (err) {
 			// Nothing saved, the form stays as it was. A cancel needs no
 			// word; anything else says why the save did not go.

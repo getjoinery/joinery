@@ -1954,9 +1954,8 @@ class DocumentText {
 	// text is in the WordDocument stream, placed by the piece table (the Clx)
 	// in the 0Table or 1Table stream; each piece is cp1252 bytes or UTF-16
 	// code units. Pure byte arithmetic, no extension. The browser's reader
-	// (plugins/mailbox/assets/mailbox_doc_text.js) follows this function for
-	// function, and plugins/mailbox/tests/doc_text.mjs holds the two to the
-	// same text.
+	// (assets/js/document-text.js) follows this function for function, and
+	// tests/unit/document_text_browser.mjs holds the two to the same text.
 
 	/** windows-1252 bytes 0x80-0x9F as the WHATWG index maps them (a browser's table). */
 	const CP1252_HIGH = array(0x20AC, 0x0081, 0x201A, 0x0192, 0x201E, 0x2026, 0x2020, 0x2021,

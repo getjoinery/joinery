@@ -1,5 +1,7 @@
 /*
  * Mailbox Reader — vanilla-JS Gmail-style inbox over the scoped AJAX endpoints.
+ * @version 3.33 - the attachment preview is the site's one preview window (assets/js/file-preview.js);
+ *   Esc in an open <dialog> closes it alone, never the message under it
  * @version 3.32 - an end-to-end draft sent or deleted elsewhere says so too, where its saved files went with it
  * @version 3.31 - the line that says a message goes directly is shown for a message to one person only, and never left over
  *   from the compose before
@@ -2881,318 +2883,57 @@
 		say(missed.length ? (missed.length + ' could not be fetched; the zip names them in ' + DOWNLOAD_ALL_NOTE + '.') : '');
 	}
 
-	// Read an attachment WITHOUT opening it. Two shapes, and the difference is
-	// stated in the modal rather than glossed over:
-	//
-	//   text  — the endpoint returns the document's words and the modal writes
-	//           them with textContent. Nothing in the file is rendered, parsed
-	//           as markup, or fetched. A third of real PDFs land somewhere other
-	//           than "here is your text" (scanned, encrypted, oversized), so
-	//           each outcome gets its own sentence.
-	//
-	//   image — there is no text in a picture to pull out, so this one really is
-	//           decoded, by the browser's image decoder. It is still the smaller
-	//           exposure than the alternative it replaces, which is downloading
-	//           the file and opening it on your own computer. The bytes are
-	//           fetched through the same gated download endpoint and given an
-	//           image type here, so a sender's declared type never decides how
-	//           the response is treated.
-	//
-	//   pdf   — the pages are drawn as pictures by pdf.js in this tab
-	//           (JoineryPdfPages): no script, link or form field in the file
-	//           runs. Show text reads its words, also here. The bytes come the
-	//           same way as a picture's, so this is the one path on every level.
+	// Read an attachment WITHOUT opening it, in the preview window every file
+	// on the site is read in (JoineryFilePreview, assets/js/file-preview.js).
+	// This says where the bytes and the words come from: the gated download
+	// endpoint and mailbox/attachment_text, after an unlock where the vault is
+	// shut, or this browser on an end-to-end attachment (MailboxFortress).
 	function openAttachmentPreview(att, downloadUrl) {
-		var name = att.filename || 'attachment';
-		var isImage = att.preview_kind === 'image';
-		var isPdf = att.preview_kind === 'pdf' && !!window.JoineryPdfPages;
-		var overlay = el('div', 'mbx-modal-overlay');
-		var modal = el('div', 'mbx-modal mbx-preview-modal');
-		modal.appendChild(el('h3', 'mbx-modal-title', name));
-		var note = el('p', 'mbx-modal-help', isImage ? 'Loading the picture…' : (isPdf ? 'Opening the PDF…' : 'Reading…'));
-		modal.appendChild(note);
+		async function unlockFirst(say, meanwhile) {
+			say('Your vault is locked. Unlocking…');
+			if (!(await unlockVault())) {
+				throw JoineryFilePreview.told('Your vault is locked, so this attachment stays sealed.');
+			}
+			state.threadLocked = false;
+			say(meanwhile);
+		}
 
-		var pages = el('div', 'mbx-preview-pdf');
-		pages.hidden = true;
-		modal.appendChild(pages);
-		var pdfDoc = null, pdfView = null, pdfText = null, closed = false;
-
-		var pre = el('pre', 'mbx-preview-text');
-		pre.hidden = true;
-		modal.appendChild(pre);
-
-		var img = el('img', 'mbx-preview-image');
-		img.alt = name;
-		img.hidden = true;
-		modal.appendChild(img);
-		var blobUrl = null;
-
-		var actions = el('div', 'mbx-modal-actions');
-		var copy = el('button', 'mbx-action', 'Copy');
-		copy.type = 'button';
-		copy.disabled = true;
-		copy.addEventListener('click', function () {
-			var write = navigator.clipboard && navigator.clipboard.writeText
-				? navigator.clipboard.writeText(pre.textContent) : Promise.reject();
-			write.then(function () {
-				copy.textContent = 'Copied';
-				setTimeout(function () { copy.textContent = 'Copy'; }, 1500);
-			}).catch(function () { copy.textContent = 'Press Ctrl+C'; });
-		});
-		var download = el('a', 'mbx-action', 'Download');
-		download.href = downloadUrl;
-		download.target = '_blank';
-		download.rel = 'noopener';
-		// Same rule as the chip's own download link: on a locked thread, a plain
-		// GET would render the endpoint's raw refusal text — run the one-tap
-		// unlock ceremony instead, then open the download.
-		download.addEventListener('click', function (ev) {
-			if (att.fortress) { ev.preventDefault(); fortressDownload(att); return; }
-			if (!state.threadLocked) return; // unlocked / Standard — download directly
-			ev.preventDefault();
-			unlockVault().then(function (ok) {
-				if (ok) { state.threadLocked = false; window.open(download.href, '_blank', 'noopener'); }
-			});
-		});
-		var close = el('button', 'mbx-action mbx-primary', 'Close');
-		close.type = 'button';
-		close.addEventListener('click', function () { dismiss(); });
-		// A PDF opens on its pages; this switches to its words and back.
-		var toggle = el('button', 'mbx-action', 'Show text');
-		toggle.type = 'button';
-		toggle.disabled = true;
-		toggle.addEventListener('click', function () { showPdfText(!pages.hidden); });
-		if (isPdf) actions.appendChild(toggle);
-		// Copying a picture is not what the Copy button does — it copies the
-		// extracted text — so it is left out entirely rather than offered dead.
-		if (!isImage) actions.appendChild(copy);
-		actions.appendChild(download);
-		actions.appendChild(close);
-		modal.appendChild(actions);
-
-		overlay.appendChild(modal);
-		overlay.addEventListener('click', function (e) { if (e.target === overlay) dismiss(); });
-		document.body.appendChild(overlay);
-
-		// An end-to-end attachment's decrypted text or picture does not outlive
-		// the vault: a lock closes the modal.
+		// An end-to-end attachment's words or picture do not outlive the vault: a
+		// lock closes the window.
 		var offLock = (att.fortress && window.MailboxFortress && MailboxFortress.onLock)
-			? MailboxFortress.onLock(function () { dismiss(); }) : null;
+			? MailboxFortress.onLock(function () { preview.close(); }) : null;
 
-		// The blob URL holds the picture's bytes in memory until it is revoked,
-		// so every way out of this modal goes through here.
-		function dismiss() {
-			closed = true;
-			if (pdfView) { pdfView.destroy(); pdfView = null; }
-			if (pdfDoc) { pdfDoc.destroy(); pdfDoc = null; }
-			if (offLock) { offLock(); offLock = null; }
-			if (blobUrl) { URL.revokeObjectURL(blobUrl); blobUrl = null; }
-			document.removeEventListener('keydown', onKey);
-			closeModal(overlay);
-		}
-
-		function onKey(e) {
-			if (e.key !== 'Escape') return;
-			dismiss();
-		}
-		document.addEventListener('keydown', onKey);
-
-		// Columns and manifests need alignment; extracted prose is unreadable in
-		// a monospace column.
-		var MONOSPACE = { text: 1, xlsx: 1, archive: 1, xml: 1 };
-
-		var STATUS_NOTE = {
-			empty: 'This looks like a scanned document — there is no text layer to read. '
-				+ 'Download it to view the pages.',
-			secured: 'This document is password-protected or restricted, so its text cannot be read.',
-			failed: 'This file could not be read as text.',
-			too_large: 'This file is too large to preview. Download it to read it.'
-		};
-
-		function render(data) {
-			data = data || {};
-			if (data.locked) {
-				// A sealed attachment is a content action like any other: offer
-				// the one-tap ceremony, then ask again with the window open.
-				note.textContent = 'Your vault is locked. Unlocking…';
+		var preview = JoineryFilePreview.open({
+			name: att.filename || 'attachment',
+			size: att.size_bytes,
+			kind: att.preview_kind,
+			onDevice: !!att.fortress,
+			onClose: function () { if (offLock) offLock(); },
+			bytes: async function (say) {
+				if (att.fortress) return MailboxFortress.attachmentBytes(att);
+				// A sealed attachment needs an open window before the bytes exist
+				// to fetch: the endpoint answers with its refusal page otherwise.
+				if (state.threadLocked) await unlockFirst(say, 'Opening…');
+				return JoineryFilePreview.fetchBytes(downloadUrl);
+			},
+			text: async function (say) {
+				if (att.fortress) return MailboxFortress.attachmentText(att);
+				var ask = { attachment_id: String(att.id) };
+				var got = await apiV1(CFG.attachmentTextUrl, ask);
+				if (!got || !got.locked) return got;
+				await unlockFirst(say, 'Reading…');
+				return apiV1(CFG.attachmentTextUrl, ask);
+			},
+			// The chip's own rule: on a locked thread a plain GET would show the
+			// endpoint's refusal text, so the one-tap unlock runs first.
+			download: function () {
+				if (att.fortress) { fortressDownload(att); return; }
+				if (!state.threadLocked) { window.open(downloadUrl, '_blank', 'noopener'); return; }
 				unlockVault().then(function (ok) {
-					if (!ok) { note.textContent = 'Your vault is locked, so this attachment stays sealed.'; return; }
-					state.threadLocked = false;
-					note.textContent = 'Reading…';
-					load();
+					if (ok) { state.threadLocked = false; window.open(downloadUrl, '_blank', 'noopener'); }
 				});
-				return;
 			}
-			if (data.previewable === false) {
-				note.textContent = data.reason || 'This kind of file cannot be shown as text.';
-				return;
-			}
-			if (data.status !== 'ok') {
-				note.textContent = STATUS_NOTE[data.status] || 'This file could not be read as text.';
-				return;
-			}
-
-			pre.textContent = data.text || '';
-			pre.classList.toggle('mbx-preview-mono', !!MONOSPACE[data.category]);
-			pre.hidden = false;
-			copy.disabled = false;
-
-			var what = (data.category === 'archive') ? 'Contents' : 'Text only';
-			if (att.fortress) what = 'Text only, read on this device';
-			note.textContent = what + '. Nothing in this file is opened or run. '
-				+ fmtBytes(data.size_bytes)
-				+ (data.truncated ? ' — shown in part; the download has the rest.' : '.');
-		}
-
-		// Extensions to image types. The response's own Content-Type is not
-		// trusted for this: it is whatever the sender declared, and most real
-		// attachments declare octet-stream, which no browser will render.
-		var IMAGE_TYPES = {
-			png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif',
-			webp: 'image/webp', avif: 'image/avif', bmp: 'image/bmp'
-		};
-
-		function loadImage() {
-			// A sealed attachment needs an open window before the bytes exist to
-			// fetch — otherwise the endpoint answers with its refusal page and
-			// the picture would just fail to decode for the wrong reason.
-			if (state.threadLocked) {
-				note.textContent = 'Your vault is locked. Unlocking…';
-				unlockVault().then(function (ok) {
-					if (!ok) { note.textContent = 'Your vault is locked, so this attachment stays sealed.'; return; }
-					state.threadLocked = false;
-					note.textContent = 'Loading the picture…';
-					loadImage();
-				});
-				return;
-			}
-
-			// An end-to-end picture is ciphertext on the server; MailboxFortress
-			// fetches it and opens it here.
-			var fetched = att.fortress ? MailboxFortress.attachmentBlob(att)
-				: fetch(downloadUrl, { credentials: 'same-origin' }).then(function (res) {
-				var type = res.headers.get('content-type') || '';
-				// The download endpoint renders an HTML page for its own refusals
-				// (no access, no longer available) rather than failing the request.
-				if (!res.ok || /text\/html/i.test(type)) {
-					throw new Error('This picture could not be loaded.');
-				}
-				return res.blob();
-			});
-			fetched.then(function (blob) {
-				var ext = name.toLowerCase().split('.').pop();
-				var typed = (blob.type && blob.type.indexOf('image/') === 0)
-					? blob : new Blob([blob], { type: IMAGE_TYPES[ext] || 'image/png' });
-				blobUrl = URL.createObjectURL(typed);
-				img.onload = function () {
-					img.hidden = false;
-					note.textContent = 'The picture only — decoded as an image, and nothing else in '
-						+ 'the file is opened or run. ' + fmtBytes(att.size_bytes) + '.';
-				};
-				img.onerror = function () {
-					note.textContent = 'This file is not a picture your browser can show. '
-						+ 'Download it if you want to open it yourself.';
-				};
-				img.src = blobUrl;
-			}).catch(function (err) {
-				note.textContent = (err && err.message) || 'This picture could not be loaded.';
-			});
-		}
-
-		function load() {
-			// End-to-end: the server holds ciphertext, so the words are read
-			// here, from the bytes this browser opens (MailboxDocText).
-			if (att.fortress) {
-				MailboxFortress.attachmentText(att).then(render).catch(function (err) {
-					note.textContent = (err && err.message) || 'This attachment could not be read.';
-				});
-				return;
-			}
-			apiV1(CFG.attachmentTextUrl, { attachment_id: String(att.id) })
-				.then(render)
-				.catch(function (err) {
-					// The endpoint's own refusal is the useful sentence ("You do
-					// not have access to this mailbox"); the generic line is only
-					// for a request that never answered.
-					note.textContent = (err && err.message) || 'This attachment could not be read.';
-				});
-		}
-
-		// The PDF's plaintext bytes: opened here on Fortress, fetched through
-		// the download endpoint otherwise (after the unlock on a locked thread).
-		async function pdfBytes() {
-			if (att.fortress) return MailboxFortress.attachmentBytes(att);
-			if (state.threadLocked) {
-				note.textContent = 'Your vault is locked. Unlocking…';
-				if (!(await unlockVault())) throw new Error('Your vault is locked, so this attachment stays sealed.');
-				state.threadLocked = false;
-				note.textContent = 'Opening the PDF…';
-			}
-			var res = await fetch(downloadUrl, { credentials: 'same-origin' });
-			var type = res.headers.get('content-type') || '';
-			// The download endpoint renders an HTML page for its own refusals.
-			if (!res.ok || /text\/html/i.test(type)) throw new Error('This PDF could not be fetched.');
-			return new Uint8Array(await res.arrayBuffer());
-		}
-
-		function pagesNote() {
-			note.textContent = (pdfDoc.count === 1 ? '1 page' : pdfDoc.count + ' pages')
-				+ ', drawn as pictures' + (att.fortress ? ' on this device' : '')
-				+ '. Nothing in this file is run, and its links do not open. '
-				+ fmtBytes(att.size_bytes) + '.';
-		}
-
-		async function loadPdf() {
-			try {
-				var doc = await JoineryPdfPages.open(await pdfBytes());
-				if (closed) { doc.destroy(); return; }
-				pdfDoc = doc;
-				pages.hidden = false;
-				pdfView = await doc.mount(pages);
-				if (closed) return;
-				pagesNote();
-				toggle.disabled = false;
-			} catch (err) {
-				if (closed) return;
-				pages.hidden = true;
-				var why = (err && err.name === 'PasswordException')
-					? 'This PDF is password-protected, so its pages cannot be shown.'
-					: ((err && /vault|fetched/i.test(err.message || '')) ? err.message
-						: 'This file could not be opened as a PDF. Download it if you want to open it yourself.');
-				note.textContent = why;
-			}
-		}
-
-		function showPdfText(on) {
-			pages.hidden = on;
-			pre.hidden = !on || !pre.textContent;
-			copy.disabled = !on || !pre.textContent;
-			toggle.textContent = on ? 'Show pages' : 'Show text';
-			if (!on) { pagesNote(); if (pdfView) pdfView.redraw(); return; }
-			if (pdfText) { note.textContent = pdfText; return; }
-			note.textContent = 'Reading…';
-			pdfDoc.text().then(function (got) {
-				if (closed) return;
-				if (!got.text) {
-					pdfText = 'There are no words to read in this PDF: it looks like a scanned '
-						+ 'document. Show pages to see it.';
-				} else {
-					pre.textContent = got.text;
-					pre.classList.remove('mbx-preview-mono');
-					pre.hidden = !pages.hidden;
-					pdfText = 'Text only' + (att.fortress ? ', read on this device' : '')
-						+ '. Nothing in this file is run.'
-						+ (got.truncated ? ' Shown in part; the download has the rest.' : '');
-				}
-				// Still on the text view (pages hidden) when the words arrive.
-				if (pages.hidden) { note.textContent = pdfText; copy.disabled = !pre.textContent; }
-			}).catch(function () {
-				pdfText = 'The words in this PDF could not be read.';
-				if (pages.hidden) note.textContent = pdfText;
-			});
-		}
-
-		if (isImage) loadImage(); else if (isPdf) loadPdf(); else load();
+		});
 	}
 
 	// ---- Open a copy in the editor (Drive's opener offers) ----
@@ -6954,8 +6695,9 @@
 		// the conversation, then the selection.
 		document.addEventListener('keydown', function (e) {
 			if (e.key !== 'Escape') return;
-			// An open modal owns Esc: it closes itself, and nothing under it moves.
-			if (document.querySelector('.mbx-modal-overlay')) return;
+			// An open modal owns Esc: it closes itself, and nothing under it moves. A
+			// <dialog> is one too (the preview window, an unlock prompt).
+			if (document.querySelector('.mbx-modal-overlay, dialog[open]')) return;
 			var open = document.querySelector(
 				'.mbx-kebab-menu:not([hidden]), .mbx-folder-panel:not([hidden]), .mbx-select-panel:not([hidden])');
 			if (open) {

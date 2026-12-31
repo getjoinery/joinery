@@ -60,9 +60,10 @@
  * Refuses without the `debug` setting: it makes an admin account, so it never
  * runs on production.
  *
+ * @version 1.8 - deliver-docs reads its documents from tests/unit/fixtures/doc_text
  * @version 1.7 - the handoff names the site (base), so walk_vault.js signs in where the account was made; create marks the user past the setup wizard (markPastOnboarding: dismissed was not enough, every
  *   step must be seen); deliver-docs (a .docx, an .xlsx, a Word 97 .doc and a PDF): one message carrying a Word file, a workbook and a PDF (the mail reader's
- *   document preview and Open in editor walks), from plugins/mailbox/tests/fixtures/doc_text
+ *   document preview and Open in editor walks)
  * @version 1.6 - add-rule --forward also confirms the destination, as its owner following the link would
  * @version 1.5 - approve-device hands over the X-Wing seed itself, as the browser does; deliver-relay
  *   stands in a relay at SEALS_POST_QUANTUM (post_quantum_sealing WP5/WP6)
@@ -150,7 +151,7 @@ function walk_extra_parts(string $word, int $extra): string {
 
 /** One message with report.docx, budget.xlsx, a Word 97 .doc and a PDF attached, declared octet-stream as most senders do. */
 function walk_deliver_docs(string $address, string $tag): void {
-	$dir = PathHelper::getIncludePath('plugins/mailbox/tests/fixtures/doc_text');
+	$dir = PathHelper::getIncludePath('tests/unit/fixtures/doc_text');
 	$mid = '<walk-docs-' . bin2hex(random_bytes(6)) . '@elsewhere.example>';
 	$lines = array(
 		'From: "Walk Sender" <sender@elsewhere.example>', 'To: ' . $address, 'Subject: Documents ' . $tag,

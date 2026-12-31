@@ -228,7 +228,8 @@
 		// One call decides thumbnail-or-icon, and degrades to the icon if the
 		// thumbnail turns out not to load — see File::thumbnail_html().
 		array_push($rowvalues, Markup::of($file->thumbnail_html('avatar', 'jy-file-thumb')));
-		array_push($rowvalues, Markup::format('<a href="/admin/admin_file?fil_file_id=%d">%s</a> %s', (int)$file->key, $file->get('fil_title'), $deleted));
+		array_push($rowvalues, Markup::format('<a href="/admin/admin_file?fil_file_id=%d">%s</a> %s %s', (int)$file->key, $file->get('fil_title'), $deleted,
+			Markup::of(FilePreview::buttons($file, $session))));
 		array_push($rowvalues, $file->get('fil_type'));
 
 		array_push($rowvalues,  LibraryFunctions::convert_time($file->get('fil_create_time'), "UTC", $session->get_timezone()));
@@ -240,6 +241,7 @@
 	$page->endtable($pager);
 	echo '</div>'; // .jy-files-pane
 	echo '</div>'; // #jyFilesBrowser
+	echo FilePreview::tags();
 ?>
 <script src="/assets/js/file-browser.js?v=<?php echo @filemtime(PathHelper::getIncludePath('assets/js/file-browser.js')) ?: '1'; ?>"></script>
 <?php

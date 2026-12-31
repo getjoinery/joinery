@@ -548,12 +548,34 @@ each creator as `{key, label, action, params}`, or `{key, label, explain}` when
 it cannot create there; a creator whose `available` returns anything else is
 left out.
 
-In the page, clicking a file goes to its first opener's `url` in the same tab
-(a file with none downloads, as before); the ⋯ menu lists each opener above
-Download, an `explain` one greyed with its reason; and with any creator
+In the page, clicking a file goes to its first opener's `url` in the same tab; a
+file with none is previewed (below), and one that cannot be shown downloads. The
+row's pencil goes to the opener too, greyed with the reason when there is only an
+`explain`; the ⋯ menu lists each opener above Preview and Download; and with any creator
 registered the toolbar's New folder button becomes a New menu — Folder, then
 each creator, which asks for a name, calls its action and goes to the `url` it
-returns. With no plugin registered, the page is unchanged.
+returns.
+
+### Reading a file in the page
+
+A file that can be shown has an eye on its row and **Preview** in its ⋯ menu. Both open
+the site's preview window ([Document Text](document_text.md#the-preview-window)): a PDF's
+pages, a picture, or a document's words. `drive_list` says which as `preview_kind` (`pdf`,
+`image` or `text`; absent when there is none). The exports a sync client reads carry no
+such field. Nothing is previewed in Trash, and a file another feature stored previews but
+has no pencil.
+
+- **Standard:** the bytes come from the file's own address and the words from `file_text`.
+- **Private:** the same, inside the owner's unlock window. With the vault shut the window
+  offers the unlock first, and an open preview closes when the vault locks.
+- **Fortress:** opened and read in the browser; nothing goes to the server. The eye
+  appears once the file's name has been opened on this device, and the preview closes when
+  the vault locks.
+
+The admin Files pages (`/admin/admin_files`, `/admin/admin_file`) carry the same eye, for
+files from every source. The pencil is there only on a Drive file the admin owns or was
+given, since the editor refuses anyone else. A member's Private or Fortress file has no eye
+there: only its owner's vault opens it.
 
 ## Downloading a folder
 

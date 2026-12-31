@@ -16,6 +16,7 @@
  * Delete the handoff file afterwards (walk_fixture.php also drops one older
  * than five minutes).
  *
+ * @version 1.4 - the recovery codes come in a dialog whose Done waits for a download: downloads them, unread, first
  * @version 1.3 - signs in at the handoff's site (base), not a fixed address; an account the site holds at its
  *   second-factor page before any other opens is proved by the passkey step instead: adding a passkey
  *   asks for the fixture's own password, which another account's session refuses, and the name is
@@ -125,11 +126,22 @@ async (page) => {
 		await ack.click();
 		await page.waitForTimeout(8000);
 	}
-	const done = page.locator('main').getByRole('button', { name: 'Done' });
-	if (await done.count()) {
-		await done.click();
-		await page.waitForTimeout(4000);
+	// Done opens once the codes are downloaded; the file is dropped unread.
+	const codes = page.getByRole('button', { name: 'Download codes' });
+	if (await codes.count()) {
+		const saved = page.waitForEvent('download', { timeout: 5000 }).catch(() => null);
+		await codes.last().click();
+		const file = await saved;
+		if (file) await file.delete().catch(() => {});
+		await page.waitForTimeout(500);
 	}
+	const done = page.getByRole('button', { name: 'Done' });
+	if (await done.count()) {
+		await done.last().click();
+		await page.waitForTimeout(5000);
+	}
+	await page.goto(base + '/profile/security');
+	await page.waitForTimeout(3000);
 	const status = await page.evaluate(() => {
 		const m = document.body.innerText.replace(/\s+/g, ' ').match(/Encrypted Vault.{0,60}?Status: (\w+)/);
 		return m ? m[1] : null;

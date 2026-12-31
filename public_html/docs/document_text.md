@@ -173,7 +173,7 @@ An answer that is not a plain `type/subtype` is `application/octet-stream`: unkn
 | `ics` | a calendar invite, as a readable event summary |
 | `archive` | ZIP — a **manifest** of entry names, sizes and dates. Nothing inside is decompressed |
 
-The office formats need no dependency at all: OOXML, OpenDocument and EPUB are ZIP plus XML, and `zip`, `dom` and `libxml` are already loaded. A Word 97-2003 `.doc` is read with byte arithmetic alone: its compound file (a small FAT file system) is walked with every sector chain bounded by the file's sector count and stopped on a revisit, and its piece table may claim no more characters than its text stream has bytes. An encrypted `.doc` is `secured`; Word 95 and older fail. The mailbox's browser reader (`mailbox_doc_text.js`) follows `docText()` function for function, held to it by `plugins/mailbox/tests/doc_text_gate.sh` over real Word files from Apache POI's test data.
+The office formats need no dependency at all: OOXML, OpenDocument and EPUB are ZIP plus XML, and `zip`, `dom` and `libxml` are already loaded. A Word 97-2003 `.doc` is read with byte arithmetic alone: its compound file (a small FAT file system) is walked with every sector chain bounded by the file's sector count and stopped on a revisit, and its piece table may claim no more characters than its text stream has bytes. An encrypted `.doc` is `secured`; Word 95 and older fail. The browser's reader (`assets/js/document-text.js`) follows `docText()` function for function, held to it by `tests/unit/document_text_browser_gate.sh` over real Word files from Apache POI's test data.
 
 **Not read, deliberately:** legacy binary Excel and PowerPoint (`.xls`, `.ppt`), Outlook `.msg`, iWork, `.7z`/`.rar`, and encrypted databases like `.kdbx`. Each of the first four needs a reader the platform does not have; the last is encrypted and correctly unreadable. No text is read out of an image — there is no OCR anywhere on the platform.
 
@@ -211,11 +211,32 @@ Two rules make the container formats safe to accept. `resolveUploadMime()` consu
 
 `fetch_url` downloads a page in the pool with every URL checked, converts the charset, and hands the body to `FetchUrlReader`; the DOM walk, the reader-mode escalation and the full-page flatten all run in the jail.
 
+### The preview window
+
+Every file a person can read in the page opens in one window: `JoineryFilePreview` (`assets/js/file-preview.js`), used by the mail reader's attachments, by Drive, and by the admin Files pages. A PDF opens on its pages, drawn as pictures in the browser by pdf.js, with **Show text** for its words. A picture is decoded by the browser's image decoder, its bytes given an image type there. Everything else is shown as its words, written as text: nothing in the file is rendered, run or fetched. The window says which of these it is doing, and each way a document can fail to give words (scanned, protected, too large, damaged) has its own sentence.
+
+`FilePreview` (`includes/FilePreview.php`) holds the rules on the server:
+
+```php
+FilePreview::kindFor($declared_type, $filename);       // 'pdf' | 'text' | 'image' | null
+FilePreview::kindForFile($file, $user_id);             // the same for a stored File, null where this person cannot be shown it
+FilePreview::buttons($file, $session, $labelled);      // the eye and the pencil for a page the server draws
+FilePreview::tags($on_device);                         // the scripts and stylesheet, once per page
+```
+
+`kindFor()` decides which button to offer, from the declared type and the filename; the extractor sniffs the bytes regardless. SVG is `text`, never `image`: it is markup.
+
+A stored file's words come from the API action `file_text` (`file_id`), which answers `{previewable, status, category, text, truncated, filename, size_bytes}`. Whoever may download the file may read its words, and nobody else: the gate is `File::is_viewable()`, and a file the caller may not see gets the answer a missing file gets. It refuses a file over `FilePreview::MAX_BYTES` from its recorded size, cuts the text at `FilePreview::MAX_CHARS`, and is throttled at 30 per five minutes per address. A Private file whose owner's vault is shut answers `{content_locked: true}`, and the window offers the unlock. Nothing is cached.
+
+A Fortress file is unreadable to the server, so its words are read on the device: `JoineryDocText` (`assets/js/document-text.js`) reads Word, Excel, PowerPoint, Word 97-2003, OpenDocument and the plain-text family out of the bytes the browser opened, following this class's readers under the same limits.
+
 ### mailbox
 
 The reader's Preview button calls `mailbox/attachment_text`, which gates on mailbox-grant scope exactly as the download endpoint does, applies `mailbox_preview_max_bytes`, throttles per IP, and hands the bytes here. A deliverability report is recognised and filed by `DeliverabilityReportIngest`, which never opens the attachment: `DeliverabilityReportParser` does, in the jail, and answers with the record. The thread list's HTML-only previews and the search index's HTML bodies go through `MailboxHtmlSanitizer::toReadableTextMany()`, one subprocess per page or per chunk of a fold. See the [Mailbox plugin overview](../plugins/mailbox/docs/overview.md).
 
 ## Tests
+
+`tests/functional/drive/file_preview_test.php` covers which files offer a preview and who may read a stored file's words. `tests/unit/document_text_browser_gate.sh` holds the browser reader's output to the server's over `tests/unit/fixtures/doc_text/` (rebuilt from PHP with `node tests/unit/document_text_browser.mjs --write`).
 
 `tests/unit/document_text_test.php` (safe tier). Fixtures are generated at run time by `tests/fixtures/documents/generate_fixtures.php`, so the suite carries no binary blobs and each fixture's tricky bit stays visible in source: the `sharedStrings` indirection, the RTF `\info` group, the XML that tries to read `/etc/passwd`, the 61KB zip that expands to 60MB. Its last sections exercise `parseWith()`/`parseWithMany()` through `JailProbeParser`, a fixture class that reports what the subprocess can do, and — where the launcher is installed — prove the fence from inside: the uid, no socket, no fork, no write into the tree, no read of the site config, staging `0600`. Two more sections cover a handler's declared folders (each refused shape of declaration, and from inside the fence that only the declaring handler reads the folder) and `runTool()` handing a program a file (each launcher age, the caller's own file, the sweep).
 

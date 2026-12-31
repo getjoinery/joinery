@@ -1711,7 +1711,7 @@ the unlock on a locked Private thread; opened on the device on Fortress), so a P
 previews the same way on every level, Fortress included. A scanned PDF has pages and no
 words, and says so.
 
-**A picture gets the other kind of preview.** There is no text inside a photo to pull out, so an image attachment opens as the picture itself — the one preview that really is decoded, by the browser's image decoder. It is offered because the alternative it replaces is worse: downloading the file and opening it on your own computer. The modal says so plainly rather than repeating the text preview's promise. The bytes come through the same gated download endpoint and are given an image type in the browser, so a sender's declared type never decides how the response is treated, and a file that is not really a picture simply fails to decode. SVG is deliberately not in this path: it is markup wearing an image's name, and it previews as text. Which kind of preview an attachment gets — `pdf`, `text`, `image`, or none — is `MailboxService::previewKind()`, and the reader carries it as `preview_kind` on each attachment. On a protected mailbox the bytes
+**A picture gets the other kind of preview.** There is no text inside a photo to pull out, so an image attachment opens as the picture itself — the one preview that really is decoded, by the browser's image decoder. It is offered because the alternative it replaces is worse: downloading the file and opening it on your own computer. The modal says so plainly rather than repeating the text preview's promise. The bytes come through the same gated download endpoint and are given an image type in the browser, so a sender's declared type never decides how the response is treated, and a file that is not really a picture simply fails to decode. SVG is deliberately not in this path: it is markup wearing an image's name, and it previews as text. Which kind of preview an attachment gets — `pdf`, `text`, `image`, or none — is [`FilePreview::kindFor()`](../../../docs/document_text.md#the-preview-window), and the reader carries it as `preview_kind` on each attachment. On a protected mailbox the bytes
 are sealed, so a locked vault answers `{locked:true}` and the modal offers the one-tap
 unlock. Nothing is cached: extracted text from a sealed message is exactly as sensitive
 as the sealed body, and re-reading costs milliseconds.
@@ -2180,13 +2180,13 @@ that tab (docs/sealed_vault.md § Sessions and the lock).
 
 **A Fortress attachment's text preview is read on the device.** The server holds only
 ciphertext, so `mailbox/attachment_text` refuses a Fortress attachment, and the eye
-button on one is the browser's: `MailboxDocText` (`mailbox_doc_text.js`, loaded with the
+button on one is the browser's: `JoineryDocText` (`assets/js/document-text.js`, loaded with the
 Fortress scripts) reads Word, Excel and PowerPoint (OOXML), Word 97-2003 (`.doc`), OpenDocument and the plain-text
 family out of the bytes `MailboxFortress.attachmentBytes()` opened, and
 `MailboxFortress.attachmentText()` hands the reader the same answer shape the endpoint
 gives. Each format's reader follows `DocumentText`'s line for line, under the same limits
 (12 MiB per zip entry counted as it inflates, 40 MiB in all, 200:1 above 1 MiB, 400
-parts, 50 sheets; `MailboxService::previewMaxBytes()` and `PREVIEW_MAX_CHARS`, sent in the
+parts, 50 sheets; `MailboxService::previewMaxBytes()` and `FilePreview::MAX_CHARS`, sent in the
 reader config as `previewMaxBytes` and `previewMaxChars`). Its XML reader refuses any
 `<!DOCTYPE`; an encrypted zip entry or an OLE file (a password-protected Office document)
 reads as secured. PDF, RTF, HTML, saved emails, calendar files, EPUB and zip listings are
@@ -2200,8 +2200,8 @@ an office program writes reads differently. Trimming and the character cap walk 
 text once, so no whitespace run a sender chooses costs more than its length. The modal
 says "Text only, read on this device", sends nothing anywhere, refuses a part over the
 limit from its recorded size before fetching it, and closes when the vault locks.
-`plugins/mailbox/tests/doc_text_gate.sh` holds the browser reader's output to the
-server's over `plugins/mailbox/tests/fixtures/doc_text/` (rebuilt from PHP with `node doc_text.mjs --write`).
+`tests/unit/document_text_browser_gate.sh` holds the browser reader's output to the
+server's over `tests/unit/fixtures/doc_text/` (rebuilt from PHP with `node tests/unit/document_text_browser.mjs --write`).
 
 **Search** runs in the browser. Each browser builds a sealed word index of the
 owner's Fortress mail once, in IndexedDB (`jy_mailsearch_{user_id}`), and afterwards

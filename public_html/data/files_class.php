@@ -62,6 +62,7 @@ interface FileRemote {
  * File — uploaded file records: storage (local/cloud), visibility, resizing,
  * serving gates, and signed URLs (docs/file_signed_urls.md).
  *
+ * @version 1.31 - read_plain_bytes(): a file's opened bytes in memory, for reading its words
  * @version 1.30.2 - level_moved(): whether a check of a copy handed it another level or key wrapping than it
  *                   was loaded with (card 439)
  * @version 1.30.1 - a file's type is marked for the AI as its sender's word
@@ -853,6 +854,63 @@ public static function get_by_name($name, $search_deleted = false) {
 		}
 		$blob = $this->_blob();
 		return $blob ? $blob->read_bytes($size_key) : null;
+	}
+
+	/**
+	 * This file's original as whoever may read it sees it: a sealed file's bytes
+	 * opened by what opens its source (the hooks serve_from_path() serves
+	 * through), inside its owner's unlock window; any other file's as stored.
+	 * The whole file is held in memory, so the caller bounds the size first
+	 * (plain_size_bytes()).
+	 *
+	 * Null when the bytes cannot be read, when what is stored is not the length
+	 * recorded for it, when who opens the source is not known right now, and
+	 * for a Fortress file, which only its owner's browser opens.
+	 *
+	 * This does NOT authorize — the caller gates with is_viewable() first.
+	 *
+	 * @throws VaultLockedException when it is sealed and the window is closed
+	 */
+	function read_plain_bytes(): ?string {
+		VaultUnlock::loadConsumerBootstraps(); // core's decrypt hooks (Drive) register lazily, at first use
+		$source = $this->get('fil_source');
+		if ($this->is_encrypted() || self::source_hook_unknown($source)) {
+			return null;
+		}
+		$stored = $this->read_bytes();
+		$blob = $this->_blob();
+		if ($stored === null || !$blob) {
+			return null;
+		}
+		if ((string)$blob->get('fbb_sha256') !== '' && strlen($stored) !== (int)$blob->get('fbb_size_bytes')) {
+			error_log('File::read_plain_bytes: file ' . intval($this->key) . ' refused: its stored original is '
+				. strlen($stored) . ' bytes where ' . (int)$blob->get('fbb_size_bytes') . ' are recorded.');
+			return null;
+		}
+		$streamer = $this->resolve_streaming_decryptor('original');
+		if ($streamer === null) {
+			$decryptor = self::resolve_decrypt_hook($source);
+			return $decryptor ? call_user_func($decryptor, $stored, $this) : $stored;
+		}
+		// A streaming opener reads from a path. What is written there is the
+		// stored ciphertext; the plaintext stays in memory.
+		$path = tempnam(sys_get_temp_dir(), 'fil_sealed_');
+		if ($path === false) {
+			return null;
+		}
+		try {
+			if (file_put_contents($path, $stored) !== strlen($stored)) {
+				return null;
+			}
+			unset($stored);
+			$streamer->prepare($path);
+			$streamer->plainSize($path); // refuses a container cut short
+			$plain = '';
+			$streamer->stream($path, function ($piece) use (&$plain) { $plain .= $piece; });
+			return $plain;
+		} finally {
+			@unlink($path);
+		}
 	}
 
 	/**

@@ -2,6 +2,7 @@
 /**
  * Drive — member file storage page.
  *
+ * @version 1.10 - loads the preview window (FilePreview::tags()); each file row has room for its eye and pencil
  * @version 1.9 - version history rows hold their buttons together (the owner's Delete beside Restore)
  * @version 1.8 - loads the shared upload transport (assets/js/drive-upload.js)
  * @version 1.7 - the first listing and the settings are JSON blocks (no inline script)
@@ -27,6 +28,9 @@ $config = array(
 	'chunkBytes'        => (int)($page_vars['chunk_bytes'] ?? 8388608),
 	'userId'            => (int)SessionControl::get_instance()->get_user_id(),
 	'vaultScope'        => 'drive',
+	// An encrypted file's words are read in the browser, under the server preview's limits.
+	'previewMaxBytes'   => FilePreview::MAX_BYTES,
+	'previewMaxChars'   => FilePreview::MAX_CHARS,
 );
 
 // Dialog forms are FormWriter-built; drive.js intercepts submit and calls the API.
@@ -290,15 +294,18 @@ $new_file_fw   = $page->getFormWriter('drive_new_file', array('action' => '/driv
 .drv-items.drv-view-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:.75rem}
 .drv-item{display:flex;align-items:center;gap:.7rem;padding:.55rem .6rem;border-radius:8px;cursor:pointer;position:relative}
 .drv-item:hover{background:rgba(127,127,127,.10)}
-.drv-view-grid .drv-item{flex-direction:column;text-align:center;padding:1rem .5rem;border:1px solid rgba(127,127,127,.18)}
+.drv-view-grid .drv-item{flex-wrap:wrap;justify-content:center;align-content:flex-start;gap:.5rem;text-align:center;padding:1rem .5rem;border:1px solid rgba(127,127,127,.18)}
 .drv-item-icon{flex:0 0 auto;width:34px;height:34px;display:flex;align-items:center;justify-content:center;color:#5078ff}
-.drv-view-grid .drv-item-icon{width:56px;height:56px}
+.drv-view-grid .drv-item-icon{flex:0 0 100%;height:56px}
+.drv-view-grid .drv-item-icon:has(.drv-item-thumb){height:96px}
 .drv-item-thumb{width:34px;height:34px;object-fit:cover;border-radius:6px}
 .drv-view-grid .drv-item-thumb{width:100%;height:96px}
 .drv-item-name{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.drv-view-grid .drv-item-name{white-space:normal;word-break:break-word;font-size:.9rem}
+.drv-view-grid .drv-item-name{flex:0 0 100%;white-space:normal;word-break:break-word;font-size:.9rem}
 .drv-item-meta{flex:0 0 auto;font-size:.8rem;opacity:.65}
 .drv-view-grid .drv-item-meta{display:none}
+.drv-item-tools{flex:0 0 auto}
+.drv-item-tools:empty{display:none}
 .drv-star{background:transparent;border:0;cursor:pointer;color:#c9a227;padding:.2rem;line-height:0}
 .drv-star.off{color:rgba(127,127,127,.5)}
 .drv-item-more{background:transparent;border:0;cursor:pointer;padding:.25rem;line-height:0;opacity:.6}
@@ -344,10 +351,13 @@ $new_file_fw   = $page->getFormWriter('drive_new_file', array('action' => '/driv
 .drv-ceremony-dot[data-state=done]{background:#188038}
 .drv-ceremony-dot[data-state=error]{background:#b3261e}
 .drv-crumb-lock{opacity:.7}
-@media(max-width:720px){.drv-app{flex-direction:column}.drv-rail{position:static;width:100%;flex-basis:auto}.drv-nav{flex-direction:row;flex-wrap:wrap}}
+@media(max-width:720px){.drv-app{flex-direction:column}.drv-rail{position:static;width:100%;flex-basis:auto}.drv-nav{flex-direction:row;flex-wrap:wrap}.drv-main{width:100%}}
+/* On a phone the size and date stand under the name, so the row keeps its buttons. */
+@media(max-width:560px){.drv-view-list .drv-item{gap:.5rem}.drv-view-list .drv-item-name{padding-bottom:1rem}.drv-view-list .drv-item-meta{position:absolute;left:calc(1.1rem + 34px);bottom:.4rem;font-size:.72rem}}
 </style>
 
 <?php echo PageScript::json('drive-initial', $initial), PageScript::json('drive-config', $config); ?>
+<?php echo FilePreview::tags(true); ?>
 <script defer src="/assets/js/drive-crypto.js?v=<?php echo @filemtime(PathHelper::getIncludePath('assets/js/drive-crypto.js')) ?: '1'; ?>"></script>
 <script defer src="/assets/js/zip-writer.js?v=<?php echo @filemtime(PathHelper::getIncludePath('assets/js/zip-writer.js')) ?: '1'; ?>"></script>
 <script defer src="/assets/js/ceremony-batch.js?v=<?php echo @filemtime(PathHelper::getIncludePath('assets/js/ceremony-batch.js')) ?: '1'; ?>"></script>

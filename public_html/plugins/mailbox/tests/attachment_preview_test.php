@@ -144,7 +144,7 @@ section('Eligibility');
 // What the reader draws its button from — the SAME helper MailboxService uses,
 // so this tests production rather than a copy of it.
 $kind = function ($declared, $filename) {
-	return MailboxService::previewKind($declared, $filename);
+	return FilePreview::kindFor($declared, $filename);
 };
 
 check($kind('application/octet-stream', 'statement.pdf') === 'pdf',

@@ -24,7 +24,7 @@
  * reading it needs an open unlock window; a locked one returns {locked:true},
  * the same contract the body, source and draft reads use.
  *
- * @version 1.3.1 - its byte and character limits are MailboxService's, shared with the browser's Fortress preview
+ * @version 1.3.1 - its byte limit is MailboxService's and its character limit FilePreview's, shared with the browser's Fortress preview
  * @version 1.3.0 - an all-access viewer's preview from a message they hold no grant on is written down (MailboxReadAudit);
  *   the preview counts against the person's read budget (MailReadBudget)
  * @version 1.2.0 - a Fortress attachment is never previewed as text
@@ -146,7 +146,7 @@ function attachment_text_logic(array $input): LogicResult {
 		return $too_large();
 	}
 
-	$extract = DocumentText::extractBytes($bytes, $declared, MailboxService::PREVIEW_MAX_CHARS);
+	$extract = DocumentText::extractBytes($bytes, $declared, FilePreview::MAX_CHARS);
 	unset($bytes);
 
 	RequestLogger::log('mailbox_preview', 'attachment ' . $id, $extract['status'] === DocumentText::OK,

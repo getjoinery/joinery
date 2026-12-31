@@ -1,18 +1,18 @@
 <?php
 /**
- * Writes the document fixtures doc_text.mjs reads, and what the SERVER's reader
+ * Writes the document fixtures document_text_browser.mjs reads, and what the SERVER's reader
  * says each one holds.
  *
- * The browser's reader (assets/mailbox_doc_text.js) follows DocumentText's
+ * The browser's reader (assets/js/document-text.js) follows DocumentText's
  * office and text readers line for line; the PHP is the reference. This builds
  * one file per shape into fixtures/doc_text/ and records
  * DocumentText::extractBytes()'s answer for each in expected.json, plus
  * DocumentText::canPreview() for every extension the browser reader takes or
- * refuses in can_preview.json. doc_text.mjs then requires the browser's answer
+ * refuses in can_preview.json. document_text_browser.mjs then requires the browser's answer
  * to equal the server's, file by file.
  *
- * Run by `node plugins/mailbox/tests/doc_text.mjs --write`; directly:
- *   php plugins/mailbox/tests/lib/doc_text_fixtures.php
+ * Run by `node tests/unit/document_text_browser.mjs --write`; directly:
+ *   php tests/unit/lib/doc_text_fixtures.php
  *
  * The poi-*.doc files are real Word 97-2003 documents (and a Word 95 one,
  * two password-protected ones and two fuzzer cases) from Apache POI's test
@@ -24,7 +24,7 @@
  * @version 1.0.0
  */
 
-require_once(dirname(__DIR__, 4) . '/includes/PathHelper.php');
+require_once(dirname(__DIR__, 3) . '/includes/PathHelper.php');
 require_once(PathHelper::getIncludePath('includes/Globalvars.php'));
 
 /** Characters returned per file, the endpoint's own cap. */

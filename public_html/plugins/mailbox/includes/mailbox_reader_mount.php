@@ -283,9 +283,9 @@ function mailbox_render_mailbox_reader($page, array $opts): void {
 		$config['searchWorkerUrl'] = $asset_ver('mailbox_search_worker.js');
 		$config['searchCoreUrl'] = $asset_ver('mailbox_search_core.js');
 		// The text preview of a Fortress attachment is read on the device
-		// (MailboxDocText), under the server preview's own limits.
+		// (JoineryDocText), under the server preview's own limits.
 		$config['previewMaxBytes'] = MailboxService::previewMaxBytes();
-		$config['previewMaxChars'] = MailboxService::PREVIEW_MAX_CHARS;
+		$config['previewMaxChars'] = FilePreview::MAX_CHARS;
 		// The mailboxes whose mail the relay seals for this browser: it asks the
 		// relay which key it seals each to and checks the answer against the
 		// relay it pinned (§ R10, MailboxFortress.checkRelayPins).
@@ -500,8 +500,9 @@ function mailbox_render_mailbox_reader($page, array $opts): void {
      Not deferred: it must define window.JoineryPasskeys before the reader script
      below runs. Same include convention as views/login.php and profile/security.php. -->
 <script src="/assets/js/passkeys.js?v=<?php echo @filemtime(PathHelper::getIncludePath('assets/js/passkeys.js')) ?: '1'; ?>"></script>
-<!-- A PDF attachment's preview: pages drawn in the tab (JoineryPdfPages; pdf.js loads on first use). -->
-<script src="/assets/js/joinery-pdf-pages.js?v=<?php echo @filemtime(PathHelper::getIncludePath('assets/js/joinery-pdf-pages.js')) ?: '1'; ?>"></script>
+<!-- An attachment's preview: the window every file on the site is read in, with the
+     reader for end-to-end attachments where there are any. -->
+<?php echo FilePreview::tags(!empty($opts['fortress'])); ?>
 <!-- Download all: a message's attachments zipped in the tab (JoineryZip). -->
 <script src="/assets/js/zip-writer.js?v=<?php echo @filemtime(PathHelper::getIncludePath('assets/js/zip-writer.js')) ?: '1'; ?>"></script>
 <?php if (!empty($config['attachmentOpeners'])): ?>
@@ -509,7 +510,6 @@ function mailbox_render_mailbox_reader($page, array $opts): void {
 <?php endif; ?>
 <?php if (!empty($opts['fortress'])): ?>
 <script src="<?php echo htmlspecialchars($asset_ver('mailbox_mime.js')); ?>"></script>
-<script src="<?php echo htmlspecialchars($asset_ver('mailbox_doc_text.js')); ?>"></script>
 <script src="<?php echo htmlspecialchars($asset_ver('mailbox_filter_match.js')); ?>"></script>
 <script src="<?php echo htmlspecialchars($asset_ver('mailbox_fortress.js')); ?>"></script>
 <script src="<?php echo htmlspecialchars($asset_ver('mailbox_search.js')); ?>"></script>

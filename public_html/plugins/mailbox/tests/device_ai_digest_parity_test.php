@@ -208,8 +208,8 @@ file_put_contents($in_file, json_encode($input, JSON_UNESCAPED_UNICODE));
 $root = PathHelper::getRootDir();
 $runner = tempnam(sys_get_temp_dir(), 'dai') . '.js';
 file_put_contents($runner, "globalThis.window = globalThis;\n"
-	// A browser's windows-1252, which Node's decoder lacks (lib/whatwg_text_decoder.js).
-	. "require(" . json_encode($root . '/plugins/mailbox/tests/lib/whatwg_text_decoder.js') . ");\n"
+	// A browser's windows-1252, which Node's decoder lacks (tests/lib/whatwg_text_decoder.js).
+	. "require(" . json_encode($root . '/tests/lib/whatwg_text_decoder.js') . ");\n"
 	. "require(" . json_encode($root . '/assets/js/html-entities.js') . ");\n"
 	. "require(" . json_encode($root . '/assets/js/email-digest.js') . ");\n"
 	. "const D = window.EmailDigest;\n"

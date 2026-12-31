@@ -21,7 +21,7 @@
  *                                              ... taking the verdict descriptors from f
  *                                              (otherwise the ones already in the file)
  *
- * The modules run with lib/whatwg_text_decoder.js installed, so windows-1252
+ * The modules run with tests/lib/whatwg_text_decoder.js installed, so windows-1252
  * (and every label WHATWG maps to it) decodes as a browser decodes it.
  *
  * @version 1.1 - a browser's windows-1252 (bytes 0x80-0x9F), not Node's
@@ -42,7 +42,7 @@ const WRITE = process.argv.includes('--write');
 const descArg = process.argv.find((a) => a.startsWith('--descriptors='));
 
 // Decode windows-1252 as a browser does (see the shim) before any module loads.
-require(join(here, 'lib', 'whatwg_text_decoder.js'));
+require(join(here, '..', '..', '..', 'tests', 'lib', 'whatwg_text_decoder.js'));
 globalThis.window = globalThis;
 for (const f of ['assets/vendor/noble/noble-post-quantum-xwing.min.js', 'assets/js/vault-crypto.js', 'assets/js/html-entities.js', 'assets/js/email-digest.js',
 	'assets/js/verdict-check.js', 'plugins/mailbox/assets/mailbox_mime.js', 'plugins/mailbox/assets/mailbox_fortress.js']) {

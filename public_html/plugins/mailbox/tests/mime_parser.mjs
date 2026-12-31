@@ -26,7 +26,7 @@
  * plus built-in cases: input that is not a message, nesting past the depth
  * cap, and a message with no Content-Type at all. The parser must never throw.
  *
- * Runs with lib/whatwg_text_decoder.js installed: Node decodes windows-1252
+ * Runs with tests/lib/whatwg_text_decoder.js installed: Node decodes windows-1252
  * bytes 0x80-0x9F as C1 controls, a browser as the WHATWG index says.
  *
  * @version 1.2 - a part is inline only when the HTML shows it (cid_disposition.eml, B5)
@@ -40,8 +40,8 @@ import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
 
 const here = dirname(fileURLToPath(import.meta.url));
-// Decode windows-1252 as a browser does, not as Node does (lib/whatwg_text_decoder.js).
-createRequire(import.meta.url)(join(here, 'lib', 'whatwg_text_decoder.js'));
+// Decode windows-1252 as a browser does, not as Node does (tests/lib/whatwg_text_decoder.js).
+createRequire(import.meta.url)(join(here, '..', '..', '..', 'tests', 'lib', 'whatwg_text_decoder.js'));
 new Function(readFileSync(join(here, '..', 'assets', 'mailbox_mime.js'), 'utf8'))();
 const Mime = globalThis.MailboxMime;
 

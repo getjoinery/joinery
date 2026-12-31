@@ -1222,10 +1222,13 @@ See [Passkeys](passkeys.md) for the WebAuthn ceremonies behind the `passkey_*` a
 
 The member Drive exposes its verbs as sessioned `drive_*` actions —
 `drive_folder_create`, `drive_rename`, `drive_move`, `drive_trash`,
-`drive_restore`, `drive_delete_forever`, `drive_list`, `drive_shares`,
+`drive_restore`, `drive_delete_forever`, `drive_list` (each file it can show in
+the page carries `preview_kind`), `drive_shares`,
 `drive_share_sync`, `drive_link_create`, `drive_link_revoke`, `drive_versions`,
 `drive_version_restore`, `drive_version_delete`, `drive_changes`, and the two
 upload actions below.
+**`file_text`** (`file_id`) answers a stored file's words, for any file the caller may
+download; see [Document Text](document_text.md#the-preview-window).
 Uploads use a resumable protocol rather than a single multipart POST:
 
 - **`drive_upload_init`** opens an upload (or dedup-completes immediately when the

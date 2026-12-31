@@ -181,12 +181,19 @@ function drive_list_logic(array $input): LogicResult {
 			if ($skipped < $offset) { $skipped++; continue; }
 			if ($count >= DRIVE_LIST_CAP) { $truncated = true; break; }
 			$fid = (int)$f->get('fil_file_id');
-			$items[] = DriveHelper::file_export(
+			$item = DriveHelper::file_export(
 				$f,
 				isset($size_map[$fid]) ? $size_map[$fid] : null,
 				isset($starred_set[$fid]),
 				isset($key_map[$fid]) ? $key_map[$fid] : null
 			);
+			// What the page's preview window can show it as; none for a Fortress
+			// file, whose type only the browser knows.
+			$kind = FilePreview::kindForFile($f, $user_id);
+			if ($kind !== null) {
+				$item['preview_kind'] = $kind;
+			}
+			$items[] = $item;
 			$count++;
 		}
 	}

@@ -16,7 +16,7 @@
  *                     blob: URL of this page's origin);
  *   attachmentBlob(att) / download(att)  fetch a part's ciphertext and open
  *                     it under the row DEK with the MIME-part AD;
- *   attachmentText(att)  the same part's words, read here by MailboxDocText
+ *   attachmentText(att)  the same part's words, read here by JoineryDocText (assets/js/document-text.js)
  *                     (Word, Excel, PowerPoint, OpenDocument, plain text);
  *   saveDraft / openDraft / draftFiles / sourceOpen / sourceFiles  the
  *                     compose half (§ R6): a draft is sealed here under one
@@ -44,13 +44,14 @@
  * sends: a message leaves as plaintext for its recipients (B10), so a reply
  * carries the quoted source and a forward its parts.
  *
+ * @version 1.28 - what an attachment can be shown as is the preview window's rule (JoineryFilePreview.kindFor)
  * @version 1.27 - mail opened here, or moved by a rule run here, brings the unread numbers up to date with the list
  * @version 1.26 - saveDraft fails when the server does not hold a part it posted
  * @version 1.25 - an opened list row of a message the member sent carries recipients (its sealed To list)
  * @version 1.24 - a PDF attachment offers the page preview (preview_kind pdf), drawn on this device
  * @version 1.23 - an opened message carries reply_to (sealed at parse, or read from its header block)
  * @version 1.22 - Word, Excel, PowerPoint, OpenDocument and plain-text attachments offer the text preview, read on this
- *   device (attachmentText, MailboxDocText); onLock(fn) returns a function that takes fn off again
+ *   device (attachmentText, JoineryDocText); onLock(fn) returns a function that takes fn off again
  * @version 1.21.1 - the relay-change popup closes at the Trust press, before the passkey prompt; a trust that
  *   does not finish saves no pin, so the next page load shows the popup again
  * @version 1.21 - showPending(n): every list read sets the waiting line (end-to-end mail waiting to be opened lists
@@ -124,10 +125,6 @@ window.MailboxFortress = (function () {
 	// unresolved cid: reference.
 	var INLINE_IMAGE_TYPES = {
 		'image/png': 1, 'image/jpeg': 1, 'image/gif': 1, 'image/webp': 1, 'image/avif': 1, 'image/bmp': 1
-	};
-	var IMAGE_EXTENSIONS = {
-		png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif',
-		webp: 'image/webp', avif: 'image/avif', bmp: 'image/bmp'
 	};
 	var INLINE_MAX_BYTES = 5 * 1024 * 1024;
 
@@ -276,21 +273,6 @@ window.MailboxFortress = (function () {
 		m.fortress_placeholder = true;
 	}
 
-	function imagePreviewKind(type, name) {
-		type = String(type || '').toLowerCase();
-		if (INLINE_IMAGE_TYPES[type]) return 'image';
-		var ext = String(name || '').toLowerCase().split('.').pop();
-		return IMAGE_EXTENSIONS[ext] ? 'image' : null;
-	}
-
-	/** 'pdf' for a PDF (MailboxService::previewKind's rule), when the page can draw one. */
-	function pdfPreviewKind(type, name) {
-		if (!window.JoineryPdfPages) return null;
-		type = String(type || '').toLowerCase().split(';')[0].trim();
-		var ext = String(name || '').toLowerCase().split('.').pop();
-		return (type === 'application/pdf' || ext === 'pdf') ? 'pdf' : null;
-	}
-
 	async function openMessage(m) {
 		var o = await JoinerySealed.open(m.sealed);
 		m.sender = o.iem_sender || '';
@@ -337,9 +319,7 @@ window.MailboxFortress = (function () {
 			a.fortress = true;
 			// Pictures and documents preview here, decrypted in this browser;
 			// the server's extractor cannot read this file.
-			a.preview_kind = imagePreviewKind(a.content_type, a.filename)
-				|| pdfPreviewKind(a.content_type, a.filename)
-				|| (window.MailboxDocText ? MailboxDocText.kindFor(a.content_type, a.filename) : null);
+			a.preview_kind = window.JoineryFilePreview ? JoineryFilePreview.kindFor(a.content_type, a.filename) : null;
 			return a;
 		});
 		// Inline is what the opened body shows by cid:, the rule the server and
@@ -403,7 +383,7 @@ window.MailboxFortress = (function () {
 	}
 
 	/**
-	 * The part's words, read on this device (MailboxDocText), in the answer
+	 * The part's words, read on this device (JoineryDocText), in the answer
 	 * shape of mailbox/attachment_text, so the reader's preview renders both
 	 * the same way. Nothing read here is sent anywhere.
 	 */
@@ -417,7 +397,7 @@ window.MailboxFortress = (function () {
 				filename: att.filename || 'attachment', size_bytes: Number(att.size_bytes) };
 		}
 		var bytes = await attachmentBytes(att);
-		var out = await MailboxDocText.read(bytes, att.content_type, att.filename,
+		var out = await JoineryDocText.read(bytes, att.content_type, att.filename,
 			{ maxBytes: maxBytes, maxChars: Number(c.previewMaxChars) || 0 });
 		out.previewable = true;
 		out.filename = att.filename || 'attachment';

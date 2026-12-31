@@ -1,8 +1,8 @@
 /**
- * Holds the browser's document reader (assets/mailbox_doc_text.js) to the
+ * Holds the browser's document reader (assets/js/document-text.js) to the
  * server's (includes/DocumentText.php).
  *
- * A Fortress attachment's text is read in its owner's browser, so the browser
+ * An end-to-end encrypted file's text is read in its owner's browser, so the browser
  * reader decides what the preview shows. Three things are checked:
  *
  *   - Parity. fixtures/doc_text/ holds one file per shape (a Word file with a
@@ -20,8 +20,8 @@
  *     canPreview() does for the categories read here, and null for the ones
  *     left to the server (can_preview.json, written by PHP).
  *
- *   node plugins/mailbox/tests/doc_text.mjs           check
- *   node plugins/mailbox/tests/doc_text.mjs --write   rebuild the fixtures and
+ *   node tests/unit/document_text_browser.mjs           check
+ *   node tests/unit/document_text_browser.mjs --write   rebuild the fixtures and
  *                                                      expectations from PHP
  *
  * @version 1.2 - Word 97-2003 files (Apache POI's test data, poi-*.doc) held to DocumentText::docText()
@@ -44,10 +44,10 @@ if (process.argv.includes('--write')) {
 	process.stdout.write(execFileSync('php', [join(here, 'lib', 'doc_text_fixtures.php'), fixtures]));
 }
 
-// Decode windows-1252 as a browser does (lib/whatwg_text_decoder.js).
-createRequire(import.meta.url)(join(here, 'lib', 'whatwg_text_decoder.js'));
-new Function(readFileSync(join(here, '..', 'assets', 'mailbox_doc_text.js'), 'utf8'))();
-const DocText = globalThis.MailboxDocText;
+// Decode windows-1252 as a browser does (tests/lib/whatwg_text_decoder.js).
+createRequire(import.meta.url)(join(here, '..', 'lib', 'whatwg_text_decoder.js'));
+new Function(readFileSync(join(here, '..', '..', 'assets', 'js', 'document-text.js'), 'utf8'))();
+const DocText = globalThis.JoineryDocText;
 
 let passed = 0;
 let failed = 0;

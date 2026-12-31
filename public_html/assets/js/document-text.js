@@ -1,10 +1,10 @@
 /**
- * MailboxDocText - an office document's words, read in this browser.
+ * JoineryDocText - an office document's words, read in this browser.
  *
- * A Fortress attachment is ciphertext on the server, so the server's text
- * preview (DocumentText, mailbox/attachment_text) cannot read it. The browser
- * already opens the attachment to download it; this reads the text out of the
- * opened bytes on the device, and nothing leaves it.
+ * An end-to-end encrypted file (a Fortress mail attachment, a Fortress Drive
+ * file) is ciphertext on the server, so the server's text preview (DocumentText)
+ * cannot read it. The browser already opens the file to download it; this reads
+ * the text out of the opened bytes on the device, and nothing leaves it.
  *
  *   kindFor(contentType, filename)  'text' when this can read the file, else null
  *   read(bytes, contentType, filename, {maxBytes, maxChars})
@@ -15,12 +15,12 @@
  * a declared type it knows, else the filename's extension; a zip is then named
  * by what it holds (DocumentText::refineContainerMime). Each reader below
  * follows its PHP function in includes/DocumentText.php (docxText, xlsxText,
- * pptxText, odfText, toUtf8, finish), and plugins/mailbox/tests/doc_text.mjs
+ * pptxText, odfText, toUtf8, finish), and tests/unit/document_text_browser.mjs
  * holds the two to the same output over the same files.
  *
  * Read here: Word, Excel and PowerPoint (OOXML), Word 97-2003 (.doc), OpenDocument, and plain text.
  * Not read here: RTF, HTML, saved emails, calendar files, EPUB and zip
- * listings; those keep no preview on Fortress mail. A PDF is not read here
+ * listings; those keep no preview on an end-to-end encrypted file. A PDF is not read here
  * either: it previews as its pages, drawn by JoineryPdfPages, which also
  * reads its words.
  *
@@ -34,6 +34,7 @@
  *
  * No dependence on the page: it is evaluated as-is under Node by the tests.
  *
+ * @version 1.3.0 - core's (assets/js/document-text.js), for Drive's Fortress files as well as mail's
  * @version 1.2.0 - Word 97-2003 (.doc): the compound file and piece table read here, as DocumentText::docText()
  * @version 1.1.0 - review fixes (reviewer2): trimming walks indexes (a long run of spaces was quadratic
  *   under a trailing-whitespace regex, B1); the character cap counts only as far as it keeps (B2); a declared
@@ -1033,7 +1034,7 @@
 		}
 	}
 
-	root.MailboxDocText = {
+	root.JoineryDocText = {
 		kindFor: kindFor,
 		read: read,
 		limits: LIMITS,
