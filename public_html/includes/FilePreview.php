@@ -17,6 +17,7 @@
  * (DocumentText); a picture and a PDF are decoded by the browser from bytes it
  * fetched through the file's own gate.
  *
+ * @version 1.0.1 - a file that is not public is opened by a signed address, as in Drive's listing
  * @version 1.0.0
  */
 class FilePreview {
@@ -112,7 +113,8 @@ class FilePreview {
 				'name'   => $name,
 				'size'   => $file->plain_size_bytes(),
 				'kind'   => $kind,
-				'url'    => $file->get_url('original'),
+				// Seen by is_viewable() above, so it may be handed the address Drive's listing gives.
+				'url'    => $file->is_public() ? $file->get_url('original') : $file->mintSignedUrl('original', 3600),
 				'sealed' => $file->is_sealed() || File::source_opens_through_hook($file->get('fil_source')),
 				'edit'   => isset($edit['url']) ? array('label' => $edit['label'], 'url' => $edit['url']) : null,
 			);

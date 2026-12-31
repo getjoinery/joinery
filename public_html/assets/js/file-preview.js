@@ -46,6 +46,7 @@
  * file opened in this browser, and file-preview.css. FilePreview::tags()
  * writes the tags.
  *
+ * @version 1.0.1 - a file's bytes are fetched for the window alone
  * @version 1.0.0
  */
 (function () {
@@ -302,7 +303,7 @@
 
 	/** A file's bytes by its address: an error the window can show when they do not come. */
 	async function fetchBytes(url) {
-		var res = await fetch(url, { credentials: 'same-origin' });
+		var res = await fetch(url, { credentials: 'same-origin', cache: 'no-store' });
 		var type = res.headers.get('content-type') || '';
 		if (res.status === 423) {
 			var shut = told('Your vault is locked, so this file stays closed.');

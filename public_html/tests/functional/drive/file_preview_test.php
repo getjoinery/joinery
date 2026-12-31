@@ -182,6 +182,16 @@ $session->set_api_user($owner->key);
 $html = FilePreview::buttons($note, $session);
 check(strpos($html, 'data-jy-preview=') !== false && strpos($html, '/test/edit?file=' . (int)$note->key) !== false,
 	'the owner gets the eye and the pencil');
+$address = function ($html) {
+	return preg_match('/data-jy-preview="([^"]*)"/', $html, $m) ? (string)(json_decode(html_entity_decode($m[1], ENT_QUOTES), true)['url'] ?? '') : '';
+};
+parse_str((string)parse_url($address($html), PHP_URL_QUERY), $signed);
+check(!$note->is_public() && $note->verify_signed_request('original', $signed['expires'] ?? null, $signed['sig'] ?? null),
+	'a file that is not public is opened by a signed address', $address($html));
+$open = fprev_file('open to all', 'open.txt', (int)$owner->key);
+$open->set('fil_private', false);
+$open->save();
+check($open->is_public() && $address(FilePreview::buttons($open, $session)) === $open->get_url('original'), 'a public one by its plain address');
 $session->set_api_user($admin->key);
 $html = FilePreview::buttons($note, $session);
 check(strpos($html, 'data-jy-preview=') !== false && strpos($html, '/test/edit') === false,

@@ -33,7 +33,8 @@ window.JoineryPdfPages = { open: async (bytes) => (pdf.open || (async () => ({
 	destroy() { pdf.docs--; },
 })))(bytes).then((d) => { pdf.docs++; return d; }) };
 const joineryApi = { post: async (action, payload) => { asked.push(action + ' ' + payload.file_id); return answers.text.shift(); } };
-const fetchStub = async (url) => { asked.push('fetch ' + url); return answers.fetch.shift(); };
+let fetchedHow = null;
+const fetchStub = async (url, how) => { asked.push('fetch ' + url); fetchedHow = how; return answers.fetch.shift(); };
 const URLStub = { createObjectURL: () => { urls.made++; return 'blob:1'; }, revokeObjectURL: () => { urls.dropped++; } };
 
 const source = fs.readFileSync(process.argv[2] || path.join(root, 'assets/js/file-preview.js'), 'utf8');
@@ -93,6 +94,7 @@ answers.fetch = [reply(423, 'text/html'), reply(200, 'application/octet-stream')
 P.open(file({ name: 'a.png', kind: 'image', sealed: true }));
 await settle();
 check(asked.join(', ') === 'fetch /uploads/7, unlock, fetch /uploads/7' && urls.made === 1, 'a picture behind a shut vault: the same', asked);
+check(fetchedHow.cache === 'no-store', 'its bytes are fetched for the window alone', fetchedHow);
 win().querySelector('img').onload();
 check(!win().querySelector('img').hidden && !button('Copy'), 'the picture shows, with no Copy');
 button('Close').click();
