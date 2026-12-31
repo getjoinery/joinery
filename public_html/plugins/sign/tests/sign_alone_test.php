@@ -122,6 +122,17 @@ sign_ok(sign_call('request_save', $aid, array('request_id' => $id, 'fields' => $
 sign_refused($sign($aid, $id, $layout, array($name_box => 'Me')), 'a layout that is not the one shown is refused', 'was changed after you opened it');
 check((new SignRequest($id, true))->status() === SignRequest::DRAFT && SignLog::count($id, 'signed') === 0, 'after each refusal it is an unsigned draft');
 
+Access::setPerson($aid, $sid);
+sign_refused($sign($aid, $id, $layout, array($name_box => 'Me')), 'an administrator in their account through Log in as user cannot sign for them', 'Log in as user');
+$r = $page($aid, $id);
+check($r->redirect === '/plugins/sign/admin/admin_sign_edit?id=' . $id, 'nor open the signing page', (string)$r->redirect);
+$copy = sign_ok(sign_call('request_copy', $aid, array('request_id' => $id)), 'what they may do');
+$entry = (new MultiSignEvent(array('sne_snr_sign_request_id' => (int)$copy['request_id'], 'sne_kind' => 'created')))->first();
+$facts = $entry ? $entry->detail() : array();
+check((int)($facts['user_id'] ?? 0) === $aid && (int)($facts['administrator_id'] ?? 0) === $sid
+	&& strpos(SignWords::event('created', $facts), SignPeople::name($sid)) !== false, 'is in the log under both names', json_encode($facts));
+Access::setPerson($aid, $aid);
+
 $layout = $page($aid, $id)->data['boot']['alone']['layout'];
 $before = $notes($aid);
 $done = sign_ok($sign($aid, $id, $layout, array($name_box => $me['name'])), 'the admin signs');

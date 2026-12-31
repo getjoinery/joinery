@@ -57,7 +57,7 @@ function su_cleanup_session($sid) {
 	harness_defer(function () use ($sid) {
 		try {
 			$db = DbConnector::get_instance()->get_db_link();
-			$q = $db->prepare("DELETE FROM pks_passkey_ceremonies WHERE pks_session_id = ?");
+			$q = $db->prepare("DELETE FROM pks_passkey_ceremonies WHERE pks_session_id = encode(sha256(convert_to(?, 'UTF8')), 'hex')");
 			$q->execute(array($sid));
 		} catch (\Throwable $e) {
 			echo "  WARNING: could not clean step-up markers for $sid: " . $e->getMessage() . "\n";
@@ -70,14 +70,14 @@ function su_age_markers($sid, $age) {
 	$db = DbConnector::get_instance()->get_db_link();
 	$q = $db->prepare("UPDATE pks_passkey_ceremonies
 		SET pks_create_time = NOW() AT TIME ZONE 'UTC' - (? || ' seconds')::interval
-		WHERE pks_session_id = ? AND pks_kind = 'stepup'");
+		WHERE pks_session_id = encode(sha256(convert_to(?, 'UTF8')), 'hex') AND pks_kind = 'stepup'");
 	$q->execute(array((int)$age, $sid));
 }
 
 /** Write $user's step-up marker directly against an arbitrary session id. */
 function su_stamp_for_session($sid, User $user) {
 	$marker = new PasskeyCeremony(NULL);
-	$marker->set('pks_session_id', $sid);
+	$marker->set('pks_session_id', PasskeyCeremony::sessionKey($sid));
 	$marker->set('pks_kind', 'stepup');
 	$marker->set('pks_purpose', (string)(int)$user->key);
 	$marker->set('pks_expires_time', gmdate('Y-m-d H:i:s', time() + 3600));
@@ -115,7 +115,7 @@ $sign_in = function (User $user) { $_SESSION['usr_user_id'] = $user->key; $_SESS
 $sign_in($totp_user);
 
 $db = DbConnector::get_instance()->get_db_link();
-$q = $db->prepare("DELETE FROM pks_passkey_ceremonies WHERE pks_session_id = ?");
+$q = $db->prepare("DELETE FROM pks_passkey_ceremonies WHERE pks_session_id = encode(sha256(convert_to(?, 'UTF8')), 'hex')");
 $q->execute(array($sid));
 
 check(!$session->has_recent_second_factor(300),
@@ -140,7 +140,7 @@ check($session->has_recent_second_factor(600),
 // A marker of another kind is not a step-up.
 $q->execute(array($sid));
 $other_kind = new PasskeyCeremony(NULL);
-$other_kind->set('pks_session_id', $sid);
+$other_kind->set('pks_session_id', PasskeyCeremony::sessionKey($sid));
 $other_kind->set('pks_kind', 'auth');
 $other_kind->set('pks_purpose', (string)(int)$totp_user->key);
 $other_kind->set('pks_expires_time', gmdate('Y-m-d H:i:s', time() + 3600));
@@ -308,7 +308,7 @@ section('Outstanding vs recent');
 // forever. Both halves are checked here — a version that always answered
 // "nothing outstanding" would pass the first check and fail the second.
 $db2 = DbConnector::get_instance()->get_db_link();
-$clear = $db2->prepare("DELETE FROM pks_passkey_ceremonies WHERE pks_session_id = ?");
+$clear = $db2->prepare("DELETE FROM pks_passkey_ceremonies WHERE pks_session_id = encode(sha256(convert_to(?, 'UTF8')), 'hex')");
 $clear->execute(array($sid));
 
 check(!$session->step_up_outstanding($plain, 300),

@@ -11,6 +11,7 @@
  *
  * Exit 0 = pass. Run by session_key_proof_gate.sh.
  *
+ * @version 1.1 - a right recovery code whose use could not be recorded
  * @version 1.0
  */
 
@@ -91,6 +92,16 @@ check(!consumed.some((c) => c.action === 'vault_client_consume_recovery'), 'and 
 const viaCodeOk = await viaCode(owner.publicKeyB64);
 check(viaCodeOk && viaCodeOk.session && consumed.some((c) => c.action === 'vault_client_consume_recovery' && c.body.wrapping_id === 5),
 	'a recovery code opens the vault on its own key and is spent');
+
+// ---- a right code whose use the server could not record ------------------------------
+const answering = globalThis.joineryApi.post;
+globalThis.joineryApi.post = async () => { throw new Error('The connection was lost.'); };
+const codeLost = await refusal(viaCode(owner.publicKeyB64));
+check(codeLost && codeLost.message === 'The connection was lost.', 'a lost connection is said as that, not as a wrong code', codeLost && codeLost.message);
+globalThis.joineryApi.post = answering;
+const codeWrong = await refusal(VK.unlockWithRecovery(SCOPE, 'ZZZZ-EFGH-JKMN-PQRS-TVWX-YZ01-23', { set_up: true, public_key: owner.publicKeyB64, salt,
+	wrappings: [{ id: 5, unlocker_type: 'recovery', is_used: false, wrapped_secret_key: codeWrapping }] }));
+check(codeWrong && /Invalid or already-used/.test(codeWrong.message), 'a wrong code is still a wrong code', codeWrong && codeWrong.message);
 
 console.log(failed ? `${failed} failed` : 'all passed');
 process.exit(failed ? 1 : 0);

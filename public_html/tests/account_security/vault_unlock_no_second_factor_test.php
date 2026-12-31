@@ -43,7 +43,7 @@ $sid = session_id();
 harness_defer(function () use ($sid, $user_id) {
 	VaultUnlock::lockAll($user_id);
 	$db = DbConnector::get_instance()->get_db_link();
-	$db->prepare("DELETE FROM pks_passkey_ceremonies WHERE pks_session_id = ?")->execute(array($sid));
+	$db->prepare("DELETE FROM pks_passkey_ceremonies WHERE pks_session_id = encode(sha256(convert_to(?, 'UTF8')), 'hex')")->execute(array($sid));
 	$db->prepare("DELETE FROM rql_request_logs WHERE rql_usr_user_id = ?")->execute(array($user_id));
 });
 

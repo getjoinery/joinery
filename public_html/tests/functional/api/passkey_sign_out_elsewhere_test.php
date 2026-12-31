@@ -53,7 +53,7 @@ try {
 		$passkeys[$label] = (int)$p->key;
 	}
 	$confirmed = new PasskeyCeremony(NULL);
-	$confirmed->set('pks_session_id', (string)harness_jar_cookie($jar_here, session_name()));
+	$confirmed->set('pks_session_id', PasskeyCeremony::sessionKey((string)harness_jar_cookie($jar_here, session_name())));
 	$confirmed->set('pks_kind', 'stepup');
 	$confirmed->set('pks_purpose', (string)$loser->key);
 	$confirmed->set('pks_expires_time', gmdate('Y-m-d H:i:s', time() + 3600));

@@ -136,7 +136,7 @@ if ($passkeys_on) {
 	}
 	$sid = session_id();
 	harness_defer(function () use ($sid) {
-		DbConnector::get_instance()->get_db_link()->prepare('DELETE FROM pks_passkey_ceremonies WHERE pks_session_id = ?')->execute(array($sid));
+		DbConnector::get_instance()->get_db_link()->prepare('DELETE FROM pks_passkey_ceremonies WHERE pks_session_id = encode(sha256(convert_to(?, \'UTF8\')), \'hex\')')->execute(array($sid));
 	});
 	$_SESSION['permission'] = 5;
 	$r = passkey_register_options_logic(array('current_password' => 'Moved_1234'));
@@ -160,7 +160,7 @@ if ($passkeys_on) {
 	}
 	$sid = session_id();
 	harness_defer(function () use ($sid) {
-		DbConnector::get_instance()->get_db_link()->prepare('DELETE FROM pks_passkey_ceremonies WHERE pks_session_id = ?')->execute(array($sid));
+		DbConnector::get_instance()->get_db_link()->prepare('DELETE FROM pks_passkey_ceremonies WHERE pks_session_id = encode(sha256(convert_to(?, \'UTF8\')), \'hex\')')->execute(array($sid));
 	});
 	$ufx = vault_fixture_vault('unk' . $suffix);
 	$uuser = $ufx['user'];

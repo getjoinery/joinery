@@ -201,7 +201,7 @@ if (!$has_session || session_id() === '') {
 	$sid = session_id();
 	$clear_markers = function () use ($sid) {
 		DbConnector::get_instance()->get_db_link()
-			->prepare("DELETE FROM pks_passkey_ceremonies WHERE pks_session_id = ?")->execute(array($sid));
+			->prepare("DELETE FROM pks_passkey_ceremonies WHERE pks_session_id = encode(sha256(convert_to(?, 'UTF8')), 'hex')")->execute(array($sid));
 	};
 	$db->beginTransaction();
 	try {

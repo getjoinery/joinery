@@ -20,6 +20,7 @@
  *
  * See plugins/sign/docs/overview.md.
  *
+ * @version 1.2.0 - refused to an administrator in the account through Log in as user
  * @version 1.1.0 - Confirm with my passkey
  */
 class SignAlone {
@@ -42,6 +43,8 @@ class SignAlone {
 	/** @return string[] what stops a draft being signed, in words for the admin */
 	public static function problems(SignRequest $request): array {
 		$problems = array();
+		$visitor = Sign::visitorRefusal((int)SessionControl::get_instance()->get_user_id());
+		if ($visitor !== null) $problems[] = $visitor;
 		$available = Sign::availability();
 		if (!$available['ok']) $problems[] = (string)$available['problem'];
 		$fields = SignRequests::fields((int)$request->key);
@@ -191,6 +194,8 @@ class SignAlone {
 		if (!$request->onlySigner() || count($signers) !== 1) {
 			throw new SignRefusal('This document is not set up for one signer. Open it in the editor and tick "I am the only signer".');
 		}
+		$visitor = Sign::visitorRefusal($user_id);
+		if ($visitor !== null) throw new SignRefusal($visitor);
 		$signer = $signers[0];
 		$me = self::identity($user_id);
 		$signer->set('sns_name', $me['name']);

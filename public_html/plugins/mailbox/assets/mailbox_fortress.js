@@ -44,6 +44,7 @@
  * sends: a message leaves as plaintext for its recipients (B10), so a reply
  * carries the quoted source and a forward its parts.
  *
+ * @version 1.29 - a confirmation goes to the confirmation page where this account has no passkey to give it with
  * @version 1.28 - what an attachment can be shown as is the preview window's rule (JoineryFilePreview.kindFor)
  * @version 1.27 - mail opened here, or moved by a rule run here, brings the unread numbers up to date with the list
  * @version 1.26 - saveDraft fails when the server does not hold a part it posted
@@ -1318,9 +1319,18 @@ window.MailboxFortress = (function () {
 		});
 	}
 
+	/**
+	 * Confirm it is you: with a passkey here, else (an authenticator app only,
+	 * or a passkey prompt dismissed) at /profile/verify-stepup, which comes back
+	 * to this page, where the check runs again and asks again.
+	 */
 	function stepUp() {
-		if (!window.JoineryPasskeys || !window.JoineryPasskeys.stepUp) return Promise.reject(new Error('no passkey here'));
-		return window.JoineryPasskeys.stepUp();
+		var here = window.JoineryPasskeys && window.JoineryPasskeys.stepUp
+			? window.JoineryPasskeys.stepUp() : Promise.reject(new Error('no passkey here'));
+		return here.catch(function () {
+			window.location = '/profile/verify-stepup?return=' + encodeURIComponent(location.pathname + location.search + location.hash);
+			return new Promise(function () {});
+		});
 	}
 
 	// Every alarm says what happened, what it can mean and what to do, for

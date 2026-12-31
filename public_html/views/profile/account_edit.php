@@ -44,7 +44,9 @@
                 ]);
 
                 $formwriter = $page->getFormWriter('form1', [
-                    'action' => '/profile/account_edit'
+                    'action' => '/profile/account_edit',
+                    // Only the sign-in identifiers are confirmed (account_edit_logic()).
+                    'data-stepup' => 'account_edit', 'data-stepup-when' => 'usr_email_new usr_username',
                 ]);
                 $formwriter->begin_form();
 
@@ -61,6 +63,7 @@
 </section>
 </div>
 <?php
+echo PageScript::json('form-stepup', SessionControl::get_instance()->form_stepup()), PageScript::src('assets/js/passkeys.js');
 PhotoHelper::render_photo_scripts('grid', 'user', $page_vars['user']->key, [
     'set_primary_url' => '/profile/account_edit',
     'confirm_delete_msg' => 'Remove this photo?',

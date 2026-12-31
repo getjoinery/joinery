@@ -449,9 +449,38 @@ $trip = $start();
 $res = sso_callback_logic($trip, $answer(array('account' => $name_of(5), 'email' => $quiet->get('usr_email'))));
 check($res->redirect === '/verify-totp' && empty($_SESSION['loggedin']) && JoinerySso::homeOf($quiet) === null,
 	'an existing account that holds a factor is asked for it before its first link, whatever its cadence', json_encode($res->redirect));
-Login2fa::completePendingLogin(new User($quiet->key, TRUE));
+// Signed in at the sign-in page meanwhile, which does not ask this account its factor.
+SessionControl::get_instance()->store_session_variables(new User($quiet->key, TRUE));
+$res = sso_finish_logic(array());
+check(strpos((string)$res->redirect, '/profile/verify-stepup') === 0 && JoinerySso::homeOf($quiet) === null,
+	'signing in without the factor does not stand for it: the finish page asks', json_encode($res->redirect));
+SessionControl::get_instance()->stamp_second_factor();
 sso_finish_logic(array());
-check(JoinerySso::homeOf($quiet) === $home_address, 'and is linked once it is proved');
+check(JoinerySso::homeOf($quiet) === $home_address, 'and it is linked once it is proved');
+
+$back = make_user('SsoRecovered' . $suffix);
+$back->set('usr_is_activated', true);
+$back->save();
+$days = function (User $u, ?string $until) {
+	DbConnector::get_instance()->get_db_link()->prepare('UPDATE usr_users SET usr_dns_recovered_until = NOW() + CAST(? AS INTERVAL) WHERE usr_user_id = ?')->execute(array($until, (int)$u->key));
+	SessionControl::forget_user((int)$u->key);
+};
+$days($back, '10 days');
+$trip = $start();
+$res = sso_callback_logic($trip, $answer(array('account' => $name_of(8), 'email' => $back->get('usr_email'))));
+check(strpos((string)($res->data['refusal'] ?? ''), 'recovered through DNS') !== false && JoinerySso::homeOf($back) === null,
+	'an account recovered through DNS in the last 30 days is not linked', json_encode($res->redirect));
+$days($back, null);
+$trip = $start();
+sso_callback_logic($trip, $answer(array('account' => $name_of(8), 'email' => $back->get('usr_email'))));
+check(JoinerySso::homeOf($back) === $home_address, 'and is after them');
+$days($back, '10 days');
+$trip = $start();
+$res = sso_callback_logic($trip, $answer(array('account' => $name_of(8), 'email' => harness_fixture_email('SsoElsewhere' . $suffix))));
+check((int)($_SESSION['usr_user_id'] ?? 0) === (int)$back->key
+	&& strtolower((new User($back->key, TRUE))->get('usr_email')) === strtolower($back->get('usr_email')),
+	'one linked before them still signs in, and its email address stays', json_encode($res->redirect));
+$days($back, null);
 
 $sealed = make_user('SsoNoReset' . $suffix);
 $sealed->set('usr_is_activated', true);
@@ -515,7 +544,7 @@ $r = $add();
 $added = JoinerySso::findSite(SsoSite::ROLE_ACCEPT, $listed);
 check($added !== null, 'confirmed, it is added', (string)$r->redirect);
 if ($added) { sso_as_admin($admin, function () use ($added) { $added->permanent_delete(); }); }
-DbConnector::get_instance()->get_db_link()->prepare('DELETE FROM pks_passkey_ceremonies WHERE pks_session_id = ?')->execute(array(session_id()));
+DbConnector::get_instance()->get_db_link()->prepare('DELETE FROM pks_passkey_ceremonies WHERE pks_session_id = encode(sha256(convert_to(?, \'UTF8\')), \'hex\')')->execute(array(session_id()));
 
 sso_fresh_browser();
 harness_finish();

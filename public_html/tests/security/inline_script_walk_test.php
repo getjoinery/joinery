@@ -162,7 +162,7 @@ foreach (array('signed out' => null, 'member' => 0, 'superadmin' => 10) as $who 
 			// Some pages ask an administrator to confirm with the second factor
 			// before they show anything; this one just did.
 			$confirmed = new PasskeyCeremony(NULL);
-			$confirmed->set('pks_session_id', harness_jar_cookie($jar, session_name()));
+			$confirmed->set('pks_session_id', PasskeyCeremony::sessionKey(harness_jar_cookie($jar, session_name())));
 			$confirmed->set('pks_kind', 'stepup');
 			$confirmed->set('pks_purpose', (string)$user->key);
 			$confirmed->set('pks_expires_time', gmdate('Y-m-d H:i:s', time() + 3600));

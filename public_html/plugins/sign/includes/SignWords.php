@@ -6,6 +6,7 @@
  * One place, so the admin's page, the signer's page and the finished PDF use
  * the same words for the same thing.
  *
+ * @version 1.4.0 - an entry made through Log in as user names the administrator
  * @version 1.3.0 - the timestamp in the completed entry
  */
 class SignWords {
@@ -45,6 +46,16 @@ class SignWords {
 	 * @param array<string,string> $detail
 	 */
 	public static function event(string $kind, array $detail, string $who = ''): string {
+		return self::said($kind, $detail, $who) . self::through($detail);
+	}
+
+	/** Who was really there, when it was an administrator in the account through Log in as user; else ''. */
+	public static function through(array $detail): string {
+		return ($detail['administrator'] ?? '') === '' ? ''
+			: ' (done by ' . $detail['administrator'] . ', signed in to that account through Log in as user)';
+	}
+
+	private static function said(string $kind, array $detail, string $who): string {
 		$who = $who !== '' ? $who : 'A signer';
 		switch ($kind) {
 			case 'created':

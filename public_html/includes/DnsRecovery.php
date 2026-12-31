@@ -40,6 +40,7 @@
  * Every state change writes one [DNS_RECOVERY] log line: account, domain,
  * state. Never the secret, and never the record's value.
  *
+ * @version 1.6 - the earlier holder's mark is kept by the session's fingerprint (PasskeyCeremony::sessionKey())
  * @version 1.5 - waiveFactor(): the server's own reset, or an administrator, may let a sign-in past a passkey that must be kept
  * @version 1.4 - its reset code names the account's address: who controls the domain's DNS controls its mail
  * @version 1.3 - its reset codes are PASSWORD_RESET codes
@@ -853,7 +854,7 @@ final class DnsRecovery {
 		try {
 			$q = DbConnector::get_instance()->get_db_link()->prepare(
 				'SELECT 1 FROM pks_passkey_ceremonies WHERE pks_session_id = ? AND pks_kind = ? AND pks_purpose = ? AND pks_expires_time > ?');
-			$q->execute(array($sid, self::HOLDER_MARK_KIND, (string)(int)$user->key, gmdate('Y-m-d H:i:s')));
+			$q->execute(array(PasskeyCeremony::sessionKey($sid), self::HOLDER_MARK_KIND, (string)(int)$user->key, gmdate('Y-m-d H:i:s')));
 			return $q->fetchColumn() !== false;
 		} catch (Throwable $e) {
 			error_log('[DNS_RECOVERY] holderPresent for user ' . (int)$user->key . ': ' . $e->getMessage());
@@ -872,10 +873,11 @@ final class DnsRecovery {
 		if ($sid === '' || $uid <= 0) {
 			return;
 		}
+		$key = PasskeyCeremony::sessionKey($sid);
 		$db = DbConnector::get_instance()->get_db_link();
-		$db->prepare('DELETE FROM pks_passkey_ceremonies WHERE pks_session_id = ? AND pks_kind = ?')->execute(array($sid, self::HOLDER_MARK_KIND));
+		$db->prepare('DELETE FROM pks_passkey_ceremonies WHERE pks_session_id = ? AND pks_kind = ?')->execute(array($key, self::HOLDER_MARK_KIND));
 		$db->prepare('INSERT INTO pks_passkey_ceremonies (pks_session_id, pks_kind, pks_purpose, pks_expires_time) VALUES (?, ?, ?, ?)')
-			->execute(array($sid, self::HOLDER_MARK_KIND, (string)$uid, gmdate('Y-m-d H:i:s', time() + self::HOLDER_MARK_SECONDS)));
+			->execute(array($key, self::HOLDER_MARK_KIND, (string)$uid, gmdate('Y-m-d H:i:s', time() + self::HOLDER_MARK_SECONDS)));
 	}
 
 	private static function forgetHolderSession(): void {
@@ -886,7 +888,7 @@ final class DnsRecovery {
 		}
 		try {
 			DbConnector::get_instance()->get_db_link()->prepare('DELETE FROM pks_passkey_ceremonies WHERE pks_session_id = ? AND pks_kind = ?')
-				->execute(array($sid, self::HOLDER_MARK_KIND));
+				->execute(array(PasskeyCeremony::sessionKey($sid), self::HOLDER_MARK_KIND));
 		} catch (Throwable $e) {
 			error_log('[DNS_RECOVERY] forgetHolderSession: ' . $e->getMessage());
 		}

@@ -4,7 +4,9 @@
  * Asking is mailbox/mail_export_start, behind a fresh second factor
  * (JoineryPasskeys.withStepUp; without a usable passkey, /profile/verify-stepup and
  * back, which resumes the ask). The list is mailbox/mail_export_list, polled
- * while anything is building; Delete is mailbox/mail_export_delete.
+ * while anything is building; Delete is mailbox/mail_export_delete. A finished
+ * one is a link; with no fresh second factor the server sends it through
+ * /profile/verify-stepup and back here as #download-RUN, which starts it.
  *
  * A Fortress mailbox is built here: mailbox/mail_export_fortress_page hands
  * over each folder's rows as ciphertext, MailboxFortress opens them in this
@@ -19,6 +21,7 @@
  * #mail-export-form with [name=export_folder]; [data-export-note];
  * [data-export-list].
  *
+ * @version 1.4 - #download-RUN starts that download, once confirmed
  * @version 1.3 - its page settings come from a JSON block the page writes (no inline script); a read before the block exists is not kept
  * Vanilla JS. @version 1.2 - writes the server's export header lines (item.headers) on each message (B70)
  */
@@ -111,16 +114,10 @@
 			if (r.download) {
 				var dl = el('a', 'btn btn-primary btn-sm', 'Download');
 				dl.href = r.download;
-				if (r.level === 'private') {
-					dl.addEventListener('click', function (ev) {
-						// Sealed to the member's vault: it opens only in their window.
-						if (!window.JoineryVaultLock || window.JoineryVaultLock.state() === 'open') return;
-						ev.preventDefault();
-						Promise.resolve(window.JoineryVaultLock.unlock()).then(function (ok) {
-							if (ok) window.location.href = r.download;
-						});
-					});
-				}
+				dl.addEventListener('click', function (ev) {
+					ev.preventDefault();
+					take(r);
+				});
 				actions.appendChild(dl);
 			}
 			var finished = r.state === 'ready' || r.state === 'failed';
@@ -141,6 +138,22 @@
 		});
 		box.appendChild(list);
 		schedule(rows);
+	}
+
+	/** Download a finished export; one sealed to the member's vault opens only in their window. */
+	function take(r) {
+		var lock = r.level === 'private' ? window.JoineryVaultLock : null;
+		Promise.resolve(!lock || lock.state() === 'open' || lock.unlock()).then(function (ok) {
+			if (ok) window.location.href = r.download;
+		});
+	}
+
+	/** The download the step-up was asked for, landing where it returns; once. */
+	function confirmedDownload(rows) {
+		var m = /^#download-(\d+)$/.exec(location.hash);
+		if (!m) return;
+		history.replaceState(null, '', location.pathname + location.search);
+		rows.forEach(function (r) { if (String(r.run_id) === m[1] && r.download) take(r); });
 	}
 
 	function schedule(rows) {
@@ -176,7 +189,8 @@
 		try {
 			var v = JSON.parse(sessionStorage.getItem(RESUME) || 'null');
 			sessionStorage.removeItem(RESUME);
-			if (v && Date.now() - v.t < 180000 && location.hash === '#start' && String(v.alias) === String(cfg.alias_id)) return v;
+			var back = window.JoineryPasskeys && JoineryPasskeys.backFromStepUp && JoineryPasskeys.backFromStepUp();
+			if (v && Date.now() - v.t < (back ? 1800000 : 180000) && location.hash === '#start' && String(v.alias) === String(cfg.alias_id)) return v;
 		} catch (x) { /* nothing remembered */ }
 		return null;
 	}
@@ -355,6 +369,7 @@
 
 	document.addEventListener('DOMContentLoaded', function () {
 		render(cfg.exports || []);
+		confirmedDownload(cfg.exports || []);
 		var form = document.getElementById('mail-export-form');
 		if (!form) return;
 		form.addEventListener('submit', async function (ev) {

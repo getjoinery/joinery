@@ -11,7 +11,9 @@ require_once(PathHelper::getIncludePath('includes/Validator.php'));
 class PasskeyCeremonyException extends SystemBaseException {}
 
 /**
- * Transient WebAuthn ceremony state, keyed by the browser-session id.
+ * Transient WebAuthn ceremony state, keyed by the browser session
+ * (sessionKey(): a fingerprint of its id, never the id, which would open the
+ * session for whoever reads this table or a backup of it).
  *
  * Browser-session API requests are read-only on the web session (ApiAuth
  * releases the session lock before dispatch), so ceremony state that must
@@ -57,6 +59,11 @@ class PasskeyCeremony extends SystemBase {
 		'pks_create_time'        => array('type'=>'timestamp(6)', 'default'=>'now()'),
 	);
 
+	/** What pks_session_id holds for a browser session. */
+	public static function sessionKey(string $session_id): string {
+		return hash('sha256', $session_id);
+	}
+
 	/** Whether this is the step-up marker of account $user_id. A session can act as
 	 *  more than one account (an API key sent beside its cookie), and a
 	 *  confirmation is good only for the account whose factor gave it. */
@@ -66,13 +73,14 @@ class PasskeyCeremony extends SystemBase {
 	}
 }
 
+/** Option session_id: a browser session's own id, looked up by its sessionKey(). */
 class MultiPasskeyCeremony extends SystemMultiBase {
 	protected static $model_class = 'PasskeyCeremony';
 
 	protected function getMultiResults($only_count=false, $debug=false) {
 		$filters = [];
 		if (isset($this->options['session_id']))
-			$filters['pks_session_id'] = [$this->options['session_id'], PDO::PARAM_STR];
+			$filters['pks_session_id'] = [PasskeyCeremony::sessionKey((string)$this->options['session_id']), PDO::PARAM_STR];
 		if (isset($this->options['kind']))
 			$filters['pks_kind'] = [$this->options['kind'], PDO::PARAM_STR];
 		return $this->_get_resultsv2('pks_passkey_ceremonies', $filters, $this->order_by, $only_count, $debug);

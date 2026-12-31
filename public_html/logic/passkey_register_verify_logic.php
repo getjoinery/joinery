@@ -129,18 +129,14 @@ function _passkey_register_try_vault_activation(VaultCeremonies $ceremonies, $us
 			return [false, VaultCeremonies::unfinishedRotationMessage((int)$user->key, 'activate this passkey')];
 		}
 		$prf_output = ParagonIE\ConstantTime\Base64UrlSafe::decodeNoPadding($prf_output_b64url);
-		$wrapping = UserEncryptionWrapping::reserve(
-			$vault->key, UserEncryptionWrapping::TYPE_PASSKEY,
-			$passkey->key, $passkey->get('pkc_label'), (int)$vault->get('uev_key_generation')
-		);
 		try {
-			$opened = $ceremonies->openWithUnlocker($user, $vault, $unlocker_input,
-				[$wrapping->wrapEntry($prf_output)]);
+			$ceremonies->enrol($user, $unlocker_input, 'activate this passkey',
+				function (UserEncryptionVault $vault) use ($ceremonies, $user, $passkey, $prf_output, $unlocker_input) {
+					return $ceremonies->addPasskey($user, $vault, $passkey, $prf_output, $unlocker_input);
+				});
 		} catch (VaultCeremonyException $e) {
-			$wrapping->soft_delete();
 			return [false, $e->getMessage()];
 		}
-		$wrapping->storeWrapped($opened['wrappings'][0]);
 		return [true, null];
 	} catch (\Throwable $e) {
 		error_log('passkey_register: creation-time vault activation failed for user '

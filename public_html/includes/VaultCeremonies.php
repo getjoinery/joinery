@@ -30,6 +30,8 @@
  * unlock. A code set's wrappings carry its id and each code's index, and a
  * code used here spends its root-vault twin in the same statement.
  *
+ * @version 1.19 - enrol(): a new way in is made while the key cannot change; a rotation reads who opens the vault again under
+ *   the same hold; a code from before an unfinished rotation confirms nothing; windows on the retired key end with it
  * @version 1.18 - a rotation that lost a race to another one stops before it touches anything; opening with a recovery code
  *   stops a waiting DNS account recovery; the last code is never spent as a confirmation, whatever kind of set it is from
  * @version 1.17 - confirmWithUnlocker(): the passkey answer that opens the vault for a change also confirms it is the person
@@ -402,15 +404,6 @@ class VaultCeremonies {
 
 		// --- Normal mode: mint a new generation ---
 
-		$dropped_passkeys = [];
-		foreach ($live_wrappings as $wrapping) {
-			if ($wrapping->get('uew_unlocker_type') === UserEncryptionWrapping::TYPE_PASSKEY
-					&& (int)$wrapping->get('uew_key_generation') === $old_generation
-					&& (int)$wrapping->get('uew_pkc_passkey_credential_id') !== $passkey_credential_id) {
-				$dropped_passkeys[] = ['credential_id' => (int)$wrapping->get('uew_pkc_passkey_credential_id'), 'label' => $wrapping->display_label()];
-			}
-		}
-
 		$salt = $this->box->generateSalt();
 		$new_generation = $current_generation + 1;
 
@@ -424,6 +417,27 @@ class VaultCeremonies {
 		$passphrase_reenrolled = false;
 		try {
 			$db->beginTransaction();
+
+			// From here to the commit nothing adds or removes a way into this vault
+			// (enrol(), VaultUnlock::holdUnlockers()), and the list is read again:
+			// an unlocker added since it was read would never be retired with the
+			// old key, and a passkey removed since would be given the new one.
+			VaultUnlock::holdUnlockers((int)$user->key, function () {});
+			$live_wrappings = [];
+			$still_opens = false;
+			$dropped_passkeys = [];
+			foreach (new MultiUserEncryptionWrapping(['vault_id' => $vault->key]) as $wrapping) {
+				$live_wrappings[] = $wrapping;
+				$still_opens = $still_opens || (int)$wrapping->key === (int)$authorizing_wrapping->key;
+				if ($wrapping->get('uew_unlocker_type') === UserEncryptionWrapping::TYPE_PASSKEY
+						&& (int)$wrapping->get('uew_key_generation') === $old_generation
+						&& (int)$wrapping->get('uew_pkc_passkey_credential_id') !== $passkey_credential_id) {
+					$dropped_passkeys[] = ['credential_id' => (int)$wrapping->get('uew_pkc_passkey_credential_id'), 'label' => $wrapping->display_label()];
+				}
+			}
+			if (!$still_opens) {
+				throw new VaultCeremonyException('This passkey was just removed from your vault, so the key was not changed. Use another passkey.');
+			}
 
 			$rows = [];
 			$wrap_under = [];
@@ -479,7 +493,7 @@ class VaultCeremonies {
 			$this->replaceRootTwins($user, $code_set, $root_unlockers, $passphrase_kek !== '');
 
 			$db->commit();
-		} catch (VaultClientCustodyException | VaultStoreUnavailableException $e) {
+		} catch (VaultCeremonyException | VaultClientCustodyException | VaultStoreUnavailableException $e) {
 			if ($db->inTransaction()) {
 				$db->rollBack();
 			}
@@ -897,6 +911,10 @@ class VaultCeremonies {
 				$wrapping->soft_delete();
 			}
 		}
+		// A window opened meanwhile with something that opens only the retired
+		// key looks open and reads nothing that moved: it ends, and its device
+		// asks to unlock again.
+		VaultUnlock::lockHolding((int)$user->key, $old_key->publicKey());
 	}
 
 	/**
@@ -1029,6 +1047,12 @@ class VaultCeremonies {
 				throw new VaultCeremonyException(self::LAST_CODE_WORDS);
 			}
 			$probe = $this->probeRecoveryKek($vault, $kek, 'Recovery code confirmation');
+			// Counted above were the codes of the key in use. One from before an
+			// unfinished rotation is not among them, and may be the last its
+			// owner has, so it opens the vault and confirms nothing.
+			if (!self::confirms($probe['wrapping'], $vault)) {
+				throw new VaultCeremonyException(self::OLDER_CODE_WORDS);
+			}
 			$this->consumeRecoveryPair($user, $probe['wrapping']);
 			return self::codesLeft($user);
 		});
@@ -1036,6 +1060,16 @@ class VaultCeremonies {
 
 	/** Said to somebody whose one unused recovery code is asked for as a confirmation. */
 	const LAST_CODE_WORDS = 'You have one vault recovery code left. It is kept for opening your vault, so it can\'t be used here.';
+
+	/** Said to somebody who confirms with a code made before a key rotation that has not finished. */
+	const OLDER_CODE_WORDS = 'This recovery code is from before your last key rotation, which has not finished. It is kept for opening your vault, so it can\'t be used here. '
+		. 'Use one of your newer codes. This one was not used up.';
+
+	/** Whether an unused code of $vault is one a page can confirm with: from a browser-made set, for the key in use. */
+	private static function confirms(UserEncryptionWrapping $code, UserEncryptionVault $vault): bool {
+		return (string)$code->get('uew_code_set') !== ''
+			&& (int)$code->get('uew_key_generation') === (int)$vault->get('uev_key_generation');
+	}
 
 	/**
 	 * How many unused recovery codes $user has for the vault's present key; all
@@ -1053,8 +1087,7 @@ class VaultCeremonies {
 		foreach (new MultiUserEncryptionWrapping([
 			'vault_id' => $vault->key, 'unlocker_type' => UserEncryptionWrapping::TYPE_RECOVERY, 'is_used' => false,
 		]) as $code) {
-			$codes += (string)$code->get('uew_code_set') !== ''
-				&& (int)$code->get('uew_key_generation') === (int)$vault->get('uev_key_generation') ? 1 : 0;
+			$codes += self::confirms($code, $vault) ? 1 : 0;
 		}
 		return $codes;
 	}
@@ -1170,15 +1203,69 @@ class VaultCeremonies {
 			return false;
 		}
 		try {
-			$found = $this->derivationOf($unlocker_input['credential']);
+			$found = $this->prove($unlocker_input['credential']);
 		} catch (Exception $e) {
 			return false;
 		}
 		if ((int)$found[0]->key !== (int)$user->key) {
+			$this->proved = null;
 			return false;
 		}
-		$this->proved = array(hash('sha256', json_encode($unlocker_input['credential'])), $found[0], $found[1], $found[2]);
 		return true;
+	}
+
+	/** Check a passkey answer now and keep the result for the openWithUnlocker() that follows. */
+	private function prove(array $credential): array {
+		$found = $this->derivationOf($credential);
+		$this->proved = array(hash('sha256', json_encode($credential)), $found[0], $found[1], $found[2]);
+		return $found;
+	}
+
+	/**
+	 * Make $passkey open the vault, in the open the presented unlocker makes:
+	 * the row is reserved, the new KEK goes in the wrap list, and what comes
+	 * back is stored. Runs inside enrol(). The window that results is this session's.
+	 */
+	public function addPasskey(User $user, UserEncryptionVault $vault, Passkey $passkey, string $prf_output, $unlocker_input): UserEncryptionWrapping {
+		$wrapping = UserEncryptionWrapping::reserve((int)$vault->key, UserEncryptionWrapping::TYPE_PASSKEY,
+			(int)$passkey->key, $passkey->get('pkc_label'), (int)$vault->get('uev_key_generation'));
+		$opened = $this->openWithUnlocker($user, $vault, $unlocker_input, [$wrapping->wrapEntry($prf_output)]);
+		$wrapping->storeWrapped($opened['wrappings'][0]);
+		return $wrapping;
+	}
+
+	/**
+	 * Run $work, which gives $user's account vault a new way in (a passkey, a
+	 * phrase, new codes), while its key cannot change: a rotation that finished
+	 * between reading the key's number and storing the unlocker would leave the
+	 * unlocker on the retired key, opening nothing. $work gets the vault as it
+	 * stands and returns what this returns. One transaction, so a refusal
+	 * stores nothing. $then finishes the sentence for an unfinished rotation
+	 * (unfinishedRotationMessage()).
+	 *
+	 * The passkey answer in $unlocker_input is checked first, outside the
+	 * transaction, so taking the work back never gives its challenge back.
+	 *
+	 * @throws VaultCeremonyException with the message to show
+	 */
+	public function enrol(User $user, $unlocker_input, string $then, callable $work) {
+		if (is_array($unlocker_input) && is_array($unlocker_input['credential'] ?? null)) {
+			try {
+				$this->prove($unlocker_input['credential']);
+			} catch (Exception $e) {
+				throw new VaultCeremonyException($e->getMessage());
+			}
+		}
+		return VaultUnlock::holdUnlockers((int)$user->key, function () use ($user, $then, $work) {
+			$vault = UserEncryptionVault::loadForUser((int)$user->key);
+			if (!$vault) {
+				throw new VaultCeremonyException('Set up your vault first.');
+			}
+			if (count(UserEncryptionWrapping::liveGenerations((int)$vault->key)) > 1) {
+				throw new VaultCeremonyException(self::unfinishedRotationMessage((int)$user->key, $then));
+			}
+			return $work($vault);
+		});
 	}
 
 	/**

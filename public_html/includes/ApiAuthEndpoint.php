@@ -22,6 +22,7 @@
  * class owns only the transport concerns — method checks, request parsing,
  * request logging, and response shaping (user_summary).
  *
+ * @version 1.16.4 - auth/login answers 503 while no attempt can be written down
  * @version 1.16.3 - an account whose only second factor is a passkey is told how to get in from an app (card 449)
  * @version 1.16.2 - too many wrong second-factor codes for the account answer second_factor_limited too, with the longer wait
  * @version 1.16.1 - text cut to a length is cut between characters, never inside one
@@ -158,7 +159,12 @@ class ApiAuthEndpoint {
 		// door. The name's count holds whether or not an account has it.
 		$account_key = RequestLogger::username_key($email);
 		$named = User::GetByLogin($email);
-		if (!RequestLogger::check_attempt_limit('login', 10, 900, false)
+		$state = RequestLogger::attempt_limit_state('login', 10, 900, false);
+		if (!empty($state['unrecorded'])) {
+			header('Retry-After: ' . $state['retry_after']);
+			api_error(RequestLogger::NOT_RECORDED, 'ServiceUnavailable', 503);
+		}
+		if (!$state['allowed']
 				|| !RequestLogger::rate_limit_state('login', 10, 900, false, null, $account_key)['allowed']
 				|| ($named && !RequestLogger::rate_limit_state('login', 10, 900, false, $named->key)['allowed'])) {
 			header('Retry-After: 900');

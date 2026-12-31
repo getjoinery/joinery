@@ -581,10 +581,7 @@ function security_logic(array $input): LogicResult{
 	}
 	// Whether a confirmation is owed now, for the forms the page confirms in
 	// place before they post (JoineryPasskeys.confirmForms).
-	$page_vars['stepup'] = array(
-		'needed'  => $page_vars['has_second_factor'] && !$session->has_recent_second_factor(),
-		'passkey' => $live_passkey_count > 0 && !$only_touch,
-	);
+	$page_vars['stepup'] = $session->form_stepup();
 
 	// Linked sync devices. Listed separately from app sessions even though each
 	// one owns a session key underneath: a computer that continuously syncs the

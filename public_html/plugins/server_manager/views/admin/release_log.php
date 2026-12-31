@@ -11,6 +11,7 @@
  * then clears for that entry, and the public releases page lists it with the
  * explanation for good.
  *
+ * @version 1.2 - tells its forms how long the confirmation given lasts (SessionControl::form_stepup())
  * @version 1.1 - its messages have the look of the theme's alerts
  * @version 1.0
  */
@@ -107,9 +108,6 @@ if (!$told) {
 }
 $page->endtable();
 
-echo PageScript::json('release-log-config', array('stepup' => array(
-		'needed'  => $has_factor && !$session->has_recent_second_factor(),
-		'passkey' => (new MultiPasskey(array('user_id' => $session->get_user_id())))->count_all() > 0,
-	))),
+echo PageScript::json('release-log-config', array('stepup' => $session->form_stepup())),
 	PageScript::src('plugins/server_manager/assets/js/release-log.js');
 $page->admin_footer();

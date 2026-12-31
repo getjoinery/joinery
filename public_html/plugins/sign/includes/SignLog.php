@@ -15,6 +15,10 @@
  * the site, who holds the table; the evidence there is the finished copy each
  * party received.
  *
+ * What an administrator does from inside another admin's account (Log in as
+ * user) names them beside the account: administrator and administrator_id.
+ *
+ * @version 1.1.0 - names the administrator really there
  * @version 1.0.0
  */
 class SignLog {
@@ -32,6 +36,11 @@ class SignLog {
 	 */
 	public static function append(int $request_id, ?int $signer_id, string $kind, array $detail = array(), bool $from_request = true): SignEvent {
 		$facts = array();
+		$account = $from_request ? (int)($detail['user_id'] ?? 0) : 0;
+		$person = Access::person($account);
+		if ($person !== $account) {
+			$detail += array('administrator' => SignPeople::name($person), 'administrator_id' => $person);
+		}
 		foreach ($detail as $key => $value) {
 			if ($value === null) continue;
 			$facts[(string)$key] = is_bool($value) ? ($value ? '1' : '0') : (string)$value;

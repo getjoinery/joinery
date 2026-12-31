@@ -1,5 +1,6 @@
 <?php
 /**
+ * @version 1.3 - a confirmation no passkey can give on the page is asked before the form is shown
  * @version 1.2 - wrong old passwords are limited for the account (User::confirm_password())
  * @version 1.1 - the two new passwords must match, as on every other password form
  */
@@ -22,6 +23,15 @@ require_once(PathHelper::getIncludePath('includes/LogicResult.php'));
 	$user = new User($session->get_user_id(), TRUE);
 
 	$has_old_password = $user->get('usr_password') !== NULL;
+
+	// With an authenticator app the confirmation is a page of its own, and the
+	// passwords typed here are not kept over it: it comes first.
+	if (empty($_POST)) {
+		$stepup = $session->form_stepup();
+		if ($stepup['needed'] && !$stepup['passkey']) {
+			return SessionControl::stepup_redirect('/profile/password_edit');
+		}
+	}
 
 	if (!empty($_POST)) {
 

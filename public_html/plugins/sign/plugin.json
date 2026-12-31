@@ -1,6 +1,9 @@
 {
     "name": "Joinery Sign",
-    "version": "0.8.12",
+    "version": "0.8.13",
+    "security_fixes": {
+        "0.8.13": "An administrator in an account through Log in as user can no longer sign as that person, and the log and certificate name them when they send."
+    },
     "description": "Send a PDF out to be signed, or sign one yourself and download it at once. Signers need no account: each gets a private link, agrees to sign electronically, and signs on a phone or a desktop. Everyone receives the finished PDF with a certificate page and a seal that makes any later change detectable, and anyone can check a finished PDF on the site.",
     "author": "Joinery",
     "license": "PolyForm-Noncommercial-1.0.0",

@@ -4350,7 +4350,9 @@ for each person added or removed, `InboundEmailAlias::save()` and
 `InboundEmailFilter::save()` for each address that mail starts going to
 (`new_forwards()`, `new_forward()`), and `InboundEmailAlias::save()` or
 `InboundEmailDomain::save()` for the mailbox's own address once its mail no longer
-arrives there. The relay is told of the change once, after the commit
+arrives there. So do `InboundEmailAlias::permanent_delete()`, and
+`InboundImapAccount::save()` for a mailbox whose outside account is pointed at
+another. The relay is told of the change once, after the commit
 (`MailboxAccessChanges::together()`). The record is one `mail_access_change` row
 in the general event log with the note `alias={id} domain={id}
 change={given|removed|forward|stopped}` and `user={id}`, `to={address}` or
@@ -4359,6 +4361,14 @@ signed-in person behind it (an install script) writes none. The holders read the
 last 90 days under *Changes to who gets your mail* in their Email settings, admins
 at the foot of the alias editor. The editor of a connected (IMAP) mailbox, level
 10, writes the same record and asks nothing.
+
+In the 30 days after a [DNS account recovery](../../../docs/account_security.md#dns-account-recovery)
+the recovered account gives nobody a mailbox in use, forwards none of its mail
+somewhere new, and takes no mail away from it: the mailbox and its domain are not
+renamed, switched off or deleted, and its outside account is not pointed at
+another. Any of those would leave the address free for a new mailbox, or for the
+domain's catch-all, that sends the mail elsewhere. The same models refuse it
+before anything is written (`MailboxAccessChanges::recoveryRefusal()`).
 
 The reader's **left rail** is a switcher over the addresses the viewer has been
 granted, each independently badged with its unread count, each with its folders
@@ -7182,7 +7192,9 @@ piece is on disk, so a pass killed halfway costs that piece and nothing more. **
 zip is put together as it downloads** (`/profile/mailbox/export_download?run_id=N`,
 `MailExport::streamZip()`), deflated on the way out, so the server holds the mail
 once; a Private download opens its pieces in the owner's window as they stream. Only
-the person who asked can download it. When a build is ready the `RunMailExports`
+the person who asked can download it, after confirming it is them (a step-up in the
+last five minutes): with a passkey on the page, else at `/profile/verify-stepup`,
+which comes back to the page and starts the download (`#download-N`). When a build is ready the `RunMailExports`
 task tells them (`mail_export.ready`, with their notification preferences; email by
 default) — from cron, because a Private build runs in a request that has opened
 sealed mail and writes nothing long outside a seal.

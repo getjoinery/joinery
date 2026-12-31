@@ -48,7 +48,7 @@ harness_defer(function () use ($db, $ids) {
 		VaultUnlock::lockAll($id);
 		$db->prepare('DELETE FROM rql_request_logs WHERE rql_usr_user_id = ?')->execute(array($id));
 	}
-	$db->prepare('DELETE FROM pks_passkey_ceremonies WHERE pks_session_id = ?')->execute(array(session_id()));
+	$db->prepare('DELETE FROM pks_passkey_ceremonies WHERE pks_session_id = encode(sha256(convert_to(?, \'UTF8\')), \'hex\')')->execute(array(session_id()));
 });
 $session = SessionControl::get_instance();
 $session->store_session_variables($user);
@@ -109,7 +109,7 @@ check(VaultUnlock::isOpen($uid), 'the open window is left alone');
 $q = $db->prepare("SELECT count(*) FROM rql_request_logs WHERE rql_usr_user_id = ? AND rql_feature = 'vault_unlock_recovery' AND rql_action = 'stepup' AND rql_was_success");
 $q->execute(array($uid));
 check((int)$q->fetchColumn() === 1, 'and it is in the request log');
-$db->prepare('DELETE FROM pks_passkey_ceremonies WHERE pks_session_id = ?')->execute(array(session_id()));
+$db->prepare('DELETE FROM pks_passkey_ceremonies WHERE pks_session_id = encode(sha256(convert_to(?, \'UTF8\')), \'hex\')')->execute(array(session_id()));
 $r = stepup_recovery_code_logic($kek(0));
 check($r->error !== null && !$session->has_recent_second_factor() && $unused('user') === 9, 'the same code does not confirm again', (string)$r->error);
 
@@ -121,7 +121,7 @@ $r = passkey_revoke_logic(array('credential_id' => (int)$fx['passkey']->key));
 check(empty($r->data['second_factor_required']), 'removing the passkey asks for no other confirmation', json_encode(array($r->error, $r->data)));
 
 section('Wrong codes count with those of unlocking');
-$db->prepare('DELETE FROM pks_passkey_ceremonies WHERE pks_session_id = ?')->execute(array(session_id()));
+$db->prepare('DELETE FROM pks_passkey_ceremonies WHERE pks_session_id = encode(sha256(convert_to(?, \'UTF8\')), \'hex\')')->execute(array(session_id()));
 $left = $unused('user');
 $last = null;
 for ($i = 0; $i < 11 && strpos((string)$last, 'Too many') === false; $i++) {

@@ -42,7 +42,7 @@ harness_defer(function () use (&$tokens, $db) {
 	foreach ($tokens as $t) {
 		$db->prepare('DELETE FROM pks_passkey_ceremonies WHERE pks_session_id = ?')->execute(array('app:' . hash('sha256', $t)));
 	}
-	$db->prepare('DELETE FROM pks_passkey_ceremonies WHERE pks_session_id = ?')->execute(array(session_id()));
+	$db->prepare('DELETE FROM pks_passkey_ceremonies WHERE pks_session_id = encode(sha256(convert_to(?, \'UTF8\')), \'hex\')')->execute(array(session_id()));
 });
 
 // One trusted app; its signing certificate's fingerprint, and the origin its

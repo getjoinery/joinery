@@ -44,7 +44,7 @@ $page = function (string $path, User $user, string $uri, array $get = array()) u
 /** The sign-in confirmation page, for an account whose password was just accepted. */
 $confirm = function (User $user) use (&$on): string {
 	list($out, , $err) = harness_page_in_child('', $on + array('uri' => '/verify-totp', 'code' =>
-		'$_SESSION["totp_pending_user_id"] = ' . (int)$user->key . '; $_SESSION["totp_pending_expires"] = time() + 600;'
+		'$_SESSION["totp_pending_user_id"] = ' . (int)$user->key . '; $_SESSION["totp_pending_expires"] = time() + 600; $_SESSION["totp_pending_generation"] = ' . (int)$user->get('usr_session_generation') . ';'
 		. ' require(PathHelper::getIncludePath("views/verify-totp.php"));'));
 	return html_entity_decode($out !== '' ? $out : $err, ENT_QUOTES);
 };

@@ -10,6 +10,7 @@ require_once(__DIR__ . '/../../includes/PathHelper.php');
  * rate-limited: a verify tool must never be a better guessing oracle than the
  * real recovery flow it mirrors.
  *
+ * @version 1.5.1 - tells the page how long the confirmation given lasts (SessionControl::form_stepup())
  * @version 1.5.0 - too many checks in a row says so on the page; it answered with a server error
  * @version 1.4.0 - pq_old_vaults removed: every vault key is X-Wing
  * @version 1.3.0 - a typed code not shaped like a recovery code is refused before the step-up
@@ -87,34 +88,22 @@ function admin_recovery_readiness_logic(array $input): LogicResult {
 		// ledgered by verifyItem, so refreshing cannot hide it.
 		$page_vars['items'] = RecoveryReadiness::items($session);
 		$page_vars['stale_days'] = RecoveryReadiness::STALE_DAYS;
-		require_once(PathHelper::getIncludePath('data/users_class.php'));
-		require_once(PathHelper::getIncludePath('data/passkey_credentials_class.php'));
 		$account = new User($session->get_user_id(), TRUE);
 		$page_vars['account_email'] = (string)$account->get('usr_email');
-		$passkeys = new MultiPasskey(array('user_id' => $session->get_user_id()));
-		$page_vars['stepup'] = array(
-			'needed'  => $session->user_has_second_factor($account) && !$session->has_recent_second_factor(),
-			'passkey' => $passkeys->count_all() > 0,
-		);
+		$page_vars['stepup'] = $session->form_stepup();
 		return LogicResult::error($outcome['message'], $page_vars);
 	}
 
 	$page_vars['items'] = RecoveryReadiness::items($session);
 	$page_vars['stale_days'] = RecoveryReadiness::STALE_DAYS;
 
-	require_once(PathHelper::getIncludePath('data/users_class.php'));
-	require_once(PathHelper::getIncludePath('data/passkey_credentials_class.php'));
 	$account = new User($session->get_user_id(), TRUE);
 	$page_vars['account_email'] = (string)$account->get('usr_email');
 
 	// Inline step-up: when a confirmation will be demanded, the page runs the
 	// passkey ceremony in place and then submits — one click, no redirect
 	// round-trip that loses the POST. Same server gate either way.
-	$passkeys = new MultiPasskey(array('user_id' => $session->get_user_id()));
-	$page_vars['stepup'] = array(
-		'needed'  => $session->user_has_second_factor($account) && !$session->has_recent_second_factor(),
-		'passkey' => $passkeys->count_all() > 0,
-	);
+	$page_vars['stepup'] = $session->form_stepup();
 
 	// Visibility only: other users one lost passphrase away from permanent
 	// data loss. Metadata a superadmin can already see — never code material.

@@ -45,7 +45,7 @@ MailReadBudget::$limit_overrides = array('soft' => 2, 'hard' => 3, 'app_hard' =>
 harness_defer(function () use ($db, $uid, $sid) {
 	MailReadBudget::$limit_overrides = null;
 	$db->prepare('DELETE FROM mrb_mail_read_ledger WHERE mrb_usr_user_id = ?')->execute(array($uid));
-	$db->prepare('DELETE FROM pks_passkey_ceremonies WHERE pks_session_id = ?')->execute(array($sid));
+	$db->prepare('DELETE FROM pks_passkey_ceremonies WHERE pks_session_id = encode(sha256(convert_to(?, \'UTF8\')), \'hex\')')->execute(array($sid));
 	$db->prepare("DELETE FROM evl_event_logs WHERE evl_usr_user_id = ? AND evl_event IN (?, ?)")
 		->execute(array($uid, MailReadBudget::EVENT_SOFT, MailReadBudget::EVENT_HARD));
 });
@@ -97,7 +97,7 @@ check(!empty($r->data['requires_stepup']) && !empty($r->data['read_budget_paused
 section('a fresh step-up stamp restarts the count from the stamp');
 
 $marker = new PasskeyCeremony(NULL);
-$marker->set('pks_session_id', $sid);
+$marker->set('pks_session_id', PasskeyCeremony::sessionKey($sid));
 $marker->set('pks_kind', 'stepup');
 $marker->set('pks_purpose', (string)((int)$uid + 1)); // somebody else's, at first
 $marker->set('pks_expires_time', gmdate('Y-m-d H:i:s', time() + 3600));
@@ -126,7 +126,7 @@ check($s7['reason'] === MailReadBudget::PAUSE_WAIT && !empty($s7['just_confirmed
 $r = MailReadBudget::refusal($s7);
 check(empty($r->data['requires_stepup']) && strpos($r->error, 'a moment ago') !== false, 'and says so');
 // An older stamp (past the bounce window) asks for a step-up again.
-$db->prepare("UPDATE pks_passkey_ceremonies SET pks_create_time = now() - interval '400 seconds' WHERE pks_session_id = ?")->execute(array($sid));
+$db->prepare("UPDATE pks_passkey_ceremonies SET pks_create_time = now() - interval '400 seconds' WHERE pks_session_id = encode(sha256(convert_to(?, 'UTF8')), 'hex')")->execute(array($sid));
 $db->prepare("UPDATE mrb_mail_read_ledger SET mrb_create_time = now() - interval '300 seconds' WHERE mrb_usr_user_id = ? AND mrb_create_time > now() - interval '60 seconds'")->execute(array($uid));
 $s7b = MailReadBudget::messages($uid, array($ids[7]), $B, $sid);
 check($s7b['paused'] && $s7b['reason'] === MailReadBudget::PAUSE_STEPUP, 'a stamp older than the bounce window: the pause asks for a step-up', json_encode($s7b));

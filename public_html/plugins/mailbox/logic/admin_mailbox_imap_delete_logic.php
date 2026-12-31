@@ -17,6 +17,7 @@
  * The same page serves the alias permanent-delete cascade (also_permadelete_alias_id):
  * the choice runs first, then the alias is permanently deleted.
  *
+ * @version 1.2 - a mailbox that may not be deleted in the 30 days after a DNS recovery is refused before its account is touched
  * @version 1.1 - every delete is the confirm form's POST; opening the page (a GET) never deletes
  * @version 1.0
  */
@@ -47,6 +48,12 @@ function admin_mailbox_imap_delete_logic(array $input): LogicResult {
 	// --- confirm submitted --- Only the form's POST deletes: opening the page is a GET,
 	// and a link is a GET any site can make a browser follow.
 	if (LibraryFunctions::isFormSubmission() && !empty($input['_submitted'])) {
+		// The mailbox is deleted last, so what would refuse it is asked first.
+		$refusal = $cascade_alias_id > 0 ? MailboxAccessChanges::recoveryRefusal($cascade_alias_id, 0) : null;
+		if ($refusal !== null) {
+			return _imap_del_redirect($session, $refusal, $accounts_url);
+		}
+
 		// Nothing reference-backed (any that were are gone since the page opened) →
 		// no choice needed; the plain delete (and the alias cascade if requested).
 		if ($ref_count === 0) {

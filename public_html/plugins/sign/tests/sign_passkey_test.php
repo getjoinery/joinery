@@ -23,6 +23,7 @@
  *
  * Run: php tests/run.php test-db --filter=sign_passkey
  *
+ * @version 1.3 - a key that can only be touched is not offered
  * @version 1.2 - offered, never required
  * @version 1.1 - the only signer
  */
@@ -49,7 +50,7 @@ if (session_id() === '') {
 harness_set_setting_mem('passkeys_enabled', '1');
 $db = DbConnector::get_instance()->get_db_link();
 harness_defer(function () use ($db) {
-	$db->prepare('DELETE FROM pks_passkey_ceremonies WHERE pks_session_id = ?')->execute(array(session_id()));
+	$db->prepare('DELETE FROM pks_passkey_ceremonies WHERE pks_session_id = encode(sha256(convert_to(?, \'UTF8\')), \'hex\')')->execute(array(session_id()));
 });
 
 $suffix = strtoupper(LibraryFunctions::random_string(5));
@@ -63,13 +64,15 @@ $origin = rtrim(LibraryFunctions::get_absolute_url(), '/');
 $rp_id = (string)parse_url($origin, PHP_URL_HOST);
 $session = SessionControl::get_instance();
 
-/** Register $k on $u through the real ceremony. */
-$register = function (User $u, SoftKey $k) use ($origin, $rp_id, $session) {
+/** Register $k on $u through the real ceremony; $verified = false makes it a key that can only be touched. */
+$register = function (User $u, SoftKey $k, bool $verified = true) use ($origin, $rp_id, $session) {
 	if (session_id() === '') @session_start();
 	$session->store_session_variables($u);
 	$svc = new PasskeyService();
 	$options = $svc->getRegistrationOptions($u);
-	list($passkey) = $svc->verifyRegistration(pkt_register_response($k, $options, $origin, $rp_id), 'sign test ' . $k->alg);
+	$response = json_decode(pkt_register_response($k, $options, $origin, $rp_id, $verified ? array() : array('flags' => FLAG_UP | FLAG_AT)), true);
+	if (!$verified) $response = array('authenticatorAttachment' => 'cross-platform') + $response;
+	list($passkey) = $svc->verifyRegistration(json_encode($response), 'sign test ' . $k->alg);
 	harness_register_row('pkc_passkey_credentials', 'pkc_passkey_credential_id', (int)$passkey->key);
 	return $passkey;
 };
@@ -77,10 +80,12 @@ $register = function (User $u, SoftKey $k) use ($origin, $rp_id, $session) {
 $alice = make_user('SgnPkAlice' . $suffix);
 $rita = make_user('SgnPkRita' . $suffix);
 $nopk = make_user('SgnPkNone' . $suffix);
+$touch = make_user('SgnPkTouch' . $suffix);
 $alice_key = new SoftKey(-7);
 $rita_key = new SoftKey(-257);
 $register($alice, $alice_key);
 $register($rita, $rita_key);
+check($register($touch, new SoftKey(-7), false)->touch_only(), 'fixture: a key that can only be touched');
 // Registering signs a person in; a signer has no session, and the finisher
 // runs as the server. Signed out, keeping the browser session (a logout
 // would end the CLI session, which this process cannot start again).
@@ -140,7 +145,8 @@ $signed_entry = function (int $id): array {
 	foreach (new MultiSignEvent(array('sne_snr_sign_request_id' => $id, 'sne_kind' => 'signed')) as $event) $entry = $event->detail();
 	return $entry;
 };
-foreach (array(array('Sam Stranger', 'sam' . strtolower($suffix) . '@example.test', 'no account'), array('Nora', $email($nopk), 'an account and no passkey')) as $who) {
+foreach (array(array('Sam Stranger', 'sam' . strtolower($suffix) . '@example.test', 'no account'), array('Nora', $email($nopk), 'an account and no passkey'),
+		array('Tia', $email($touch), 'only a key that can be touched')) as $who) {
 	$o = $opened($who[0], $who[1]);
 	check($o['state']['passkey'] === false && stripos($o['mail'], 'passkey') === false && (int)$signer_row($o['signer'])->get('sns_usr_user_id') === 0, 'a signer with ' . $who[2] . ' never hears of passkeys');
 	sign_ok(sign_signer_call('signer_finish', $o['token'], $o['body']), 'and signs');

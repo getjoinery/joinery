@@ -590,7 +590,7 @@ if (!$has_session || session_id() === '') {
 } else {
 	$sid = session_id();
 	$clear = function () use ($sid) {
-		DbConnector::get_instance()->get_db_link()->prepare('DELETE FROM pks_passkey_ceremonies WHERE pks_session_id = ?')->execute(array($sid));
+		DbConnector::get_instance()->get_db_link()->prepare('DELETE FROM pks_passkey_ceremonies WHERE pks_session_id = encode(sha256(convert_to(?, \'UTF8\')), \'hex\')')->execute(array($sid));
 	};
 	harness_defer($clear);
 	$as = function ($user) {
@@ -639,6 +639,13 @@ if (!$has_session || session_id() === '') {
 
 	$as($owner);
 	$run = new MailExportRun((int)$r->data['run_id'], TRUE);
+	require_once(PathHelper::getIncludePath('plugins/mailbox/logic/profile_export_download_logic.php'));
+	$ready = $new_run($aid, $uid, MailExportRun::LEVEL_STANDARD);
+	$ready->writeColumns(array('mxr_state' => MailExportRun::STATE_READY));
+	$clear();
+	$dl = profile_export_download_logic(array('run_id' => (int)$ready->key));
+	check((string)$dl->redirect === '/profile/verify-stepup?return=' . rawurlencode('/profile/mailbox/export?mailbox=' . $aid . '#download-' . (int)$ready->key),
+		'taking a finished download asks for a confirmation too, and comes back to start it', (string)$dl->redirect);
 	@mkdir($run->dir(), 0755, true);
 	file_put_contents($run->dir() . '/00-00000.mbox', 'x');
 	$as($other);

@@ -37,6 +37,7 @@
  * wrapper differs.
  *
  * @see specs/implemented/inbound_email_filters.md
+ * @version 1.17 - no new forwarding filter in the 30 days after a DNS recovery (MailboxAccessChanges::recoveryRefusal())
  * @version 1.16 - save() writes down a filter that starts forwarding mail to an address (MailboxAccessChanges)
  * @version 1.15 - switching a stored filter off is never refused
  * @version 1.14 - a rule's forward is relayed from the message in hand and logged by what the relay answered;
@@ -257,6 +258,11 @@ class InboundEmailFilter extends SystemBase {
 		$to = $debug ? null : $this->new_forward();
 		if ($to === null) {
 			return parent::save($debug);
+		}
+		$refusal = MailboxAccessChanges::recoveryRefusal(intval($this->get('ief_iea_inbound_email_alias_id')),
+			intval($this->get('ief_ied_inbound_email_domain_id')));
+		if ($refusal !== null) {
+			throw new InboundEmailFilterException($refusal);
 		}
 		return DbConnector::transaction(function () use ($debug, $to) {
 			$result = parent::save($debug);

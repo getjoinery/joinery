@@ -55,7 +55,7 @@ $session_ids = array();
 $seen = function () use (&$session_ids) { $session_ids[session_id()] = true; };
 harness_defer(function () use (&$session_ids, $seen, $db) {
 	$seen();
-	$q = $db->prepare('DELETE FROM pks_passkey_ceremonies WHERE pks_session_id = ?');
+	$q = $db->prepare('DELETE FROM pks_passkey_ceremonies WHERE pks_session_id = encode(sha256(convert_to(?, \'UTF8\')), \'hex\')');
 	foreach (array_keys($session_ids) as $sid) $q->execute(array($sid));
 });
 
@@ -107,7 +107,7 @@ $sign_in_as = function (User $u) use ($session, $new_browser, $seen) {
 $rows = function (string $kind) use (&$session_ids, $seen, $db): int {
 	$seen();
 	$n = 0;
-	$q = $db->prepare('SELECT COUNT(*) FROM pks_passkey_ceremonies WHERE pks_session_id = ? AND pks_kind = ?');
+	$q = $db->prepare('SELECT COUNT(*) FROM pks_passkey_ceremonies WHERE pks_session_id = encode(sha256(convert_to(?, \'UTF8\')), \'hex\') AND pks_kind = ?');
 	foreach (array_keys($session_ids) as $sid) {
 		$q->execute(array($sid, $kind));
 		$n += (int)$q->fetchColumn();
@@ -117,7 +117,7 @@ $rows = function (string $kind) use (&$session_ids, $seen, $db): int {
 /** Forget what earlier checks confirmed, so a count of rows is this check's own. */
 $forget = function () use (&$session_ids, $seen, $db) {
 	$seen();
-	$q = $db->prepare('DELETE FROM pks_passkey_ceremonies WHERE pks_session_id = ?');
+	$q = $db->prepare('DELETE FROM pks_passkey_ceremonies WHERE pks_session_id = encode(sha256(convert_to(?, \'UTF8\')), \'hex\')');
 	foreach (array_keys($session_ids) as $sid) $q->execute(array($sid));
 };
 
@@ -287,11 +287,11 @@ check($res->error !== null && !$proven($owner) && $to_step_up($security('start_e
 $res = $prove($key, $owner, 'TestPassword_TouchOwner');
 check(!empty($res->data['proven']) && $proven($owner), 'the password and a touch prove it', $said($res));
 check($rows('stepup') === 0 && !$session->has_recent_second_factor(3600), 'which is no step-up');
-$expires = $db->prepare("UPDATE pks_passkey_ceremonies SET pks_expires_time = ? WHERE pks_session_id = ? AND pks_kind = 'app_setup'");
+$expires = $db->prepare("UPDATE pks_passkey_ceremonies SET pks_expires_time = ? WHERE pks_session_id = encode(sha256(convert_to(?, 'UTF8')), 'hex') AND pks_kind = 'app_setup'");
 $expires->execute(array(gmdate('Y-m-d H:i:s', time() - 1), session_id()));
 check(!$proven($owner) && $to_step_up($security('start_enable')), 'and runs out');
 $res = $prove($key, $owner, 'TestPassword_TouchOwner');
-$q = $db->prepare("SELECT EXTRACT(EPOCH FROM pks_expires_time - (now() AT TIME ZONE 'UTC')) FROM pks_passkey_ceremonies WHERE pks_session_id = ? AND pks_kind = 'app_setup'");
+$q = $db->prepare("SELECT EXTRACT(EPOCH FROM pks_expires_time - (now() AT TIME ZONE 'UTC')) FROM pks_passkey_ceremonies WHERE pks_session_id = encode(sha256(convert_to(?, 'UTF8')), 'hex') AND pks_kind = 'app_setup'");
 $q->execute(array(session_id()));
 $left = (float)$q->fetchColumn();
 check($proven($owner) && $left > 800 && $left <= 901, 'after 15 minutes', (string)$left);

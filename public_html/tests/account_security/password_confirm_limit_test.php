@@ -42,7 +42,7 @@ $session = SessionControl::get_instance();
 $range = '2001:db8:' . dechex(random_int(0x1000, 0xffff)) . ':';
 harness_defer(function () use ($db, $range) {
 	$db->prepare('DELETE FROM rql_request_logs WHERE rql_ip_address LIKE ?')->execute(array($range . '%'));
-	$db->prepare('DELETE FROM pks_passkey_ceremonies WHERE pks_session_id = ?')->execute(array(session_id()));
+	$db->prepare('DELETE FROM pks_passkey_ceremonies WHERE pks_session_id = encode(sha256(convert_to(?, \'UTF8\')), \'hex\')')->execute(array(session_id()));
 });
 // Every request comes from a network nothing has come from yet.
 $from_elsewhere = function () use ($range) {

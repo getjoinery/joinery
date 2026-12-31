@@ -31,6 +31,7 @@
  * Every write this plugin makes with nobody signed in, or on a page view, is
  * made in this file (tests/unit/core_api_mechanical_test.php lists it).
  *
+ * @version 1.3 - in the 30 days after a DNS recovery no new link is made and a changed email is not copied
  * @version 1.2 - no vouching for an account entered through Log in as user
  * @version 1.1 - an account made for an arriving person is not taken to the set-up wizard, which asked for a password it does not have
  * @version 1.0
@@ -341,6 +342,12 @@ class JoinerySso {
 		if ($other !== null && (string)$other->get('jsl_home_address') !== $home) {
 			throw new JoinerySsoRefusal('The account here for ' . $email . ' signs in through ' . self::hostOf((string)$other->get('jsl_home_address')) . '.');
 		}
+		// A link is a way in that would outlast its holder taking the account
+		// back, so none is made in the 30 days after a recovery through DNS.
+		$brake = DnsRecovery::brakeMessage($user);
+		if ($brake !== null) {
+			throw new JoinerySsoRefusal($brake);
+		}
 		// Linked to this home under another name: the home site was rebuilt
 		// or restored and names the account anew. It is linked again, by the
 		// rules of a first link.
@@ -450,7 +457,8 @@ class JoinerySso {
 	 * account already has is left alone. A changed address is recorded as
 	 * every proved change of one is (Activation::ChangeEmailUser()): saved,
 	 * then marked verified, which fires account.email_verified for whatever
-	 * follows an address.
+	 * follows an address. In the 30 days after an account was recovered through
+	 * DNS its address changes nowhere (DnsRecovery::brakeMessage()), here included.
 	 */
 	private static function refresh(User $user, array $identity, string $email, bool $email_follows): void {
 		$first = trim(strip_tags((string)($identity['first_name'] ?? '')));
@@ -464,7 +472,7 @@ class JoinerySso {
 			$user->set('usr_last_name', $last !== '' ? $last : null);
 			$changed = true;
 		}
-		$moves = $email_follows && $email !== '' && $email !== strtolower((string)$user->get('usr_email'))
+		$moves = $email_follows && !DnsRecovery::recentlyRecovered($user) && $email !== '' && $email !== strtolower((string)$user->get('usr_email'))
 			&& User::GetByEmail($email) === null;
 		if ($moves) {
 			$user->set('usr_email', $email);

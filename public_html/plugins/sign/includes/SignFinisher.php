@@ -24,6 +24,7 @@
  * the task stops and an admin's "Try again" starts it over. Nothing a signer
  * did is lost either way: the values, the images and the log are all stored.
  *
+ * @version 1.4.0 - the certificate names an administrator who sent through Log in as user
  * @version 1.3.0 - the timestamp, and where to check the file
  */
 class SignFinisher {
@@ -278,7 +279,7 @@ class SignFinisher {
 			. '<tr><td>Pages</td><td>' . count($request->pages()) . '</td></tr>'
 			. '<tr><td>Sent</td><td>' . ($alone ? 'Not sent: signed on ' . $e($host) . ' by its only signer'
 				: $e($request->get('snr_sent_time') ? gmdate('Y-m-d H:i:s', strtotime($request->get('snr_sent_time') . ' UTC')) : '')
-					. ' by ' . $e($sent['sender_name'] ?? 'an admin') . (isset($sent['sender_email']) ? ' (' . $e($sent['sender_email']) . ')' : '')) . '</td></tr>'
+					. ' by ' . $e($sent['sender_name'] ?? 'an admin') . (isset($sent['sender_email']) ? ' (' . $e($sent['sender_email']) . ')' : '') . $e(SignWords::through($sent))) . '</td></tr>'
 			. '</table>';
 
 		$h .= '<h3>Signers</h3>';

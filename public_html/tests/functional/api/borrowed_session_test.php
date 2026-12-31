@@ -113,7 +113,7 @@ try {
 	$sid = harness_jar_cookie($jar, session_name());
 	$confirm = function (User $account) use ($sid) {
 		$m = new PasskeyCeremony(NULL);
-		$m->set('pks_session_id', $sid);
+		$m->set('pks_session_id', PasskeyCeremony::sessionKey($sid));
 		$m->set('pks_kind', 'stepup');
 		$m->set('pks_purpose', (string)(int)$account->key);
 		$m->set('pks_expires_time', gmdate('Y-m-d H:i:s', time() + 3600));

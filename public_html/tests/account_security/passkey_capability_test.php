@@ -51,7 +51,7 @@ $sid = session_id();
 harness_defer(function () use ($sid) {
 	try {
 		$db = DbConnector::get_instance()->get_db_link();
-		$db->prepare("DELETE FROM pks_passkey_ceremonies WHERE pks_session_id = ?")->execute(array($sid));
+		$db->prepare("DELETE FROM pks_passkey_ceremonies WHERE pks_session_id = encode(sha256(convert_to(?, 'UTF8')), 'hex')")->execute(array($sid));
 	} catch (\Throwable $e) {
 		echo "  WARNING: could not clean ceremony rows for $sid: " . $e->getMessage() . "\n";
 	}

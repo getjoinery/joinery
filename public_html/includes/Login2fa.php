@@ -8,6 +8,10 @@
  * so the session establishment, remember-me cookie, trusted-device cookie, and
  * pending-state teardown are defined once.
  *
+ * @version 1.10 - leavePending(), pendingUser() and clearPending(): one place for a sign-in that waits on its second
+ *   factor; it ends when the account's password changes or the account may no longer sign in from here, and can wait
+ *   for an authenticator code alone
+ * @version 1.9 - provedAtSignIn(): whether this session's sign-in answered the second factor
  * @version 1.8 - a confirmation the second factor gave at sign-in follows the session to its new id; a deleted account is not vouched for
  * @version 1.7 - with no page asked for, a member lands where RouteHelper::memberHomepage() says
  * @version 1.6 - owesFactor(): a sign-in during the days after a DNS account recovery is not asked the factor the
@@ -24,6 +28,67 @@ require_once(PathHelper::getIncludePath('includes/SessionControl.php'));
 require_once(PathHelper::getIncludePath('data/logins_class.php'));
 
 class Login2fa {
+
+	/** In the session: whose second factor its sign-in answered, and when. */
+	const PROVED_KEY = 'second_factor_sign_in';
+
+	/**
+	 * Leave a sign-in waiting on its second factor: the person passed the
+	 * first (a password, a home site, a remembered browser) and /verify-totp
+	 * asks for the other. The caller has changed the session's id.
+	 *
+	 * $options: 'return' the page to go on to; 'remember' keep the sign-in on
+	 * this browser; 'from_cookie' a remembered browser is what it waits on;
+	 * 'code_only' the first was a passkey, so only the authenticator app's
+	 * code will do.
+	 */
+	public static function leavePending(User $user, array $options = array()): void {
+		self::clearPending();
+		$_SESSION['totp_pending_user_id']    = $user->key;
+		$_SESSION['totp_pending_remember']   = !empty($options['remember']);
+		$_SESSION['totp_pending_return']     = $options['return'] ?? null;
+		$_SESSION['totp_pending_expires']    = time() + 600;
+		// Every change that ends the account's sessions raises this (User::save()).
+		$_SESSION['totp_pending_generation'] = (int)$user->get('usr_session_generation');
+		if (!empty($options['from_cookie'])) {
+			$_SESSION['totp_pending_from_cookie'] = true;
+		}
+		if (!empty($options['code_only'])) {
+			$_SESSION['totp_pending_code_only'] = true;
+		}
+	}
+
+	public static function clearPending(): void {
+		foreach (array_keys($_SESSION ?? array()) as $name) {
+			if (strpos((string)$name, 'totp_pending_') === 0) {
+				unset($_SESSION[$name]);
+			}
+		}
+	}
+
+	/**
+	 * Whose sign-in waits here, or null. One that no longer stands is cleared:
+	 * it ran out, the account's sessions were ended since (its password was
+	 * changed), or the account may not sign in from this address any more.
+	 */
+	public static function pendingUser(): ?User {
+		$uid = (int)($_SESSION['totp_pending_user_id'] ?? 0);
+		if ($uid <= 0) {
+			return null;
+		}
+		$user = (int)($_SESSION['totp_pending_expires'] ?? 0) >= time() ? new User($uid, TRUE) : null;
+		if (!$user || !$user->key || (int)($_SESSION['totp_pending_generation'] ?? -1) !== (int)$user->get('usr_session_generation')
+				|| !self::mayBeVouched($user)) {
+			self::clearPending();
+			return null;
+		}
+		return $user;
+	}
+
+	/** Whether the waiting sign-in takes nothing but the authenticator app's code (leavePending()). */
+	public static function pendingCodeOnly(): bool {
+		return !empty($_SESSION['totp_pending_code_only']);
+	}
 
 	/**
 	 * Complete a pending second-factor login for a verified user: establish the
@@ -44,13 +109,12 @@ class Login2fa {
 			$returnurl = null;
 		}
 
-		unset($_SESSION['totp_pending_user_id'], $_SESSION['totp_pending_remember'],
-			$_SESSION['totp_pending_return'], $_SESSION['totp_pending_expires'],
-			$_SESSION['totp_pending_from_cookie']);
+		self::clearPending();
 
 		$session_was = (string)session_id();
 		$session->store_session_variables($user);
 		PasskeyService::carryStepUp($session_was, $user);
+		$_SESSION[self::PROVED_KEY] = array('user_id' => (int)$user->key, 'time' => time());
 		$session->mark_known_device($user);
 		Login::record($user->key, Login::LOGIN_FORM);
 
@@ -70,6 +134,17 @@ class Login2fa {
 		}
 
 		return $returnurl ?: RouteHelper::memberHomepage();
+	}
+
+	/**
+	 * Whether this session's sign-in answered $user_id's second factor in the
+	 * last $ttl seconds. For a step that waited on that answer; it is no
+	 * step-up (SessionControl::has_recent_second_factor()).
+	 */
+	public static function provedAtSignIn(int $user_id, int $ttl): bool {
+		$proved = $_SESSION[self::PROVED_KEY] ?? null;
+		return is_array($proved) && $user_id > 0 && (int)($proved['user_id'] ?? 0) === $user_id
+			&& (int)($proved['time'] ?? 0) >= time() - $ttl;
 	}
 
 	/**
@@ -120,11 +195,7 @@ class Login2fa {
 
 		if (self::owesFactor($user, $always)) {
 			SessionGuard::rotate();
-			$_SESSION['totp_pending_user_id']  = $user->key;
-			$_SESSION['totp_pending_remember'] = false;
-			$_SESSION['totp_pending_return']   = $dest;
-			$_SESSION['totp_pending_expires']  = time() + 600;
-			unset($_SESSION['totp_pending_from_cookie']);
+			self::leavePending($user, array('return' => $dest));
 			return '/verify-totp';
 		}
 

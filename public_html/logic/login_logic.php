@@ -35,7 +35,11 @@ require_once(PathHelper::getIncludePath('includes/LogicResult.php'));
 		$too_many_attempts = function () {
 			return LogicResult::redirect('/login?msgtext=too_many_attempts');
 		};
-		if (!RequestLogger::check_attempt_limit('login', 10, 900, false)) {
+		$state = RequestLogger::attempt_limit_state('login', 10, 900, false);
+		if (!empty($state['unrecorded'])) {
+			return LogicResult::redirect('/login?msgtext=not_recorded');
+		}
+		if (!$state['allowed']) {
 			return $too_many_attempts();
 		}
 
@@ -141,11 +145,10 @@ require_once(PathHelper::getIncludePath('includes/LogicResult.php'));
 				&& !DnsRecovery::factorWaived($user)
 				&& !$session->has_valid_trusted_device_cookie($user)) {
 			SessionGuard::rotate();
-			$_SESSION['totp_pending_user_id']  = $user->key;
-			$_SESSION['totp_pending_remember'] = !empty($input['setcookie']) || !empty($input['lbx_setcookie']);
-			$_SESSION['totp_pending_return']   = $session->get_return();
-			$_SESSION['totp_pending_expires']  = time() + 600;
-			unset($_SESSION['totp_pending_from_cookie']);
+			Login2fa::leavePending($user, array(
+				'remember' => !empty($input['setcookie']) || !empty($input['lbx_setcookie']),
+				'return'   => $session->get_return(),
+			));
 
 			return LogicResult::redirect('/verify-totp');
 		}
@@ -247,6 +250,7 @@ require_once(PathHelper::getIncludePath('includes/LogicResult.php'));
 		'login_to_email_verify'=>'Please log in to verify your email address.',
 		'activation_sent'=>ApiAuth::refusalWords('activation_required', $email),
 		'too_many_attempts'=>'Too many failed login attempts. Please try again in 15 minutes.',
+		'not_recorded'=>RequestLogger::NOT_RECORDED,
 		'session_expired'=>'Your sign-in took too long to finish, so it was stopped. Please sign in again.',
 		'form_expired'=>'That sign-in form had gone out of date, so nothing was checked. Please sign in again.',
 		'activate_other_user'=>'You cannot activate a user while being logged in as another user.',

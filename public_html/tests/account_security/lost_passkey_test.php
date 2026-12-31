@@ -34,7 +34,7 @@ if (session_id() === '') {
 $sid = session_id();
 harness_defer(function () use ($sid) {
 	DbConnector::get_instance()->get_db_link()
-		->prepare('DELETE FROM pks_passkey_ceremonies WHERE pks_session_id = ?')->execute(array($sid));
+		->prepare('DELETE FROM pks_passkey_ceremonies WHERE pks_session_id = encode(sha256(convert_to(?, \'UTF8\')), \'hex\')')->execute(array($sid));
 });
 harness_set_setting_mem('passkeys_enabled', '1');
 harness_set_setting_mem('email_dry_run', '1');
@@ -55,7 +55,7 @@ harness_defer(function () use ($lost) {
 $session->store_session_variables($user);
 $clear = function () use ($sid) {
 	DbConnector::get_instance()->get_db_link()
-		->prepare('DELETE FROM pks_passkey_ceremonies WHERE pks_session_id = ?')->execute(array(session_id()));
+		->prepare('DELETE FROM pks_passkey_ceremonies WHERE pks_session_id = encode(sha256(convert_to(?, \'UTF8\')), \'hex\')')->execute(array(session_id()));
 };
 
 section('Unconfirmed: the step-up flag, never a dead end');

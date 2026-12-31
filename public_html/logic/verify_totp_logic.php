@@ -1,5 +1,6 @@
 <?php
 /**
+ * @version 1.4 - a sign-in that no longer stands starts over (Login2fa::pendingUser())
  * @version 1.3 - an account whose only factor is a passkey is told what to do when it is lost
  * @version 1.2 - wrong codes are limited for the account too, whatever networks they come from (SecondFactorCode)
  * @version 1.1 - a refused code re-shows the form with the reason, and a code already used to sign in says so
@@ -19,11 +20,8 @@ function verify_totp_logic(array $input): LogicResult{
 	if (empty($_SESSION['totp_pending_user_id'])) {
 		return LogicResult::redirect('/login');
 	}
-
-	if (empty($_SESSION['totp_pending_expires']) || $_SESSION['totp_pending_expires'] < time()) {
-		unset($_SESSION['totp_pending_user_id'], $_SESSION['totp_pending_remember'],
-			$_SESSION['totp_pending_return'], $_SESSION['totp_pending_expires'],
-			$_SESSION['totp_pending_from_cookie']);
+	$pending_user = Login2fa::pendingUser();
+	if ($pending_user === null) {
 		return LogicResult::redirect('/login?msgtext=session_expired');
 	}
 
@@ -31,18 +29,11 @@ function verify_totp_logic(array $input): LogicResult{
 	// § 5.4): TOTP and/or a passkey step-up. A passkey-only user (enrolled via a
 	// step-up passkey, no TOTP) sees only the passkey button — the whole point
 	// of keying the login divert on user_has_second_factor rather than TOTP alone.
-	$pending_user = new User($_SESSION['totp_pending_user_id'], TRUE);
-	if (!$pending_user || !$pending_user->key) {
-		unset($_SESSION['totp_pending_user_id'], $_SESSION['totp_pending_remember'],
-			$_SESSION['totp_pending_return'], $_SESSION['totp_pending_expires'],
-			$_SESSION['totp_pending_from_cookie']);
-		return LogicResult::redirect('/login');
-	}
 	$page_vars['has_totp'] = $pending_user->has_totp_enabled();
 	require_once(PathHelper::getIncludePath('data/passkey_credentials_class.php'));
 	$pending_passkeys = new MultiPasskey(array('user_id' => (int)$pending_user->key));
 	$pending_passkeys->load();
-	$page_vars['has_passkey'] = (count($pending_passkeys) > 0)
+	$page_vars['has_passkey'] = (count($pending_passkeys) > 0) && !Login2fa::pendingCodeOnly()
 		&& (bool)$page_vars['settings']->get_setting('passkeys_enabled');
 	// A passkey and nothing else: the page says how to get in without it.
 	$page_vars['lost_passkey'] = ($page_vars['has_passkey'] && !$page_vars['has_totp'])

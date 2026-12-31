@@ -44,6 +44,17 @@ function passkey_login_verify_logic(array $input): LogicResult {
 		return LogicResult::error($e->getMessage());
 	}
 
+	if ($service->owesCode()) {
+		// The key was only touched and the account has an authenticator app
+		// and no password: the touch was the first step, its code is the second.
+		$session = SessionControl::get_instance();
+		$return = $session->get_return();
+		$session->clear_return();
+		SessionGuard::rotate();
+		Login2fa::leavePending($user, ['return' => $return, 'code_only' => true]);
+		return LogicResult::render(['redirect' => '/verify-totp']);
+	}
+
 	Login::record($user->key, Login::LOGIN_FORM);
 
 	RequestLogger::log('passkey_login', 'verify', true, ['user_id' => $user->key]);

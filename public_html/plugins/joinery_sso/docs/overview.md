@@ -33,6 +33,8 @@ To make the home site the only place to sign up, turn off *Registration active* 
 - **An unconfirmed email matches nothing and makes nothing**, on either side.
 - **The arriving account's own rules come first.** Nothing about an existing account changes until they are met. A disabled or machine account is refused and its allowed sign-in addresses are checked (`Login2fa::mayBeVouched()`) before any write. A second factor it owes is asked before the session opens, and the arrival waits in the browser's session until the factor is proved; `/joinery_sso/finish` then links the account and brings it up to date.
 - **Linking an existing account needs no less than Forgot Password does.** The first link asks any second factor the account holds, whatever its cadence, and an account that does not allow a password reset by email is never linked.
+- **The days after a [DNS account recovery](../../../docs/account_security.md#dns-account-recovery) link nothing.** For its 30 days an account is not linked to a home site, and a changed email there is not copied here.
+- **The factor is proved in the sign-in that arrives.** A browser already signed in here that did not prove the factor when it signed in is asked for it at `/joinery_sso/finish` (`Login2fa::provedAtSignIn()`), and the arrival waits meanwhile.
 - **An email follows the home site only past the factor.** An account holding a factor that an arrival did not ask for (the `sensitive_only` cadence, after its first link) keeps its email here.
 - **The session, never the vault.** Arriving opens a session. A vault opens only with the person's own passkey, recovery code or passphrase, as on any sign-in.
 - **Sign-out is per site.**

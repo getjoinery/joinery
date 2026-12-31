@@ -75,17 +75,22 @@ function vault_unlock_passkey_logic(array $input): LogicResult {
 
 	// The unwrap happens inside the key holder: what comes back is a window,
 	// never the secret (docs/sealed_vault.md § The unlock window).
-	$adopted = false;
 	try {
-		// Not during an unfinished rotation: new codes could only wrap the key the
-		// drain is about to retire (the same rule regenerating codes keeps).
-		if ($adopt !== null && !UserEncryptionWrapping::hasCodeSet((int)$vault->key)
-				&& count(UserEncryptionWrapping::liveGenerations((int)$vault->key)) === 1) {
+		// Not during an unfinished rotation, and not when the key changed since it
+		// was read above: new codes could only wrap the key that is going (the same
+		// rule regenerating codes keeps). Asked while the key cannot change.
+		$adopted = $adopt !== null && VaultUnlock::holdUnlockers((int)$user->key, function () use ($user, $vault, $adopt, $wrapping, $prf_output, $input) {
+			$now = UserEncryptionVault::loadForUser((int)$user->key);
+			if ((int)$now->get('uev_key_generation') !== (int)$wrapping->get('uew_key_generation')
+					|| UserEncryptionWrapping::hasCodeSet((int)$vault->key)
+					|| count(UserEncryptionWrapping::liveGenerations((int)$vault->key)) !== 1) {
+				return false;
+			}
 			// The root vault comes into being in the same transaction, with the
 			// same codes: the new codes are salted with its salt, and must open
 			// both halves from the first moment (§ R6).
 			$root_input = is_array($input['root'] ?? null) ? $input['root'] : array();
-			$adopted = UserEncryptionWrapping::adoptCodeSet($vault, $adopt, function (array $wrap_under) use ($user, $wrapping, $prf_output) {
+			return UserEncryptionWrapping::adoptCodeSet($vault, $adopt, function (array $wrap_under) use ($user, $wrapping, $prf_output) {
 				return VaultUnlock::open($user->key, $wrapping->unlocker($prf_output), $wrap_under,
 					UserEncryptionVault::SCOPE_USER, null, VaultAudit::VIA_PASSKEY);
 			}, function () use ($user, $adopt, $root_input) {
@@ -96,7 +101,8 @@ function vault_unlock_passkey_logic(array $input): LogicResult {
 					VaultClientCustody::createVault((int)$user->key, VaultScopes::ROOT_SCOPE, $root_input, $adopt);
 				}
 			});
-		} else {
+		});
+		if (!$adopted) {
 			$opened = VaultUnlock::open($user->key, $wrapping->unlocker($prf_output), [], UserEncryptionVault::SCOPE_USER,
 				null, VaultAudit::VIA_PASSKEY);
 			// A key a rotation retired before retired keys were kept in the
@@ -153,6 +159,7 @@ function vault_unlock_passkey_logic(array $input): LogicResult {
 	]);
 }
 
+// @version 1.7 - new codes are adopted while the vault's key cannot change (VaultUnlock::holdUnlockers())
 // @version 1.6 - a passphrase goes only once the root vault knows the passkey that unlocked
 // @version 1.5 - a window store that refuses reads as its own reason, not a failed passkey
 // @version 1.4 - no rotation_required answer: every vault key is X-Wing

@@ -7,15 +7,15 @@
  * and a forwarding address (a copy of what arrives goes there), set on the
  * mailbox or by a filter. A third takes it from the people who have it: the
  * mailbox no longer gets the mail of its address (it or its domain is renamed,
- * switched off or put in the trash, or it moves to another), which leaves the
- * address free for another. Any admin of level 8 may do all three. So that
+ * switched off or deleted, or it moves to another), which leaves the address
+ * free for another, or the outside account it imports from is pointed at another. Any admin of level 8 may do all three. So that
  * nobody's mail is opened or moved quietly:
  *
  * - EVERY SUCH CHANGE A PERSON MAKES IS WRITTEN DOWN, in the same transaction as
  *   the change: a change whose record cannot be written is not made. The writers
  *   are the models' own save() and permanent_delete(), so no page can forget it
  *   (InboundEmailMailboxGrant, InboundEmailAlias, InboundEmailDomain,
- *   InboundEmailFilter).
+ *   InboundEmailFilter, InboundImapAccount).
  *   A change no signed-in person makes (an install script) is not recorded.
  * - THE PEOPLE WHO HOLD THE MAILBOX SEE IT on their Email settings page, and
  *   admins on the mailbox's editor (forMailbox()).
@@ -23,12 +23,18 @@
  *   confirmation() returns what to ask, unless the person changing it holds the
  *   mailbox themselves. The tick carries the key of the very change that was
  *   shown, so a tick for one person does not confirm another.
+ * - An account recovered through DNS in the last 30 days opens no mailbox in
+ *   use to anybody new, its own included, and takes no mail from one: it is not
+ *   renamed, moved, switched off or deleted, which would leave its address free
+ *   for a new mailbox or the domain's catch-all (recoveryRefusal()). Either
+ *   would outlast its holder taking the account back.
  *
  * Rows land in the general event log (evl_event_logs) as `mail_access_change`,
  * the note `alias={id} domain={id} change={word}` and then `user={id}`,
  * `to={address}` or `address={address}`. alias=0 is a filter for every mailbox in the domain. Never
  * anything from the mail itself.
  *
+ * @version 1.2 - recoveryRefusal()
  * @version 1.1 - a change made in a Log in as user session names the administrator (card 438)
  * @version 1.0
  */
@@ -63,8 +69,11 @@ class MailboxAccessChanges {
 		self::write($alias_id, $domain_id, self::FORWARD . ' to=' . preg_replace('/\s+/', '', $address));
 	}
 
+	/** $address as the mailbox's rows held it before the change, never one typed now: the row is declared content-free. */
 	public static function stopped(int $alias_id, int $domain_id, string $address): void {
-		self::write($alias_id, $domain_id, self::STOPPED . ' address=' . preg_replace('/\s+/', '', $address));
+		SealedEgressGuard::contentFree('mail_access_stopped', function () use ($alias_id, $domain_id, $address) {
+			self::write($alias_id, $domain_id, self::STOPPED . ' address=' . preg_replace('/\s+/', '', $address));
+		});
 	}
 
 	/**
@@ -158,6 +167,30 @@ class MailboxAccessChanges {
 			return 'A removed account';
 		}
 		return trim((string)$user->display_name()) ?: $user->login_label();
+	}
+
+	/**
+	 * Why the person here may not give the mailbox, or a copy of its mail, to
+	 * anybody new, nor stop its mail from reaching it, or null: their account is
+	 * in the 30 days after a recovery through DNS and the mailbox has a holder or
+	 * mail. The models ask it before they write (InboundEmailMailboxGrant,
+	 * InboundEmailAlias, InboundEmailDomain, InboundEmailFilter, InboundImapAccount).
+	 *
+	 * @param int $alias_id the mailbox, 0 for every mailbox in $domain_id
+	 */
+	public static function recoveryRefusal(int $alias_id, int $domain_id): ?string {
+		$actor_id = self::actor();
+		$refusal = $actor_id > 0 ? DnsRecovery::brakeMessage(new User($actor_id, TRUE)) : null;
+		if ($refusal === null) {
+			return null;
+		}
+		$q = DbConnector::get_instance()->get_db_link()->prepare(
+			'SELECT EXISTS (SELECT 1 FROM iea_inbound_email_aliases a WHERE '
+			. ($alias_id > 0 ? 'a.iea_inbound_email_alias_id' : 'a.iea_ied_inbound_email_domain_id') . ' = ?
+			   AND (EXISTS (SELECT 1 FROM ieg_inbound_email_mailbox_grants g WHERE g.ieg_iea_inbound_email_alias_id = a.iea_inbound_email_alias_id)
+			     OR EXISTS (SELECT 1 FROM iem_inbound_email_messages m WHERE m.iem_iea_inbound_email_alias_id = a.iea_inbound_email_alias_id)))');
+		$q->execute(array($alias_id > 0 ? $alias_id : $domain_id));
+		return $q->fetchColumn() ? $refusal : null;
 	}
 
 	// ---------------------------------------------------------- the question

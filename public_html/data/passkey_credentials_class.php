@@ -29,6 +29,7 @@ class PasskeyPrfUnsupportedException extends PasskeyException {}
  * (`any_domain`, for the lists a person removes them from). A row from before
  * the column existed (NULL) is taken as made here.
  *
+ * @version 1.8 - reached_by(): how a browser can reach this passkey, for the lists it is asked from
  * @version 1.7 - names_that_confirm(): which passkeys can confirm a sensitive change, by name; address_known(): one whose
  *   address was never recorded may not work here
  * @version 1.6 - the export says touch_only
@@ -336,6 +337,29 @@ class Passkey extends SystemBase {
 		$source = json_decode((string)$this->get('pkc_source_json'), true);
 		return is_array($transports) && in_array('internal', $transports, true) && !in_array('hybrid', $transports, true)
 			&& ($source['backupEligible'] ?? null) === false;
+	}
+
+	/**
+	 * How a browser can reach this passkey, for the list it is asked from:
+	 * WebAuthn's transports. What was reported when it was added, made wider
+	 * where that was only how it was reached that day: a security key may be
+	 * plugged in or tapped, and a passkey that is kept in an account
+	 * (backupEligible) may be on a phone. Empty, which lets the browser offer
+	 * everything, when nothing was reported.
+	 *
+	 * @return string[]
+	 */
+	public function reached_by(): array {
+		$known = array('usb', 'nfc', 'ble', 'smart-card', 'internal', 'hybrid');
+		$reported = json_decode((string)$this->get('pkc_transports'), true);
+		$reported = is_array($reported) ? array_values(array_intersect($known, $reported)) : array();
+		if (!$reported) {
+			return array();
+		}
+		if (in_array('internal', $reported, true) || in_array('hybrid', $reported, true)) {
+			return $this->only_on_its_device() ? $reported : array_values(array_unique(array_merge($reported, array('internal', 'hybrid'))));
+		}
+		return array_values(array_unique(array_merge($reported, array('usb', 'nfc', 'ble'))));
 	}
 
 	/**

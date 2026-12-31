@@ -9,6 +9,7 @@
  *
  * A draft marked "I am the only signer" is never sent; SignAlone signs it.
  *
+ * @version 1.4.0 - linkForMyself() is refused to an administrator in the account through Log in as user
  * @version 1.3.0 - the only signer's passkey tick
  * @version 1.2.0 - the only-signer mark; layoutProblems()
  */
@@ -653,6 +654,8 @@ class SignRequests {
 	 * @return string the link's address
 	 */
 	public static function linkForMyself(SignRequest $request, int $signer_id, int $user_id): string {
+		$visitor = Sign::visitorRefusal($user_id);
+		if ($visitor !== null) throw new SignRefusal($visitor);
 		$id = (int)$request->key;
 		$mine = strtolower(trim((string)(new User($user_id, true))->get('usr_email')));
 		return DbConnector::transaction(function ($db) use ($id, $signer_id, $mine) {

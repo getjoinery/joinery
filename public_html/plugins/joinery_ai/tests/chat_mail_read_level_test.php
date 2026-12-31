@@ -100,7 +100,7 @@ check($query_mail(new ChatTurnContext($conversation_for($admin), (int)$admin->ke
 	'a turn with no browser session at all is refused too');
 
 $marker = new PasskeyCeremony(NULL);
-$marker->set('pks_session_id', $sid);
+$marker->set('pks_session_id', PasskeyCeremony::sessionKey($sid));
 $marker->set('pks_kind', 'stepup');
 $marker->set('pks_purpose', (string)(int)$admin->key);
 $marker->set('pks_expires_time', gmdate('Y-m-d H:i:s', time() + 3600));

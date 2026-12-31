@@ -61,7 +61,7 @@ if (session_id() === '') {
 }
 $sid = session_id();
 $clear_markers = function () use ($sid) {
-	$q = DbConnector::get_instance()->get_db_link()->prepare("DELETE FROM pks_passkey_ceremonies WHERE pks_session_id = ?");
+	$q = DbConnector::get_instance()->get_db_link()->prepare("DELETE FROM pks_passkey_ceremonies WHERE pks_session_id = encode(sha256(convert_to(?, 'UTF8')), 'hex')");
 	$q->execute(array($sid));
 };
 harness_defer($clear_markers);

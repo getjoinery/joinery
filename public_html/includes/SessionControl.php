@@ -110,6 +110,9 @@ class DisplayMessage {
 }
 
 /**
+ * @version 1.53 - form_stepup(): what a page tells its forms about the confirmation they need; a remembered sign-in waits
+ *   through Login2fa::leavePending(); a confirmation is kept by the session's fingerprint, never its id
+ * @version 1.52 - signing in closes the vault window of whoever was signed in here before
  * @version 1.51 - end_other_sessions() keeps the browser whose own page asked for it through the API, and never one the
  *   account's sign-outs had already ended
  * @version 1.50 - the recovery gate comes before the setup wizard, which cannot set up the app it asks for
@@ -775,7 +778,8 @@ class SessionControl{
 			return FALSE;
 		}
 
-		if ($user_obj->actions_allowed() !== TRUE) {
+		// A machine account signs in nowhere (store_session_variables()).
+		if ($user_obj->actions_allowed() !== TRUE || $user_obj->is_machine_account()) {
 			$this->delete_cookie('tt');
 			return FALSE;
 		}
@@ -821,14 +825,10 @@ class SessionControl{
 					|| empty($_SESSION['totp_pending_expires'])
 					|| $_SESSION['totp_pending_expires'] < time()) {
 				SessionGuard::rotate();
-				$_SESSION['totp_pending_user_id']  = $user_obj->key;
-				$_SESSION['totp_pending_remember'] = false; // Already had a remember cookie
 				// No return yet: the page that diverts says where to come back
 				// to (divert_to_pending_factor), else the member lands where a
 				// sign-in does.
-				$_SESSION['totp_pending_return']   = null;
-				$_SESSION['totp_pending_expires']  = time() + 600;
-				$_SESSION['totp_pending_from_cookie'] = true;
+				Login2fa::leavePending($user_obj, array('from_cookie' => true));
 			}
 			return FALSE;
 		}
@@ -1840,22 +1840,47 @@ class SessionControl{
 	 *  session within $ttl seconds. Another account's confirmation in the same
 	 *  session does not count (PasskeyCeremony::isStepUpOf()). */
 	function has_recent_second_factor(int $ttl = 300): bool {
+		$age = $this->second_factor_age();
+		return $age !== null && $age <= $ttl;
+	}
+
+	/** Seconds since the signed-in account last confirmed its second factor in
+	 *  this session, or null when it has not. */
+	private function second_factor_age(): ?int {
 		$sid = session_id();
 		$uid = (int)$this->get_user_id();
 		if (!$sid || $uid <= 0) {
-			return false;
+			return null;
 		}
 		require_once(PathHelper::getIncludePath('data/passkey_ceremonies_class.php'));
-		$markers = new MultiPasskeyCeremony(array('session_id' => $sid, 'kind' => 'stepup'));
-		$markers->load();
-		$cutoff = time() - $ttl;
-		foreach ($markers as $m) {
+		$age = null;
+		foreach (new MultiPasskeyCeremony(array('session_id' => $sid, 'kind' => 'stepup')) as $m) {
 			$t = strtotime($m->get('pks_create_time') . ' UTC');
-			if ($t && $t >= $cutoff && $m->isStepUpOf($uid)) {
-				return true;
+			if ($t && $m->isStepUpOf($uid)) {
+				$age = $age === null ? time() - $t : min($age, time() - $t);
 			}
 		}
-		return false;
+		return $age;
+	}
+
+	/**
+	 * What a page tells JoineryPasskeys.confirmForms() about the signed-in
+	 * account, for its forms that post an action gated on a confirmation at most
+	 * $ttl seconds old: `needed`, whether one is owed now; `lasts`, for how many
+	 * more seconds the one given counts (null when the account holds no factor,
+	 * so none is ever owed); `passkey`, whether a passkey here can give it.
+	 *
+	 * @return array{needed: bool, lasts: ?int, passkey: bool}
+	 */
+	function form_stepup(int $ttl = 300): array {
+		$user = $this->get_user_id() ? new User($this->get_user_id(), TRUE) : null;
+		if (!$this->user_has_second_factor($user)) {
+			return array('needed' => false, 'lasts' => null, 'passkey' => false);
+		}
+		$age = $this->second_factor_age();
+		$lasts = $age === null ? 0 : max(0, $ttl - $age);
+		return array('needed' => $lasts === 0, 'lasts' => $lasts,
+			'passkey' => Globalvars::get_instance()->get_setting('passkeys_enabled') && Passkey::names_that_confirm($user) !== array());
 	}
 
 	/**
@@ -1902,7 +1927,7 @@ class SessionControl{
 		}
 		require_once(PathHelper::getIncludePath('data/passkey_ceremonies_class.php'));
 		$marker = new PasskeyCeremony(NULL);
-		$marker->set('pks_session_id', $sid);
+		$marker->set('pks_session_id', PasskeyCeremony::sessionKey($sid));
 		$marker->set('pks_kind', 'stepup');
 		$marker->set('pks_purpose', (string)$uid);
 		$marker->set('pks_expires_time', gmdate('Y-m-d H:i:s', time() + 3600));
@@ -2541,6 +2566,22 @@ class SessionControl{
 		// checkout, log in as user) arrives here.
 		if ($user->is_machine_account()) {
 			throw new SystemDisplayablePermanentError('This is a machine account. It has no website sign-in.');
+		}
+
+		// Whoever was signed in here leaves now (Log in as user, a second
+		// sign-in with no sign-out). Their vault window is found by the session
+		// id, which is about to change: left open, nobody could reach it and the
+		// key would stay in memory until its time ran out.
+		$leaving = (int)($_SESSION['usr_user_id'] ?? 0);
+		if ($leaving && session_id() !== '') {
+			try {
+				VaultUnlock::close($leaving, 'user', VaultAudit::REASON_LOGOUT);
+				if ($leaving !== (int)$user->key) {
+					VaultClientResume::drop();
+				}
+			} catch (\Throwable $e) {
+				error_log('sign-in: vault window close failed: ' . $e->getMessage());
+			}
 		}
 
 		// Regenerate session ID to prevent session fixation attacks. On the

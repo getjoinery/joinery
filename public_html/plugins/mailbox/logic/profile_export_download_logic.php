@@ -9,9 +9,14 @@
  * MailExport::send() streams the zip and exit()s, so anything that returns
  * from here is a refusal the view shows.
  *
+ * Taking it needs the same fresh confirmation as asking for it did: the file
+ * waits for days, and whoever is at the browser then may be somebody else.
+ * The confirmation page returns to the downloads page, which starts it.
+ *
  * An administrator who takes it from inside the member's account is written
  * down (MailboxReadAudit), as one who starts a download is.
  *
+ * @version 1.2 - asks for a confirmation first
  * @version 1.1
  */
 
@@ -31,6 +36,11 @@ function profile_export_download_logic(array $input): LogicResult {
 	}
 	if ((string)$run->get('mxr_state') !== MailExportRun::STATE_READY) {
 		return $fail('That download is not ready yet.');
+	}
+	$ask = $session->require_recent_second_factor($page_url . '?mailbox=' . intval($run->get('mxr_iea_inbound_email_alias_id'))
+		. '#download-' . intval($run->key));
+	if ($ask !== null) {
+		return $ask;
 	}
 
 	$fk = null;

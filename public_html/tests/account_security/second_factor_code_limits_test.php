@@ -64,7 +64,7 @@ $session_ids = array(session_id());
 $range = '2001:db8:' . dechex(random_int(0x1000, 0xffff)) . ':';
 harness_defer(function () use ($db, $range, &$session_ids) {
 	$db->prepare('DELETE FROM rql_request_logs WHERE rql_ip_address LIKE ?')->execute(array($range . '%'));
-	$q = $db->prepare('DELETE FROM pks_passkey_ceremonies WHERE pks_session_id = ?');
+	$q = $db->prepare('DELETE FROM pks_passkey_ceremonies WHERE pks_session_id = encode(sha256(convert_to(?, \'UTF8\')), \'hex\')');
 	foreach (array_unique($session_ids) as $sid) { $q->execute(array($sid)); }
 });
 /** The next request comes from a network nothing has come from yet. */
@@ -113,7 +113,7 @@ $signed_in = function (User $u) use ($session, &$session_ids) {
 
 $doors = array(
 	'sign-in' => function (User $u, string $code) use (&$session_ids): string {
-		$_SESSION = array('totp_pending_user_id' => (int)$u->key, 'totp_pending_expires' => time() + 600);
+		$_SESSION = array('totp_pending_user_id' => (int)$u->key, 'totp_pending_expires' => time() + 600, 'totp_pending_generation' => (int)$u->get('usr_session_generation'));
 		$r = harness_call_logic('logic/verify_totp_logic.php', 'verify_totp_logic', array('totp_code' => $code));
 		$session_ids[] = session_id();
 		return !empty($_SESSION['loggedin']) && (int)($_SESSION['usr_user_id'] ?? 0) === (int)$u->key ? 'ok' : (string)$r->error;
@@ -127,7 +127,7 @@ $doors = array(
 	},
 	'confirmation' => function (User $u, string $code) use ($signed_in, $db): string {
 		$signed_in($u);
-		$db->prepare('DELETE FROM pks_passkey_ceremonies WHERE pks_session_id = ?')->execute(array(session_id()));
+		$db->prepare('DELETE FROM pks_passkey_ceremonies WHERE pks_session_id = encode(sha256(convert_to(?, \'UTF8\')), \'hex\')')->execute(array(session_id()));
 		$r = harness_call_logic('logic/verify_stepup_logic.php', 'verify_stepup_logic', array('totp_code' => $code, 'return' => '/profile/security'));
 		return $r->redirect === '/profile/security' ? 'ok' : (string)($r->error ?? $r->data['error'] ?? '');
 	},

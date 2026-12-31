@@ -16,6 +16,7 @@
  *
  * Run: php tests/run.php db --filter=passkey_edge_cases
  *
+ * @version 1.2 - a vault window closes when the session goes to somebody else
  * @version 1.1 - nothing made through Log in as user outlasts the visit
  * @version 1.0
  */
@@ -48,7 +49,7 @@ $host = (string)parse_url($origin, PHP_URL_HOST);
 $sessions = array();
 $seen = function () use (&$sessions) { $sessions[session_id()] = true; };
 harness_defer(function () use (&$sessions, $db) {
-	$q = $db->prepare('DELETE FROM pks_passkey_ceremonies WHERE pks_session_id = ?');
+	$q = $db->prepare('DELETE FROM pks_passkey_ceremonies WHERE pks_session_id = encode(sha256(convert_to(?, \'UTF8\')), \'hex\')');
 	foreach (array_keys($sessions) as $sid) $q->execute(array($sid));
 });
 $call = function (string $action, array $input = array()) use ($seen): LogicResult {
@@ -244,6 +245,18 @@ check(!empty($r->data['password']) && $keys_of($member) === 1, 'the person thems
 harness_register_row('apk_api_keys', 'apk_api_key_id', (int)($r->data['credential_id'] ?? 0));
 $r = $call('devices_link');
 check(!$r->error, 'and may link a device', (string)$r->error);
+
+// ---------------------------------------------------------------------------
+section('A vault window closes when the session goes to somebody else');
+
+$vault_member = make_user('EdgeWindow');
+$window_of = function (User $u): bool { return VaultUnlock::isOpen((int)$u->key); };
+$sign_in_as($vault_member);
+vault_fixture_open_window((int)$vault_member->key, (new SealedBox())->generateKeypair()['secret']);
+$held = 'vault:' . session_id() . ':' . (int)$vault_member->key . ':user';
+$was = vault_store_get($held) !== null && $window_of($vault_member);
+$session->store_session_variables($admin);
+check($was && vault_store_get($held) === null, 'the person before leaves no key behind');
 
 // ---------------------------------------------------------------------------
 section('A browser that was already signed out does not sign itself back in');

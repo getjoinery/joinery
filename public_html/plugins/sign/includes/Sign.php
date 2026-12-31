@@ -8,6 +8,7 @@
  *
  * See plugins/sign/docs/overview.md.
  *
+ * @version 1.3.0 - visitorRefusal(): nobody signs as the person whose account they are only visiting
  * @version 1.2.0 - NOT_FOR
  * @version 1.1.0 - authorizeUpload(), maxUploadBytes() and uploadRestrictions(), named in plugin.json (contract upload_purpose)
  * @version 1.0.0
@@ -64,6 +65,16 @@ class Sign {
 		if (!self::active()) throw new SignRefusal('Joinery Sign is turned off on this site.');
 		if (!Access::permits(self::SENDER_LEVEL, $session)) throw new SignRefusal('Sending documents for signature needs an admin.');
 		return $user_id;
+	}
+
+	/**
+	 * Why nobody here may sign as account $user_id, or null: a signature is
+	 * that person's own, and an administrator in their account through Log in
+	 * as user is somebody else.
+	 */
+	public static function visitorRefusal(int $user_id): ?string {
+		return Access::person($user_id) === $user_id ? null
+			: 'Only the person whose account this is can sign as them. You are signed in as them through Log in as user.';
 	}
 
 	/**

@@ -44,6 +44,7 @@
  * rebuild, the AI pipeline jobs). A download is counted once, as its message
  * count, when it is started.
  *
+ * @version 1.4 - reads the confirmation by the session's fingerprint (PasskeyCeremony::sessionKey())
  * @version 1.3 - only the reader's own step-up restarts the count
  * @version 1.2 - credentialKind() asks ApiAuth::requestCredentialClass(): only ApiAuth names the credential kinds
  * @version 1.1 - reviewer2: a download is judged on the count before it (B1); a pause within the ceremony's bounce
@@ -258,7 +259,7 @@ final class MailReadBudget {
 		$q = DbConnector::get_instance()->get_db_link()->prepare(
 			"SELECT MAX(pks_create_time) FROM pks_passkey_ceremonies WHERE pks_session_id = ? AND pks_kind = 'stepup'
 			 AND pks_purpose = ? AND pks_create_time > ?");
-		$q->execute(array($session_id, (string)$user_id, gmdate('Y-m-d H:i:s', $now - self::WINDOW_SECONDS)));
+		$q->execute(array(PasskeyCeremony::sessionKey($session_id), (string)$user_id, gmdate('Y-m-d H:i:s', $now - self::WINDOW_SECONDS)));
 		$t = $q->fetchColumn();
 		return ($t === false || $t === null) ? null : (string)$t;
 	}

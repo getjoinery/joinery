@@ -43,6 +43,7 @@ class UserEncryptionWrappingException extends SystemBaseException {}
  * in it (`uew_code_index`): one code makes a wrapping on the account vault
  * and one on the root vault, and using it spends both together.
  *
+ * @version 1.9 - adoptCodeSet() joins the caller's transaction, which holds the vault's key still
  * @version 1.8 - passkey_works(): whether the passkey behind a wrapping can still answer at this address
  * @version 1.7 - display_label(): a passkey's unlocker shows the passkey's own name
  * @version 1.6 - soft_delete() scrubs a passphrase wrapping: a removed passphrase leaves no blob to guess against
@@ -223,18 +224,14 @@ class UserEncryptionWrapping extends SystemBase {
 	 * with the wrap list it is handed and returns VaultUnlock::open()'s result.
 	 * Old codes are retired in the same transaction, and $also (the root
 	 * vault's twin of the same set, when the caller carries it) runs inside it
-	 * too, so the two halves of every code change together. Returns true.
+	 * too, so the two halves of every code change together. $vault must be read
+	 * while its key cannot change (VaultCeremonies::enrol(),
+	 * VaultUnlock::holdUnlockers()): the codes are made for the key it names.
+	 * Returns true.
 	 */
 	public static function adoptCodeSet($vault, array $code_set, callable $open, ?callable $also = null): bool {
-		$db = DbConnector::get_instance()->get_db_link();
-		$db->beginTransaction();
-		try {
-			$old = new MultiUserEncryptionWrapping(['vault_id' => $vault->key, 'unlocker_type' => self::TYPE_RECOVERY]);
-			$old->load();
-			$old_rows = array();
-			foreach ($old as $row) {
-				$old_rows[] = $row;
-			}
+		return DbConnector::transaction(function () use ($vault, $code_set, $open, $also) {
+			$old_rows = iterator_to_array(new MultiUserEncryptionWrapping(['vault_id' => $vault->key, 'unlocker_type' => self::TYPE_RECOVERY]), false);
 			$generation = (int)$vault->get('uev_key_generation');
 			$rows = array();
 			$wrap_under = array();
@@ -254,14 +251,8 @@ class UserEncryptionWrapping extends SystemBase {
 			if ($also !== null) {
 				$also();
 			}
-			$db->commit();
 			return true;
-		} catch (Throwable $e) {
-			if ($db->inTransaction()) {
-				$db->rollBack();
-			}
-			throw $e;
-		}
+		});
 	}
 
 	/** @var array<int,bool> rows reserve() saved in this request — never swept as stale */

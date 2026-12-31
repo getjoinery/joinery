@@ -34,7 +34,8 @@
             <div class="jy-panel jy-form-actions">
                 <?php
                 $formwriter = $page->getFormWriter('form1', [
-                    'action' => '/profile/password_edit'
+                    'action' => '/profile/password_edit',
+                    'data-stepup' => 'password_edit',
                 ]);
 
                 $formwriter->begin_form();
@@ -56,5 +57,6 @@
 </section>
 </div>
 <?php
+echo PageScript::json('form-stepup', SessionControl::get_instance()->form_stepup()), PageScript::src('assets/js/passkeys.js');
 $page->public_footer(['track' => TRUE]);
 ?>

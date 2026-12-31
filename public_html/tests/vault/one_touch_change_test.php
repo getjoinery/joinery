@@ -37,7 +37,7 @@ $origin = rtrim(LibraryFunctions::get_absolute_url(), '/');
 $host = (string)parse_url($origin, PHP_URL_HOST);
 $suffix = substr(md5((string)microtime(true)), 0, 6);
 harness_defer(function () use ($db) {
-	$db->prepare('DELETE FROM pks_passkey_ceremonies WHERE pks_session_id = ?')->execute(array(session_id()));
+	$db->prepare('DELETE FROM pks_passkey_ceremonies WHERE pks_session_id = encode(sha256(convert_to(?, \'UTF8\')), \'hex\')')->execute(array(session_id()));
 });
 
 $call = function (string $action, array $input) {
@@ -45,7 +45,7 @@ $call = function (string $action, array $input) {
 };
 /** Forget any confirmation, as five minutes would. Signing in changes the session's id, so it is read each time. */
 $unconfirm = function () use ($db, $session) {
-	$db->prepare("DELETE FROM pks_passkey_ceremonies WHERE pks_session_id = ? AND pks_kind = 'stepup'")->execute(array(session_id()));
+	$db->prepare("DELETE FROM pks_passkey_ceremonies WHERE pks_session_id = encode(sha256(convert_to(?, 'UTF8')), 'hex') AND pks_kind = 'stepup'")->execute(array(session_id()));
 	if ($session->has_recent_second_factor()) {
 		throw new Exception('the confirmation was not forgotten: every check after this would prove nothing');
 	}

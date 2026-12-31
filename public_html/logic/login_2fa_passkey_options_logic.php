@@ -8,6 +8,7 @@
  * so this needs no login session of its own — it mirrors the sessionless dispatch
  * of the reset ceremonies while operating on the pending-login user.
  *
+ * @version 1.2 - a sign-in that no longer stands is refused; its limit is its own, not the authenticator code's
  * @version 1.1 - asks the sign-in's own ceremony (PasskeyService::getSecondFactorOptions()), which a key that can only be
  *   touched may answer
  * @version 1.0
@@ -25,19 +26,15 @@ function login_2fa_passkey_options_logic(array $input): LogicResult {
 		return LogicResult::error('Passkeys are not enabled.');
 	}
 
-	$uid = $_SESSION['totp_pending_user_id'] ?? null;
-	$expires = $_SESSION['totp_pending_expires'] ?? 0;
-	if (!$uid || $expires < time()) {
+	$user = Login2fa::pendingUser();
+	if ($user === null || Login2fa::pendingCodeOnly()) {
 		return LogicResult::error('Your sign-in request has expired. Please sign in again.');
 	}
 
-	if (!RequestLogger::check_attempt_limit('totp', 10, 300, false)) {
+	// Counted apart from the authenticator code, so a passkey that keeps
+	// failing does not shut the code out as well.
+	if (!RequestLogger::check_attempt_limit('login_2fa_passkey', 10, 300, false)) {
 		return LogicResult::error('Too many attempts. Please wait a few minutes and try again.');
-	}
-
-	$user = new User((int)$uid, TRUE);
-	if (!$user || !$user->key) {
-		return LogicResult::error('Your sign-in request has expired. Please sign in again.');
 	}
 
 	try {

@@ -22,6 +22,7 @@
  * public key and the raw assertion: enough for anyone to check it with
  * openssl, without this site (check()).
  *
+ * @version 1.3.0 - a key that can only be touched is not offered
  * @version 1.2.0 - offered to a signer who has one, never required of them
  * @version 1.1.0 - the only signer: usable(), keep(), and a nonce kept on the signer
  */
@@ -63,9 +64,13 @@ class SignPasskey {
 		return !$user->get('usr_delete_time') && !$user->get('usr_is_disabled') && !User::is_placeholder((int)$user->key);
 	}
 
+	/** A passkey that can prove who holds it: a key that is only touched cannot sign the statement. */
 	private static function hasPasskey(User $user): bool {
 		// MultiPasskey answers only passkeys made for this domain.
-		return count(new MultiPasskey(array('user_id' => (int)$user->key))) > 0;
+		foreach (new MultiPasskey(array('user_id' => (int)$user->key)) as $passkey) {
+			if (!$passkey->touch_only()) return true;
+		}
+		return false;
 	}
 
 	/** Whether this account can confirm with a passkey here. */

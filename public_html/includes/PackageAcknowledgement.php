@@ -39,6 +39,7 @@
  * gate exists to be more than. Same rule as resetting another admin's factors
  * (adm/logic/admin_user_logic.php).
  *
+ * @version 1.6 - the confirmation row holds the session's fingerprint, never its id (PasskeyCeremony::sessionKey())
  * @version 1.5 - the second-factor confirmation has to be the acknowledging account's own
  * @version 1.4 - refusal(): the publishing box takes no unsigned package either, so mint() refuses there too
  *                (specs/shell_command_audit_wp2_results.md D6)
@@ -113,7 +114,7 @@ class PackageAcknowledgement {
 		}
 		return array(
 			'marker'  => (int)$marker->key,
-			'session' => hash('sha256', (string)session_id()),
+			'session' => PasskeyCeremony::sessionKey((string)session_id()),
 			'user_id' => $uid,
 			'ip'      => (string)SessionControl::get_client_ip(),
 			'at'      => time(),
@@ -191,7 +192,7 @@ class PackageAcknowledgement {
 		if (!$m->key || (string)$m->get('pks_kind') !== 'stepup') {
 			return 'the acknowledgement names no second-factor confirmation';
 		}
-		if (!hash_equals($session_hash, hash('sha256', (string)$m->get('pks_session_id')))) {
+		if (!hash_equals((string)$m->get('pks_session_id'), $session_hash)) {
 			return 'the second-factor confirmation named belongs to another session';
 		}
 		if (!$m->isStepUpOf($user_id)) {

@@ -78,7 +78,7 @@ $session = SessionControl::get_instance();
 $sid = session_id();
 $db = DbConnector::get_instance()->get_db_link();
 $clear_markers = function () use ($db, $sid) {
-	$db->prepare("DELETE FROM pks_passkey_ceremonies WHERE pks_session_id = ? AND pks_kind = 'stepup'")->execute(array($sid));
+	$db->prepare("DELETE FROM pks_passkey_ceremonies WHERE pks_session_id = encode(sha256(convert_to(?, 'UTF8')), 'hex') AND pks_kind = 'stepup'")->execute(array($sid));
 };
 $clear_markers();
 $kept_session = $_SESSION ?? array();
@@ -102,7 +102,7 @@ $as($factor10);
 $r = $ask();
 check(!empty($r->data['requires_stepup']), 'a master admin who has not just confirmed is asked to', (string)$r->error);
 $session->stamp_second_factor();
-$db->prepare("UPDATE pks_passkey_ceremonies SET pks_create_time = NOW() AT TIME ZONE 'UTC' - interval '400 seconds' WHERE pks_session_id = ? AND pks_kind = 'stepup'")->execute(array($sid));
+$db->prepare("UPDATE pks_passkey_ceremonies SET pks_create_time = NOW() AT TIME ZONE 'UTC' - interval '400 seconds' WHERE pks_session_id = encode(sha256(convert_to(?, 'UTF8')), 'hex') AND pks_kind = 'stepup'")->execute(array($sid));
 check(!empty($ask()->data['requires_stepup']), 'a confirmation older than five minutes is not one');
 $clear_markers();
 $session->stamp_second_factor();

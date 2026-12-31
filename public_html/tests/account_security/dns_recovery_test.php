@@ -145,7 +145,7 @@ function dr_sign_out(): void {
 /** Forget this session's step-up, so the next action is asked for one. */
 function dr_forget_stepup(): void {
 	global $db;
-	$db->prepare("DELETE FROM pks_passkey_ceremonies WHERE pks_session_id = ? AND pks_kind = 'stepup'")->execute(array(session_id()));
+	$db->prepare("DELETE FROM pks_passkey_ceremonies WHERE pks_session_id = encode(sha256(convert_to(?, 'UTF8')), 'hex') AND pks_kind = 'stepup'")->execute(array(session_id()));
 }
 
 function dr_wait(User $user): ?DnsRecoveryWait {

@@ -34,6 +34,8 @@
  * the stored grant power SMTP send (SmtpConfig::fromConnectedAccount), and the
  * outbound helpers below report SMTP send-capability and granted-scope state.
  *
+ * @version 1.10 - pointing an account at another mailbox is written down on the one that loses its mail, and refused in
+ *   the 30 days after a DNS recovery (MailboxAccessChanges)
  * @version 1.9 - text is cut between characters, never inside one: the database refuses half a character, and the save recording a failure failed itself.
  * @version 1.8 - a filter that carries a value binds it (SqlCondition); no value is joined into a condition
  * @version 1.7 - pointing an account at another mailbox clears its folders' label bindings
@@ -904,9 +906,25 @@ class InboundImapAccount extends SystemBase {
 			$stmt->execute(array(intval($this->key)));
 			$was_alias = $stmt->fetchColumn();
 		}
-		$result = parent::save($debug);
-		if ($was_alias !== null && $was_alias !== false
-				&& intval($was_alias) !== intval($this->get('iia_iea_inbound_email_alias_id'))) {
+		$moved_from = $was_alias && intval($was_alias) !== intval($this->get('iia_iea_inbound_email_alias_id')) ? intval($was_alias) : 0;
+		if ($moved_from > 0 && !$debug) {
+			// The account's mail leaves the people who hold that mailbox.
+			$refusal = MailboxAccessChanges::recoveryRefusal($moved_from, 0);
+			if ($refusal !== null) {
+				throw new InboundImapAccountException($refusal);
+			}
+			$mailbox = new InboundEmailAlias($moved_from, TRUE);
+			$username = trim((string)$this->access_stored('iia_username'));
+			$result = MailboxAccessChanges::together(function () use ($debug, $moved_from, $mailbox, $username) {
+				$result = parent::save($debug);
+				MailboxAccessChanges::stopped($moved_from, intval($mailbox->key ? $mailbox->get('iea_ied_inbound_email_domain_id') : 0),
+					$username !== '' ? $username : 'account-' . intval($this->key));
+				return $result;
+			});
+		} else {
+			$result = parent::save($debug);
+		}
+		if ($moved_from > 0) {
 			InboundImapFolder::clearLabelBindingsForAccount(intval($this->key));
 		}
 		require_once(PathHelper::getIncludePath('plugins/mailbox/includes/mailbox_setup_memory.php'));

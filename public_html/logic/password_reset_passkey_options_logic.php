@@ -8,6 +8,7 @@
  * step decides whether a vault holder additionally needs an independent second
  * factor before the reset is authorized.
  *
+ * @version 1.3 - names asked for are limited together with the sign-in page's (PasskeyService::mayAskByName())
  * @version 1.2 - open whether or not the site takes sign-ups (register_active gates registering only)
  * @version 1.1
  */
@@ -28,6 +29,9 @@ function password_reset_passkey_options_logic(array $input): LogicResult {
 	}
 
 	$email = isset($input['email']) ? trim($input['email']) : '';
+	if (!PasskeyService::mayAskByName($email)) {
+		return LogicResult::error('Too many attempts. Please wait a few minutes and try again.');
+	}
 
 	try {
 		$service = new PasskeyService();

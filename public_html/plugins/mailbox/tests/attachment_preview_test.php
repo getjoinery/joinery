@@ -220,7 +220,7 @@ if ($has_session && session_id() !== '') {
 	$session->stamp_second_factor();
 	$session->clear_api_user();
 	harness_defer(function () use ($db) {
-		$db->prepare('DELETE FROM pks_passkey_ceremonies WHERE pks_session_id = ?')->execute(array(session_id()));
+		$db->prepare('DELETE FROM pks_passkey_ceremonies WHERE pks_session_id = encode(sha256(convert_to(?, \'UTF8\')), \'hex\')')->execute(array(session_id()));
 	});
 	$r = $run($super_uid, $orphan_att_id);
 	check($r->error === null, 'a superadmin with a second factor and a fresh step-up can read a NULL-alias message attachment', (string)$r->error);

@@ -6,6 +6,7 @@
  * A draft has no status page; its address goes to the editor. A request in
  * the trash can still be looked at.
  *
+ * @version 1.0.1 - no Sign it myself for an administrator in the account through Log in as user
  * @version 1.0.0
  */
 
@@ -44,6 +45,8 @@ function admin_sign_view_logic(array $input): LogicResult {
 
 	$my_signer = null;
 	$my_email = strtolower(trim((string)(new User((int)$session->get_user_id(), true))->get('usr_email')));
+	// Signing is the person's own: not offered to an administrator in their account.
+	if (Sign::visitorRefusal((int)$session->get_user_id()) !== null) $my_email = '';
 	foreach ($people as $person) {
 		if ($person->isSigner() && isset($due[(int)$person->key]) && $my_email !== '' && strtolower((string)$person->get('sns_email')) === $my_email) {
 			$my_signer = $person;

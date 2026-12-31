@@ -16,7 +16,10 @@
  * other node's allowance. The call site's choice of method says which kind
  * of limit it is.
  *
- * @version 1.12
+ * @version 1.14
+ * @changelog 1.14 - the action and the note are cut between characters, never inside one (text()); log() writes a row
+ *   again without its note when it cannot be written with it, and says whether it was written; an attempt limit, and
+ *   account_limit_state(), the count of guesses at one account's secret, allow nothing while no row can be written
  * @changelog 1.13 - sandbox_plugin_rate_limit_state() is gone: a sandboxed plugin's key has no budget; its rows are
  *   stamped 'sandbox:{install id}' (spec sandboxed_plugin_public_pages D3)
  * @changelog 1.12 - sandbox_plugin_rate_limit_state() and set_request_key(): every later row of the request carries one rql_key (a sandboxed
@@ -55,6 +58,9 @@ class RequestLogger {
 
 	/** @var string|null The rql_key every later row of this request carries, unless log() is given one */
 	private static $request_key = null;
+
+	/** What a sign-in says while no attempt can be written down (attempt_limit_state()'s 'unrecorded'). */
+	const NOT_RECORDED = 'This site cannot record sign-ins right now, so nobody can sign in. Your password was not checked. Please try again in a few minutes, or tell the person who runs the site.';
 
 	/** The prefix of a sandboxed plugin's rows' rql_key, before its install id. */
 	const SANDBOX_KEY_PREFIX = 'sandbox:';
@@ -101,11 +107,12 @@ class RequestLogger {
 	 *                          Without response_ms a web request's row carries elapsed_ms(): PHP's time on
 	 *                          the request, which starts once Apache has its body, so a visitor's wait
 	 *                          for a body that never came is in the access log's duration, not here.
+	 * @return bool Whether the row was written, with its note or without it.
 	 */
 	public static function log($feature, $action, $success = true, $options = array()) {
 		$log = new RequestLog(NULL);
 		$log->set('rql_feature', $feature);
-		$log->set('rql_action', substr($action, 0, 100));
+		$log->set('rql_action', self::text($action, 100));
 		$address = isset($_SERVER['REMOTE_ADDR']) ? $_SERVER['REMOTE_ADDR'] : '0.0.0.0';
 		$log->set('rql_ip_address', $address);
 		$log->set('rql_ip_network', IpAddress::network($address));
@@ -135,13 +142,20 @@ class RequestLogger {
 		if (isset($options['note'])) {
 			$log->set('rql_note', SealedEgressGuard::isHot()
 				? 'note withheld: request opened sealed content'
-				: substr($options['note'], 0, 255));
+				: self::text($options['note'], 255));
 		}
 
 		// A request-log row is an intentional persist on any request method
 		// (GET reads are logged and rate-limited too).
+		$write = function () use ($log) {
+			// Behind a savepoint: a refused row leaves the caller's own transaction whole.
+			DbConnector::savepoint('request_log', function () use ($log) {
+				SystemBase::server_initiated_write(function () use ($log) { $log->save(); });
+			});
+		};
 		try {
-			SystemBase::server_initiated_write(function () use ($log) { $log->save(); });
+			$write();
+			return true;
 		} catch (Throwable $e) {
 			// Logging is observation, never the work itself. A row that cannot be
 			// written — a refused egress, a full disk, a lock — must not take down
@@ -150,6 +164,77 @@ class RequestLogger {
 			// free, and let the caller carry on.
 			error_log('RequestLogger: could not write ' . $feature . ' log row: ' . $e->getMessage());
 		}
+		if ((string)$log->get('rql_note') === '') {
+			return false;
+		}
+		// The note is the one part of the row a caller words freely, and a limit
+		// counts the row without it.
+		try {
+			$log->set('rql_note', NULL);
+			$write();
+			return true;
+		} catch (Throwable $e) {
+			error_log('RequestLogger: nor without its note: ' . $e->getMessage());
+			return false;
+		}
+	}
+
+	/**
+	 * Can a row be written now? Asked before a secret is checked: a limit can
+	 * only count what is written, so while nothing can be (a full disk, a
+	 * database that takes no writes) no guess is allowed either. Writes one row
+	 * and takes it back.
+	 */
+	private static function can_record(): bool {
+		$db = DbConnector::get_instance()->get_db_link();
+		$own = !$db->inTransaction();
+		$mark = null;
+		try {
+			if ($own) {
+				$db->beginTransaction();
+			} else {
+				$mark = DbConnector::savepoint_begin('request_log_probe');
+			}
+			$address = isset($_SERVER['REMOTE_ADDR']) ? $_SERVER['REMOTE_ADDR'] : '0.0.0.0';
+			// The server's own write, as the row itself is: a page opened by a link asks too.
+			SystemBase::server_initiated_write(function () use ($db, $address) {
+				$db->prepare("INSERT INTO rql_request_logs (rql_feature, rql_ip_address, rql_ip_network, rql_was_success)
+					VALUES ('probe', ?, ?, false)")->execute(array($address, IpAddress::network($address)));
+			});
+			$able = true;
+		} catch (Throwable $e) {
+			error_log('RequestLogger: no row can be written, so no attempt is allowed: ' . $e->getMessage());
+			$able = false;
+		}
+		try {
+			if (!$own) {
+				// Null: it could not be opened, for the caller's transaction has
+				// failed already. That one is left failed. Released once rolled
+				// back, so that no later question finds this one to go back to.
+				if ($mark !== null) {
+					DbConnector::savepoint_rollback('request_log_probe', $mark);
+					DbConnector::savepoint_release('request_log_probe', $mark);
+				}
+			} elseif ($db->inTransaction()) {
+				$db->rollBack();
+			}
+		} catch (Throwable $e) {
+			return false;
+		}
+		return $able;
+	}
+
+	/** A limit's answer while no row can be written: it reads as full, and 'unrecorded' says it is not the caller's doing. */
+	private static function unrecorded_state($max_requests): array {
+		return array('allowed' => false, 'count' => max(1, intval($max_requests)), 'retry_after' => 60, 'unrecorded' => true);
+	}
+
+	/**
+	 * $value as the database takes it, at most $length characters: cut between
+	 * characters, never inside one, with no NUL and nothing that is not UTF-8.
+	 */
+	private static function text($value, int $length): string {
+		return mb_substr(mb_scrub(str_replace("\0", '', (string)$value), 'UTF-8'), 0, $length, 'UTF-8');
 	}
 
 	/**
@@ -247,13 +332,31 @@ class RequestLogger {
 
 	/**
 	 * rate_limit_state() for an attempt limit: counted by the caller's
-	 * network instead of its address.
+	 * network instead of its address, and allowing nothing while no row can be
+	 * written ('unrecorded' is then true).
 	 *
-	 * @return array{allowed:bool,count:int,retry_after:int}
+	 * @return array{allowed:bool,count:int,retry_after:int,unrecorded?:bool}
 	 */
 	public static function attempt_limit_state($feature, $max_requests, $window_seconds, $success_filter = null) {
+		if (!self::can_record()) {
+			return self::unrecorded_state($max_requests);
+		}
 		return self::count_state($feature, $max_requests, $window_seconds, $success_filter,
 			'rql_ip_network = ?', IpAddress::network(isset($_SERVER['REMOTE_ADDR']) ? $_SERVER['REMOTE_ADDR'] : '0.0.0.0'));
+	}
+
+	/**
+	 * The failures logged under $key, where they are guesses at one account's
+	 * secret and no attempt limit is asked beside them: like one, it allows
+	 * nothing while no row can be written.
+	 *
+	 * @return array{allowed:bool,count:int,retry_after:int,unrecorded?:bool}
+	 */
+	public static function account_limit_state($feature, $max_requests, $window_seconds, string $key): array {
+		if (!self::can_record()) {
+			return self::unrecorded_state($max_requests);
+		}
+		return self::rate_limit_state($feature, $max_requests, $window_seconds, false, null, $key);
 	}
 
 	/**

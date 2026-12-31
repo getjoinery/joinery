@@ -43,6 +43,9 @@
  * Either one hardens its holders (userHasHardenedDomain): short unlock-window
  * caps.
  *
+ * @version 1.25 - in the 30 days after a DNS recovery a domain with a mailbox in use is not renamed, switched off,
+ *   handed to an outside provider or deleted (MailboxAccessChanges::recoveryRefusal()); a hosted domain turned into an
+ *   outside provider's writes down that its mail stops
  * @version 1.24 - unmatched_policy(): a catch-all address that is a mailbox on this site is forward, never unconfirmed
  * @version 1.23 - save() writes down, on each mailbox, that a renamed or switched-off domain stops its mail
  *   (MailboxAccessChanges)
@@ -89,6 +92,9 @@ class InboundEmailDomain extends SystemBase {
 
 	/** Renaming or switching off a domain is written down on each mailbox it stops the mail of, or not made. */
 	public function save($debug = false) {
+		if (!$debug && $this->stops_mail()) {
+			$this->refuse_after_recovery();
+		}
 		$lost = $debug ? array() : $this->lost_addresses();
 		if ($lost) {
 			$result = MailboxAccessChanges::together(function () use ($debug, $lost) {
@@ -108,14 +114,38 @@ class InboundEmailDomain extends SystemBase {
 	}
 
 	/**
+	 * Does this save stop the domain's mail from reaching its mailboxes, or
+	 * leave its name free for another: put in the trash, renamed, switched off,
+	 * or made the name of an outside provider's mail?
+	 */
+	private function stops_mail(): bool {
+		return $this->key !== NULL && !$this->access_stored('ied_delete_time')
+			&& ($this->get('ied_delete_time') || $this->renamed_or_off());
+	}
+
+	private function renamed_or_off(): bool {
+		return ($this->access_stored('ied_is_enabled') && !$this->get('ied_is_enabled'))
+			|| strcasecmp((string)$this->access_stored('ied_domain'), trim((string)$this->get('ied_domain'))) !== 0
+			|| (!$this->access_stored('ied_is_imap_source') && $this->is_imap_source());
+	}
+
+	/** Refuse, in the 30 days after a recovery, what would take the mail of a mailbox in use. */
+	private function refuse_after_recovery(): void {
+		$refusal = $this->key ? MailboxAccessChanges::recoveryRefusal(0, intval($this->key)) : null;
+		if ($refusal !== null) {
+			throw new InboundEmailDomainException($refusal);
+		}
+	}
+
+	/**
 	 * The addresses this save takes from their mailboxes, by mailbox: every
-	 * live one's, when the domain is renamed or switched off. (Deleting a
-	 * domain puts its mailboxes in the trash, and each writes its own.)
+	 * live one's, when the domain is renamed, switched off or made an outside
+	 * provider's. (Deleting a domain puts its mailboxes in the trash, and each
+	 * writes its own.)
 	 */
 	private function lost_addresses(): array {
 		if ($this->key === NULL || !$this->access_stored('ied_is_enabled') || $this->access_stored('ied_delete_time')
-				|| ($this->get('ied_is_enabled')
-					&& strcasecmp((string)$this->access_stored('ied_domain'), trim((string)$this->get('ied_domain'))) === 0)) {
+				|| !$this->renamed_or_off()) {
 			return array();
 		}
 		$out = array();
@@ -155,6 +185,9 @@ class InboundEmailDomain extends SystemBase {
 	 * nothing else removes them: they name the domain by text, not by key.
 	 */
 	public function permanent_delete($debug = false) {
+		if (!$debug) {
+			$this->refuse_after_recovery();
+		}
 		$domain = strtolower(trim((string)$this->get('ied_domain')));
 		$result = $this->permanentDeleteNotifyingRelay($debug);
 		if (!$debug && $domain !== ''

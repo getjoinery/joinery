@@ -54,7 +54,7 @@ $session_ids = array(session_id());
 harness_defer(function () use (&$session_ids, $db, $ip) {
 	$db->prepare('DELETE FROM rql_request_logs WHERE rql_ip_address = ?')->execute(array($ip));
 	foreach (array_unique($session_ids) as $sid) {
-		$db->prepare('DELETE FROM pks_passkey_ceremonies WHERE pks_session_id = ?')->execute(array($sid));
+		$db->prepare('DELETE FROM pks_passkey_ceremonies WHERE pks_session_id = encode(sha256(convert_to(?, \'UTF8\')), \'hex\')')->execute(array($sid));
 	}
 });
 

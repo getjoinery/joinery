@@ -16,6 +16,9 @@ function passkey_login_options_logic(array $input): LogicResult {
 	}
 
 	$email = isset($input['email']) ? trim($input['email']) : '';
+	if (!PasskeyService::mayAskByName($email)) {
+		return LogicResult::error('Too many attempts. Please wait a few minutes and try again.');
+	}
 
 	// A typed name gets the same kind of answer whoever it belongs to, or
 	// nobody: a vault holder, who signs in with a password, is told so only

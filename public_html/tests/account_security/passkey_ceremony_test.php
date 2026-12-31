@@ -58,7 +58,7 @@ $session_ids = array();
 harness_defer(function () use (&$session_ids, $db) {
 	$session_ids[] = session_id();
 	foreach (array_unique($session_ids) as $sid) {
-		$db->prepare('DELETE FROM pks_passkey_ceremonies WHERE pks_session_id = ?')->execute(array($sid));
+		$db->prepare('DELETE FROM pks_passkey_ceremonies WHERE pks_session_id = encode(sha256(convert_to(?, \'UTF8\')), \'hex\')')->execute(array($sid));
 	}
 });
 
@@ -190,7 +190,7 @@ check(strpos((string)$err, 'did not check that it is you') !== false, 'sign-in w
 check((new PasskeyService())->getAuthenticationOptions()['userVerification'] === 'required', 'and that browser is asked again with verification required');
 $err = pkt_throws(function () use ($sign_in, $es, $owner) { $sign_in($es, $owner); });
 check($err === null, 'which signs it in', (string)$err);
-DbConnector::get_instance()->get_db_link()->prepare("DELETE FROM pks_passkey_ceremonies WHERE pks_session_id = ? AND pks_kind = 'must_verify'")
+DbConnector::get_instance()->get_db_link()->prepare("DELETE FROM pks_passkey_ceremonies WHERE pks_session_id = encode(sha256(convert_to(?, 'UTF8')), 'hex') AND pks_kind = 'must_verify'")
 	->execute(array(session_id()));
 
 $err = pkt_throws(function () use ($sign_in, $es, $owner) { $sign_in($es, $owner, array('user_handle' => '')); });
@@ -674,7 +674,7 @@ $nobody = 'nobody_' . strtolower(LibraryFunctions::random_string(8)) . '@example
 $decoy_a = $ids_of($svc->getAuthenticationOptions($nobody));
 $decoy_b = $ids_of($svc->getAuthenticationOptions(strtoupper($nobody)));
 $decoy_other = $ids_of($svc->getAuthenticationOptions('x' . $nobody));
-check(count($decoy_a) >= 1 && count($decoy_a) <= 2, 'a name with no account is listed one or two credentials', json_encode($decoy_a));
+check(count($decoy_a) >= 1 && count($decoy_a) <= 3, 'a name with no account is listed one to three credentials', json_encode($decoy_a));
 check($decoy_a === $decoy_b, 'the same ones on every ask, however the name is typed');
 check($decoy_a !== $decoy_other, 'and another name gets its own');
 check(!array_intersect($decoy_a, $ids_of($golden['authentication_by_email'])) && count($ids_of($golden['authentication_by_email'])) >= 1,

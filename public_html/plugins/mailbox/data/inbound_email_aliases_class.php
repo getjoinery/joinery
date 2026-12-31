@@ -18,6 +18,9 @@
  * decision asks the alias; domain identity (DKIM, protected identity, DNS shape,
  * relay export) keeps asking the domain.
  *
+ * @version 2.6 - in the 30 days after a DNS recovery a mailbox in use gets no new forwarding address and does not give
+ *   up its own: not renamed, moved, switched off or deleted (MailboxAccessChanges::recoveryRefusal()); deleting one for
+ *   good is written down
  * @version 2.5 - handoff_target(), handoff_end(), keeps_mail_as_safe_as(), here_mailbox(): a mailbox that may not
  *   forward may hand its mail to one mailbox here that keeps it at least as safe
  * @version 2.4 - is_here() and outside_destinations(): a destination that is a mailbox on this site is delivered here
@@ -54,6 +57,7 @@ require_once(PathHelper::getIncludePath('plugins/mailbox/includes/NotifiesRelayM
 class InboundEmailAlias extends SystemBase {
 	use NotifiesRelayMapOnChange {
 		save as private saveNotifyingRelay;
+		permanent_delete as private permanentDeleteNotifyingRelay;
 	}
 	public static $anchor_fact = 'mailbox';
 	public static $prefix = 'iea';
@@ -229,21 +233,57 @@ class InboundEmailAlias extends SystemBase {
 	}
 
 	/**
-	 * The mailbox's address, when this save stops its mail from reaching the
-	 * mailbox: renamed, moved to another domain, switched off or put in the
-	 * trash. Null when it still does, or did not before.
+	 * Does this save give up the mailbox's address: renamed, moved to another
+	 * domain, put in the trash (each leaves the address free for another) or
+	 * switched off?
 	 */
-	private function lost_address(): ?string {
-		if ($this->key === NULL || !$this->access_stored('iea_is_enabled') || $this->access_stored('iea_delete_time')) {
-			return null;
+	private function gives_up_address(): bool {
+		if ($this->key === NULL || $this->access_stored('iea_delete_time')) {
+			return false;
 		}
-		if ($this->get('iea_is_enabled') && !$this->get('iea_delete_time')
-				&& strcasecmp((string)$this->access_stored('iea_alias'), (string)$this->get('iea_alias')) === 0
-				&& !$this->value_changes('iea_ied_inbound_email_domain_id')) {
+		return $this->get('iea_delete_time')
+			|| ($this->access_stored('iea_is_enabled') && !$this->get('iea_is_enabled'))
+			|| strcasecmp((string)$this->access_stored('iea_alias'), (string)$this->get('iea_alias')) !== 0
+			|| $this->value_changes('iea_ied_inbound_email_domain_id');
+	}
+
+	/** The address whose mail reaches this mailbox as stored; null when it is switched off or in the trash. */
+	private function stored_live_address(): ?string {
+		if ($this->key === NULL || !$this->access_stored('iea_is_enabled') || $this->access_stored('iea_delete_time')) {
 			return null;
 		}
 		$domain = new InboundEmailDomain($this->access_stored('iea_ied_inbound_email_domain_id'), TRUE);
 		return $this->access_stored('iea_alias') . '@' . $domain->get('ied_domain');
+	}
+
+	/** Refuse, in the 30 days after a recovery, what would take the mail of a mailbox in use. */
+	private function refuse_after_recovery(): void {
+		$refusal = $this->key ? MailboxAccessChanges::recoveryRefusal(intval($this->key), 0) : null;
+		if ($refusal !== null) {
+			throw new InboundEmailAliasException($refusal);
+		}
+	}
+
+	/**
+	 * Deleting a mailbox for good leaves its address free for another: written
+	 * down with it when its mail still reached it, or not made.
+	 */
+	public function permanent_delete($debug = false) {
+		if ($debug) {
+			return $this->permanentDeleteNotifyingRelay($debug);
+		}
+		$this->refuse_after_recovery();
+		$lost = $this->stored_live_address();
+		if ($lost === null) {
+			return $this->permanentDeleteNotifyingRelay($debug);
+		}
+		$alias_id = intval($this->key);
+		$domain_id = intval($this->access_stored('iea_ied_inbound_email_domain_id'));
+		return MailboxAccessChanges::together(function () use ($debug, $lost, $alias_id, $domain_id) {
+			$result = $this->permanentDeleteNotifyingRelay($debug);
+			MailboxAccessChanges::stopped($alias_id, $domain_id, $lost);
+			return $result;
+		});
 	}
 
 	/**
@@ -252,7 +292,11 @@ class InboundEmailAlias extends SystemBase {
 	 */
 	public function save($debug = false) {
 		$new_forwards = $debug ? array() : $this->new_forwards();
-		$lost = $debug ? null : $this->lost_address();
+		$gives_up = !$debug && $this->gives_up_address();
+		if ($new_forwards || $gives_up) {
+			$this->refuse_after_recovery();
+		}
+		$lost = $gives_up ? $this->stored_live_address() : null;
 		if (!$new_forwards && $lost === null) {
 			return $this->saveNotifyingRelay($debug);
 		}

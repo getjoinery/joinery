@@ -60,13 +60,6 @@ function vault_passphrase_enroll_logic(array $input): LogicResult {
 	// the vault already has, in this same request (specs/unseal_daemon.md B1).
 	// The old phrase stays live until the new one is stored, so it can itself
 	// be the unlocker that replaces it.
-	$existing = new MultiUserEncryptionWrapping(['vault_id' => $vault->key, 'unlocker_type' => UserEncryptionWrapping::TYPE_PASSPHRASE]);
-	$existing->load();
-	$old_rows = [];
-	foreach ($existing as $wrapping) {
-		$old_rows[] = $wrapping;
-	}
-
 	// The root vault's half of the same phrase, replaced in the same
 	// transaction: one phrase opens everything (§ R7), so both change or
 	// neither does.
@@ -75,26 +68,26 @@ function vault_passphrase_enroll_logic(array $input): LogicResult {
 		return LogicResult::error('Unlock your vault on this page first, so your new passphrase opens all of it.', ['root_required' => true]);
 	}
 
-	$db = DbConnector::get_instance()->get_db_link();
-	$db->beginTransaction();
+	$ceremonies = new VaultCeremonies();
 	try {
-		$wrapping = UserEncryptionWrapping::reserve($vault->key, UserEncryptionWrapping::TYPE_PASSPHRASE, null, null, (int)$vault->get('uev_key_generation'));
-		$opened = (new VaultCeremonies())->openWithUnlocker($user, $vault, $input['unlocker'] ?? null,
-			[$wrapping->wrapEntry($kek)]);
-		$wrapping->storeWrapped($opened['wrappings'][0]);
-		foreach ($old_rows as $old) {
-			$old->soft_delete();
-		}
-		VaultClientCustody::replaceRootPassphrase((int)$user->key, array($root_passphrase));
-		$db->commit();
+		$ceremonies->enrol($user, $input['unlocker'] ?? null, 'change your passphrase',
+			function (UserEncryptionVault $vault) use ($ceremonies, $user, $input, $kek, $root_passphrase) {
+				$old_rows = iterator_to_array(new MultiUserEncryptionWrapping(['vault_id' => $vault->key,
+					'unlocker_type' => UserEncryptionWrapping::TYPE_PASSPHRASE]), false);
+				$wrapping = UserEncryptionWrapping::reserve((int)$vault->key, UserEncryptionWrapping::TYPE_PASSPHRASE, null, null,
+					(int)$vault->get('uev_key_generation'));
+				$opened = $ceremonies->openWithUnlocker($user, $vault, $input['unlocker'] ?? null, [$wrapping->wrapEntry($kek)]);
+				$wrapping->storeWrapped($opened['wrappings'][0]);
+				foreach ($old_rows as $old) {
+					$old->soft_delete();
+				}
+				VaultClientCustody::replaceRootPassphrase((int)$user->key, array($root_passphrase));
+			});
 	} catch (VaultCeremonyException $e) {
-		if ($db->inTransaction()) $db->rollBack();
 		return LogicResult::error($e->getMessage(), ['unlocker_required' => true]);
 	} catch (VaultClientCustodyException $e) {
-		if ($db->inTransaction()) $db->rollBack();
 		return LogicResult::error($e->getMessage());
 	} catch (Throwable $e) {
-		if ($db->inTransaction()) $db->rollBack();
 		error_log('Passphrase enrol: could not store the phrase for vault ' . (int)$vault->key . ': ' . $e->getMessage());
 		return LogicResult::error('Could not change your passphrase - nothing was changed. Try again.');
 	}
@@ -102,6 +95,7 @@ function vault_passphrase_enroll_logic(array $input): LogicResult {
 	return LogicResult::render(['enrolled' => true]);
 }
 
+// @version 1.3 - the new phrase is made while the vault's key cannot change (VaultCeremonies::enrol())
 // @version 1.2 - a missing step-up answers second_factor_required, which the step-up page satisfies with either factor
 // @version 1.1 - R8 gate; the browser's KEK; the root vault's half replaced with it
 function vault_passphrase_enroll_logic_descriptor() {

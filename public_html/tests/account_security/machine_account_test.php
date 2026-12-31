@@ -61,6 +61,37 @@ check(harness_web_login($jar3, $person->get('usr_email'), 'TestPassword_machine_
 	'unmarked: it signs in again');
 
 // ---------------------------------------------------------------------------
+section('Website: a browser that was remembered is signed out, not sent round in a circle');
+foreach (array('with an authenticator app' => true, 'with no second factor' => false) as $what => $totp) {
+	$kept = make_user('machine_kept' . (int)$totp);
+	if ($totp) {
+		$kept->enable_totp('JBSWY3DPEHPK3PXP');
+	}
+	$token = bin2hex(random_bytes(32));
+	$kept->set('usr_remember_tokens', json_encode(array(array('hash' => hash('sha256', $token), 'expires' => time() + 3600, 'created' => time()))));
+	$kept->save();
+	$walk = function (string $path) use ($token): array {
+		$jar = harness_jar_new();
+		$hops = array();
+		do {
+			$r = harness_request('GET', $path, array('cookies' => 'tt=' . $token, 'jar' => $jar, 'accept' => null));
+			$hops[] = $r['status'] . ' ' . $path;
+			$to = parse_url((string)($r['redirect_url'] ?? ''));
+			$path = ($to['path'] ?? '/') . (isset($to['query']) ? '?' . $to['query'] : '');
+		} while ($r['status'] >= 300 && $r['status'] < 400 && count($hops) < 8);
+		return array($r['status'], implode(' > ', $hops));
+	};
+	list($status, $hops) = $walk('/profile/security');
+	check($status === 200 && strpos($hops, '/login') === false, $what . ', before: the browser is known', $hops);
+	$mark($kept->key, true);
+	list($status, $hops) = $walk('/profile/security');
+	check($status === 200 && strpos($hops, '/login') !== false && strpos($hops, '/verify-totp') === false,
+		$what . ', marked: it is sent to sign in, once', $hops);
+	list($status, $hops) = $walk('/login');
+	check($status === 200, $what . ', marked: the sign-in page opens', $hops);
+}
+
+// ---------------------------------------------------------------------------
 section('The second-factor notice skips it; the admin alert audience keeps it');
 $machine_admin = make_user('machine_admin', 5);
 $person_admin = make_user('machine_person_admin', 5);

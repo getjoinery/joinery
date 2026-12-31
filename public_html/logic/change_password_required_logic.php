@@ -57,7 +57,7 @@ function change_password_required_logic(array $input): LogicResult{
 		if ($page_vars['ask_current']) {
 			$row = ['user_id' => (int)$user->key, 'key' => 'app_setup:' . (int)$user->key];
 			list($max, $seconds) = SecondFactorCode::ACCOUNT;
-			if (!RequestLogger::rate_limit_state('totp', $max, $seconds, false, null, $row['key'])['allowed']) {
+			if (!RequestLogger::account_limit_state('totp', $max, $seconds, $row['key'])['allowed']) {
 				return LogicResult::error('Too many attempts. Please wait a few minutes and try again.');
 			}
 			$current = is_string($input['current_password'] ?? null) ? $input['current_password'] : '';

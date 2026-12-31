@@ -700,10 +700,15 @@ class User extends SystemBase {	public static $prefix = 'usr';
 	 * The live account a person signing in means by what they typed: text with
 	 * an @ is an email, anything else a username (a username never holds an @).
 	 * Never a deleted account. Every sign-in path that starts from typed text
-	 * asks this; GetByEmail() is for "who has this address".
+	 * asks this; GetByEmail() is for "who has this address". Text holding a NUL,
+	 * or that is not UTF-8, names nobody.
 	 */
 	public static function GetByLogin($identifier) {
-		$identifier = trim((string)$identifier);
+		$identifier = (string)$identifier;
+		if (strpos($identifier, "\0") !== false || !mb_check_encoding($identifier, 'UTF-8')) {
+			return NULL;
+		}
+		$identifier = trim($identifier);
 		if ($identifier === '') {
 			return NULL;
 		}
@@ -884,7 +889,7 @@ class User extends SystemBase {	public static $prefix = 'usr';
 		}
 		list($max, $seconds) = self::PASSWORD_CONFIRM_LIMIT;
 		$row = array('user_id' => (int)$this->key, 'key' => 'password:' . (int)$this->key);
-		if (!RequestLogger::rate_limit_state('password_confirm', $max, $seconds, false, null, $row['key'])['allowed']) {
+		if (!RequestLogger::account_limit_state('password_confirm', $max, $seconds, $row['key'])['allowed']) {
 			return 'limited';
 		}
 		if ($this->check_password($typed)) {

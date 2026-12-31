@@ -32,6 +32,7 @@
  * mailbox whose whole promise is that it does not. The protection ceremony
  * checks both at the raise; this is what holds them afterwards.
  *
+ * @version 1.14 - no new grant in the 30 days after a DNS recovery (MailboxAccessChanges::recoveryRefusal())
  * @version 1.13 - a new grant, and one removed, is written down with it (MailboxAccessChanges); the relay is
  *   told after the commit
  * @version 1.12 - level 8, which gives access to a mailbox, also takes it away
@@ -292,6 +293,13 @@ class InboundEmailMailboxGrant extends SystemBase {
 						. ' handler address. Its mail belongs to that feature, so it takes no member grants; '
 						. 'administrators read it through the all-mail view.');
 				}
+			}
+		}
+
+		if (array_diff_key($desired, $current)) {
+			$refusal = MailboxAccessChanges::recoveryRefusal($alias_id, 0);
+			if ($refusal !== null) {
+				throw new InboundEmailMailboxGrantException($refusal);
 			}
 		}
 

@@ -11,6 +11,7 @@ require_once(__DIR__ . '/../includes/PathHelper.php');
  * old codes stay live until the new set is stored, so one of them can be the
  * unlocker that replaces them all.
  *
+ * @version 2.3 - new codes are made while the vault's key cannot change
  * @version 2.2 - a passkey's answer sent as the unlocker is the step-up too
  * @version 2.1 - a missing step-up answers second_factor_required, which the step-up page satisfies with either factor
  * @version 2.0
@@ -79,12 +80,15 @@ function vault_regenerate_codes_logic(array $input): LogicResult {
 	}
 
 	try {
-		UserEncryptionWrapping::adoptCodeSet($vault, $code_set,
-			function (array $wrap_under) use ($ceremonies, $user, $vault, $input) {
-				return $ceremonies->openWithUnlocker($user, $vault, $input['unlocker'] ?? null, $wrap_under);
-			},
-			function () use ($user, $code_set, $root_wrappings) {
-				VaultClientCustody::replaceRootRecovery((int)$user->key, $code_set, $root_wrappings);
+		$ceremonies->enrol($user, $input['unlocker'] ?? null, 'regenerate your codes',
+			function (UserEncryptionVault $vault) use ($ceremonies, $user, $input, $code_set, $root_wrappings) {
+				UserEncryptionWrapping::adoptCodeSet($vault, $code_set,
+					function (array $wrap_under) use ($ceremonies, $user, $vault, $input) {
+						return $ceremonies->openWithUnlocker($user, $vault, $input['unlocker'] ?? null, $wrap_under);
+					},
+					function () use ($user, $code_set, $root_wrappings) {
+						VaultClientCustody::replaceRootRecovery((int)$user->key, $code_set, $root_wrappings);
+					});
 			});
 	} catch (VaultCeremonyException $e) {
 		return LogicResult::error($e->getMessage(), ['unlocker_required' => true]);

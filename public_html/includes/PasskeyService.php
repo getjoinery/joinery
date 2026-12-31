@@ -25,6 +25,9 @@
  * for the same reason. RP ID/origin come from the site's own domain
  * (LibraryFunctions::get_absolute_url()) - no separate setting.
  *
+ * @version 1.31 - an account holds at most MAX_PASSKEYS, and never loses its only way in; a touch alone on an account with
+ *   an authenticator app still owes the code (owesCode()); a person's own list says how each passkey is reached;
+ *   ceremony rows are kept by the session's fingerprint, never its id
  * @version 1.30 - refuseTouchAlone(): the one refusal of a bare touch, for a sign-in and for a password reset; a sign-in
  *   may be refused before its session opens (verifyAuthentication($refuse)); removals run one at a time per account; a
  *   challenge is taken by one request only; the site's address is compared in lower case; a confirmation given at
@@ -143,6 +146,10 @@ class PasskeyService {
 	// cross-device flow (QR code + phone) and first-time dialog reading
 	// routinely exceed a 2-minute window.
 	const CHALLENGE_TTL_SECONDS = 300;
+	/** The most passkeys an account can hold: a browser refuses to be asked for a list of more than 64. */
+	const MAX_PASSKEYS = 50;
+	/** Names a network may ask the passkeys of in 15 minutes (mayAskByName()). */
+	const NAMES_ASKED = 40;
 	const STEPUP_MARKER_TTL_SECONDS = 3600;
 
 	/** The row that proves the set-up of an authenticator app (appSetupProven()). Never 'stepup', which opens
@@ -192,6 +199,9 @@ class PasskeyService {
 	private $origin;
 	private $creation_ceremony;
 	private $request_ceremony;
+	/** @var bool see owesCode() */
+	private $owes_code = false;
+
 	/** Set by useCeremonyToken(): ceremony state is keyed by this instead of the browser session. */
 	private $ceremony_key = null;
 
@@ -230,10 +240,7 @@ class PasskeyService {
 		$existing->load();
 		$exclude = [];
 		foreach ($existing as $passkey) {
-			$exclude[] = PublicKeyCredentialDescriptor::create(
-				PublicKeyCredentialDescriptor::CREDENTIAL_TYPE_PUBLIC_KEY,
-				Base64UrlSafe::decodeNoPadding($passkey->get('pkc_credential_id'))
-			);
+			$exclude[] = $this->_descriptor($passkey);
 		}
 
 		// Both extensions, unconditionally, on every enrollment.
@@ -292,6 +299,9 @@ class PasskeyService {
 
 	/** A passkey signs in on its own and outlives a password reset, so the account's email address is confirmed first. */
 	private function _assertMayRegister(User $user): void {
+		if (count(new MultiPasskey(['user_id' => $user->key])) >= self::MAX_PASSKEYS) {
+			throw new PasskeyException('This account has ' . self::MAX_PASSKEYS . ' passkeys, the most it can have. Remove one you no longer use, then add this one.');
+		}
 		$confirm_first = $user->confirm_email_first();
 		if ($confirm_first !== null) {
 			throw new PasskeyException($confirm_first);
@@ -397,6 +407,20 @@ class PasskeyService {
 		return [$passkey, $prf_output_b64url];
 	}
 
+	/**
+	 * A passkey as an options list names it. With $say_how, how it is reached
+	 * (Passkey::reached_by()), so the browser asks for the right kind of thing.
+	 * The list for a name typed at sign-in leaves that out: it would tell a
+	 * real passkey from a made-up one (decoyCredentialIds()).
+	 */
+	private function _descriptor(Passkey $passkey, bool $say_how = true): PublicKeyCredentialDescriptor {
+		return PublicKeyCredentialDescriptor::create(
+			PublicKeyCredentialDescriptor::CREDENTIAL_TYPE_PUBLIC_KEY,
+			Base64UrlSafe::decodeNoPadding($passkey->get('pkc_credential_id')),
+			$say_how ? $passkey->reached_by() : []
+		);
+	}
+
 	/** Whether registration should carry the vault eval input: the enroller
 	 *  holds a user-scope vault. The PRF output a creation evaluates lets
 	 *  passkey_register_verify activate the credential for that vault when the
@@ -427,10 +451,7 @@ class PasskeyService {
 				$creds = new MultiPasskey(['user_id' => $user->key]);
 				$creds->load();
 				foreach ($creds as $passkey) {
-					$allow[] = PublicKeyCredentialDescriptor::create(
-						PublicKeyCredentialDescriptor::CREDENTIAL_TYPE_PUBLIC_KEY,
-						Base64UrlSafe::decodeNoPadding($passkey->get('pkc_credential_id'))
-					);
+					$allow[] = $this->_descriptor($passkey, false);
 				}
 			}
 			// No account, or one with no passkey: the list a stranger gets is
@@ -454,8 +475,25 @@ class PasskeyService {
 	}
 
 	/**
+	 * Whether this network may ask for the passkeys of one more typed name
+	 * (getAuthenticationOptions()), and count that it did. The good answers
+	 * count too: a run of names is somebody looking for accounts. Every page
+	 * that takes a name asks this first; no name typed is nothing to count.
+	 */
+	public static function mayAskByName(string $name): bool {
+		if ($name === '') {
+			return true;
+		}
+		if (!RequestLogger::check_attempt_limit('passkey_name', self::NAMES_ASKED, 900)) {
+			return false;
+		}
+		RequestLogger::log('passkey_name', 'options', true);
+		return true;
+	}
+
+	/**
 	 * Credential ids for a name that has no passkey to list: one, sometimes
-	 * two, of the lengths real authenticators use, worked out from the name
+	 * two or three, of the lengths real authenticators use, worked out from the name
 	 * with a key only this site holds (SecretBox::purposeKey()). The same name
 	 * gets the same ids on every ask, and no authenticator holds them, so
 	 * nothing can ever be signed with one. A site with no key yet lists none.
@@ -469,11 +507,11 @@ class PasskeyService {
 		}
 		$name = strtolower(trim($login));
 		$seed = hash_hmac('sha256', 'shape|' . $name, $key, true);
-		$count = ord($seed[0]) < 205 ? 1 : 2;
+		$count = ord($seed[0]) < 180 ? 1 : (ord($seed[0]) < 235 ? 2 : 3);
 		$ids = array();
 		for ($i = 0; $i < $count; $i++) {
 			$pick = ord($seed[1 + $i]);
-			$length = $pick < 200 ? 32 : ($pick < 225 ? 16 : ($pick < 245 ? 20 : 64));
+			$length = $pick < 200 ? 32 : ($pick < 220 ? 16 : ($pick < 235 ? 20 : ($pick < 247 ? 48 : 64)));
 			$bytes = hash_hmac('sha512', 'id|' . $i . '|' . $name, $key, true);
 			$ids[] = substr($bytes, 0, $length);
 		}
@@ -547,7 +585,9 @@ class PasskeyService {
 	 * found the key would be signed in, and from there could choose that
 	 * password. A key that can only be touched signs in beside it
 	 * (getSecondFactorOptions()); any other is asked again, to verify its
-	 * person. With no password on the account the touch is all there is.
+	 * person. With no password on the account the touch is all there is, but
+	 * for an authenticator app: then it stands where a password would, no
+	 * session opens here, and owesCode() says the code is still to come.
 	 */
 	public function verifyAuthentication(string $client_response_json, ?callable $refuse = null): User {
 		$user = $this->verifyAccount($client_response_json, true);
@@ -560,9 +600,19 @@ class PasskeyService {
 			throw new PasskeyException($refusal);
 		}
 
+		if (!$this->answer_verified && $user->has_totp_enabled()) {
+			$this->owes_code = true;
+			return $user;
+		}
+
 		SessionControl::get_instance()->store_session_variables($user);
 		SessionControl::get_instance()->mark_known_device($user);
 		return $user;
+	}
+
+	/** Whether the last verifyAuthentication() opened no session, for want of the account's authenticator code. */
+	public function owesCode(): bool {
+		return $this->owes_code;
 	}
 
 	/**
@@ -602,10 +652,7 @@ class PasskeyService {
 					|| ($only !== null && (int)$passkey->key !== $only)) {
 				continue;
 			}
-			$allow[] = PublicKeyCredentialDescriptor::create(
-				PublicKeyCredentialDescriptor::CREDENTIAL_TYPE_PUBLIC_KEY,
-				Base64UrlSafe::decodeNoPadding($passkey->get('pkc_credential_id'))
-			);
+			$allow[] = $this->_descriptor($passkey);
 		}
 		if (!$allow) {
 			throw new PasskeyException('No passkeys are enrolled on this account.');
@@ -684,7 +731,7 @@ class PasskeyService {
 		}
 		foreach (new MultiPasskeyCeremony(['session_id' => $from_session_id, 'kind' => 'stepup']) as $row) {
 			if ($row->get('pks_purpose') === (string)(int)$user->key) {
-				$row->set('pks_session_id', $to);
+				$row->set('pks_session_id', PasskeyCeremony::sessionKey($to));
 				SystemBase::server_initiated_write(function () use ($row) { $row->save(); });
 			}
 		}
@@ -736,7 +783,7 @@ class PasskeyService {
 	public static function endAppSetup(): void {
 		DbConnector::get_instance()->get_db_link()
 			->prepare('DELETE FROM pks_passkey_ceremonies WHERE pks_session_id = ? AND pks_kind = ?')
-			->execute([(string)session_id(), self::APP_SETUP_KIND]);
+			->execute([PasskeyCeremony::sessionKey((string)session_id()), self::APP_SETUP_KIND]);
 	}
 
 	/** Options for an answer given beside a password (getSecondFactorOptions()), stashed under $purpose. */
@@ -746,10 +793,7 @@ class PasskeyService {
 		$touch_only = false;
 		foreach ($creds as $passkey) {
 			$touch_only = $touch_only || $passkey->touch_only();
-			$allow[] = PublicKeyCredentialDescriptor::create(
-				PublicKeyCredentialDescriptor::CREDENTIAL_TYPE_PUBLIC_KEY,
-				Base64UrlSafe::decodeNoPadding($passkey->get('pkc_credential_id'))
-			);
+			$allow[] = $this->_descriptor($passkey);
 		}
 		if (!$allow) {
 			throw new PasskeyException('No passkeys are enrolled on this account.');
@@ -791,7 +835,7 @@ class PasskeyService {
 	/** Whether a key that can verify its person answered this ceremony in this session without doing so. */
 	private function _mustVerify(string $purpose): bool {
 		$now = gmdate('Y-m-d H:i:s');
-		foreach (new MultiPasskeyCeremony(['session_id' => $this->_sessionId(), 'kind' => self::MUST_VERIFY_KIND]) as $row) {
+		foreach (new MultiPasskeyCeremony(['pks_session_id' => $this->_rowKey(), 'kind' => self::MUST_VERIFY_KIND]) as $row) {
 			if ($row->get('pks_purpose') === $purpose && $row->get('pks_expires_time') > $now) {
 				return true;
 			}
@@ -820,10 +864,7 @@ class PasskeyService {
 		$creds->load();
 		$allow = [];
 		foreach ($creds as $passkey) {
-			$allow[] = PublicKeyCredentialDescriptor::create(
-				PublicKeyCredentialDescriptor::CREDENTIAL_TYPE_PUBLIC_KEY,
-				Base64UrlSafe::decodeNoPadding($passkey->get('pkc_credential_id'))
-			);
+			$allow[] = $this->_descriptor($passkey);
 		}
 		if (!$allow) {
 			throw new PasskeyException('No passkeys are enrolled on this account.');
@@ -942,10 +983,7 @@ class PasskeyService {
 			if ($filter !== null && !in_array((int)$passkey->key, $filter, true)) {
 				continue;
 			}
-			$allow[] = PublicKeyCredentialDescriptor::create(
-				PublicKeyCredentialDescriptor::CREDENTIAL_TYPE_PUBLIC_KEY,
-				Base64UrlSafe::decodeNoPadding($passkey->get('pkc_credential_id'))
-			);
+			$allow[] = $this->_descriptor($passkey);
 		}
 		if (!$allow) {
 			throw new PasskeyException($filter === null
@@ -1069,10 +1107,7 @@ class PasskeyService {
 			if ($whitelist && !in_array($passkey->get('pkc_credential_id'), $whitelist, true)) {
 				continue;
 			}
-			$allow[] = PublicKeyCredentialDescriptor::create(
-				PublicKeyCredentialDescriptor::CREDENTIAL_TYPE_PUBLIC_KEY,
-				Base64UrlSafe::decodeNoPadding($passkey->get('pkc_credential_id'))
-			);
+			$allow[] = $this->_descriptor($passkey);
 		}
 		if (!$allow) {
 			throw new PasskeyException('No passkeys match this variant.');
@@ -1151,12 +1186,34 @@ class PasskeyService {
 				call_user_func($callback, (int)$owner->key, $credential_id, $context);
 			}
 
+			if (empty($context['admin_reset'])) {
+				$this->_assertAnotherWayIn($passkey, $owner);
+			}
+
 			$passkey->soft_delete();
 
 			foreach (self::$post_revoke_callbacks as $callback) {
 				call_user_func($callback, (int)$owner->key, $credential_id);
 			}
 		});
+	}
+
+	/**
+	 * Refuse to take away the only way into an account: no other passkey, no
+	 * password, and no email address a password could be set through. One made
+	 * for another address of the site is no way in.
+	 */
+	private function _assertAnotherWayIn(Passkey $passkey, User $owner): void {
+		if (!$passkey->works_here() || (string)$owner->get('usr_password') !== ''
+				|| ((string)$owner->get('usr_email') !== '' && !$owner->get('usr_password_recovery_disabled'))) {
+			return;
+		}
+		foreach (new MultiPasskey(['user_id' => (int)$owner->key]) as $other) {
+			if ((int)$other->key !== (int)$passkey->key) {
+				return;
+			}
+		}
+		throw new PasskeyRevocationVetoException('This passkey is the only way into your account. Set a password or add another passkey first.');
 	}
 
 	/**
@@ -1404,10 +1461,10 @@ class PasskeyService {
 		return array_values(array_unique($origins));
 	}
 
-	/** The id ceremony state is keyed by: the app's ceremony token when one is
-	 *  in use, else the browser session (SessionControl starts an anonymous
-	 *  one pre-login). */
-	private function _sessionId(): string {
+	/** What ceremony state is keyed by (pks_session_id): the app's ceremony
+	 *  token when one is in use, else the browser session's fingerprint
+	 *  (SessionControl starts an anonymous one pre-login). */
+	private function _rowKey(): string {
 		if ($this->ceremony_key !== null) {
 			return $this->ceremony_key;
 		}
@@ -1416,13 +1473,13 @@ class PasskeyService {
 		if (!$session_id) {
 			throw new PasskeyException('A browser session is required for passkey ceremonies.');
 		}
-		return $session_id;
+		return PasskeyCeremony::sessionKey($session_id);
 	}
 
 	private function _deleteCeremonyRows(string $kind): void {
 		$dblink = DbConnector::get_instance()->get_db_link();
 		$stmt = $dblink->prepare('DELETE FROM pks_passkey_ceremonies WHERE pks_session_id = ? AND pks_kind = ?');
-		$stmt->execute([$this->_sessionId(), $kind]);
+		$stmt->execute([$this->_rowKey(), $kind]);
 	}
 
 	/**
@@ -1434,7 +1491,7 @@ class PasskeyService {
 	private function _keepRow(string $kind, string $purpose, int $seconds): void {
 		$this->_deleteCeremonyRows($kind);
 		$row = new PasskeyCeremony(NULL);
-		$row->set('pks_session_id', $this->_sessionId());
+		$row->set('pks_session_id', $this->_rowKey());
 		$row->set('pks_kind', $kind);
 		$row->set('pks_purpose', $purpose);
 		$row->set('pks_expires_time', gmdate('Y-m-d H:i:s', time() + $seconds));
@@ -1446,7 +1503,7 @@ class PasskeyService {
 		$dblink = DbConnector::get_instance()->get_db_link();
 		$stmt = $dblink->prepare(
 			'DELETE FROM pks_passkey_ceremonies WHERE pks_session_id = ? AND pks_kind = ? AND pks_purpose = ?');
-		$stmt->execute([$this->_sessionId(), 'challenge', $purpose]);
+		$stmt->execute([$this->_rowKey(), 'challenge', $purpose]);
 	}
 
 	/** One in-flight ceremony per PURPOSE per session: a new stash replaces a
@@ -1461,7 +1518,7 @@ class PasskeyService {
 		$this->_deleteChallengeRows($purpose);
 
 		$row = new PasskeyCeremony(NULL);
-		$row->set('pks_session_id', $this->_sessionId());
+		$row->set('pks_session_id', $this->_rowKey());
 		$row->set('pks_kind', 'challenge');
 		$row->set('pks_purpose', $purpose);
 		$row->set('pks_challenge', base64_encode($challenge));
@@ -1478,7 +1535,7 @@ class PasskeyService {
 		$stmt = DbConnector::get_instance()->get_db_link()->prepare(
 			'DELETE FROM pks_passkey_ceremonies WHERE pks_session_id = ? AND pks_kind = ? AND pks_purpose = ?
 			 RETURNING pks_challenge, pks_expires_time');
-		$stmt->execute([$this->_sessionId(), 'challenge', $expected_purpose]);
+		$stmt->execute([$this->_rowKey(), 'challenge', $expected_purpose]);
 		$stash = $stmt->fetch(PDO::FETCH_ASSOC);
 
 		if (!$stash) {

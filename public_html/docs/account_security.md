@@ -32,7 +32,8 @@ without is a username. Each is unique regardless of capitals, and a deleted
 account's identifiers stay taken, so a closed account's username is never handed
 to someone else. Every sign-in path that starts from typed text (web and API
 sign-in, passkey sign-in with a name typed, both password resets) finds the
-account with `User::GetByLogin()`, which never returns a deleted account. An
+account with `User::GetByLogin()`, which never returns a deleted account, nor
+any for text that holds a NUL or is not UTF-8. An
 account with no email is created activated: activation proves an address, and
 there is none. A member changes either identifier on their account page behind a
 recent step-up; a new email takes effect when the link mailed to it is used
@@ -94,7 +95,7 @@ this one too: its next save is refused with the reason, and the document is
 opened again. The silent hash upgrade at sign-in is not a change. Pinned by
 `tests/functional/api/browser_session_test.php` § 8.
 
-**A sign-in something else vouched for still owes the account's own rules.** Two doors open a session without the password form: the emailed activation button, and an arrival from the account's home site where the Single Sign-On plugin is on ([Joinery Single Sign-On](../plugins/joinery_sso/docs/overview.md)). Both ask `Login2fa::mayBeVouched()` (good standing, a person's account, an allowed address) and then sign in through `Login2fa::signInVouched()`, which leaves the sign-in pending at `/verify-totp` when the account owes a second factor (`Login2fa::owesFactor()`: one held on the `every_login` cadence, or any factor when the caller says so). Single sign-on changes nothing about an existing account until those are met, and asks any factor the account holds before linking it to a home site for the first time. An account at staff level or above never arrives from another site.
+**A sign-in something else vouched for still owes the account's own rules.** Two doors open a session without the password form: the emailed activation button, and an arrival from the account's home site where the Single Sign-On plugin is on ([Joinery Single Sign-On](../plugins/joinery_sso/docs/overview.md)). Both ask `Login2fa::mayBeVouched()` (good standing, a person's account, an allowed address) and then sign in through `Login2fa::signInVouched()`, which leaves the sign-in pending at `/verify-totp` ([below](#second-factor-at-sign-in)) when the account owes a second factor (`Login2fa::owesFactor()`: one held on the `every_login` cadence, or any factor when the caller says so). Single sign-on changes nothing about an existing account until those are met, and asks any factor the account holds before linking it to a home site for the first time. An account at staff level or above never arrives from another site.
 
 **The address an account had is told when it changes.** `User::save()` sends the `email_changed_notice` template to the old address for every change of `usr_email` on an existing account, whoever made it (the member's confirmed change, a staff edit, the account's home site at a single sign-on), with the new address masked. A notice that cannot be sent is logged (`[EMAIL_CHANGED_NOTICE]`) and never fails the save.
 
@@ -125,7 +126,9 @@ TOTP step-ups share **one** short-lived verified marker (bound to the session an
 to the account that confirmed, stored server-side in `pks_passkey_ceremonies`, kind
 `stepup`, the account in `pks_purpose`): a passkey step-up writes it via
 `PasskeyService::verifyStepUp()`, a TOTP step-up via
-`SessionControl::stamp_second_factor()`. Every reader asks
+`SessionControl::stamp_second_factor()`. The row
+names the session by a fingerprint of its id (`PasskeyCeremony::sessionKey()`), so
+reading the table opens nobody's session. Every reader asks
 `PasskeyCeremony::isStepUpOf()` or compares `pks_purpose` with the acting account's
 id, because one session can act as two accounts: an API key's request runs as the
 key's owner in the session of the browser that sent it. Step-up proves the account owner is
@@ -152,12 +155,22 @@ PIN on this key": an answer that verifies its user is a step-up like any other.
 
 A form that posts a gated action carries `data-stepup="KEY"` on its form tag
 (`getFormWriter($id, ['data-stepup' => KEY])`, KEY unique on the page), and the
-page calls `JoineryPasskeys.confirmForms({needed, passkey})`. The form is then
-confirmed with a passkey before it posts. Without one, the redirect to
+page prints `PageScript::json('form-stepup', $session->form_stepup())` and loads
+`passkeys.js`, which needs no more than that; a page with a script of its own
+passes the same three facts to `JoineryPasskeys.confirmForms()`. They are whether
+a confirmation is owed now, how many seconds the one given still counts, and
+whether the person has a passkey to give it with. The form is then
+confirmed with a passkey before it posts, again when the page stood open until
+the confirmation ran out. A form of which only some fields are gated names them,
+`data-stepup-when="usr_email_new usr_username"`, and is confirmed only when one of
+them was changed. Without a passkey, the redirect to
 `/profile/verify-stepup` carries the form across: back on the page with the
 confirmation given, it is submitted again, or, if it held a password field
-(never kept), refilled and the secret asked for once more. An unmarked form
-reaches the redirect and comes back empty.
+(never kept), refilled and the secret asked for once more. A person back from
+that page has half an hour for it; anyone else on the page again, three minutes.
+An unmarked form reaches the redirect and comes back empty. A page that is
+nothing but a password form (`/profile/password_edit`) sends a person who has no
+passkey to confirm before it shows the form, so nothing is typed twice.
 
 Both are a no-op for an account with no second factor enrolled — there is
 nothing to step up with, and `/profile/verify-stepup` returns immediately for exactly
@@ -430,6 +443,18 @@ instead of stranding it at a factor prompt it cannot complete. This is separate
 from the vault: a
 passkey used here confirms *presence for the session*; it does not open the
 vault (that is a distinct user-verification ceremony).
+
+**A sign-in that waits on its factor stands for ten minutes, and only while it
+still would.** `Login2fa::leavePending()` is the one way to leave one, and
+`Login2fa::pendingUser()` the one way to read it: it is over when the account's
+sessions were ended since (its password was changed), when the account was
+disabled, or when it may no longer sign in from this address. The sign-in then
+starts over at `/login`.
+
+**A touch can be the first step, with the authenticator code as the second.** An
+account with no password, whose key can only be touched and which has an
+authenticator app, signs in with the touch and then the code: the pending
+sign-in takes no passkey (`Login2fa::pendingCodeOnly()`).
 
 **An account whose only factor is one passkey is told what that means.** Losing
 that passkey locks its person out, password or not. The security page and the
@@ -1083,6 +1108,11 @@ person who held the account before answers the recovery's review (below):
   or removing the account's email address
 - setting up a vault (one made by whoever recovered the account would shield
   a passkey they added from removal)
+- giving anyone a mailbox that holds mail or has a holder, forwarding its mail
+  somewhere new, or renaming, switching off or deleting it or its domain, which
+  frees its address ([Mailbox](../plugins/mailbox/docs/overview.md))
+- linking the account to another site by Single Sign-On, and taking a changed
+  email from one it is linked to
 - for an administrator: resetting another account's factors, changing any
   account's email address or level on the admin edit page, setting another
   account's password, deleting an
@@ -1251,7 +1281,17 @@ and filling the count keeps nobody from signing in.
 
 Every other limit that guards an account — second factor, step-up, password
 reset, sign-up, passkey sign-in, vault unlock, recovery checks, device-link
-codes — counts by network too (`RequestLogger::check_attempt_limit`).
+codes — counts by network too (`RequestLogger::check_attempt_limit`). A count is
+only as good as its rows, so none of these limits, nor the count of wrong
+passwords a signed-in person types (`RequestLogger::account_limit_state()`),
+allows an attempt while the request log takes no rows
+(a full disk, a database that is read-only): nothing is checked. The sign-in form
+and `auth/login` (503) say so, other pages answer as they do when a limit is full,
+and the reason is in the error log. The
+passkey at `/verify-totp` has a count of its own, ten failures in five minutes,
+so a passkey that keeps failing leaves the authenticator code usable. Asking for
+the passkeys of a typed name counts whatever the answer, 40 in 15 minutes, so
+nobody runs through a list of names.
 
 A Drive share link's password (`/s/{token}`) is counted twice, each 10 wrong in
 15 minutes: from the caller's network, and for the link, so many networks buy
@@ -1304,10 +1344,10 @@ not on each later request.
 | Read sealed content | Open unlock window |
 | Open the window | Unlocker ceremony (passkey + user verification / recovery code / passphrase); the same touch opens every browser-held vault |
 | Enroll first passkey | Session + password re-entry + a confirmed email address. First means first that works here: one made for an address the site has left does not count |
-| Enroll additional passkey | Session + recent step-up; for a vault holder, one touch of a passkey that opens the vault is the step-up and lets the new passkey open the vault |
+| Enroll additional passkey | Session + recent step-up; at most `PasskeyService::MAX_PASSKEYS` (50) an account; for a vault holder, one touch of a passkey that opens the vault is the step-up and lets the new passkey open the vault |
 | Add a vault unlocker | Open window (+ step-up for codes/passphrase); a passphrase only where no passkey can hold a key |
 | Deactivate a passkey for the vault | Session + recent step-up; refused if it breaks the unlocker floor of any vault it opens; ends all windows |
-| Revoke a passkey | Session + recent step-up; refused if it breaks the unlocker floor, or if it is a vault holder's last passkey while TOTP is off; ends all windows; trusted devices re-earn; on request, also ends every other browser session, app session, app password and linked device |
+| Revoke a passkey | Session + recent step-up; refused if it breaks the unlocker floor, if it is a vault holder's last passkey while TOTP is off, or if nothing else opens the account (no password, no other passkey, no email address that can set a password); ends all windows; trusted devices re-earn; on request, also ends every other browser session, app session, app password and linked device |
 | Change another user's password or email address, or one's own on the Users pages | The page's level; + recent step-up when the acting admin's account holds a factor; another user's password never by an account in its 30 days after a DNS recovery |
 | Change a user's level | Permission 10; + recent step-up when the acting admin's account holds a factor |
 | Change a setting the sign-in protections hang on (whether passkeys work, the site's address, whether administrators need a second factor, recovery through DNS, the Android apps that sign in with passkeys) | Permission 10; + recent step-up when the acting admin's account holds a factor, asked before anything is saved (`step_up` in [Settings](settings.md)) |
@@ -1346,7 +1386,8 @@ not on each later request.
 | Open a browser-held vault (Drive's Fortress folders, the password vault, Fortress mail) | Opens with the vault: the one unlock opens the root vault in the browser, and the root opens each. No sign-in second factor |
 | Change a sealed mailbox's filters or alias routing | Session + open unlock window (the owner's own) |
 | Read a mailbox you hold no grant on (every-mailbox oversight) | Permission 10 + a factor on the acting admin's own account + a step-up on this browser session younger than `mailbox_oversight_stepup_minutes` (at most 60); without them the account reads only the mailboxes it holds. Every such read is written down (`mail_foreign_read`, shown to the holder) and counts against the read budget |
-| Give someone a mailbox already in use, or forward its mail somewhere new | Permission 8 (or, for a filter, holding the mailbox); an admin who does not hold it confirms the change first. Every such change is written down (`mail_access_change`, shown to the holders), and so is a mailbox that stops getting the mail of its address |
+| Download a finished mailbox export | Session + recent step-up |
+| Give someone a mailbox already in use, or forward its mail somewhere new | Permission 8 (or, for a filter, holding the mailbox); refused to an account in its 30 days after a DNS recovery, as is renaming, switching off or deleting such a mailbox or its domain; an admin who does not hold it confirms the change first. Every such change is written down (`mail_access_change`, shown to the holders), and so is a mailbox that stops getting the mail of its address |
 | Send as a protected identity domain | Open unlock window, via the mailbox compose path only — ambient/transactional senders are refused outright |
 | Protect a domain / stage or cut over a DKIM rotation | Admin session + open unlock window (the key seals to the owner's vault) |
 

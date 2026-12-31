@@ -6,6 +6,7 @@
  * by views/setup.php with $page, $page_vars, $viewer, $settings, $next_key in
  * scope.
  *
+ * @version 1.12 - a key that can only be touched does not show as On
  * @version 1.11 - says first which passkeys can hold an encryption key too, and after one is added, that losing it locks
  *                 the account
  * @version 1.10 - an account whose email address is not confirmed yet is told to confirm it first
@@ -30,11 +31,13 @@
  *   lacks WebAuthn.
  */
 require_once(PathHelper::getIncludePath('data/passkey_credentials_class.php'));
+/** @var User $viewer */   // set by views/setup.php
 
 $setup_passkeys_enabled = (string)$settings->get_setting('passkeys_enabled') === '1';
 $setup_has_password = trim((string)$viewer->get('usr_password')) !== '';
 $setup_passkeys = new MultiPasskey(array('user_id' => (int)$viewer->key));
 $setup_passkey_count = $setup_passkeys->count_all();
+$setup_only_touch = SessionControl::get_instance()->only_touch_factors($viewer);
 
 // This site asks its administrators for a second factor: until one is set
 // up, every page but this one and the security page sends them back here.
@@ -53,7 +56,11 @@ $setup_confirm_email = $viewer->confirm_email_first() !== null;
 <?php if ($setup_passkeys_enabled) { ?>
 	<div class="jy-fieldset">
 		<h4>Passkey</h4>
-<?php if ($setup_passkey_count > 0) { ?>
+<?php if ($setup_passkey_count > 0 && $setup_only_touch) { ?>
+		<p class="alert alert-warning"><strong>Not enough on its own.</strong> <?php echo htmlspecialchars(Passkey::TOUCH_ONLY_WORDS); ?>
+			You can sign in with your password and a touch of it, but nothing sensitive can be confirmed with it. Add an
+			authenticator app, or a passkey with a PIN, fingerprint or face, on your <a href="/profile/security">security page</a>.</p>
+<?php } elseif ($setup_passkey_count > 0) { ?>
 		<p><span class="badge badge-success">On</span> You have <?php echo (int)$setup_passkey_count; ?> passkey<?php echo $setup_passkey_count === 1 ? '' : 's'; ?>. Add more from your <a href="/profile/security">security page</a>.</p>
 <?php if ($setup_passkey_count === 1 && !$viewer->has_totp_enabled()) { ?>
 		<p class="alert alert-warning"><?php echo htmlspecialchars(Passkey::ONLY_ONE_WORDS); ?></p>

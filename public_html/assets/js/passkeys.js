@@ -5,6 +5,9 @@
  * pass them to register()/authenticate()/derive(), then POST the returned
  * object back to the matching verify action.
  *
+ * @version 1.14 - confirmForms(): asks again once the confirmation given has run out, waits longer for a
+ *   person back from /profile/verify-stepup, takes data-stepup-when, and starts by itself on a page
+ *   with a #form-stepup block
  * @version 1.13 - the refusal of a person who chose another way says so (anotherWay)
  * @version 1.12 - confirming(): names the passkeys and asks, for any ceremony; create() keeps a new passkey's root secret in the browser
  * @version 1.11 - stepUp() names the passkeys that can answer before the browser asks, until one has answered in this browser
@@ -456,9 +459,15 @@ window.JoineryPasskeys = (function () {
 	 * confirmation carry data-stepup="KEY" on the form tag (FormWriter:
 	 * getFormWriter($id, ['data-stepup' => KEY])), KEY unique on the page.
 	 * confirmForms(cfg) confirms with a passkey right here and then lets the
-	 * submit go on, so nothing the person entered is lost. cfg is
-	 * { needed, passkey }: whether a confirmation is owed now, and whether the
-	 * person has a passkey to give it with.
+	 * submit go on, so nothing the person entered is lost. cfg is what
+	 * SessionControl::form_stepup() answers, { needed, lasts, passkey }:
+	 * whether a confirmation is owed now, for how many seconds more the one
+	 * given counts (null: none is ever owed), and whether the person has a
+	 * passkey to give it with. A page that writes it as the JSON block
+	 * #form-stepup needs no script of its own.
+	 *
+	 * A form only some of whose fields are gated names them,
+	 * data-stepup-when="a b": it is confirmed when one of them was changed.
 	 *
 	 * Without one (an authenticator app only), or when the passkey prompt is
 	 * dismissed, the form submits anyway and the server sends the person to
@@ -472,6 +481,29 @@ window.JoineryPasskeys = (function () {
 	 * the validator) owns that round, and the round it submits comes here.
 	 */
 	var FORM_RESUME = 'joinery_stepup_form_resume';
+
+	// How long a remembered form waits: for the person back from the
+	// confirmation page as long as finding a phone takes, else only briefly.
+	var RESUME_MS = 180000;
+	var RESUME_BACK_MS = 1800000;
+	// A confirmation about to run out is asked for again: the post takes time too.
+	var LASTS_MARGIN_S = 15;
+
+	function backFromStepUp() {
+		try {
+			var from = new URL(document.referrer);
+			return from.origin === location.origin && from.pathname === '/profile/verify-stepup';
+		} catch (x) { return false; }
+	}
+
+	/** Whether what this form posts is gated: always, or when a field it names was changed. */
+	function gated(form) {
+		var names = (form.getAttribute('data-stepup-when') || '').split(/\s+/).filter(Boolean);
+		return !names.length || names.some(function (name) {
+			var el = form.elements[name];
+			return !!el && el.value !== el.defaultValue;
+		});
+	}
 
 	function stepupKey(form) {
 		return form.hasAttribute('data-stepup') ? form.getAttribute('data-stepup') : null;
@@ -517,7 +549,7 @@ window.JoineryPasskeys = (function () {
 		} catch (x) { return; }
 		// Only the trip just made, back on the page it left: a confirmation
 		// abandoned and a visit later submits nothing.
-		if (!r || r.path !== location.pathname || !(Date.now() - r.t < 180000)) return;
+		if (!r || r.path !== location.pathname || !(Date.now() - r.t < (backFromStepUp() ? RESUME_BACK_MS : RESUME_MS))) return;
 		var form = Array.prototype.find.call(document.querySelectorAll('form'), function (f) {
 			return stepupKey(f) === r.key;
 		});
@@ -543,16 +575,20 @@ window.JoineryPasskeys = (function () {
 
 	function confirmForms(cfg) {
 		cfg = cfg || {};
+		var drawn = Date.now();
+		var owed = function () {
+			return !!cfg.needed || (cfg.lasts != null && Date.now() - drawn > (cfg.lasts - LASTS_MARGIN_S) * 1000);
+		};
 		var start = function () { resumeForm(cfg); };
 		if (document.readyState === 'loading') { document.addEventListener('DOMContentLoaded', start); } else { start(); }
 		window.addEventListener('submit', function (e) {
 			var form = e.target;
-			if (!cfg.needed || e.defaultPrevented || !form || !form.hasAttribute) return;
+			if (!owed() || e.defaultPrevented || !form || !form.hasAttribute) return;
 			var key = stepupKey(form);
-			if (key === null) return;
+			if (key === null || !gated(form)) return;
 			e.preventDefault();
 			var go = function () {
-				cfg.needed = false; // given here, or owed to the server's redirect: either way not asked twice
+				cfg.needed = false; cfg.lasts = null; // given here, or owed to the server's redirect: either way not asked twice
 				submitAgain(form);
 			};
 			var away = function () { rememberForm(form, key); go(); };
@@ -561,9 +597,16 @@ window.JoineryPasskeys = (function () {
 		});
 	}
 
+	function confirmPageForms() {
+		var cfg = window.joineryPageData && joineryPageData('form-stepup');
+		if (cfg) confirmForms(cfg);
+	}
+	if (document.readyState === 'loading') { document.addEventListener('DOMContentLoaded', confirmPageForms); } else { confirmPageForms(); }
+
 	return {
 		isSupported: isSupported,
 		stepUp: stepUp,
+		backFromStepUp: backFromStepUp,
 		confirming: confirming,
 		withStepUp: withStepUp,
 		confirmForms: confirmForms,

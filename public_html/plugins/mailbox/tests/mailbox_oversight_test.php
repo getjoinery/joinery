@@ -37,7 +37,7 @@ $aid = (int)$admin->key;
 $member = make_user('OvsM' . $suffix, 0);
 $sid = 'ovs-session-' . $suffix;
 harness_defer(function () use ($db, $sid) {
-	$db->prepare('DELETE FROM pks_passkey_ceremonies WHERE pks_session_id = ?')->execute(array($sid));
+	$db->prepare('DELETE FROM pks_passkey_ceremonies WHERE pks_session_id = encode(sha256(convert_to(?, \'UTF8\')), \'hex\')')->execute(array($sid));
 });
 
 // A mailbox the admin holds, and one they do not.
@@ -66,9 +66,9 @@ $grant->save();
 harness_register_row('ieg_inbound_email_mailbox_grants', 'ieg_inbound_email_mailbox_grant_id', (int)$grant->key);
 
 $stamp = function (int $age_seconds, ?int $by = null) use ($db, $sid, $aid): void {
-	$db->prepare('DELETE FROM pks_passkey_ceremonies WHERE pks_session_id = ?')->execute(array($sid));
+	$db->prepare('DELETE FROM pks_passkey_ceremonies WHERE pks_session_id = encode(sha256(convert_to(?, \'UTF8\')), \'hex\')')->execute(array($sid));
 	$m = new PasskeyCeremony(NULL);
-	$m->set('pks_session_id', $sid);
+	$m->set('pks_session_id', PasskeyCeremony::sessionKey($sid));
 	$m->set('pks_kind', 'stepup');
 	$m->set('pks_purpose', (string)($by ?? $aid));
 	$m->set('pks_expires_time', gmdate('Y-m-d H:i:s', time() + 3600));
@@ -93,7 +93,7 @@ check(!$v->isAllAccess() && $v->oversightState() === MailboxViewer::OVERSIGHT_NE
 section('with a second factor: a fresh step-up marker on the session is what confirms');
 
 $db->prepare("UPDATE usr_users SET usr_totp_secret = 'ovs-test-secret', usr_totp_enabled_time = now() WHERE usr_user_id = ?")->execute(array($aid));
-$db->prepare('DELETE FROM pks_passkey_ceremonies WHERE pks_session_id = ?')->execute(array($sid));
+$db->prepare('DELETE FROM pks_passkey_ceremonies WHERE pks_session_id = encode(sha256(convert_to(?, \'UTF8\')), \'hex\')')->execute(array($sid));
 $v = MailboxViewer::withOversight($aid, 10, $sid);
 check(!$v->isAllAccess() && $v->oversightState() === MailboxViewer::OVERSIGHT_NEEDS_STEPUP,
 	'no marker: needs_stepup', $v->oversightState());

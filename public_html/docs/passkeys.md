@@ -52,7 +52,8 @@ prompt — the caller that adds a vault unlocker always does. An empty array mea
 `allowCredentials` on an unlock path is a lockout.
 
 Each `get*Options()` call but `getSigningOptions()` mints a random 32-byte challenge, stashes it in
-`pks_passkey_ceremonies` keyed by the browser-session id and tagged with a
+`pks_passkey_ceremonies` keyed by a fingerprint of the browser-session id
+(`PasskeyCeremony::sessionKey()`, never the id itself) and tagged with a
 purpose string and a five-minute expiry, and returns a JSON-ready options array
 for the browser. Each `verify*()` call reads the stashed challenge, **deletes it
 immediately** (single-use — a replay finds nothing), and only then runs the
@@ -113,13 +114,27 @@ keys still enroll).
 
 **Sign-in options never say who has an account.** For a typed name the
 allow list is that account's passkeys; for a name with no account, or an
-account with no passkey, it is one or two made-up credential ids
+account with no passkey, it is one to three made-up credential ids
 (`PasskeyService::decoyCredentialIds()`): worked out from the name with a key
 only the site holds (`SecretBox::purposeKey()`), so the same name gets the
 same ids on every ask, in the lengths real authenticators use. No
 authenticator holds them, so nothing can be signed with one. With no name
 typed the list is empty and any passkey on the device may answer. The
-password-reset passkey door gives the same answer.
+password-reset passkey door gives the same answer. Asking by name is limited to
+40 in 15 minutes from one network, both pages together and whatever the answers
+were (`PasskeyService::mayAskByName()`).
+
+**A person's own list says how each passkey is reached.** The lists a signed-in
+person is asked from (step-up, unlock, the second factor, the ones a registration
+leaves out) carry WebAuthn's `transports` from `Passkey::reached_by()`, so the
+browser asks for a phone, a computer or a key as fits. What was reported when the
+passkey was added is widened where it was only how it was reached that day: a
+security key added by cable may be tapped, and a passkey kept in an account may
+be on a phone. The list for a typed name leaves it out, because it would tell a
+real passkey from a made-up one.
+
+**An account holds at most 50 passkeys** (`PasskeyService::MAX_PASSKEYS`): a
+browser refuses a list of more than 64, which would leave none of them usable.
 
 Sign-count regression is flagged, not fatal (`PasskeyFlaggingCounterChecker`):
 synced passkeys (iCloud Keychain, Google Password Manager) legitimately report a
@@ -228,7 +243,9 @@ Where such a key is taken:
   only from such a key. Otherwise `verifyAuthentication()` refuses an answer that was only a touch, whatever
   key gave it: a key that can only be touched is told to sign in with the
   password and then the touch, any other is asked again with verification
-  `required`.
+  `required`. When the account has an authenticator app, the touch opens no
+  session: `owesCode()` is true and the sign-in waits at `/verify-totp` for the
+  app's code alone.
 - **To set up an authenticator app**, together with the account's password, when
   every factor the account holds is such a key
   (`SessionControl::only_touch_factors()`). See
@@ -325,7 +342,9 @@ PasskeyService::onPreRevoke(function (int $user_id, int $credential_id, array $c
 
 A callback throws `PasskeyRevocationVetoException($reason)` to refuse the
 revocation; `revoke()` re-throws it and does **not** delete the row. The message
-surfaces to the user verbatim. This is a plain callback registry rather than the
+surfaces to the user verbatim. `revoke()` throws the same exception itself for the
+account's only way in: its last passkey, with no password and no email address
+that can set one. This is a plain callback registry rather than the
 platform signal bus (`SignalBus::dispatch()`) because the bus catches and logs
 subscriber exceptions rather than propagating them — it cannot veto synchronously.
 A consumer (e.g. the mail unlock floor) subscribes at bootstrap and vetoes when
@@ -484,7 +503,11 @@ Independently of the lab, the JS helper reports **every** ceremony rejection
 under request-log feature `passkey_client` with the surface path, error name,
 elapsed milliseconds, and the document's focus/visibility state. Browser-layer
 refusals such as `NotAllowedError` never reach a verify action, so this
-telemetry is the only server-side trace they leave. The domain editor's
+telemetry is the only server-side trace they leave. A visitor who is still
+signing in reports too, at `/login`, `/verify-totp` and a password reset: limited
+to 20 in 15 minutes from one network, naming the account only when its password
+was already given, and with the first part of the page's path alone, because the
+rest can be a private link. The domain editor's
 step-up interceptor additionally reports a `stepup-fallthrough` row when it
 declines to run because the helper is absent.
 

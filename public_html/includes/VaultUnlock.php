@@ -54,6 +54,8 @@
  * credential's revocation (lockCredentialWindow()) end it; signing out of one
  * browser does not.
  *
+ * @version 1.42 - the unlocker floor counts what opens the key in use, not an older one (unlockersOf()); lockHolding() ends
+ *   the windows on a key a rotation retired
  * @version 1.41 - holdUnlockers(): removals of a way in run one at a time per account; hasPasskeyRoute() counts only passkeys
  *   that work at this address
  * @version 1.40 - the unlocker floor counts a passkey only when it is known to be made for this address, and says to check one that is not
@@ -1480,6 +1482,24 @@ class VaultUnlock {
 	}
 
 	/**
+	 * End every window of $user_id, in any session, that holds the key with
+	 * this public half: a rotation's retired key, once everything has moved off
+	 * it. Windows on the key in use stay.
+	 */
+	public static function lockHolding(int $user_id, string $public_key, string $reason = VaultAudit::REASON_CREDENTIAL_EVENT): void {
+		$window = '/^vault:([^:]*):' . preg_quote((string)$user_id, '/') . ':([^:]*)$/';
+		foreach (RamStore::keys('vault:', RamStore::LIFETIME) as $name) {
+			if (!preg_match($window, $name, $m)) {
+				continue;
+			}
+			$held = self::slotKeyIn($name);
+			if ($held !== null && hash_equals($public_key, $held->publicKey())) {
+				self::lock($user_id, $m[1], $m[2], $reason);
+			}
+		}
+	}
+
+	/**
 	 * True if ANY session currently holds an open window for this user/scope —
 	 * unlike isOpen(), not scoped to the calling session. For a consumer's
 	 * passive-close sweep task (e.g. plugins/mailbox/tasks/
@@ -2098,6 +2118,10 @@ class VaultUnlock {
 	 * whose passkey belongs to a domain the site has moved off, must not
 	 * satisfy the floor.
 	 *
+	 * Only what opens the key in use counts (unlockersOf()), and while a
+	 * browser-held vault's rotation is under way, the key it is moving to has to
+	 * meet the floor as well: that key's unlockers are all there will be.
+	 *
 	 * A content vault that opens through the root (a live `root` wrapping for
 	 * its key in use) has no unlocker of its own: whatever opens the root opens
 	 * it, so it is as safe as the root is, and the root's unlockers are counted.
@@ -2117,47 +2141,21 @@ class VaultUnlock {
 		require_once(PathHelper::getIncludePath('data/user_encryption_wrappings_class.php'));
 
 		$vault = new UserEncryptionVault($vault_id, TRUE);
-		$wrappings = new MultiUserEncryptionWrapping(['vault_id' => $vault_id]);
-		$wrappings->load();
-
-		$dblink = DbConnector::get_instance()->get_db_link();
-		$live_credential_stmt = $dblink->prepare(
-			'SELECT 1 FROM pkc_passkey_credentials WHERE pkc_passkey_credential_id = ? AND pkc_delete_time IS NULL
-			   AND (? = \'\' OR pkc_rp_id = ?)'
-		);
-		// Only a passkey made for this domain unlocks anything here, and one whose
-		// domain is not known (Passkey::address_known()) may not be.
-		$rp_id = Passkey::current_rp_id();
-
-		$remaining_passkeys = 0;
-		$unused_recovery = 0;
+		$pending = $vault->get('uev_pending_key_generation');
+		$safe = true;
 		$through_root = false;
-		foreach ($wrappings as $wrapping) {
-			if ($exclude_wrapping_id !== null && (int)$wrapping->key === $exclude_wrapping_id) {
-				continue;
+		foreach ($pending === null ? array(null) : array(null, (int)$pending) as $generation) {
+			$left = self::unlockersOf($vault, $generation, $exclude_wrapping_id);
+			if ($exclude_credential_id !== null && isset($left['known'][$exclude_credential_id])) {
+				$credential_opens = true;
+				unset($left['passkeys'][$exclude_credential_id]);
 			}
-			$type = $wrapping->get('uew_unlocker_type');
-			if ($type === UserEncryptionWrapping::TYPE_PASSKEY) {
-				$cred_id = (int)$wrapping->get('uew_pkc_passkey_credential_id');
-				if ($cred_id === $exclude_credential_id) {
-					$credential_opens = true;
-					continue;
-				}
-				$live_credential_stmt->execute([$cred_id, $rp_id, $rp_id]);
-				if ($live_credential_stmt->fetchColumn()) {
-					$remaining_passkeys++;
-				}
-			}
-			if ($type === UserEncryptionWrapping::TYPE_RECOVERY && !$wrapping->get('uew_is_used')) {
-				$unused_recovery++;
-			}
-			if ($type === UserEncryptionWrapping::TYPE_ROOT
-					&& (int)$wrapping->get('uew_key_generation') === (int)$vault->get('uev_key_generation')) {
-				$through_root = true;
+			if (!$left['passkeys'] && $left['codes'] < 3) {
+				$safe = false;
+				$through_root = $through_root || $left['root'];
 			}
 		}
-
-		if ($remaining_passkeys >= 1 || $unused_recovery >= 3) {
+		if ($safe) {
 			return;
 		}
 		if ($through_root) {
@@ -2174,6 +2172,57 @@ class VaultUnlock {
 			return;
 		}
 		throw new RuntimeException('This would leave the vault with no working unlocker.');
+	}
+
+	/**
+	 * What opens one key of a vault, the key in use or the one $generation
+	 * names, leaving out the row $without:
+	 *   passkeys  id => true of each that is live and known to be made for this address
+	 *   known     id => true of every passkey with a row in the vault, of any key
+	 *   codes     how many unused recovery codes
+	 *   root      whether it opens through the root vault
+	 * An unlocker of an older key is not counted: it opens nothing sealed since.
+	 *
+	 * While the account vault's rotation is unfinished (two keys live), its new
+	 * codes count only once one of them has been used: they were shown by a
+	 * rotation that was cut short, and nothing else says they were saved.
+	 *
+	 * @return array{passkeys: array<int,bool>, known: array<int,bool>, codes: int, root: bool}
+	 */
+	private static function unlockersOf(UserEncryptionVault $vault, ?int $generation = null, ?int $without = null): array {
+		$in_use = (int)$vault->get('uev_key_generation');
+		$generation = $generation ?? $in_use;
+		$found = array('passkeys' => array(), 'known' => array(), 'codes' => 0, 'root' => false);
+		$older = false;
+		$code_used = false;
+		foreach (new MultiUserEncryptionWrapping(['vault_id' => (int)$vault->key]) as $wrapping) {
+			if ($without !== null && (int)$wrapping->key === $without) {
+				continue;
+			}
+			$type = $wrapping->get('uew_unlocker_type');
+			$credential_id = (int)$wrapping->get('uew_pkc_passkey_credential_id');
+			if ($type === UserEncryptionWrapping::TYPE_PASSKEY) {
+				$found['known'][$credential_id] = true;
+			}
+			if ((int)$wrapping->get('uew_key_generation') !== $generation) {
+				$older = $older || (int)$wrapping->get('uew_key_generation') < $in_use;
+				continue;
+			}
+			if ($type === UserEncryptionWrapping::TYPE_PASSKEY) {
+				if ($wrapping->passkey_works() && (new Passkey($credential_id, TRUE))->address_known()) {
+					$found['passkeys'][$credential_id] = true;
+				}
+			} elseif ($type === UserEncryptionWrapping::TYPE_RECOVERY) {
+				$found['codes'] += $wrapping->get('uew_is_used') ? 0 : 1;
+				$code_used = $code_used || $wrapping->get('uew_is_used');
+			} elseif ($type === UserEncryptionWrapping::TYPE_ROOT) {
+				$found['root'] = true;
+			}
+		}
+		if ($older && !$code_used) {
+			$found['codes'] = 0;
+		}
+		return $found;
 	}
 
 	/**
@@ -2207,6 +2256,12 @@ class VaultUnlock {
 			return $doing . ' this passkey would lock you out of your end-to-end encrypted content: your other '
 				. 'passkeys do not open it yet. Unlock your vault once with one of them, or make sure you have at '
 				. 'least 3 unused recovery codes, then try again.';
+		}
+		$account = UserEncryptionVault::loadForUser($user_id);
+		if ($account && $blocked[VaultScopes::SERVER_SCOPE] && count(UserEncryptionWrapping::liveGenerations((int)$account->key)) > 1) {
+			return VaultCeremonies::drainRunning($user_id) ? VaultCeremonies::DRAIN_RUNNING_MESSAGE
+				: 'Your last key rotation has not finished, and this passkey is what opens your new key. Run the rotation again on your '
+					. 'Security page first. If you no longer have this passkey, unlock your vault with one of your new recovery codes, then try again.';
 		}
 		$unproven = self::unprovenPasskey($user_id, $credential_id);
 		if ($unproven !== null) {
@@ -2266,19 +2321,11 @@ class VaultUnlock {
 			if ($vault->get('uev_scope') === VaultScopes::ROOT_SCOPE) {
 				$root_id = $id;
 			}
-			$codes[$id] = 0;
-			$holders[$id] = array();
-			foreach (new MultiUserEncryptionWrapping(['vault_id' => $id]) as $wrapping) {
-				$type = $wrapping->get('uew_unlocker_type');
-				$credential_id = (int)$wrapping->get('uew_pkc_passkey_credential_id');
-				if ($type === UserEncryptionWrapping::TYPE_PASSKEY && isset($live[$credential_id])) {
-					$holders[$id][$credential_id] = true;
-				} elseif ($type === UserEncryptionWrapping::TYPE_RECOVERY && !$wrapping->get('uew_is_used')) {
-					$codes[$id]++;
-				} elseif ($type === UserEncryptionWrapping::TYPE_ROOT
-						&& (int)$wrapping->get('uew_key_generation') === (int)$vault->get('uev_key_generation')) {
-					$through_root[$id] = true;
-				}
+			$opens = self::unlockersOf($vault);
+			$codes[$id] = $opens['codes'];
+			$holders[$id] = array_intersect_key($opens['known'], $live);
+			if ($opens['root']) {
+				$through_root[$id] = true;
 			}
 		}
 		$keep = array();

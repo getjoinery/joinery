@@ -1,7 +1,8 @@
 {
     "name": "Joinery Single Sign-On",
-    "version": "0.7.5",
+    "version": "0.7.6",
     "security_fixes": {
+        "0.7.6": "An account just recovered through DNS is not linked to another site, and a sign-in that skipped the second factor is asked for it before a link is made.",
         "0.7.5": "Adding a site to the single sign-on lists asks for a confirmation first, and an administrator using Log in as user can no longer sign in to another site as that member."
     },
     "description": "One account signs a person in on several Joinery sites. Each account has one home site; other sites accept people who signed in there. No site holds a password or a secret for another.",

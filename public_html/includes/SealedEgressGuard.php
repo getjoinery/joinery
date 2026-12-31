@@ -81,6 +81,7 @@
  * egressGated() (hot OR a caller-declared durable restriction), while the
  * write-guard keeps asking isHot() alone.
  *
+ * @version 1.14 - mail_access_stopped: the record that a mailbox lost the mail of its stored address is a declared content-free write
  * @version 1.13 - vault_host: the recorded vault host checks are a declared content-free write
  * @version 1.12 - consentToValues() has a second caller: the names of a sent message's uploaded files
  * @version 1.11 - direct_capability: DirectCapability's DNS cache row is a declared content-free write
@@ -151,6 +152,10 @@ class SealedEgressGuard {
 	 *   mail_read_audit — MailboxReadAudit's foreign-read rows (who looked,
 	 *                 which mailbox, which surface, how many, which ids): a
 	 *                 page that showed sealed mail is hot when it writes one.
+	 *   mail_access_stopped — MailboxAccessChanges::stopped(): the ids of a
+	 *                 mailbox and its domain, and the address as their rows held
+	 *                 it before the change. Its other records may carry an address
+	 *                 somebody just typed, so they are not declared.
 	 *   email_outbox — the outbox row of an email whose send asserted
 	 *                 EGRESS_CONTENT_FREE, and its outcome (QueuedEmail): the
 	 *                 recipients, subject, template and status, never its
@@ -164,7 +169,7 @@ class SealedEgressGuard {
 	 *                 request that already read through an open window.
 	 */
 	const CONTENT_FREE_WRITE_SITES = array('vault_audit', 'vault_keys', 'mail_read_audit', 'email_outbox',
-		'direct_capability', 'vault_host');
+		'direct_capability', 'vault_host', 'mail_access_stopped');
 
 	/** @var bool has this process opened sealed content? */
 	private static $hot = false;

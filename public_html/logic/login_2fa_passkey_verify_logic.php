@@ -12,6 +12,7 @@
  * A touch is enough from a key that can give no more, and then the session has
  * confirmed nothing sensitive (PasskeyService::verifySecondFactor()).
  *
+ * @version 1.4 - a sign-in that no longer stands is refused; its limit is its own, not the authenticator code's
  * @version 1.3 - checks the sign-in's own ceremony, not a step-up
  * @version 1.2.1 - comment wording
  */
@@ -29,13 +30,14 @@ function login_2fa_passkey_verify_logic(array $input): LogicResult {
 		return LogicResult::error('Passkeys are not enabled.');
 	}
 
-	$uid = $_SESSION['totp_pending_user_id'] ?? null;
-	$expires = $_SESSION['totp_pending_expires'] ?? 0;
-	if (!$uid || $expires < time()) {
+	$user = Login2fa::pendingUser();
+	if ($user === null || Login2fa::pendingCodeOnly()) {
 		return LogicResult::error('Your sign-in request has expired. Please sign in again.');
 	}
 
-	if (!RequestLogger::check_attempt_limit('totp', 10, 300, false)) {
+	// Counted apart from the authenticator code, so a passkey that keeps
+	// failing does not shut the code out as well.
+	if (!RequestLogger::check_attempt_limit('login_2fa_passkey', 10, 300, false)) {
 		return LogicResult::error('Too many attempts. Please wait a few minutes and try again.');
 	}
 
@@ -44,20 +46,15 @@ function login_2fa_passkey_verify_logic(array $input): LogicResult {
 		return LogicResult::error('Missing passkey credential response.');
 	}
 
-	$user = new User((int)$uid, TRUE);
-	if (!$user || !$user->key) {
-		return LogicResult::error('Your sign-in request has expired. Please sign in again.');
-	}
-
 	try {
 		$service = new PasskeyService();
 		$service->verifySecondFactor(json_encode($credential), $user);
 	} catch (Exception $e) {
-		RequestLogger::log('totp', 'passkey_2fa', false, ['user_id' => (int)$uid]);
+		RequestLogger::log('login_2fa_passkey', 'verify', false, ['user_id' => (int)$user->key]);
 		return LogicResult::error($e->getMessage());
 	}
 
-	RequestLogger::log('totp', 'passkey_2fa', true, ['user_id' => (int)$uid]);
+	RequestLogger::log('login_2fa_passkey', 'verify', true, ['user_id' => (int)$user->key]);
 	$redirect = Login2fa::completePendingLogin($user, !empty($input['trust_device']));
 	return LogicResult::render(['redirect' => $redirect]);
 }

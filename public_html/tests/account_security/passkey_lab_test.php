@@ -46,7 +46,7 @@ $sid = session_id();
 harness_defer(function () use ($sid) {
 	try {
 		$db = DbConnector::get_instance()->get_db_link();
-		$db->prepare("DELETE FROM pks_passkey_ceremonies WHERE pks_session_id = ?")->execute(array($sid));
+		$db->prepare("DELETE FROM pks_passkey_ceremonies WHERE pks_session_id = encode(sha256(convert_to(?, 'UTF8')), 'hex')")->execute(array($sid));
 	} catch (\Throwable $e) {
 		echo "  WARNING: could not clean ceremony rows for $sid: " . $e->getMessage() . "\n";
 	}
@@ -91,7 +91,7 @@ $service = new PasskeyService();
 function lab_challenge_rows($sid, $purpose) {
 	$db = DbConnector::get_instance()->get_db_link();
 	$q = $db->prepare("SELECT COUNT(*) AS cnt FROM pks_passkey_ceremonies
-		WHERE pks_session_id = ? AND pks_kind = 'challenge' AND pks_purpose = ?");
+		WHERE pks_session_id = encode(sha256(convert_to(?, 'UTF8')), 'hex') AND pks_kind = 'challenge' AND pks_purpose = ?");
 	$q->execute(array($sid, $purpose));
 	return (int)$q->fetch(PDO::FETCH_ASSOC)['cnt'];
 }

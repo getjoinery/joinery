@@ -23,6 +23,7 @@
  * (assets/js/passkeys.js), joineryApi (assets/js/joinery-api.js), and for
  * ensureUnlocked() JoineryModal (assets/js/base.js).
  *
+ * @version 1.18 - a right recovery code whose use could not be recorded says so, not that the code is wrong
  * @version 1.17 - sendCodes(): new recovery codes are shown even when the server's answer to them was lost
  * @version 1.16 - a second touch for the root asks only the passkey that just answered; the root learns a passkey that
  *   returns one output at a time
@@ -348,13 +349,16 @@ window.VaultKeyring = (function () {
 		for (var i = 0; i < candidates.length; i++) {
 			var salt = candidates[i].salt || st.salt;
 			if (!kekBySalt[salt]) kekBySalt[salt] = await VaultCrypto.kekFromRecoveryCode(code, salt);
+			var opened = null;
 			try {
 				var secret = await VaultCrypto.unwrapSecretKey(candidates[i].wrapped_secret_key, kekBySalt[salt], ad);
 				// Proved before the code is spent: a key that is not this vault's costs no code.
-				var opened = await provenSession(scope, secret, st.public_key);
-				await api('vault_client_consume_recovery', { scope: scope, wrapping_id: candidates[i].id });
-				return { session: opened, consumedWrappingId: candidates[i].id };
+				opened = await provenSession(scope, secret, st.public_key);
 			} catch (e) { if (e && e.keyMismatch) throw e; /* wrong code for this row - try next */ }
+			if (!opened) continue;
+			// The code is right. Marking it used can still fail, and then that is what is said.
+			await api('vault_client_consume_recovery', { scope: scope, wrapping_id: candidates[i].id });
+			return { session: opened, consumedWrappingId: candidates[i].id };
 		}
 		throw new Error('Invalid or already-used recovery key.');
 	}

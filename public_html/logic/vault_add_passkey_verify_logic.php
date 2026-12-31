@@ -58,18 +58,15 @@ function vault_add_passkey_verify_logic(array $input): LogicResult {
 	// already has, in this same request (specs/unseal_daemon.md B1): reserve the
 	// row, open with the presented unlocker and the new KEK in the wrap list,
 	// store what comes back. The window that results is this session's.
-	$wrapping = UserEncryptionWrapping::reserve(
-		$vault->key, UserEncryptionWrapping::TYPE_PASSKEY,
-		$passkey->key, $passkey->get('pkc_label'), (int)$vault->get('uev_key_generation')
-	);
+	$ceremonies = new VaultCeremonies();
 	try {
-		$opened = (new VaultCeremonies())->openWithUnlocker($user, $vault, $input['unlocker'] ?? null,
-			[$wrapping->wrapEntry($prf_output)]);
+		$wrapping = $ceremonies->enrol($user, $input['unlocker'] ?? null, 'add this passkey',
+			function (UserEncryptionVault $vault) use ($ceremonies, $user, $passkey, $prf_output, $input) {
+				return $ceremonies->addPasskey($user, $vault, $passkey, $prf_output, $input['unlocker'] ?? null);
+			});
 	} catch (VaultCeremonyException $e) {
-		$wrapping->soft_delete();
 		return LogicResult::error($e->getMessage(), ['unlocker_required' => true]);
 	}
-	$wrapping->storeWrapped($opened['wrappings'][0]);
 
 	// Name the credential that was actually activated, so the page can confirm it
 	// by label. Belt and braces alongside the scoping in

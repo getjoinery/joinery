@@ -342,7 +342,9 @@ request that presented an unlocker for it, or that minted it. `$key_generation`
 null resolves to the vault's current generation (correct for every enrollment
 ceremony); rotation passes its computed `new_key_generation` explicitly.
 A rotation ends every other window the member has open, since each holds the
-retired key; those devices ask to unlock again.
+retired key; those devices ask to unlock again. The end of the re-seal does it
+once more (`VaultUnlock::lockHolding()`), for a window opened on the older key
+while the re-seal ran.
 Unlock paths derive each wrapping's KEK from the wrapping's own `uew_salt`
 (falling back to `uev_salt` for a null) and hand `unlocker($kek)` to
 `open()`, so codes and passphrases from a not-yet-drained generation keep
@@ -449,7 +451,11 @@ session. Every enrollment ceremony (add passkey, enroll passphrase,
 regenerate codes) refuses while the vault has live wrappings in more than one
 generation — an unfinished rotation, whose only exit is re-running the
 rotation — because a wrapping it created could not be tagged with a single
-truthful generation. Every vault endpoint declares `requires_browser_session` (see
+truthful generation. An enrolment and a rotation exclude each other:
+`VaultCeremonies::enrol()` makes the new way in inside
+`VaultUnlock::holdUnlockers()`, reading the generation there, and a rotation reads
+who opens the vault under the same lock, so nobody is handed a wrapping of a key
+that was just retired. Every vault endpoint declares `requires_browser_session` (see
 [API § Authentication](api.md#authentication)): the unlock window is keyed to
 the browser session id, so these actions are reachable only through the
 browser-session credential, never an API key — the boundary is stated in the
@@ -1002,7 +1008,9 @@ $exclude_credential_id = null)` is the shared counting logic behind every such
 refusal: passkey revocation (excluding the credential being revoked from the
 count) and passphrase removal (nothing to exclude — a passphrase never
 counts toward the floor itself, so removing one only matters when the
-passkey/recovery counts are already at the floor). A passkey wrapping counts only if its
+passkey/recovery counts are already at the floor). Only a wrapping of the key in
+use counts (`VaultUnlock::unlockersOf()`): after an unfinished rotation one of the
+older key opens nothing that is sealed from then on. A passkey wrapping counts only if its
 credential row is still live (`pkc_delete_time IS NULL`) — belt-and-suspenders
 against old data predating the cleanup below — and was made for the site's
 current domain: a passkey left behind by a domain move cannot unlock anything
@@ -1465,7 +1473,9 @@ the sites are `vault_audit` (a vault window that closes on a hot request is
 still recorded), `vault_keys` (an account vault row's own key material),
 `mail_read_audit` (the record that someone else's mail was read), `email_outbox`
 (the outbox row of a content-free send), `direct_capability` (a cached DNS
-answer) and `vault_host` (the recorded host checks: counts and names). `tests/vault/sealed_egress_guard_test.php` enumerates the callers
+answer), `vault_host` (the recorded host checks: counts and names) and
+`mail_access_stopped` (the record that a mailbox lost the mail of its stored
+address). `tests/vault/sealed_egress_guard_test.php` enumerates the callers
 of both this and `consentToValues()`.
 
 **Units of work.** `SealedEgressGuard::isolate()` runs one independent unit with

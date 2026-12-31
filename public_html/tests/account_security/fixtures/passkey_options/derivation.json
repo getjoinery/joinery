@@ -12,7 +12,10 @@
     "allowCredentials": [
         {
             "type": "public-key",
-            "id": "<id>"
+            "id": "<id>",
+            "transports": [
+                "internal"
+            ]
         }
     ],
     "userVerification": "required"

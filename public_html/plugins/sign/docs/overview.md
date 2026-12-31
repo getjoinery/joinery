@@ -118,6 +118,7 @@ On `/plugins/sign/admin/admin_sign_view`, each a button that calls an API action
 Kinds: `created`, `sent`, `invited`, `link_opened`, `consented`, `signed`, `declined`, `reminded`, `email_changed`, `voided`, `expired`, `all_signed`, `completed`, `finish_failed`, `copy_downloaded`, `only_signer`.
 
 - The `consented` entry carries the SHA-256 of the disclosure text. The `signed` entry carries the SHA-256 of the signature image, of the initials image, and of the signer's values.
+- An entry made by an administrator in the account through **Log in as user** names them too (`administrator`, `administrator_id`), and the log page and the certificate say it: "Sent by Bob (done by Ann Admin, signed in to that account through Log in as user)". Such a visitor can prepare and send, and never sign as the person: **Sign it myself** and **Sign now** are refused (`Sign::visitorRefusal()`).
 - A signer cannot fill the log: `link_opened` and `consented` are logged once per link, `copy_downloaded` stops after 20 per signer, and `reminded` is one entry per run.
 
 What the chain is worth:
@@ -188,7 +189,7 @@ A signer who has a passkey on this site is offered it when they finish, and it s
 | Had one at send, not usable at signing | `passkey: unavailable` | their passkey no longer available | without their passkey |
 | None at send | nothing | nothing | nothing |
 
-**At send** (`SignPasskey::bind()`) a signer whose email belongs to a live account (`User::GetByEmail()`, not deleted or disabled) with a passkey that works on this domain is bound to that account (`sns_usr_user_id`), while passkeys are on (`passkeys_enabled`). The passkey must be that account's, whatever its email later becomes. Someone who had none at send is not offered one made later, so whoever got hold of a link cannot open an account to confirm with. The invitation says they can confirm with a passkey. Correcting a signer's email binds again, to the new address's account or to none. Copy as new draft carries neither the account nor the proof.
+**At send** (`SignPasskey::bind()`) a signer whose email belongs to a live account (`User::GetByEmail()`, not deleted or disabled) with a passkey that works on this domain and can verify its holder (not a key that [can only be touched](../../../docs/passkeys.md#keys-that-can-only-be-touched)) is bound to that account (`sns_usr_user_id`), while passkeys are on (`passkeys_enabled`). The passkey must be that account's, whatever its email later becomes. Someone who had none at send is not offered one made later, so whoever got hold of a link cannot open an account to confirm with. The invitation says they can confirm with a passkey. Correcting a signer's email binds again, to the new address's account or to none. Copy as new draft carries neither the account nor the proof.
 
 **At Finish** the page of a signer who is offered it (`SignPasskey::offered()`, `passkey` in the state) makes two calls with the passkey prompt between them:
 
