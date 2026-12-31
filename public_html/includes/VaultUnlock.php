@@ -54,6 +54,8 @@
  * credential's revocation (lockCredentialWindow()) end it; signing out of one
  * browser does not.
  *
+ * @version 1.41 - holdUnlockers(): removals of a way in run one at a time per account; hasPasskeyRoute() counts only passkeys
+ *   that work at this address
  * @version 1.40 - the unlocker floor counts a passkey only when it is known to be made for this address, and says to check one that is not
  * @version 1.39 - passkeysToKeep(): what a reset of every passkey must leave; passkeyFloorRefusal(): the refusal says when
  *   the other passkeys open only the account vault
@@ -953,8 +955,9 @@ class VaultUnlock {
 			self::release($opened['key']);
 			throw $e;
 		}
-		// The account opened its vault with something it holds (a passkey, the
-		// passphrase, a recovery code): a DNS account recovery waiting on it stops.
+		// The account opened its vault with something it holds: a DNS account
+		// recovery waiting on it stops. An unlock with a recovery code or the
+		// passphrase says so itself (openKey() and arm(), not this).
 		if ($unlocker !== null) {
 			DnsRecovery::noteFactorProved($user_id);
 		}
@@ -1881,11 +1884,26 @@ class VaultUnlock {
 	}
 
 	/**
-	 * Whether any passkey wrapping exists for this user's vault in this scope.
-	 * False on a phrase-only vault (the compatibility fallback), where a
-	 * passkey ceremony can never produce an unlock — the unlock and rotate
-	 * option actions refuse with a pointer to the phrase instead of minting a
-	 * ceremony that only lists credentials unable to open anything.
+	 * Run $work while nothing else can take a way in away from this account:
+	 * every removal of a passkey, a vault unlocker or the authenticator app
+	 * counts what is left and then removes, and two that overlapped would each
+	 * count what the other is about to take. $work runs in a transaction and
+	 * must do its counting inside. Returns what $work returns.
+	 */
+	public static function holdUnlockers(int $user_id, callable $work) {
+		return DbConnector::transaction(function ($db) use ($user_id, $work) {
+			$db->prepare('SELECT pg_advisory_xact_lock(hashtext(?), ?)')->execute(['account_unlockers', $user_id]);
+			return $work();
+		});
+	}
+
+	/**
+	 * Whether a passkey that works at this address opens this user's vault in
+	 * this scope. False on a phrase-only vault (the compatibility fallback) and
+	 * on one whose passkeys were all made for an earlier address of the site,
+	 * where a passkey ceremony can never produce an unlock — the unlock and
+	 * rotate option actions refuse with a pointer to what does open it instead
+	 * of minting a ceremony that lists nothing able to.
 	 */
 	public static function hasPasskeyRoute(int $user_id, string $scope = 'user'): bool {
 		require_once(PathHelper::getIncludePath('data/user_encryption_vaults_class.php'));
@@ -1898,7 +1916,12 @@ class VaultUnlock {
 			'vault_id' => $vault->key,
 			'unlocker_type' => UserEncryptionWrapping::TYPE_PASSKEY,
 		]);
-		return $wrappings->count_all() > 0;
+		foreach ($wrappings as $wrapping) {
+			if ($wrapping->passkey_works()) {
+				return true;
+			}
+		}
+		return false;
 	}
 
 	/**

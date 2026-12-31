@@ -5,10 +5,14 @@
  *   user_id   the signed-in user, for the passkey list;
  *   lab_hint  whether a failed activation may point at /admin/admin_passkey_lab;
  *   stepup    the step-up state handed to JoineryPasskeys.confirmForms;
+ *   in_app   whether this page is shown inside the phone app, whose sign-in ends with every other one;
  *   only_touch  whether the account's keys can only be touched, so none confirms a sensitive action.
  *
  * Loaded deferred, after passkeys.js, vault-crypto.js and recovery-readiness.js.
  *
+ * @version 1.15 - removing a passkey offers to sign out everywhere else with it
+ * @version 1.14 - new recovery codes are shown in the dialog that closes only once they are saved, and shown too when the answer
+ *   to storing them was lost; a passkey that gave no vault key once can be tried again
  * @version 1.13 - adding a passkey, and replacing the recovery codes, ask for one touch of a passkey already there, not two
  * @version 1.12 - a passkey that cannot work at this site's address is labelled beside its name, vault or not; one not known
  *   to work there says so, and can be checked
@@ -230,7 +234,7 @@ document.addEventListener('DOMContentLoaded', function () {
             nameTag(nameTd, 'Doesn\u2019t work here', 'badge-danger');
             var note = document.createElement('div');
             note.className = 'text-muted';
-            note.textContent = 'Made for ' + (passkey.pkc_rp_id || 'another address') + ', which this site no longer uses. Add a new passkey or an authenticator app, then revoke this one.';
+            note.textContent = 'Made for ' + (passkey.pkc_rp_id || 'another address') + ', which this site no longer uses. Add a new passkey or an authenticator app, then remove this one.';
             nameTd.appendChild(note);
         }
         // From before the site recorded which address a passkey was made for,
@@ -256,6 +260,7 @@ document.addEventListener('DOMContentLoaded', function () {
 
         var reach = vaultReach(passkey, activeIds);
         var capability = passkey.vault_capability || 'unknown';
+        var triedAndFailed = capability === 'incapable' && !!passkey.pkc_prf_failed_time && !passkey.touch_only;
         if (vaultStatus) {
             var vaultTd = document.createElement('td');
             var badge = document.createElement('span');
@@ -277,7 +282,9 @@ document.addEventListener('DOMContentLoaded', function () {
                 // (Bitwarden), or a newer key added with no PIN set.
                 badge.className = 'badge badge-muted';
                 badge.textContent = 'Sign-in only';
-                badge.title = 'This passkey signs you in, but it cannot unlock your vault. If it is a newer security key, such as a YubiKey 5, set a PIN on it, then revoke it here and add it again.';
+                badge.title = triedAndFailed
+                    ? 'This passkey signs you in. When it was asked for a vault key it gave none, which can be the browser\'s doing: try activating it again in another browser, from Actions.'
+                    : 'This passkey signs you in, but it cannot unlock your vault. If it is a newer security key, such as a YubiKey 5, set a PIN on it, then remove it here and add it again.';
             } else {
                 badge.className = 'badge badge-warning';
                 badge.textContent = 'Not activated';
@@ -315,16 +322,15 @@ document.addEventListener('DOMContentLoaded', function () {
             if (reach) {
                 menu.appendChild(menuItem('Deactivate for vault', function () { deactivateForVault(passkey); }));
             }
-            if (reach !== 'all' && reach !== 'account' && capability !== 'incapable') {
+            if (reach !== 'all' && reach !== 'account' && (capability !== 'incapable' || triedAndFailed)) {
                 // Offered for 'unknown' too: registration-time reporting
-                // is not proof, and the ceremony is the real test. Only
-                // a credential that provably cannot derive a secret has
-                // the action withheld, because it would fail by
-                // construction.
-                menu.appendChild(menuItem('Activate for vault', function () { activateForVault(passkey); }));
+                // is not proof, and the ceremony is the real test. Withheld
+                // only from a key that can hold no secret by its make. One
+                // that gave none when it was tried may in another browser.
+                menu.appendChild(menuItem(triedAndFailed ? 'Try activating again' : 'Activate for vault', function () { activateForVault(passkey); }));
             }
         }
-        menu.appendChild(menuItem('Revoke', function () { revokePasskey(passkey); }, true));
+        menu.appendChild(menuItem('Remove', function () { revokePasskey(passkey); }, true));
         dd.appendChild(menu);
         actionsTd.appendChild(dd);
 
@@ -379,7 +385,7 @@ document.addEventListener('DOMContentLoaded', function () {
             await JoineryPasskeys.stepUp(true, passkey.pkc_passkey_credential_id);
         } catch (e) {
             JoineryModal.alert(e && e.name === 'NotAllowedError'
-                ? name + ' did not answer. If you have it with you, it does not work here: revoke it, then add it again.'
+                ? name + ' did not answer. If you have it with you, it does not work here: remove it, then add it again.'
                 : (e && e.message) || 'Could not check this passkey.');
             return;
         }
@@ -402,16 +408,50 @@ document.addEventListener('DOMContentLoaded', function () {
         }
     }
 
+    // Which removal: 'only' the passkey, 'everywhere' for a device that is
+    // gone and may still be signed in, or null.
+    function askRemoval(label) {
+        return new Promise(function (resolve) {
+            var choice = null;
+            var body = document.createElement('div');
+            [
+                'Remove "' + label + '"? It will no longer be able to sign in to this account.',
+                'Browsers and apps that are already signed in stay signed in. If a device was lost or stolen, sign out everywhere else too: '
+                    + 'other browsers, phone apps, mail programs and linked computers then have to sign in again. ' + (CFG.in_app ? 'This app is signed out too.' : 'This browser stays signed in.'),
+            ].forEach(function (text) {
+                var p = document.createElement('p');
+                p.textContent = text;
+                body.appendChild(p);
+            });
+            var opened = JoineryModal.open(body, { buttons: [
+                { label: 'Cancel', style: 'secondary' },
+                { label: 'Remove', style: 'danger', onClick: function () { choice = 'only'; } },
+                { label: 'Remove and sign out everywhere else', style: 'danger', onClick: function () { choice = 'everywhere'; } },
+            ] });
+            opened.dialog.addEventListener('close', function () { resolve(choice); }, { once: true });
+        });
+    }
+
     async function revokePasskey(passkey) {
-        if (!await JoineryModal.confirmAsync('Revoke "' + (passkey.pkc_label || 'this passkey') + '"? It will no longer be able to sign in to this account.', { confirmLabel: 'Revoke' })) return;
+        var choice = await askRemoval(passkey.pkc_label || 'this passkey');
+        if (!choice) return;
         try {
-            // Revoking is a sensitive action: the server asks for a fresh
+            // Removing is a sensitive action: the server asks for a fresh
             // second-factor confirmation.
-            await withSecondFactor('passkey_revoke',
-                JSON.stringify({ credential_id: passkey.pkc_passkey_credential_id }));
+            var answer = await withSecondFactor('passkey_revoke', JSON.stringify({
+                credential_id: passkey.pkc_passkey_credential_id,
+                sign_out_elsewhere: choice === 'everywhere',
+            }));
             await passkeyRemoved();
+            if (choice !== 'everywhere' || !answer || !answer.data) return;
+            await JoineryModal.alertAsync(answer.data.signed_out_elsewhere
+                ? (CFG.in_app ? 'The passkey is removed, and everything is signed out, this app too. Sign in again to go on.'
+                    : 'The passkey is removed, and everything else is signed out.')
+                : 'The passkey is removed, but the other browsers could not be signed out. Change your password to sign them out.');
+            // The lists of apps and linked computers are drawn by the server.
+            window.location.reload();
         } catch (e) {
-            JoineryModal.alert(e.message || 'Could not revoke passkey.');
+            JoineryModal.alert(e.message || 'Could not remove the passkey.');
         }
     }
 
@@ -454,23 +494,36 @@ document.addEventListener('DOMContentLoaded', function () {
         var unlocker = await JoineryVaultLock.collectUnlocker('to let this passkey open your vault');
         if (!unlocker) { throw new Error('Confirmation was cancelled.'); }
         var result = await apiFetch('vault_add_passkey_verify', { method: 'POST', body: JSON.stringify({ credential: derived.response, unlocker: unlocker }) });
-        await rootLearnsPasskey(derived.response.rawId || derived.response.id, derived.secondOutput);
+        var whole = await rootLearnsPasskey(derived.response.rawId || derived.response.id, derived.secondOutput);
         document.dispatchEvent(new CustomEvent('joinery:vault-changed'));
+        if (!whole && unlocker.code_kek) await codeSpentHalfWay();
         return (result.data && result.data.label) || 'Passkey';
     }
 
     // A passkey that opens the account vault also opens the root, so
     // one touch keeps opening everything. Needs the root open here and
     // that passkey's root output; best effort — a passkey the root
-    // does not know yet catches up at its first unlock.
+    // does not know yet catches up at its first unlock. Resolves whether the
+    // root knows it now.
     async function rootLearnsPasskey(credentialB64, secondOutput) {
-        if (!window.JoinerySealed || !JoinerySealed.rootSession() || !credentialB64) return;
+        if (!window.JoinerySealed || !JoinerySealed.rootSession() || !credentialB64) return false;
         // A key that returns one output at a time is touched once more.
         if (!secondOutput) showFlowHint('Last step — use the same passkey once more, so it opens your end-to-end content too.');
+        var learned = false;
         try {
             await VaultKeyring.addRootPasskey(JoinerySealed.rootSession(), credentialB64, secondOutput);
+            learned = true;
         } catch (e) { /* caught up at its first unlock */ }
         if (!secondOutput) clearFlowHint();
+        return learned;
+    }
+
+    // Catching up takes another way into the root. After a recovery code that
+    // may be gone (the code is spent, the old passkey lost), so it is finished
+    // here, while this page still holds the root open.
+    async function codeSpentHalfWay() {
+        await JoineryModal.alertAsync('This passkey opens your vault, but not your end-to-end encrypted content yet, and the recovery code you gave is used up. '
+            + 'Before you leave this page, make sure you still have a way in: make new recovery codes now, from the vault\'s Actions menu, and save them.');
     }
 
     // The root output of a passkey registered just now: one touch of
@@ -773,13 +826,11 @@ document.addEventListener('DOMContentLoaded', function () {
     var notSetUp = document.getElementById('vault-not-set-up');
     var locked = document.getElementById('vault-locked');
     var unlocked = document.getElementById('vault-unlocked');
-    var codesDisplay = document.getElementById('vault-codes-display');
     var actionsDd = document.getElementById('vault-actions-dropdown');
     function setActionsVisible(visible) {
         actionsDd.classList.toggle('d-none', !visible);
         if (!visible) actionsDd.removeAttribute('open');
     }
-    var codesPre = document.getElementById('vault-codes-pre');
 
     // Setup wraps the key under a passkey: with none enrolled, say
     // so in place of a button that could only fail.
@@ -808,13 +859,18 @@ document.addEventListener('DOMContentLoaded', function () {
         });
     }
 
-    function showCodes(recoveryCodes) {
-        codesPre.textContent = recoveryCodes.join('\n');
-        notSetUp.classList.add('d-none');
-        locked.classList.add('d-none');
-        unlocked.classList.add('d-none');
-        setActionsVisible(false);
-        codesDisplay.classList.remove('d-none');
+    // The codes are shown once, in a dialog that closes only when they are
+    // proven kept: a refresh of this panel, or another message, must not put
+    // them away unseen. Then the panel and the passkey badges are drawn again
+    // (a rotation drops other passkeys' wrappings).
+    async function showCodes(recoveryCodes, answer, afterwards) {
+        await VaultKeyring.showRecoveryCodes(VaultKeyring.ROOT, 'vault', recoveryCodes,
+            (answer && answer.unconfirmed ? VaultKeyring.CODES_UNCONFIRMED : '')
+            + 'Each code can be used once. They replace any codes you had, and this is the only time they are shown. '
+            + 'Download them, or copy them somewhere safe and type the last one below.');
+        if (afterwards) await JoineryModal.alertAsync(afterwards);
+        if (window.jyMaybeReturn && jyMaybeReturn()) return;
+        document.dispatchEvent(new CustomEvent('joinery:vault-changed'));
     }
 
     var unlockerNames = { passkey: 'Passkey', recovery: 'Recovery code', passphrase: 'Passphrase' };
@@ -838,8 +894,7 @@ document.addEventListener('DOMContentLoaded', function () {
         document.getElementById('vault-regen-note').classList.toggle('d-none', !status.regenerate_recommended);
     }
 
-    // The unlocker table names each passkey. Only the table is drawn again:
-    // refresh() would put away recovery codes shown once and not yet saved.
+    // The unlocker table names each passkey, and only the table changes.
     document.addEventListener('joinery:passkey-renamed', function () {
         apiFetch('vault_status', { method: 'POST', body: '{}' }).then(function (json) {
             if (json.data && json.data.set_up) { renderWrappings(json.data); }
@@ -858,7 +913,6 @@ document.addEventListener('DOMContentLoaded', function () {
                 if (status.set_up && status.unlocked) { JoineryVaultPresence.start(); }
                 else { JoineryVaultPresence.stop(); }
             }
-            codesDisplay.classList.add('d-none');
             // A passphrase exists only where no passkey can hold the key
             // (specs/one_vault_experience.md § R8): offered only then.
             document.getElementById('vault-passphrase-enroll-btn').classList.toggle('d-none', !status.passphrase_allowed);
@@ -978,7 +1032,7 @@ document.addEventListener('DOMContentLoaded', function () {
         try {
             var made = await VaultKeyring.setupVault({ acknowledged: true });
             JoinerySealed.adopt(VaultKeyring.ROOT, made.rootSession);
-            showCodes(made.codes);
+            await showCodes(made.codes, made.result);
         } catch (e) {
             // The hardware-limit refusal reveals the compatibility
             // fallback here too — this page is the step's permanent
@@ -1016,7 +1070,7 @@ document.addEventListener('DOMContentLoaded', function () {
                 var created = await VaultKeyring.setupVault({ acknowledged: true, passphrase: phrase });
                 if (secondFactorRedirect(created.result)) return;
                 JoinerySealed.adopt(VaultKeyring.ROOT, created.rootSession);
-                showCodes(created.codes);
+                await showCodes(created.codes, created.result);
             } catch (e) {
                 JoineryModal.alert(e.message || 'Could not set up your vault.');
             }
@@ -1039,9 +1093,11 @@ document.addEventListener('DOMContentLoaded', function () {
             if (!got) return;
             var st = (await apiFetch('vault_status', { method: 'POST', body: '{}' })).data;
             var fresh = await VaultKeyring.replacementCodes(st.root, got.root);
-            await apiFetch('vault_regenerate_codes', { method: 'POST', body: JSON.stringify({
-                unlocker: got.unlocker, code_set: fresh.code_set, root_wrappings: fresh.root_wrappings }) });
-            showCodes(fresh.codes);
+            var stored = await VaultKeyring.sendCodes(fresh.code_set.id, function () {
+                return apiFetch('vault_regenerate_codes', { method: 'POST', body: JSON.stringify({
+                    unlocker: got.unlocker, code_set: fresh.code_set, root_wrappings: fresh.root_wrappings }) });
+            });
+            await showCodes(fresh.codes, stored);
         } catch (e) {
             JoineryModal.alert(e.message || 'Could not regenerate recovery codes.');
         }
@@ -1098,23 +1154,30 @@ document.addEventListener('DOMContentLoaded', function () {
                 body.passphrase_kek = halves.passphrase_kek;
                 body.root_unlockers.passphrase = [halves.root_passphrase];
             }
-            var result = await apiFetch('vault_rotate_verify', { method: 'POST', body: JSON.stringify(body) });
-            if (result.data.completed_pending) {
-                // This finished a rotation that had stopped: the codes made
-                // here were not used, and the ones the stopped attempt made
-                // were never shown.
-                await refresh();
-                JoineryModal.alert('Your key rotation is finished. Its recovery codes were never shown, so make a new set now: Actions → Regenerate Recovery Codes.');
-            } else {
-                showCodes(fresh.codes);
-            }
-            if (result.data.resealing_in_background) {
-                JoineryModal.alert('Your vault is on its new key. Save the recovery codes shown now. '
-                    + 'Your stored content is being re-secured under the new key in the background; '
+            var stored = await VaultKeyring.sendCodes(fresh.code_set.id, function () {
+                return apiFetch('vault_rotate_verify', { method: 'POST', body: JSON.stringify(body) });
+            });
+            var done = stored.data || {};
+            // One message after the codes: a second dialog takes the place of the first.
+            var said = [];
+            if (done.resealing_in_background) {
+                said.push('Your stored content is being re-secured under the new key in the background; '
                     + 'with a lot of mail this takes a few minutes, and until it finishes some older items may not open.');
             }
-            if (result.data.dropped_passkeys && result.data.dropped_passkeys.length) {
-                JoineryModal.alert('These passkeys need to be re-added to your vault: ' + result.data.dropped_passkeys.map(function (p) { return p.label || 'Passkey'; }).join(', '));
+            if (done.dropped_passkeys && done.dropped_passkeys.length) {
+                said.push('These passkeys need to be re-added to your vault: ' + done.dropped_passkeys.map(function (p) { return p.label || 'Passkey'; }).join(', ') + '.');
+            } else if (stored.answer_lost) {
+                said.push('Passkeys other than the one you used need to be re-added to your vault.');
+            }
+            if (done.completed_pending) {
+                // This finished a rotation that had stopped: the codes made
+                // here were not used.
+                said.unshift('Your key rotation is finished. If you did not save the recovery codes it showed when you started it, '
+                    + 'make a new set now: Actions → Regenerate Recovery Codes.');
+                await JoineryModal.alertAsync(said.join(' '));
+                document.dispatchEvent(new CustomEvent('joinery:vault-changed'));
+            } else {
+                await showCodes(fresh.codes, stored, said.length ? 'Your vault is on its new key. ' + said.join(' ') : null);
             }
         } catch (e) {
             JoineryModal.alert(e.message || 'Could not rotate your vault key.');
@@ -1140,14 +1203,6 @@ document.addEventListener('DOMContentLoaded', function () {
         a.download = 'vault-key-file.json';
         a.click();
         URL.revokeObjectURL(url);
-    });
-
-    document.getElementById('vault-codes-done-btn').addEventListener('click', function () {
-        codesDisplay.classList.add('d-none');
-        if (window.jyMaybeReturn && jyMaybeReturn()) return;
-        // One event refreshes both this panel and the passkey
-        // badges (a rotate drops other passkeys' wrappings).
-        document.dispatchEvent(new CustomEvent('joinery:vault-changed'));
     });
 
     document.addEventListener('joinery:vault-changed', refresh);

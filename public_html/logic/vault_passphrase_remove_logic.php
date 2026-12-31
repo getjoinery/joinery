@@ -46,28 +46,33 @@ function vault_passphrase_remove_logic(array $input): LogicResult {
 	// A passphrase never counts toward the floor itself, but it can be the
 	// vault's ONLY working unlocker if every passkey has since been revoked
 	// and every recovery code consumed - the same floor that gates a passkey
-	// revocation applies here too.
+	// revocation applies here too. The root vault's half of the phrase goes
+	// with it (§ R7), so the root must meet the floor as well: a passkey can
+	// open the account vault before the root has learned it.
+	$locked_out = 'Removing your bypass phrase would lock you out of your encrypted vault - add a '
+		. 'vault-enrolled passkey, or make sure you have at least 3 unused recovery codes, '
+		. 'before removing it.';
 	try {
-		VaultUnlock::assertWrappingDeleteSafe((int)$vault->key);
-	} catch (RuntimeException $e) {
-		return LogicResult::error(
-			'Removing your bypass phrase would lock you out of your encrypted vault - add a '
-			. 'vault-enrolled passkey, or make sure you have at least 3 unused recovery codes, '
-			. 'before removing it.'
-		);
-	}
-
-	// The root vault's half of the phrase goes with it (§ R7): one phrase.
-	$db = DbConnector::get_instance()->get_db_link();
-	$db->beginTransaction();
-	try {
-		foreach ($existing as $wrapping) {
-			$wrapping->soft_delete();
+		$removed = VaultUnlock::holdUnlockers((int)$user->key, function () use ($user, $vault, $existing) {
+			$root = VaultClientCustody::loadVault((int)$user->key, VaultScopes::ROOT_SCOPE);
+			try {
+				VaultUnlock::assertWrappingDeleteSafe((int)$vault->key);
+				if ($root) {
+					VaultUnlock::assertWrappingDeleteSafe((int)$root->key);
+				}
+			} catch (RuntimeException $e) {
+				return false;
+			}
+			foreach ($existing as $wrapping) {
+				$wrapping->soft_delete();
+			}
+			VaultClientCustody::replaceRootPassphrase((int)$user->key, array());
+			return true;
+		});
+		if (!$removed) {
+			return LogicResult::error($locked_out);
 		}
-		VaultClientCustody::replaceRootPassphrase((int)$user->key, array());
-		$db->commit();
 	} catch (Throwable $e) {
-		if ($db->inTransaction()) $db->rollBack();
 		error_log('Passphrase removal failed for vault ' . (int)$vault->key . ': ' . $e->getMessage());
 		return LogicResult::error($e instanceof VaultClientCustodyException ? $e->getMessage()
 			: 'Could not remove your passphrase - nothing was changed. Try again.');
@@ -76,6 +81,7 @@ function vault_passphrase_remove_logic(array $input): LogicResult {
 	return LogicResult::render(['removed' => true]);
 }
 
+// @version 1.3 - the root vault must keep a way in of its own too, checked and removed as one step
 // @version 1.2 - a missing step-up answers second_factor_required, which the step-up page satisfies with either factor
 // @version 1.1 - removes the root vault's half of the phrase too
 function vault_passphrase_remove_logic_descriptor() {

@@ -14,6 +14,9 @@ function passkey_register_options_logic(array $input): LogicResult {
 	$session = SessionControl::get_instance();
 	$session->check_permission(0);
 	$user = new User($session->get_user_id(), TRUE);
+	if (Access::person((int)$user->key) !== (int)$user->key) {
+		return LogicResult::error('Only the person whose account this is can add a passkey to it. You are signed in as them through Log in as user.');
+	}
 
 	$service = new PasskeyService();
 

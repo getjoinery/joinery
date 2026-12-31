@@ -67,6 +67,7 @@ harness_defer(function () {
 		->execute(array($_SERVER['REMOTE_ADDR']));
 });
 
+if (session_id() === '') { @session_start(); }   // a confirmation is kept under the session's id
 $suffix = strtolower(LibraryFunctions::random_string(6));
 $home_address   = 'https://home-' . $suffix . '.example';
 $arrive_address = 'https://arrive-' . $suffix . '.example';
@@ -257,6 +258,12 @@ $unconfirmed->set('usr_is_activated', false);
 $unconfirmed->save();
 check(JoinerySso::vouchRefusal($unconfirmed) !== null, 'an account whose email is not confirmed is not vouched for');
 check(JoinerySso::vouchRefusal($member) === null, 'an account whose home is here is');
+sso_fresh_browser();
+SessionControl::get_instance()->store_session_variables($member);
+SessionControl::get_instance()->set_initial_user_id((int)$admin->key);
+check(strpos((string)JoinerySso::vouchRefusal($member), 'Log in as user') !== false,
+	'an administrator in that account through Log in as user is not vouched for');
+sso_fresh_browser();
 
 // -------------------------------------------------------- the arriving site
 
@@ -487,6 +494,28 @@ check(!$res->redirect && empty($_SESSION['loggedin']), 'a site taken off the acc
 check($arrived && JoinerySso::homeOf(new User($arrived->key, TRUE)) === $home_address, 'and the accounts that came from it keep their record of it');
 check(JoinerySsoSiteLinks::signInOptions() === null || !in_array('Sign in with home-' . $suffix . '.example', array_column((array)JoinerySsoSiteLinks::signInOptions(), 'label'), true),
 	'its button is gone from the sign-in page');
+
+// ---------------------------------------------------------------------------
+section('Adding a site is confirmed');
+
+require_once(__DIR__ . '/../../../tests/lib/logic.php');
+sso_fresh_browser();
+$admin->enable_totp('JBSWY3DPEHPK3PXP');
+SessionControl::get_instance()->store_session_variables($admin);
+$listed = 'https://listed-' . $suffix . '.example';
+$add = function () use ($listed): LogicResult {
+	return harness_call_logic('plugins/joinery_sso/logic/admin_sso_sites_logic.php', 'admin_sso_sites_logic',
+		array('action' => 'add', 'jss_role' => SsoSite::ROLE_ACCEPT, 'address_' . SsoSite::ROLE_ACCEPT => $listed), 'POST');
+};
+$r = $add();
+check(strpos((string)$r->redirect, '/profile/verify-stepup') === 0 && JoinerySso::findSite(SsoSite::ROLE_ACCEPT, $listed) === null,
+	'unconfirmed, the administrator is asked first and nothing is added', (string)$r->redirect);
+SessionControl::get_instance()->stamp_second_factor();
+$r = $add();
+$added = JoinerySso::findSite(SsoSite::ROLE_ACCEPT, $listed);
+check($added !== null, 'confirmed, it is added', (string)$r->redirect);
+if ($added) { sso_as_admin($admin, function () use ($added) { $added->permanent_delete(); }); }
+DbConnector::get_instance()->get_db_link()->prepare('DELETE FROM pks_passkey_ceremonies WHERE pks_session_id = ?')->execute(array(session_id()));
 
 sso_fresh_browser();
 harness_finish();

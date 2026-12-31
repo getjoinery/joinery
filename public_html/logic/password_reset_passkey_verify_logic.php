@@ -16,10 +16,11 @@
  *     split forbids). So the response demands the second factor first; the
  *     browser runs it against /password-reset-2fa, then completes.
  *
- * An account whose keys can only be touched (SessionControl::only_touch_factors())
- * is not reset by a touch alone. Password sign-in and the set-up of an
- * authenticator app take that touch beside the password, so whoever found the key
- * would choose the password too and hold both.
+ * Where the passkey alone authorizes, it must have verified its person: a touch
+ * says that somebody holds the key, not who (PasskeyService::refuseTouchAlone()).
+ * Whoever found the key would choose the password too, and a key that can only be
+ * touched is then the second factor at sign-in as well, whatever else the account
+ * holds.
  *
  * No session is opened: a reset must NOT leave a passkey-only login standing —
  * least of all for a vault holder, for whom sole passkey sign-in is disabled
@@ -27,6 +28,7 @@
  * still owed leaves a scoped, expiring reset ticket in it. Authorization always
  * completes on /password-reset-2.
  *
+ * @version 1.7 - a touch alone resets no account's password, whatever other factors it holds
  * @version 1.6 - a touch alone does not reset the password of an account whose keys can only be touched
  * @version 1.5 - no session is opened and thrown away; an account whose email is unconfirmed may still reset
  * @version 1.4 - the session id changes through SessionGuard::rotate()
@@ -77,10 +79,13 @@ function password_reset_passkey_verify_logic(array $input): LogicResult {
 	$second    = PasswordResetAuthorizers::secondFactorRequirement($user, $used_cred);
 	$second_owed = $is_vault && $second['needs'];
 
-	if (!$second_owed && !$service->answerWasVerified()
-			&& SessionControl::get_instance()->only_touch_factors($user)) {
-		RequestLogger::log('password_reset', 'passkey_verify', false, ['user_id' => $uid]);
-		return LogicResult::error(Passkey::TOUCH_ONLY_WORDS . ' Reset your password by email instead, or ask this site\'s administrator to help you.');
+	if (!$second_owed) {
+		try {
+			$service->refuseTouchAlone('Reset your password by email instead, or ask this site\'s administrator to help you.');
+		} catch (PasskeyException $e) {
+			RequestLogger::log('password_reset', 'passkey_verify', false, ['user_id' => $uid]);
+			return LogicResult::error($e->getMessage());
+		}
 	}
 
 	// Whoever this browser was signed in as, the reset starts from an empty

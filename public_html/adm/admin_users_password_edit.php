@@ -24,6 +24,14 @@
 	// Only a user above this one's level may change their password (10 excepted).
 	$user->assert_can_write($session);
 
+	// An account in the 30 days after a DNS recovery sets nobody else's
+	// password: it would sign in as them (DnsRecovery::brakeMessage()).
+	$acting = new User($session->get_user_id(), TRUE);
+	$brake = (int)$acting->key !== (int)$user->key ? DnsRecovery::brakeMessage($acting) : null;
+	if ($brake !== null) {
+		throw new SystemDisplayableError($brake);
+	}
+
 	// Choosing a password, one's own too, is confirmed with the second factor,
 	// as on the account's own page. Asked before the form, so nothing typed is
 	// lost. A no-op for an administrator who has none.

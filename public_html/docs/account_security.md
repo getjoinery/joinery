@@ -83,8 +83,13 @@ and app passwords it revokes, it moves the account's session generation on
 every other browser session ends at its next request, and it forgets every
 remembered device but the one making the change
 (`SessionControl::end_other_sessions()`). A change made on the website keeps
-the browser that made it; one made through the API, or by an admin or a reset
-link, keeps none. A document open in the Drive editor ends in every browser,
+the browser that made it; one made with an API key, or by an admin or a reset
+link, keeps none. Removing a passkey can end the same things: the dialog on
+the Security page offers **Remove**, which leaves signed-in browsers and apps
+as they are, and **Remove and sign out everywhere else**, for a device that is
+lost or stolen (`passkey_revoke` with `sign_out_elsewhere`). Asked from a page
+inside the phone app, that ends the app's own sign-in too. A browser that
+another sign-out had ended while its request waited is not kept. A document open in the Drive editor ends in every browser,
 this one too: its next save is refused with the reason, and the document is
 opened again. The silent hash upgrade at sign-in is not a change. Pinned by
 `tests/functional/api/browser_session_test.php` § 8.
@@ -648,7 +653,8 @@ One unlocker ceremony opens the vault for a bounded window
   kill switch. A password change, a 2FA method change (disabling TOTP, revoking
   a passkey or deactivating it for the vault), app-session revocation, and a
   recovery-code unlock all wipe every session's window for the account and
-  alert it. So a user whose laptop just walked away changes their password from
+  alert it. Adding a passkey or an authenticator app mails the account too
+  (`SecurityAlert::changed()`). So a user whose laptop just walked away changes their password from
   their phone and every window dies with it.
 
 ## Two-factor cadence
@@ -841,12 +847,14 @@ consumed by `password_reset_2_logic`, never anything vault-scoped):
   — without it a stolen authenticator could reset, sign in, and unlock with one
   key, the collapse [the role split](#the-role-split-a-passkey-never-opens-both-doors)
   forbids. A vault holder with no independent factor accepts passkey-alone as
-  their floor, consistent with declining 2FA everywhere else. Where all of an
-  account's factors are keys that can only be touched, a touch never resets the
-  password on its own: it is what password sign-in and the app set-up take
-  beside that password. The page names the reset by email and the site's
-  administrator instead. For the same reason a touch alone opens no session of
-  an account that has a password
+  their floor, consistent with declining 2FA everywhere else. Where the passkey
+  is all that authorizes the reset, it must verify its person (a PIN, a
+  fingerprint, a face), whatever other factors the account holds: a touch alone
+  shows only that somebody has the key, and password sign-in and the app set-up
+  take that touch beside the password. A key that can only be touched is pointed
+  to the reset by email and the site's administrator; any other is asked again.
+  For the same reason a touch alone opens no session of an account that has a
+  password
   ([Passkeys](passkeys.md#keys-that-can-only-be-touched)),
   `/change-password-required` asks such an account for its current password, and
   a reset code mailed to a mailbox of this site sets no first password for one
@@ -1076,7 +1084,8 @@ person who held the account before answers the recovery's review (below):
 - setting up a vault (one made by whoever recovered the account would shield
   a passkey they added from removal)
 - for an administrator: resetting another account's factors, changing any
-  account's email address or level on the admin edit page, deleting an
+  account's email address or level on the admin edit page, setting another
+  account's password, deleting an
   account, every-mailbox oversight, and **Log in as user** (in another
   administrator's session none of these refusals would apply)
 
@@ -1298,10 +1307,12 @@ not on each later request.
 | Enroll additional passkey | Session + recent step-up; for a vault holder, one touch of a passkey that opens the vault is the step-up and lets the new passkey open the vault |
 | Add a vault unlocker | Open window (+ step-up for codes/passphrase); a passphrase only where no passkey can hold a key |
 | Deactivate a passkey for the vault | Session + recent step-up; refused if it breaks the unlocker floor of any vault it opens; ends all windows |
-| Revoke a passkey | Session + recent step-up; refused if it breaks the unlocker floor, or if it is a vault holder's last passkey while TOTP is off; ends all windows; trusted devices re-earn |
-| Change another user's password or email address, or one's own on the Users pages | The page's level; + recent step-up when the acting admin's account holds a factor |
-| Make or change an API key, give one a new secret, or bring a deleted one back (Admin > API Keys) | Permission 10; + recent step-up when the acting admin's account holds a factor. Deleting a key asks for none |
-| Log in as another user | The page's level; + recent step-up when the acting admin's account holds a factor; refused for a machine account and to an account in its 30 days after a DNS recovery. The session keeps the administrator as the person really there (`$session->get_user_id(TRUE)`), whom a record of what they do names |
+| Revoke a passkey | Session + recent step-up; refused if it breaks the unlocker floor, or if it is a vault holder's last passkey while TOTP is off; ends all windows; trusted devices re-earn; on request, also ends every other browser session, app session, app password and linked device |
+| Change another user's password or email address, or one's own on the Users pages | The page's level; + recent step-up when the acting admin's account holds a factor; another user's password never by an account in its 30 days after a DNS recovery |
+| Change a user's level | Permission 10; + recent step-up when the acting admin's account holds a factor |
+| Change a setting the sign-in protections hang on (whether passkeys work, the site's address, whether administrators need a second factor, recovery through DNS, the Android apps that sign in with passkeys) | Permission 10; + recent step-up when the acting admin's account holds a factor, asked before anything is saved (`step_up` in [Settings](settings.md)) |
+| Make or change an API key, give one a new secret, or bring a deleted one back (Admin > API Keys) | Permission 10; + recent step-up when the acting admin's account holds a factor. Deleting a key asks for none. In a session that came into an account through Log in as user, no key of that account is made, changed, given a new secret or brought back |
+| Log in as another user | The page's level; + recent step-up when the acting admin's account holds a factor; refused for a machine account and to an account in its 30 days after a DNS recovery. The session keeps the administrator as the person really there (`$session->get_user_id(TRUE)`), whom a record of what they do names. Nothing that lasts past the visit can be made in it: no passkey, authenticator app, app password, linked device, API key, linked services site, handover code, DNS server key or push notifications, and no sign-in to another site through single sign-on (`ApiKey::visitorRefusal()`) |
 | Set up an authenticator app | Session + a confirmed email address; + recent step-up when the account holds a passkey; the password and a touch in its place when every factor is a key that can only be touched |
 | Turn off the authenticator app | Session + a current TOTP/backup code; refused for a vault holder with no live passkey, or on a site where passkeys are switched off; ends all windows; trusted devices re-earn |
 | Test the authenticator app | Session only (`/profile/test-authenticator`, reached from the Actions menu on the Security page). Accepts a 6-digit code, never a backup code; a match consumes the time step exactly as a sign-in does, so a tested code cannot be replayed |
@@ -1309,10 +1320,10 @@ not on each later request.
 | Remove another user's passkey | Permission 10 + a factor on the acting admin's own account + recent step-up; refused if it breaks the unlocker floor; the last-factor case is allowed behind a typed confirmation; ends the target's windows, trusted devices re-earn, target is emailed |
 | Disable another user's authenticator app | Permission 10 + a factor on the acting admin's own account + recent step-up; no code from the target; ends their windows, trusted devices re-earn, target is emailed |
 | Sign out another user's trusted devices | Permission 10 + a factor on the acting admin's own account + recent step-up; factors and windows untouched, target is emailed |
-| Enroll a factor for another user | Never — enrollment is self-only |
-| Link a sync device | Session + recent step-up; the browser mints the device's credential, so an unattended unlocked browser must not be enough |
+| Enroll a factor for another user | Never — enrollment is self-only: refused in a session that came into the account through Log in as user |
+| Link a sync device | Session + recent step-up; the browser mints the device's credential, so an unattended unlocked browser must not be enough. Refused in a session that came into the account through Log in as user |
 | Unlink a sync device | Session; revokes the device's session key in the same step |
-| Make an app password (a mail app) | Session + recent step-up; for one purpose an active plugin declares |
+| Make an app password (a mail app) | Session + recent step-up; for one purpose an active plugin declares. Refused in a session that came into the account through Log in as user |
 | Revoke an app password | Session; ends the window it borrowed |
 | Read sealed mail in a mail app | An open window borrowed from the person's own website unlock; the app cannot open one |
 | Rotate the vault key | Live PRF assertion from an enrolled passkey |
@@ -1410,7 +1421,7 @@ healthy.
 A program that cannot do a passkey sign-in — a mail program such as Thunderbird — signs in with an **app password**: a core app credential for one device and one purpose (`mail`), listed under **App Sessions** with its purpose, when it was made, and when and from where it was last used. See [API § App credentials](api.md#app-credentials).
 
 It is a narrow door on purpose:
-- **Making one** needs the website session and a recent step-up. Leaving a standing credential behind is a credential change, the same bar as linking a sync device.
+- **Making one** needs the website session and a recent step-up. Leaving a standing credential behind is a credential change, the same bar as linking a sync device. An administrator in the account through **Log in as user** cannot make one: it would outlast the visit, and what it read would be recorded as the member's own reading.
 - **It reaches only its purpose.** It reaches the actions that purpose's plugin declares, and nothing else: no page, no CRUD, no `auth/*`, not the web-session bridge.
 - **It never opens a vault.** `requires_person_credential` and `requires_browser_session` refuse it. It cannot unlock, set up, rotate, approve a device or change a protection level. For a Private mailbox it reads through a window **borrowed** from the person's own website unlock ([Sealed Vault § Borrowed windows](sealed_vault.md#borrowed-windows)). The program's checks keep that window open up to its absolute cap (7 days, or 24 hours with a hardened add-on), and the person is told so before making the password. **Lock** on the website ends it, and signing out of one browser does not.
 - **It ends with its plugin.** Deactivating the plugin that declares the purpose refuses every credential of it at once, and uninstalling the plugin deletes them. A password change revokes every app password with the session keys.

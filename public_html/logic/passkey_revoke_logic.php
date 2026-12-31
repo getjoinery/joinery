@@ -39,6 +39,7 @@ function passkey_revoke_logic(array $input): LogicResult {
 	// this credential.
 	VaultUnlock::registerRevocationHooks();
 
+	$name = trim((string)(new Passkey($credential_id, TRUE))->get('pkc_label')) ?: 'Passkey';
 	try {
 		$service = new PasskeyService();
 		$service->revoke($credential_id, $user);
@@ -59,16 +60,33 @@ function passkey_revoke_logic(array $input): LogicResult {
 	$user->rotate_second_factor_hmac_key();
 	$session->delete_trusted_device_cookie();
 
-	return LogicResult::render(['revoked' => true]);
+	// Asked for with it (a lost or stolen device): everything a password
+	// change ends goes, and this browser stays. Told apart by the generation,
+	// which moves only when the other browsers were really ended.
+	$signed_out = null;
+	if (!empty($input['sign_out_elsewhere'])) {
+		$generation = (int)$user->get('usr_session_generation');
+		ApiKey::RevokeSessionKeysForUser((int)$user->key);
+		$session->end_other_sessions($user);
+		$signed_out = (int)$user->get('usr_session_generation') !== $generation;
+	}
+	SecurityAlert::changed($user, 'The passkey "' . $name . '" was just removed from your account.'
+		. ($signed_out ? ' Every other browser, app and linked computer was signed out.' : ''));
+
+	return LogicResult::render(['revoked' => true, 'signed_out_elsewhere' => $signed_out]);
 }
 
 function passkey_revoke_logic_descriptor() {
 	return [
 		'requires_session' => true,
-		'auth' => array('min_user_permission' => 0, 'requires_browser_session' => true),
-		'description' => 'Revoke an enrolled passkey (may be refused if a consumer\'s unlocker floor requires it)',
+		// session_write: this browser's session is stamped anew, so it outlives the sign-out it asked for.
+		'auth' => array('min_user_permission' => 0, 'requires_browser_session' => true, 'session_write' => true),
+		'description' => 'Revoke an enrolled passkey (may be refused if a consumer\'s unlocker floor requires it), and with sign_out_elsewhere '
+			. 'end every other browser session, app session, app password and linked device of the account. signed_out_elsewhere '
+			. 'answers whether that was done, null when it was not asked for',
 		'input' => [
 			'credential_id' => ['type' => 'int', 'required' => true, 'label' => 'Passkey ID'],
+			'sign_out_elsewhere' => ['type' => 'bool', 'required' => false, 'label' => 'Sign out everywhere else'],
 		],
 	];
 }

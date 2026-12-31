@@ -55,6 +55,7 @@
  *
  * @version 1.5 - a suite that asks for pages has started the harness
  * @version 1.4 - every fixture has a reader, and the sync gates name their crates
+ * @version 1.4 - a suite that makes a plugin folder through a variable holding the plugins folder is caught too
  * @version 1.3 - every suite that can meet a fixture plugin walks with tree_walk(), not only those of the test-db lane
  * @version 1.2 - what a pooled shell gate may not do, and the runner's order for them
  * @version 1.1 - `alone: true`: the split, and which suites must say it
@@ -132,6 +133,16 @@ function hc_must_run_alone(string $source, array $meta): string {
 	if (!$lane && empty($meta['parallel'])) return '';
 	$writes = preg_match('/\b(?:mkdir|file_put_contents|copy|rename|symlink)\s*\(/', $source)
 		&& preg_match('/getIncludePath\(\s*[\'"](?:plugins|theme)\/[\'"]\s*\./', $source);
+	// The same, with the folder's path in a variable first.
+	if (!$writes && preg_match_all('/(\$\w+)\s*=\s*PathHelper::get(?:Include|Absolute)Path\(\s*[\'"](?:plugins|theme)\/?[\'"]\s*\)\s*;/', $source, $m)) {
+		foreach ($m[1] as $folder) {
+			if (preg_match_all('/(\$\w+)\s*=\s*' . preg_quote($folder, '/') . '\s*\./', $source, $under)) {
+				foreach ($under[1] as $made) {
+					$writes = $writes || preg_match('/\bmkdir\s*\(\s*' . preg_quote($made, '/') . '\b/', $source) === 1;
+				}
+			}
+		}
+	}
 	if ($writes || preg_match('/\bsandbox_fixture_plugin\s*\(/', $source)) return 'writes into the real tree';
 	return '';
 }
@@ -293,6 +304,11 @@ $db_meta = array('tier' => 'db', 'parallel' => false);
 $writer = "mkdir(PathHelper::getInclude" . "Path('plugins/' . \$name));";
 check(hc_must_run_alone($writer, $lane_meta) !== '' && hc_must_run_alone($writer, $pool_meta) !== ''
 	&& hc_must_run_alone($writer, $db_meta) === '', 'a fixture plugin is caught in the lane and the pool, and is fine in the serial batch');
+
+$writer = '<?php $plugins = PathHelper::getAbsolute' . 'Path("plugins"); $tmp = $plugins . "/zz_x"; mkdir($tmp, 0777, true);';
+$reader = '<?php $plugins = PathHelper::getAbsolute' . 'Path("plugins"); $one = $plugins . "/boards"; mkdir($scratch, 0777, true);';
+check(hc_must_run_alone($writer, $pool_meta) !== '' && hc_must_run_alone($reader, $pool_meta) === '',
+	'and so is one made through a variable that holds the folder, not one that only reads it');
 
 section('A suite that can meet a fixture plugin walks with tree_walk()');
 check(empty($walks_plainly), 'none of them walks folders its own way (tests/lib/tree_walk.php)', implode('; ', $walks_plainly));

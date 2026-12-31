@@ -2,7 +2,6 @@
 /** @joinery-test
  * name: manifest_licensing
  * tier: safe
- * parallel: true
  * env: any
  * needs: []
  * covers: [public_html/plugins/**plugin.json, public_html/theme/**theme.json]
@@ -219,6 +218,7 @@ check((bool)preg_grep('/status/i', $result['errors']), 'rejection names the stat
 
 file_put_contents($tmp_dir . '/plugin.json', json_encode(array(
 	'name' => 'Licensing Test Fixture', 'version' => '0.0.1', 'status' => 'beta',
+	'description' => 'Harness fixture; safe to delete',
 )));
 $result = $validate->invoke($manager, $tmp_name);
 check($result['valid'] === true, 'known status value accepted', implode('; ', $result['errors']));

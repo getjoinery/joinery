@@ -29,8 +29,12 @@
  *   access_class A class of permissions.json whose write level a change needs,
  *                where the page's own level is too low: `keys` for a setting
  *                that says where a stored credential, or the site's mail, goes.
+ *   step_up      Changing it is confirmed with the person's second factor, as
+ *                any sensitive change is: a setting the sign-in protections of
+ *                every account hang on.
  *   managed      Machine-written. Never rendered on a form.
  *
+ * @version 1.9 - step_up and needsStepUp(): a setting whose change is confirmed with the second factor
  * @version 1.8 - access_class and writeLevel(): a setting that needs more than its page to change
  * @version 1.7 - groupCollapsed(): a group named in settingsCollapsedGroups renders folded
  * @version 1.6 - type radio, with option_descriptions: a sentence under each choice
@@ -183,6 +187,12 @@ class SettingsDeclarations {
 		}
 		$class = self::get($name)['access_class'] ?? '';
 		return $class === '' ? 0 : Access::level($class . ':write');
+	}
+
+	/** Whether a change to it is confirmed with the person's second factor. */
+	public static function needsStepUp(string $name): bool {
+		$declaration = self::get($name);
+		return $declaration !== null && !empty($declaration['step_up']);
 	}
 
 	/**

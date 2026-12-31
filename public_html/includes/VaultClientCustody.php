@@ -23,6 +23,7 @@
  * the root's secret — and nothing else. A passphrase wrapping is accepted only
  * on the root, and only for an account whose passkeys cannot hold a key (R8).
  *
+ * @version 1.16 - rootKnowsPasskey(); of two rotations begun at once only one begins; statusPayload() counts passkeys by UserEncryptionWrapping::passkey_works()
  * @version 1.15 - an unlocker is named by its passkey's present name (display_label())
  * @version 1.14 - a rotation's commit scrubs a passphrase row it retires, as every other removal does (reviewer2, vault_unlocker_counts B1)
  * @version 1.13 - a rotation's commit promotes only the pending key its proof named (reviewer2 WP2)
@@ -388,6 +389,24 @@ class VaultClientCustody {
 		self::persistWrappings($user_id, $root, $wrappings);
 	}
 
+	/**
+	 * Whether this passkey opens $user_id's root vault with its key in use. A
+	 * passkey can open the account vault while the root has not learned it. An
+	 * account without a root vault has nothing the passkey could be missing.
+	 */
+	public static function rootKnowsPasskey(int $user_id, int $credential_id): bool {
+		$root = self::loadVault($user_id, VaultScopes::ROOT_SCOPE);
+		if (!$root) {
+			return true;
+		}
+		foreach (new MultiUserEncryptionWrapping(['vault_id' => $root->key, 'credential_id' => $credential_id]) as $w) {
+			if ((int)$w->get('uew_key_generation') === (int)$root->get('uev_key_generation')) {
+				return true;
+			}
+		}
+		return false;
+	}
+
 	const NEEDS_CAPABLE_PASSKEY = 'This needs a passkey that can hold your key. Your vault opens with a passphrase, and a passphrase cannot protect what only your devices may open. Add a newer passkey on your security page, then try again.';
 	const PASSPHRASE_REFUSED_OVER_CONTENT = 'You keep content only your devices can open, and a passphrase cannot protect it. Use a passkey that can hold your key.';
 	/** What a retired passphrase wrapping holds in place of its blob. */
@@ -571,12 +590,8 @@ class VaultClientCustody {
 				}
 				continue;
 			}
-			if ($type === UserEncryptionWrapping::TYPE_PASSKEY) {
-				// Counted only while its passkey is live and made for this domain.
-				$wpk = new Passkey((int)$w->get('uew_pkc_passkey_credential_id'), TRUE);
-				if ($wpk->key && !$wpk->get('pkc_delete_time') && $wpk->works_here()) {
-					$passkey_count++;
-				}
+			if ($w->passkey_works()) {
+				$passkey_count++;
 			}
 			if ($type === UserEncryptionWrapping::TYPE_RECOVERY && !$w->get('uew_is_used')) {
 				$unused_recovery++;
@@ -853,6 +868,15 @@ class VaultClientRotation {
 		$db = DbConnector::get_instance()->get_db_link();
 		$db->beginTransaction();
 		try {
+			// Asked again with the row held: another browser may have begun since
+			// assertCanBegin(), and its new key must not lose its unlockers here.
+			$q = $db->prepare('SELECT uev_pending_key_generation, uev_key_generation FROM uev_user_encryption_vaults
+				WHERE uev_user_encryption_vault_id = ? FOR UPDATE');
+			$q->execute(array((int)$vault->key));
+			$now = $q->fetch(PDO::FETCH_ASSOC);
+			if (!$now || $now['uev_pending_key_generation'] !== null || (int)$now['uev_key_generation'] !== $next - 1) {
+				throw new VaultClientCustodyException('A rotation of this vault\'s key is already under way. Finish it first.');
+			}
 			// Leftovers of an earlier attempt at this generation that never took go first.
 			$db->prepare('DELETE FROM uew_user_encryption_wrappings WHERE uew_uev_user_encryption_vault_id = ? AND uew_key_generation = ?')
 				->execute(array((int)$vault->key, $next));

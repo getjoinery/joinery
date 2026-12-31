@@ -260,6 +260,15 @@ function security_logic(array $input): LogicResult{
 	// An account whose keys can only be touched has no step-up to give. It
 	// proves these two actions, and no other, with its password and a touch
 	// (totp_setup_passkey_verify, PasskeyService::appSetupProven()).
+	//
+	// Nobody adds a factor to somebody else's account: an administrator in it
+	// through Log in as user would hold the member's second factor.
+	if (in_array($action, array('start_enable', 'confirm_enable'), true) && Access::person((int)$user->key) !== (int)$user->key) {
+		$session->save_message(new DisplayMessage(
+			'Only the person whose account this is can add an authenticator app to it. You are signed in as them through Log in as user.',
+			'Not added', '/\/profile\/security.*/', DisplayMessage::MESSAGE_ERROR, DisplayMessage::MESSAGE_DISPLAY_IN_PAGE, 'securitybox', TRUE));
+		return LogicResult::redirect('/profile/security');
+	}
 	$enrol_after_recovery = DnsRecovery::factorWaived($user);
 	$app_setup_proven = !$page_vars['totp_enabled'] && in_array($action, array('start_enable', 'confirm_enable'), true)
 		&& PasskeyService::appSetupProven($user);
@@ -329,6 +338,7 @@ function security_logic(array $input): LogicResult{
 		$backup_codes = $user->generate_backup_codes();
 		unset($_SESSION['totp_setup_secret']);
 		PasskeyService::endAppSetup();
+		SecurityAlert::changed($user, 'An authenticator app was just added to your account.');
 
 		$page_vars['totp_enabled'] = true;
 		$page_vars['totp_enabled_time'] = $user->get('usr_totp_enabled_time');
@@ -417,12 +427,27 @@ function security_logic(array $input): LogicResult{
 			return LogicResult::redirect('/profile/security');
 		}
 
-		$user->disable_totp();
+		// Counted again and turned off as one step: the last passkey may be going
+		// at this same moment (VaultUnlock::holdUnlockers()).
+		$turned_off = VaultUnlock::holdUnlockers((int)$user->key, function () use ($user, $vaults) {
+			if ($vaults->count() && (new MultiPasskey(array('user_id' => (int)$user->key)))->count_all() === 0) {
+				return false;
+			}
+			$user->disable_totp();
+			return true;
+		});
+		if (!$turned_off) {
+			$session->save_message(new DisplayMessage('An account with an encrypted vault needs a second way to sign in. '
+				. 'Add a passkey first, then disable two-factor authentication.', 'Sign-in protection', '/\/profile\/security.*/',
+				DisplayMessage::MESSAGE_ERROR, DisplayMessage::MESSAGE_DISPLAY_IN_PAGE, 'securitybox', TRUE));
+			return LogicResult::redirect('/profile/security');
+		}
 		$session->delete_trusted_device_cookie();
 		// Credential event (specs/mailbox_security_levels.md § 6.6): a 2FA method
 		// change ends every vault window everywhere.
 		require_once(PathHelper::getIncludePath('includes/VaultUnlock.php'));
 		VaultUnlock::lockAll($user->key);
+		SecurityAlert::changed($user, 'The authenticator app was just turned off on your account.');
 		$page_vars['totp_enabled'] = false;
 		$page_vars['totp_enabled_time'] = null;
 		$msgtxt = 'The authenticator app has been turned off.';

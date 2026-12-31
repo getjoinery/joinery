@@ -6,8 +6,10 @@
  *   accept: sites this site accepts people from.
  *
  * Adding and removing are POSTs; each save is checked by SsoSite's class
- * (config).
+ * (config). Adding one asks for a recent confirmation as well: a site accepted
+ * here can sign in as any member who has no second factor.
  *
+ * @version 1.1 - adding a site needs a recent confirmation
  * @version 1.0
  */
 function admin_sso_sites_logic(array $input): LogicResult {
@@ -21,6 +23,10 @@ function admin_sso_sites_logic(array $input): LogicResult {
 		$kind = DisplayMessage::MESSAGE_ANNOUNCEMENT;
 		try {
 			if ($input['action'] === 'add') {
+				$stepup = $session->require_recent_second_factor($here);
+				if ($stepup !== null) {
+					return $stepup;
+				}
 				$role = (string)($input['jss_role'] ?? '');
 				$site = JoinerySso::addSite($role, (string)($input['address_' . $role] ?? ''));
 				$message = $site->host() . ' added.';

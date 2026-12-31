@@ -23,6 +23,9 @@ function passkey_register_verify_logic(array $input): LogicResult {
 	// confirmation too, so one touch does both.
 	require_once(PathHelper::getIncludePath('data/users_class.php'));
 	$user = new User($session->get_user_id(), TRUE);
+	if (Access::person((int)$user->key) !== (int)$user->key) {
+		return LogicResult::error('Only the person whose account this is can add a passkey to it. You are signed in as them through Log in as user.');
+	}
 	$ceremonies = new VaultCeremonies();
 	if ($session->user_has_second_factor($user) && !$session->has_recent_second_factor()) {
 		if (!$ceremonies->confirmWithUnlocker($user, $input['unlocker'] ?? null)) {
@@ -88,6 +91,9 @@ function passkey_register_verify_logic(array $input): LogicResult {
 		[$vault_activated, $vault_activation_error] = _passkey_register_try_vault_activation(
 			$ceremonies, $user, $passkey, $prf_output_b64url, $input['unlocker']);
 	}
+
+	SecurityAlert::changed($user, 'The passkey "' . (trim((string)$passkey->get('pkc_label')) ?: 'Passkey')
+		. '" was just added to your account' . ($vault_activated ? ' and opens your encrypted vault.' : '.'));
 
 	return LogicResult::render([
 		'passkey' => $passkey->export_for_api(),

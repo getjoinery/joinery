@@ -23,26 +23,25 @@ function passkey_login_verify_logic(array $input): LogicResult {
 
 	require_once(PathHelper::getIncludePath('data/user_encryption_vaults_class.php'));
 
-	try {
-		$service = new PasskeyService();
-		$user = $service->verifyAuthentication(json_encode($credential));
-	} catch (Exception $e) {
-		RequestLogger::log('passkey_login', 'verify', false);
-		return LogicResult::error($e->getMessage());
-	}
-
 	// The vault-activation flip (docs/sealed_vault.md): a passkey never signs a
 	// vault holder in - password sign-in stays the second factor alongside it.
-	// verifyAuthentication() already established the session
-	// (SessionControl::store_session_variables()), so a rejection here must
-	// undo it rather than leave a live authenticated session behind.
-	if (UserEncryptionVault::loadForUser($user->key)) {
-		$_SESSION = array();
-		RequestLogger::log('passkey_login', 'verify', false, ['user_id' => $user->key]);
-		return LogicResult::error(
-			'This account signs in with a password - your vault requires it as a second factor. '
-			. 'Your passkey still works to confirm sensitive actions and unlock your vault.'
-		);
+	// Refused before the session opens, so the visitor's own session stays as it
+	// was: the password form on this same page, and the page to go on to.
+	$vault_holder = null;
+	$refuse = function (User $user) use (&$vault_holder): ?string {
+		if (!UserEncryptionVault::loadForUser($user->key)) {
+			return null;
+		}
+		$vault_holder = (int)$user->key;
+		return 'This account signs in with a password - your vault requires it as a second factor. '
+			. 'Your passkey still works to confirm sensitive actions and unlock your vault.';
+	};
+	try {
+		$service = new PasskeyService();
+		$user = $service->verifyAuthentication(json_encode($credential), $refuse);
+	} catch (Exception $e) {
+		RequestLogger::log('passkey_login', 'verify', false, $vault_holder !== null ? ['user_id' => $vault_holder] : []);
+		return LogicResult::error($e->getMessage());
 	}
 
 	Login::record($user->key, Login::LOGIN_FORM);

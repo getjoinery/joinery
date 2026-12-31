@@ -54,12 +54,13 @@ function vault_client_remove_wrapping_logic(array $input): LogicResult {
 		$exclude = $wrapping->get('uew_unlocker_type') === UserEncryptionWrapping::TYPE_PASSKEY
 			? (int)$wrapping->get('uew_pkc_passkey_credential_id') : null;
 		try {
-			VaultUnlock::assertWrappingDeleteSafe((int)$vault->key, $exclude, (int)$wrapping->key);
+			VaultUnlock::holdUnlockers($user_id, function () use ($vault, $exclude, $wrapping) {
+				VaultUnlock::assertWrappingDeleteSafe((int)$vault->key, $exclude, (int)$wrapping->key);
+				$wrapping->soft_delete();
+			});
 		} catch (RuntimeException $e) {
 			return LogicResult::error('This would leave your vault with no working unlocker. Add another passkey or keep at least 3 unused recovery keys first.');
 		}
-
-		$wrapping->soft_delete();
 	} catch (VaultClientCustodyException $e) {
 		return LogicResult::error($e->getMessage());
 	}

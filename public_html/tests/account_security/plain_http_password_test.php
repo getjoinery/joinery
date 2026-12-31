@@ -121,6 +121,7 @@ check($user->check_password('Chosen_on_https_1'), 'sign in on plain http');
 $session = SessionControl::get_instance();
 $_SESSION['usr_user_id'] = (int)$user->key;
 $_SESSION['loggedin'] = true;
+$_SESSION['session_generation'] = (int)(new User($user->key, true))->get('usr_session_generation');   // as every sign-in stamps it
 unset($_SESSION['force_password_change'], $_SESSION['password_exposed']);
 check(!$session->must_change_password(), 'on plain http, nothing is asked');
 check($session->navigation_gate_target('/profile') !== '/change-password-required', 'and the gate lets the page through');

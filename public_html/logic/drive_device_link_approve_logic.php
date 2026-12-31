@@ -26,6 +26,7 @@
  * on the SyncDevice row for that key — created here on the first handover,
  * reused after — and only the bound user may approve it.
  *
+ * @version 1.5 - refused to an administrator who is in the account through Log in as user
  * @version 1.4 - text cut to a length is cut between characters, never inside one
  * @version 1.3 - not gated on the Drive setting, so a site with end-to-end mail and Drive off can approve a phone.
  *   With Drive off an approval must hand over a vault other than Drive's: no link, and no credential, for less
@@ -43,6 +44,11 @@ function drive_device_link_approve_logic(array $input): LogicResult {
 	$session = SessionControl::get_instance();
 	$session->check_permission(0);
 	$user_id = (int)$session->get_user_id();
+
+	$refusal = ApiKey::visitorRefusal($user_id);
+	if ($refusal !== null) {
+		return LogicResult::error($refusal);
+	}
 
 	$code = (string)($input['code'] ?? '');
 	if (trim($code) === '') {

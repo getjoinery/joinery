@@ -44,6 +44,8 @@ function vault_unlock_passphrase_logic(array $input): LogicResult {
 	} catch (VaultStoreUnavailableException $e) {
 		return LogicResult::error($e->getMessage());
 	}
+	// Opened with something the account holds: a DNS account recovery waiting on it stops.
+	DnsRecovery::noteFactorProved((int)$user->key);
 	RequestLogger::log('vault_unlock_passphrase', 'verify', true, ['user_id' => $user->key]);
 
 	return LogicResult::render(['unlocked' => true]);

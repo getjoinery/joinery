@@ -14,6 +14,7 @@
  *
  * Exposed as POST /api/v1/action/dns_filtering/resolver_key_issue.
  *
+ * @version 1.2 - not in an account entered through Log in as user: the key would be that account's
  * @version 1.1 - the key belongs to the issuing admin
  * @version 1.0
  */
@@ -27,6 +28,10 @@ function resolver_key_issue_logic(array $input): LogicResult {
 	}
 
 	$owner = new User(SessionControl::get_instance()->get_user_id(), TRUE);
+	$refusal = ApiKey::visitorRefusal((int)$owner->key);
+	if ($refusal !== null) {
+		return LogicResult::error($refusal);
+	}
 	try {
 		$issued = DnsResolverAccess::issueKey($slot, $owner);
 	} catch (SystemDisplayableError $e) {

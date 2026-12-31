@@ -62,6 +62,7 @@
  * the purpose and the key's id, never to the kind
  * (specs/mail_apps_plugin.md § Core: app access).
  *
+ * @version 1.16.1 - accountRefusal() refuses a deleted account
  * @version 1.16.0 - authenticateProgram(): a page that speaks a program's own protocol signs its app password in; the key
  *                   checks are one function (checkKey()) for both ways in, and ask AppAccess::mayHave()
  * @version 1.15.3 - a wrong second-factor code counts for the account too (SecondFactorCode); accountRefusal() is asked
@@ -1062,7 +1063,8 @@ class ApiAuth {
 	 * password reset): an unconfirmed email is no reason against that one.
 	 */
 	public static function accountRefusal(User $user, bool $opens_session = true): ?array {
-		if (!$user->actions_allowed()) {
+		// A passkey is still on record for a deleted account, and proves itself.
+		if (!$user->actions_allowed() || $user->get('usr_delete_time')) {
 			return array('reason' => 'disabled');
 		}
 		// A machine account holds no session: its work goes through machine keys.

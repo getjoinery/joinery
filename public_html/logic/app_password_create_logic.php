@@ -15,6 +15,7 @@
  *
  * specs/mail_apps_plugin.md § Core: app access.
  *
+ * @version 1.3.0 - refused to an administrator who is in the account through Log in as user
  * @version 1.2.0 - a purpose may say who can have a password for it (AppAccess::mayHave)
  * @version 1.1.0 - a purpose a program links itself (AppAccess::linkPage) is refused here
  * @version 1.0.0
@@ -43,6 +44,12 @@ function app_password_create_logic(array $input): LogicResult {
 	}
 	if ($device_name === '') {
 		return LogicResult::error('Name the device this password is for, such as "Laptop".');
+	}
+
+	// Said before the confirmation, which is the account's own to give.
+	$refusal = ApiKey::visitorRefusal($user_id);
+	if ($refusal !== null) {
+		return LogicResult::error($refusal);
 	}
 
 	if ($session->step_up_outstanding(null, 300)) {

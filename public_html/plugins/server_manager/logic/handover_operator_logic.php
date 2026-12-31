@@ -12,6 +12,7 @@
  *
  * Superadmin only (floor 10), from the signed-in page only.
  *
+ * @version 1.2 - no code is made in an account entered through Log in as user: it is a key of that account
  * @version 1.1 - the check names a machine whose agent left, and one with no agent, as such
  * @version 1.0
  */
@@ -29,6 +30,10 @@ function handover_operator_logic(array $input): LogicResult {
 		switch ($do) {
 			case 'issue_code':
 				$user = new User((int)$session->get_user_id(), TRUE);
+				$refusal = ApiKey::visitorRefusal((int)$user->key);
+				if ($refusal !== null) {
+					return LogicResult::error($refusal);
+				}
 				return LogicResult::render(array('code' => ManagementHandover::issue_code($user),
 					'message' => 'Copy this code now; it is shown once and works for ' . ManagementHandover::CODE_HOURS . ' hours.'));
 

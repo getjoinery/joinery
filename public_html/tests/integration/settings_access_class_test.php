@@ -18,6 +18,7 @@
  *
  * Run: php tests/run.php test-db --filter=settings_access_class
  *
+ * @version 1.1 - the settings the sign-in protections hang on need a confirmation as well
  * @version 1.0
  */
 require_once(__DIR__ . '/../lib/harness.php');
@@ -113,6 +114,37 @@ $as(10);
 $write = SettingsWriter::write(array('smtp_host' => 'sac.example.com', 'email_test_recipient' => 'sac@example.com'), array('page' => 'settings_access_class_test'));
 check($write['errors'] === array() && $stored('smtp_host') === 'sac.example.com' && $stored('email_test_recipient') === 'sac@example.com', 'a level 10 saves them', json_encode($write));
 check(strpos($draw('smtp_host'), ' disabled') === false, 'and is drawn an open field');
+
+// ---------------------------------------------------------------------------
+section('A setting the sign-in protections hang on is confirmed too');
+
+$guards = array('passkeys_enabled', 'webDir', 'totp_require_admins', 'dns_recovery', 'passkey_android_apps');
+$bare = array_filter($guards, function ($n) use ($marked) { return !SettingsDeclarations::needsStepUp($n) || !in_array($n, $marked, true); });
+check($bare === array(), 'each is declared so, and needs level 10', implode(', ', $bare));
+if (session_id() === '') @session_start();
+Access::$check_cli_persons = true;
+$as(10);
+$boss = new User($people[10], TRUE);
+$boss->enable_totp('JBSWY3DPEHPK3PXP');
+$was = (string)$stored('passkeys_enabled');
+$name_was = (string)$stored('site_name');
+$site_name = 'Set Class ' . bin2hex(random_bytes(3));
+// These are written to the test database, so they are put back in it.
+harness_defer(function () use ($was, $name_was) {
+	Setting::put('passkeys_enabled', $was);
+	Setting::put('site_name', $name_was);
+});
+$to = $was === '1' ? '0' : '1';
+$write = SettingsWriter::write(array('passkeys_enabled' => $to, 'site_name' => $site_name), array('page' => 'settings_access_class_test'));
+check(!empty($write['step_up_required']) && $stored('passkeys_enabled') === $was && $stored('site_name') !== $site_name,
+	'unconfirmed, nothing on the page is saved', json_encode($write));
+check(SettingsWriter::typed('site_name') === $site_name, 'and what was typed is kept');
+$write = SettingsWriter::write(array('passkeys_enabled' => $was, 'site_name' => $site_name), array('page' => 'settings_access_class_test'));
+check($write['errors'] === array() && $stored('site_name') === $site_name, 'a page that posts it unchanged is not asked', json_encode($write));
+SessionControl::get_instance()->stamp_second_factor();
+$write = SettingsWriter::write(array('passkeys_enabled' => $to), array('page' => 'settings_access_class_test'));
+check($write['errors'] === array() && $stored('passkeys_enabled') === $to, 'confirmed, it changes', json_encode($write));
+
 $_SESSION = array();
 $write = SettingsWriter::write(array('smtp_host' => 'sac2.example.com'), array('page' => 'settings_access_class_test'));
 check($write['errors'] === array() && $stored('smtp_host') === 'sac2.example.com', 'a command-line run is the server\'s own');

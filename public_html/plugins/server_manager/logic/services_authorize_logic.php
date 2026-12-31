@@ -17,6 +17,10 @@
  * crafted link cannot send a code elsewhere; the site checks the state and
  * its own origin again on landing.
  *
+ * An administrator in the account through Log in as user links nothing to it:
+ * the site's key would act as the account long after the visit.
+ *
+ * @version 1.3 - no site is linked to an account entered through Log in as user
  * @version 1.2 - a link without the proof's hash makes no key
  * @version 1.1 - a one-time code in the address, not the key
  * @version 1.0
@@ -57,6 +61,9 @@ function services_authorize_logic(array $input): LogicResult {
 
 	$user = $user_id ? new User($user_id, TRUE) : null;
 	$account = $user && $user->key ? (string)$user->get('usr_email') : '';
+	if ($problem === '') {
+		$problem = (string)ApiKey::visitorRefusal($user_id);
+	}
 
 	if ($is_post && $problem === '') {
 		$formwriter = new FormWriterV2HTML5('services_authorize');

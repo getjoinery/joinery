@@ -43,6 +43,7 @@ class UserEncryptionWrappingException extends SystemBaseException {}
  * in it (`uew_code_index`): one code makes a wrapping on the account vault
  * and one on the root vault, and using it spends both together.
  *
+ * @version 1.8 - passkey_works(): whether the passkey behind a wrapping can still answer at this address
  * @version 1.7 - display_label(): a passkey's unlocker shows the passkey's own name
  * @version 1.6 - soft_delete() scrubs a passphrase wrapping: a removed passphrase leaves no blob to guess against
  * @version 1.5 - access_owner_is(): a wrapping is its vault owner's, so a member enrols and stores their own unlockers
@@ -186,6 +187,18 @@ class UserEncryptionWrapping extends SystemBase {
 			}
 		}
 		return $this->get('uew_label');
+	}
+
+	/**
+	 * Whether this is a passkey's wrapping and that passkey can still answer
+	 * here: not removed, and not made for another address (Passkey::works_here()).
+	 */
+	public function passkey_works(): bool {
+		if ($this->get('uew_unlocker_type') !== self::TYPE_PASSKEY) {
+			return false;
+		}
+		$passkey = new Passkey((int)$this->get('uew_pkc_passkey_credential_id'), TRUE);
+		return $passkey->key && !$passkey->get('pkc_delete_time') && $passkey->works_here();
 	}
 
 	/**

@@ -110,6 +110,8 @@ class DisplayMessage {
 }
 
 /**
+ * @version 1.51 - end_other_sessions() keeps the browser whose own page asked for it through the API, and never one the
+ *   account's sign-outs had already ended
  * @version 1.50 - the recovery gate comes before the setup wizard, which cannot set up the app it asks for
  * @version 1.49 - set_api_user() moves the person behind the request (get_user_id(TRUE)) with the account it runs as
  * @version 1.48 - a staff session used from another network is signed out before it answers (end_staff_session_elsewhere())
@@ -1598,9 +1600,16 @@ class SessionControl{
 	 * other browser session at its next request (the account's session
 	 * generation moves on past theirs, validate_account_standing()), and every
 	 * remembered device but this one. A website session making the change for
-	 * its own account keeps going; through the API, the change ends every
-	 * session, the caller's included, as it ends every API session key. Called
-	 * by User::save(); a silent rehash at sign-in is not a change.
+	 * its own account keeps going, and so does a page of it that asks through
+	 * the API with the browser's own session, held open (auth.session_write);
+	 * a change made with an API key ends every session, as it ends every API
+	 * session key. Called by User::save(), and when a passkey is removed with
+	 * everything else signed out; a silent rehash at sign-in is not a change.
+	 *
+	 * This browser is kept only while it is still signed in: one that another
+	 * sign-out ended after its request began (the owner changed the password
+	 * meanwhile) has an older generation, and is neither stamped anew nor
+	 * remembered. Decided in the statement that moves the generation on.
 	 *
 	 * With $keep_this_device false (the change replaced a password that
 	 * crossed plain http), this browser's remembered device goes too and its
@@ -1611,29 +1620,28 @@ class SessionControl{
 		if (!$user->key) {
 			return;
 		}
-		$here = !$this->is_api_context() && session_status() === PHP_SESSION_ACTIVE
+		$own_session = !$this->is_api_context() || ($this->get_api_key_id() === null
+			&& (int)($this->_api_original_session['usr_user_id'] ?? 0) === (int)$user->key);
+		$here = $own_session && session_status() === PHP_SESSION_ACTIVE
 			&& !empty($_SESSION['loggedin']) && (int)($_SESSION['usr_user_id'] ?? 0) === (int)$user->key;
 		$keep_hash = ($here && $keep_this_device && preg_match('/^[0-9a-f]{64}$/', (string)($_COOKIE['tt'] ?? '')))
 			? hash('sha256', (string)$_COOKIE['tt']) : null;
-		$tokens = $user->get('usr_remember_tokens');
-		if (is_string($tokens)) {
-			$tokens = json_decode($tokens, true);
-		}
-		$kept = array();
-		foreach (is_array($tokens) ? $tokens : array() as $token) {
-			if ($keep_hash !== null && hash_equals($keep_hash, (string)($token['hash'] ?? ''))) {
-				$kept[] = $token;
-			}
-		}
-		$kept_json = $kept ? json_encode($kept) : null;
+		$own_generation = $here ? (int)($_SESSION['session_generation'] ?? 0) : -1;
 		try {
 			$q = DbConnector::get_instance()->get_db_link()->prepare(
-				'UPDATE usr_users SET usr_session_generation = COALESCE(usr_session_generation, 0) + 1,
-				        usr_remember_tokens = :tokens
-				  WHERE usr_user_id = :id RETURNING usr_session_generation');
-			$q->execute(array(':tokens' => $kept_json, ':id' => (int)$user->key));
+				"UPDATE usr_users SET usr_session_generation = COALESCE(usr_session_generation, 0) + 1,
+				        usr_remember_tokens = CASE WHEN COALESCE(usr_session_generation, 0) = :own THEN
+				            (SELECT jsonb_agg(e) FROM jsonb_array_elements(
+				                CASE WHEN jsonb_typeof(usr_remember_tokens) = 'array' THEN usr_remember_tokens ELSE '[]'::jsonb END) e
+				              WHERE e->>'hash' = :keep)
+				        END
+				  WHERE usr_user_id = :id RETURNING usr_session_generation, usr_remember_tokens");
+			$q->execute(array(':own' => $own_generation, ':keep' => (string)$keep_hash, ':id' => (int)$user->key));
 			self::forget_user((int)$user->key);
-			$generation = (int)$q->fetchColumn();
+			$row = $q->fetch(PDO::FETCH_ASSOC);
+			$generation = (int)($row['usr_session_generation'] ?? 0);
+			$kept_json = $row['usr_remember_tokens'] ?? null;
+			$here = $here && $own_generation === $generation - 1;
 		} catch (\Throwable $e) {
 			error_log('end_other_sessions: user ' . $user->key . ': ' . $e->getMessage());
 			return;

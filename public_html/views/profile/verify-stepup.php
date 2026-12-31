@@ -3,6 +3,7 @@
      * Second-factor step-up page. The visitor is always signed in, so it uses
      * the member page layout (site header and menu), not the bare sign-in card.
      *
+     * @version 1.6 - a recovery's review says that only a passkey answers it
      * @version 1.5 - a vault recovery code confirms too; says what a key that "doesn't look familiar" means
      * @version 1.4 - names the passkeys that can answer, and says what to do when they are lost
      * @version 1.3 - an account whose keys can only be touched is led to an authenticator app
@@ -43,6 +44,8 @@
         <?php if (!empty($touch_only)) { ?>
         <p><?php echo htmlspecialchars(Passkey::TOUCH_ONLY_WORDS . ' '
             . (!empty($touch_only_app) ? Passkey::TOUCH_ONLY_APP : (empty($recovery_codes) ? Passkey::TOUCH_ONLY_ADMIN : ''))); ?></p>
+        <?php } elseif (!empty($for_review)) { ?>
+        <p>Only a passkey this account had before the recovery can confirm this. An authenticator code or a newer passkey can't.</p>
         <?php } else { ?>
         <p>This is a sensitive change, so please re-confirm your identity with your second factor.</p>
         <?php } ?>

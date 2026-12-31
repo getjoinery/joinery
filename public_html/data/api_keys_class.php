@@ -104,6 +104,18 @@ public static function GenerateKey($key) {
 	}
 
 	/**
+	 * Why nothing that lasts may be made here for account $user_id, or null.
+	 * An administrator in the account through Log in as user is there for the
+	 * visit: an app password, a linked device or an API key of the account's
+	 * would let them back in after it, and what it did would be recorded as the
+	 * account's own doing.
+	 */
+	public static function visitorRefusal(int $user_id): ?string {
+		return Access::person($user_id) === $user_id ? null
+			: 'Only the person whose account this is can do that. You are signed in as them through Log in as user.';
+	}
+
+	/**
 	 * Mint a session key for a user who has just proven their identity
 	 * (POST /api/v1/auth/login). Returns the saved ApiKey and the secret
 	 * plaintext — the only time the plaintext ever exists outside the client.
@@ -148,7 +160,8 @@ public static function GenerateKey($key) {
 	 *
 	 * The caller has already confirmed the person (browser session + step-up);
 	 * this only refuses a purpose no active plugin declares, the same way
-	 * Setting::put() refuses an undeclared name.
+	 * Setting::put() refuses an undeclared name, and a visitor through Log in
+	 * as user (visitorRefusal()).
 	 *
 	 * @return array ['api_key' => ApiKey, 'password' => string]
 	 * @throws ApiKeyException
@@ -159,6 +172,10 @@ public static function GenerateKey($key) {
 		}
 		if (!AppAccess::isAvailable($purpose)) {
 			throw new ApiKeyException(AppAccess::label($purpose) . ' are turned off on this site.');
+		}
+		$refusal = self::visitorRefusal($user_id);
+		if ($refusal !== null) {
+			throw new ApiKeyException($refusal);
 		}
 		$owner = new User($user_id, TRUE);
 		if (!$owner->key || !AppAccess::mayHave($purpose, (int)$owner->get('usr_permission'))) {

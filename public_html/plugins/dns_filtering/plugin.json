@@ -1,9 +1,10 @@
 {
     "name": "DNS Filtering",
-    "version": "0.9.13",
+    "version": "0.9.14",
     "security_fixes": {
         "0.9.11": "The AI is told that a device's type and time zone are its owner's words.",
-        "0.9.13": "A member's DNS history takes level 8 to read, and emptying it is written down."
+        "0.9.13": "A member's DNS history takes level 8 to read, and emptying it is written down.",
+        "0.9.14": "An administrator in another administrator's account through Log in as user can no longer make a DNS server key in its name."
     },
     "depends": { "store": ">=1.0.0" },
     "description": "Self-hosted DNS filtering service with per-device filtering profiles",

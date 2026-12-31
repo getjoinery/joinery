@@ -8,6 +8,7 @@
  * so the session establishment, remember-me cookie, trusted-device cookie, and
  * pending-state teardown are defined once.
  *
+ * @version 1.8 - a confirmation the second factor gave at sign-in follows the session to its new id; a deleted account is not vouched for
  * @version 1.7 - with no page asked for, a member lands where RouteHelper::memberHomepage() says
  * @version 1.6 - owesFactor(): a sign-in during the days after a DNS account recovery is not asked the factor the
  *   account still holds (DnsRecovery::factorWaived()); with $always it still is
@@ -47,7 +48,9 @@ class Login2fa {
 			$_SESSION['totp_pending_return'], $_SESSION['totp_pending_expires'],
 			$_SESSION['totp_pending_from_cookie']);
 
+		$session_was = (string)session_id();
 		$session->store_session_variables($user);
+		PasskeyService::carryStepUp($session_was, $user);
 		$session->mark_known_device($user);
 		Login::record($user->key, Login::LOGIN_FORM);
 
@@ -75,7 +78,7 @@ class Login2fa {
 	 * comes from an address the account allows.
 	 */
 	public static function mayBeVouched(User $user): bool {
-		return $user->actions_allowed() && !$user->is_machine_account()
+		return $user->actions_allowed() && !$user->get('usr_delete_time') && !$user->is_machine_account()
 			&& $user->is_ip_allowed((string)SessionControl::get_client_ip(true));
 	}
 

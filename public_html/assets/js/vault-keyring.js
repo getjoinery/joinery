@@ -23,6 +23,7 @@
  * (assets/js/passkeys.js), joineryApi (assets/js/joinery-api.js), and for
  * ensureUnlocked() JoineryModal (assets/js/base.js).
  *
+ * @version 1.17 - sendCodes(): new recovery codes are shown even when the server's answer to them was lost
  * @version 1.16 - a second touch for the root asks only the passkey that just answered; the root learns a passkey that
  *   returns one output at a time
  * @version 1.15 - tryProve(): a server that will not make a challenge stops the change, loudly (a site
@@ -972,6 +973,36 @@ window.VaultKeyring = (function () {
 		return out;
 	}
 
+	var CODES_UNCONFIRMED = 'The connection dropped before the site answered, so it is not certain that these codes were stored. '
+		+ 'Save them anyway, and keep your old ones too until you have unlocked your vault again. ';
+
+	/**
+	 * Send a request that stores the code set setId and retires the old codes.
+	 * A lost answer (the connection dropped, a proxy gave up) does not say the
+	 * codes were not stored, and codes nobody has seen would be all that is
+	 * left: so the server is asked which set it holds. Resolves the answer, or
+	 * { answer_lost: true } when the set is there; with unconfirmed too when
+	 * the server could not be asked. Rejects when it was refused or not stored.
+	 */
+	async function sendCodes(setId, send, wait) {
+		try {
+			return await send();
+		} catch (e) {
+			if (e && (e.signedOut || (e.status >= 400 && e.status < 500 && e.status !== 408))) throw e;
+			var asked = false;
+			for (var i = 0; i < 4; i++) {
+				await new Promise(function (r) { setTimeout(r, wait === undefined ? 2000 : wait); });
+				try {
+					var now = await api('vault_status', {});
+					asked = true;
+					if (now && now.root && now.root.code_set === setId) return { answer_lost: true };
+				} catch (e2) { /* still cut off: ask again */ }
+			}
+			if (asked) throw e;
+			return { answer_lost: true, unconfirmed: true };
+		}
+	}
+
 	function freshWrap(secretBytes) {
 		return function (kek, type, credentialId) {
 			return VaultCrypto.wrapSecretKey(secretBytes, kek, rootAd(type, credentialId));
@@ -1106,7 +1137,9 @@ window.VaultKeyring = (function () {
 			body.root = made.payload;
 			codes = set.codes;
 		}
-		var res = await api('vault_unlock_passkey', body);
+		var res = !made ? await api('vault_unlock_passkey', body)
+			: await sendCodes(body.adopt_code_set.id, function () { return api('vault_unlock_passkey', body); });
+		if (res && res.answer_lost) { res.code_set_adopted = true; }
 		// The server adopts only when it can (not during an unfinished
 		// rotation): otherwise the codes and the root made here were not kept.
 		if (made && !(res && res.code_set_adopted)) {
@@ -1217,9 +1250,12 @@ window.VaultKeyring = (function () {
 		if (opts.passphrase) {
 			var k = await VaultCrypto.passphraseKeks(opts.passphrase, fresh.salt, fresh.kdfParams);
 			var made = await rootPayload(fresh, set, { phraseRootKek: k.root });
-			var result = await api('vault_setup_passphrase', { acknowledged: 1,
-				passphrase_kek: VaultCrypto.b64urlEncode(k.account), code_set: set.post, root: made.payload });
+			var phraseKek = VaultCrypto.b64urlEncode(k.account);
 			k.account.fill(0);
+			var result = await sendCodes(set.post.id, function () {
+				return api('vault_setup_passphrase', { acknowledged: 1,
+					passphrase_kek: phraseKek, code_set: set.post, root: made.payload });
+			});
 			return { result: result, codes: set.codes, rootSession: made.session };
 		}
 		var opt = await api('vault_setup_options', { with_root: 1 });
@@ -1234,7 +1270,9 @@ window.VaultKeyring = (function () {
 		var credentialId = derived.response.rawId || derived.response.id;
 		var secondKek = derived.secondOutput ? await prfKek(derived.secondOutput) : (await rootPasskeyKek(credentialId)).kek;
 		var madeP = await rootPayload(fresh, set, { passkey: { credentialId: credentialId, kek: secondKek } });
-		var res = await api('vault_setup_verify', { acknowledged: 1, credential: derived.response, code_set: set.post, root: madeP.payload });
+		var res = await sendCodes(set.post.id, function () {
+			return api('vault_setup_verify', { acknowledged: 1, credential: derived.response, code_set: set.post, root: madeP.payload });
+		});
 		return { result: res, codes: set.codes, rootSession: madeP.session };
 	}
 
@@ -1296,6 +1334,8 @@ window.VaultKeyring = (function () {
 		// the one vault
 		ROOT: ROOT,
 		makeCodeSet: makeCodeSet,
+		sendCodes: sendCodes,
+		CODES_UNCONFIRMED: CODES_UNCONFIRMED,
 		openRoot: openRoot,
 		openThroughRoot: openThroughRoot,
 		contentSession: contentSession,

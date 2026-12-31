@@ -94,6 +94,7 @@ before declarations are loadable.
 | `secret` | A credential: never emits its stored value; a stored one is a locked field with Reset (see Credentials below). |
 | `vault_gated` | Changing it requires an open vault unlock window. |
 | `access_class` | A class of `permissions.json` whose write level a change needs, on top of the page's own. `keys` (10) for a setting that says where a stored credential, or the site's mail, is sent: a server address, the email service, the address test mail is redirected to. `SettingsWriter` refuses a change below it, and the field is drawn locked. |
+| `step_up` | A change is confirmed with the person's [second factor](account_security.md). For a setting the sign-in protections of every account hang on: whether passkeys work, the site's address, whether administrators must have a second factor, recovery through DNS. `SettingsWriter` saves nothing until the confirmation is there, keeps what was typed, and says where to confirm. |
 | `managed` | Machine-written. Never rendered on a form. Mutually exclusive with `label`. |
 | `rows` | Rows for a `textarea`. |
 | `helptext` | Explanation shown under the field. |

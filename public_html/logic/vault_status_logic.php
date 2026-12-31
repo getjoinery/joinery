@@ -58,7 +58,7 @@ function vault_status_logic(array $input): LogicResult {
 		if ($type === UserEncryptionWrapping::TYPE_RECOVERY && !$w->get('uew_is_used')) {
 			$unused_recovery++;
 		}
-		if ($type === UserEncryptionWrapping::TYPE_PASSKEY) {
+		if ($w->passkey_works()) {
 			$passkey_count++;
 		}
 		if ($type === UserEncryptionWrapping::TYPE_PASSPHRASE) {
@@ -93,6 +93,7 @@ function vault_status_logic(array $input): LogicResult {
 	]);
 }
 
+// @version 1.6 - passkey_wrapping_count leaves out a passkey made for another address
 // @version 1.5 - an unlocker is named by its passkey's present name (display_label())
 // @version 1.4 - step_up_outstanding before the vault exists too, so a passphrase setup asks for the step-up before the phrase
 // @version 1.3 - step_up_outstanding: the page confirms the step-up before an action's own ceremonies, not after them

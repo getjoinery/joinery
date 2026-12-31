@@ -18,6 +18,7 @@
  *                it refuses a stranger alike for a name that exists and one
  *                that does not.
  *
+ * @version 1.1 - refusalWords(): every page says the same about a refused code
  * @version 1.0
  */
 final class SecondFactorCode {
@@ -51,6 +52,22 @@ final class SecondFactorCode {
 
 	/** What a page says when the account's own count is full (ACCOUNT). */
 	const ACCOUNT_LIMITED = 'Too many wrong codes for this account. Please wait 15 minutes and try again.';
+
+	/** What a page says for check()'s reason. */
+	public static function refusalWords(string $reason): string {
+		switch ($reason) {
+			case 'limited':
+				return 'Too many attempts. Please wait 5 minutes and try again.';
+			case 'limited_account':
+				return self::ACCOUNT_LIMITED;
+			case 'format':
+				return 'Please enter a 6-digit code from your authenticator app, or an 8-character backup code.';
+			case 'used':
+				return 'That code was already used. Wait for the next code in your app and enter that one.';
+			default:
+				return 'That code did not match. Please try again.';
+		}
+	}
 
 	/**
 	 * Check $submitted, as typed, for $user at one of the DOORS.

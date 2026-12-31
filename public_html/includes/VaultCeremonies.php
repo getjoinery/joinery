@@ -30,6 +30,8 @@
  * unlock. A code set's wrappings carry its id and each code's index, and a
  * code used here spends its root-vault twin in the same statement.
  *
+ * @version 1.18 - a rotation that lost a race to another one stops before it touches anything; opening with a recovery code
+ *   stops a waiting DNS account recovery; the last code is never spent as a confirmation, whatever kind of set it is from
  * @version 1.17 - confirmWithUnlocker(): the passkey answer that opens the vault for a change also confirms it is the person
  * @version 1.16 - confirmWithRecoveryKek(): a recovery code confirms a signed-in person, and opens nothing
  * @version 1.15 - an unlocker is named by its passkey's present name (display_label())
@@ -167,8 +169,8 @@ class VaultCeremonies {
 	 *
 	 * $passphrase_kek is the account half of the passphrase's KEK (raw, or ''
 	 * for none) and $code_set a browser-made set (codeSet()): the codes and the
-	 * phrase themselves never reach this server, and the person already has
-	 * the codes on screen. $root is the root vault the browser made beside it
+	 * phrase themselves never reach this server; the browser shows the codes
+	 * once this has stored them (VaultKeyring.sendCodes()). $root is the root vault the browser made beside it
 	 * (VaultClientCustody::createVault()'s input), created in the same
 	 * transaction with the same codes, so no account exists with codes that
 	 * open one half only (specs/one_vault_experience.md § R6).
@@ -332,6 +334,13 @@ class VaultCeremonies {
 
 	private function rotateLocked(User $user, UserEncryptionVault $vault, int $passkey_credential_id, ?string $passkey_label,
 			string $kek, string $passphrase_kek, array $code_set, array $root_unlockers, bool $open_window): array {
+		// Read again under the lock: another rotation may have finished since the
+		// caller read the row, and by the old number every unlocker of the new
+		// key would look like a leftover to clear away below.
+		$now = new UserEncryptionVault((int)$vault->key, TRUE);
+		if ((int)$now->get('uev_key_generation') !== (int)$vault->get('uev_key_generation')) {
+			throw new VaultCeremonyException('Your vault key was just changed in another window. Reload the page before you change it again.');
+		}
 		$this->assertEveryResealerPresent();
 		if ($passphrase_kek !== '' && !VaultClientCustody::passphraseAllowed((int)$user->key)) {
 			// specs/one_vault_experience.md § R8
@@ -528,9 +537,9 @@ class VaultCeremonies {
 	 * Completion mode: the vault row already advertises the current
 	 * generation (persisted durably by the interrupted attempt); what remains
 	 * is the drain and retirement. No new keypair, no new wrappings, no salt
-	 * change. The current generation's recovery codes exist but were never
-	 * shown to the user (the interrupted attempt errored before displaying
-	 * them), so the response recommends regenerating codes.
+	 * change. The current generation's recovery codes were made by the
+	 * interrupted attempt and may not have been saved, so the response
+	 * recommends regenerating codes.
 	 */
 	private function completePendingRotation(User $user, UserEncryptionVault $vault, array $live_wrappings,
 			VaultKey $old_key, int $old_generation, int $current_generation,
@@ -543,8 +552,15 @@ class VaultCeremonies {
 		foreach ($live_wrappings as $wrapping) {
 			if ($wrapping->get('uew_unlocker_type') === UserEncryptionWrapping::TYPE_PASSKEY
 					&& (int)$wrapping->get('uew_key_generation') === $current_generation) {
-				$has_current[(int)$wrapping->get('uew_pkc_passkey_credential_id')] = true;
+				$has_current[(int)$wrapping->get('uew_pkc_passkey_credential_id')] = $wrapping->display_label();
 			}
+		}
+		// Finishing retires the old key, the only one this passkey opens. While
+		// a passkey that opens the new one is there to finish with, that one has
+		// to: otherwise the way in left is codes the person may not have saved.
+		if ($has_current && !isset($has_current[$passkey_credential_id])) {
+			throw new VaultCeremonyException('Your last key rotation stopped before it finished, and this passkey does not open the new key yet. '
+				. 'Finish it with "' . implode('" or "', $has_current) . '", then add this passkey again. Nothing was changed.');
 		}
 		$dropped_passkeys = [];
 		foreach ($live_wrappings as $wrapping) {
@@ -589,8 +605,8 @@ class VaultCeremonies {
 		// interrupted attempt) opens with the same PRF output, putting the
 		// current key in hand for the window and an optional passphrase
 		// re-enrollment — one open, with the phrase's wrapping in its wrap list.
-		// A credential without one (the retry used a different passkey)
-		// completes the drain fine — it just can't open the window.
+		// A credential without one finishes only when no passkey has one (the
+		// check above), and cannot open the window.
 		$current_wrapping = null;
 		foreach ($live_wrappings as $wrapping) {
 			if ($wrapping->get('uew_unlocker_type') === UserEncryptionWrapping::TYPE_PASSKEY
@@ -952,6 +968,8 @@ class VaultCeremonies {
 		UserEncryptionVault::stampRecovery((int)$user->key);
 		require_once(PathHelper::getIncludePath('includes/VaultClientCustody.php'));
 		VaultClientCustody::forgetDevices((int)$user->key);
+		// Opened with something the account holds: a DNS account recovery waiting on it stops.
+		DnsRecovery::noteFactorProved((int)$user->key);
 		if ($open_window) {
 			try {
 				VaultUnlock::arm($user->key, $key, UserEncryptionVault::SCOPE_USER, null, VaultAudit::VIA_RECOVERY);
@@ -1007,7 +1025,7 @@ class VaultCeremonies {
 				WHERE uew_uev_user_encryption_vault_id = ? AND uew_unlocker_type = ? AND uew_is_used = FALSE
 				  AND uew_delete_time IS NULL ORDER BY uew_user_encryption_wrapping_id FOR UPDATE')
 				->execute(array((int)$vault->key, UserEncryptionWrapping::TYPE_RECOVERY));
-			if (self::codesLeft($user) === 1) {
+			if (self::codesLeft($user) <= 1) {
 				throw new VaultCeremonyException(self::LAST_CODE_WORDS);
 			}
 			$probe = $this->probeRecoveryKek($vault, $kek, 'Recovery code confirmation');

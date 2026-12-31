@@ -26,7 +26,7 @@ function vault_rotate_options_logic(array $input): LogicResult {
 	// instead of minting one over credentials that open nothing.
 	if (!VaultUnlock::hasPasskeyRoute((int)$user->key, UserEncryptionVault::SCOPE_USER)) {
 		return LogicResult::error(
-			'Rotation needs a passkey that unlocks your vault, and none does yet. Unlock with your passphrase, add a passkey from your security page, then rotate.',
+			'Rotation needs a passkey that unlocks your vault, and none does yet. Unlock with your passphrase or a recovery code, add a passkey from your security page, then rotate.',
 			['no_passkey_route' => true]
 		);
 	}

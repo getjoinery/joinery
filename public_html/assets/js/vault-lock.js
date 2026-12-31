@@ -44,6 +44,8 @@
  * browser-held vault is open. It follows 'joinery:vault-scope-unlocked' /
  * 'joinery:vault-scope-locked' for those.
  *
+ * @version 2.9 - Unlock says so before the last recovery code is spent; codes whose answer was lost are marked as
+ *   uncertain; a Lock that failed says it failed
  * @version 2.8 - confirmWithPasskey(): one touch confirms a sensitive change and opens the vault for it
  * @version 2.7 - collectUnlocker() says what happens without one, where the enrolment goes on, and offers Skip
  * @version 2.6 - unlock() resolves once the root has learned the passkey, so a page redrawn after it shows that; the
@@ -164,6 +166,13 @@
 				res = p.res;
 				root = p.rootSession;
 			} else {
+				// Each way of adding a way in wants one of its own beside it, so an
+				// open vault does not help somebody whose last code opened it.
+				if (status.unused_recovery_code_count === 1 && !status.has_passphrase && !await JoineryModal.confirmAsync(
+						'This is your last recovery code, and unlocking uses it up. If you still have a passkey that opens your vault, go on. '
+						+ 'If you have lost it, stop here: after this nothing could open your vault again. Use the code on your Security page '
+						+ 'instead, to make new recovery codes or to activate a new passkey.',
+						{ confirmLabel: 'Unlock anyway', cancelLabel: 'Stop' })) { return false; }
 				var code = await JoineryModal.promptAsync('Enter a recovery code. The code is used up by this:',
 					{ confirmLabel: 'Unlock', confirmStyle: 'primary' });
 				if (!code) { return false; }
@@ -189,7 +198,7 @@
 			render();
 			if (codes) {
 				await VaultKeyring.showRecoveryCodes(VaultKeyring.ROOT, 'vault', codes,
-					'Your vault has new recovery codes: one set now opens all of it, including end-to-end content. '
+					(res.unconfirmed ? VaultKeyring.CODES_UNCONFIRMED : '') + 'Your vault has new recovery codes: one set now opens all of it, including end-to-end content. '
 					+ 'Your old codes no longer work. This is the only time these are shown. Download them, or copy them somewhere safe and type the last one below.');
 			}
 			if (res && res.passphrase_removed) {
@@ -381,7 +390,18 @@
 	// browser holds, and announce it.
 	async function lock() {
 		if (window.JoinerySealed) { JoinerySealed.lockAll(); }
-		try { await api('vault_lock', {}); } catch (e) { /* window may already be gone */ }
+		try {
+			await api('vault_lock', {});
+		} catch (e) {
+			// Signed out: the window went with the session. Anything else: it may
+			// still be open there, and the chip must not say otherwise.
+			if (!(e && (e.signedOut || e.status === 401))) {
+				render();
+				JoineryModal.alert('The site could not be reached, so your vault may still be open. Try Lock again. It closes by itself after '
+					+ idleMinutes + ' minutes without use.');
+				return;
+			}
+		}
 		setState('locked');
 		hidePopover();
 		document.dispatchEvent(new CustomEvent('joinery:vault-locked'));

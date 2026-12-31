@@ -25,6 +25,10 @@
  * for the same reason. RP ID/origin come from the site's own domain
  * (LibraryFunctions::get_absolute_url()) - no separate setting.
  *
+ * @version 1.30 - refuseTouchAlone(): the one refusal of a bare touch, for a sign-in and for a password reset; a sign-in
+ *   may be refused before its session opens (verifyAuthentication($refuse)); removals run one at a time per account; a
+ *   challenge is taken by one request only; the site's address is compared in lower case; a confirmation given at
+ *   sign-in follows the session to its new id (carryStepUp())
  * @version 1.29 - getRegistrationOptions() can ask the creation for the root vault's secret too, which the browser keeps
  * @version 1.28 - a passkey whose address was not recorded gets it when it answers here; getStepUpOptions() can ask for one passkey
  * @version 1.27 - a vault secret made at creation without verifying the person is dropped
@@ -197,7 +201,8 @@ class PasskeyService {
 		require_once(PathHelper::getIncludePath('data/users_class.php'));
 
 		$settings = Globalvars::get_instance();
-		$this->origin = LibraryFunctions::get_absolute_url();
+		// Lower case, as every browser sends it: the library compares it letter by letter.
+		$this->origin = strtolower(LibraryFunctions::get_absolute_url());
 		$this->rp_id = parse_url($this->origin, PHP_URL_HOST);
 		$this->rp_name = $settings->get_setting('site_name') ?: 'Joinery';
 
@@ -518,6 +523,23 @@ class PasskeyService {
 	}
 
 	/**
+	 * Refuse the last sign-in answer on this object if it was only a touch: a
+	 * touch says that somebody holds the key, not who. A key that can give no
+	 * more is told $instead; any other is asked again, and that next ceremony
+	 * requires its PIN, fingerprint or face.
+	 */
+	public function refuseTouchAlone(string $instead): void {
+		if ($this->answer_verified) {
+			return;
+		}
+		if ($this->answered_by_touch_only) {
+			throw new PasskeyException(Passkey::TOUCH_ONLY_WORDS . ' ' . $instead);
+		}
+		$this->_keepRow(self::MUST_VERIFY_KIND, 'authenticate', self::MUST_VERIFY_SECONDS);
+		throw new PasskeyException(self::VERIFY_AGAIN);
+	}
+
+	/**
 	 * The passkey sign-in on the website: the assertion, then the account
 	 * checks a password sign-in makes, then the session.
 	 *
@@ -527,14 +549,15 @@ class PasskeyService {
 	 * (getSecondFactorOptions()); any other is asked again, to verify its
 	 * person. With no password on the account the touch is all there is.
 	 */
-	public function verifyAuthentication(string $client_response_json): User {
+	public function verifyAuthentication(string $client_response_json, ?callable $refuse = null): User {
 		$user = $this->verifyAccount($client_response_json, true);
-		if (!$this->answer_verified && (string)$user->get('usr_password') !== '') {
-			if ($this->answered_by_touch_only) {
-				throw new PasskeyException(Passkey::TOUCH_ONLY_WORDS . ' Sign in with your password, then touch your key.');
-			}
-			$this->_keepRow(self::MUST_VERIFY_KIND, 'authenticate', self::MUST_VERIFY_SECONDS);
-			throw new PasskeyException(self::VERIFY_AGAIN);
+		// With no password a key that can only be touched is all the account has.
+		if ((string)$user->get('usr_password') !== '' || !$this->answered_by_touch_only) {
+			$this->refuseTouchAlone('Sign in with your password, then touch your key.');
+		}
+		$refusal = $refuse !== null ? $refuse($user) : null;
+		if ($refusal !== null) {
+			throw new PasskeyException($refusal);
 		}
 
 		SessionControl::get_instance()->store_session_variables($user);
@@ -648,6 +671,23 @@ class PasskeyService {
 			$this->_keepRow('stepup', (string)(int)$user->key, self::STEPUP_MARKER_TTL_SECONDS);
 		}
 		return $verified;
+	}
+
+	/**
+	 * A sign-in changes the session's id. A step-up its second factor marked
+	 * (verifySecondFactor()) was marked under the id before, so it moves along.
+	 */
+	public static function carryStepUp(string $from_session_id, User $user): void {
+		$to = (string)session_id();
+		if ($from_session_id === '' || $to === '' || $to === $from_session_id || !$user->key) {
+			return;
+		}
+		foreach (new MultiPasskeyCeremony(['session_id' => $from_session_id, 'kind' => 'stepup']) as $row) {
+			if ($row->get('pks_purpose') === (string)(int)$user->key) {
+				$row->set('pks_session_id', $to);
+				SystemBase::server_initiated_write(function () use ($row) { $row->save(); });
+			}
+		}
 	}
 
 	/**
@@ -1095,17 +1135,28 @@ class PasskeyService {
 	}
 
 	public function revoke(int $credential_id, User $actor): void {
-		$passkey = $this->_loadOwnedPasskey($credential_id, $actor);
+		$this->_removeOne($credential_id, $actor, []);
+	}
 
-		foreach (self::$pre_revoke_callbacks as $callback) {
-			call_user_func($callback, (int)$actor->key, $credential_id, []);
-		}
+	/**
+	 * One removal at a time per account (VaultUnlock::holdUnlockers()): the
+	 * callbacks count what is left before the row goes, and two removals side
+	 * by side would each count the other's passkey as still there.
+	 */
+	private function _removeOne(int $credential_id, User $owner, array $context): void {
+		VaultUnlock::holdUnlockers((int)$owner->key, function () use ($credential_id, $owner, $context) {
+			$passkey = $this->_loadOwnedPasskey($credential_id, $owner);
 
-		$passkey->soft_delete();
+			foreach (self::$pre_revoke_callbacks as $callback) {
+				call_user_func($callback, (int)$owner->key, $credential_id, $context);
+			}
 
-		foreach (self::$post_revoke_callbacks as $callback) {
-			call_user_func($callback, (int)$actor->key, $credential_id);
-		}
+			$passkey->soft_delete();
+
+			foreach (self::$post_revoke_callbacks as $callback) {
+				call_user_func($callback, (int)$owner->key, $credential_id);
+			}
+		});
 	}
 
 	/**
@@ -1118,17 +1169,7 @@ class PasskeyService {
 	 * whoever holds the server (reset_admin_password.php --clear-second-factor).
 	 */
 	public function adminRevoke(int $credential_id, User $target, ?User $acting_admin = null): void {
-		$passkey = $this->_loadOwnedPasskey($credential_id, $target);
-
-		foreach (self::$pre_revoke_callbacks as $callback) {
-			call_user_func($callback, (int)$target->key, $credential_id, ['admin_reset' => true]);
-		}
-
-		$passkey->soft_delete();
-
-		foreach (self::$post_revoke_callbacks as $callback) {
-			call_user_func($callback, (int)$target->key, $credential_id);
-		}
+		$this->_removeOne($credential_id, $target, ['admin_reset' => true]);
 
 		error_log('[ADMIN_2FA_RESET] action=admin_remove_passkey admin=' . ($acting_admin ? (int)$acting_admin->key : 'server')
 			. ' target=' . (int)$target->key . ' credential=' . $credential_id . ' result=done');
@@ -1430,26 +1471,23 @@ class PasskeyService {
 		SystemBase::server_initiated_write(function () use ($row) { $row->save(); });
 	}
 
-	/** Single-use: deletes the purpose's stash before validating, so a replay finds nothing. */
+	/** Single-use: the purpose's stash is taken out of the table before anything is
+	 *  validated, so a replay finds nothing, and of two requests with one answer
+	 *  only one gets it. */
 	private function _consumeChallenge(string $expected_purpose): string {
-		$rows = new MultiPasskeyCeremony(['session_id' => $this->_sessionId(), 'kind' => 'challenge']);
-		$rows->load();
-		$stash = null;
-		foreach ($rows as $row) {
-			if ($row->get('pks_purpose') === $expected_purpose) {
-				$stash = $row;
-				break;
-			}
-		}
-		$this->_deleteChallengeRows($expected_purpose);
+		$stmt = DbConnector::get_instance()->get_db_link()->prepare(
+			'DELETE FROM pks_passkey_ceremonies WHERE pks_session_id = ? AND pks_kind = ? AND pks_purpose = ?
+			 RETURNING pks_challenge, pks_expires_time');
+		$stmt->execute([$this->_sessionId(), 'challenge', $expected_purpose]);
+		$stash = $stmt->fetch(PDO::FETCH_ASSOC);
 
 		if (!$stash) {
 			throw new PasskeyException('This passkey request has expired or is invalid. Please try again.');
 		}
-		if ($stash->get('pks_expires_time') < gmdate('Y-m-d H:i:s')) {
+		if ($stash['pks_expires_time'] < gmdate('Y-m-d H:i:s')) {
 			throw new PasskeyException('This passkey request has expired. Please try again.');
 		}
-		return base64_decode($stash->get('pks_challenge'));
+		return base64_decode($stash['pks_challenge']);
 	}
 }
 ?>

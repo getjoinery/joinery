@@ -13,6 +13,7 @@
  * On success it hands off to the built completion path (/password-reset-2), which
  * sets the new password and fires the credential-event wiring.
  *
+ * @version 1.4 - a refused code is answered on the form, with its reason
  * @version 1.3 - says so when the passkeys left to answer can only be touched
  * @version 1.2 - wrong codes are limited for the account too, whatever networks they come from (SecondFactorCode)
  * @version 1.1
@@ -60,14 +61,8 @@ function password_reset_2fa_logic(array $input): LogicResult {
 		// Counted under 'password_reset', as every failure in these flows is: the
 		// brute-force guard on the independent second factor.
 		$checked = SecondFactorCode::check('reset_after_passkey', $user, $input['totp_code'] ?? '');
-		if ($checked['reason'] === 'limited') {
-			return LogicResult::error('Too many attempts. Please wait a few minutes and try again.');
-		}
-		if ($checked['reason'] === 'limited_account') {
-			return LogicResult::error(SecondFactorCode::ACCOUNT_LIMITED);
-		}
 		if (!$checked['ok']) {
-			$page_vars['error'] = 'That code did not match. Please try again.';
+			$page_vars['error'] = SecondFactorCode::refusalWords($checked['reason']);
 			return LogicResult::render($page_vars);
 		}
 		// Passkey + independent second factor both proven — authorize the reset.

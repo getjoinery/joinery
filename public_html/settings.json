@@ -434,6 +434,8 @@
     },
     {
       "name": "passkey_android_apps",
+      "access_class": "keys",
+      "step_up": true,
       "default": "[]",
       "helptext": "Android apps that may sign in to this site with its passkeys: a JSON list of {\"package\": \"com.example.app\", \"sha256\": [\"AA:BB:...\"]}, one fingerprint per signing certificate (Play app signing, upload, debug). Published at /.well-known/assetlinks.json and accepted by the passkey check. Empty: no app signs in with a passkey.",
       "group": "passkeys",
@@ -442,6 +444,8 @@
     },
     {
       "name": "passkeys_enabled",
+      "access_class": "keys",
+      "step_up": true,
       "default": "1",
       "helptext": "Emergency kill switch for passkey sign-in, enrollment, and PRF-based secret derivation. On by default — vault setup and protected mailboxes depend on it. Turn off only to disable all passkey operations deployment-wide.",
       "group": "passkeys",
@@ -716,6 +720,8 @@
     },
     {
       "name": "totp_require_admins",
+      "access_class": "keys",
+      "step_up": true,
       "default": "0",
       "group": "two_factor",
       "label": "Require 2FA for admin accounts",
@@ -728,6 +734,8 @@
     },
     {
       "name": "dns_recovery",
+      "access_class": "keys",
+      "step_up": true,
       "default": "password_and_factor",
       "group": "two_factor",
       "label": "Account recovery through DNS",
@@ -2734,6 +2742,8 @@
     },
     {
       "name": "webDir",
+      "access_class": "keys",
+      "step_up": true,
       "default": "",
       "group": "paths",
       "label": "Web Domain",

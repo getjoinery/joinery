@@ -120,9 +120,11 @@ function vault_unlock_passkey_logic(array $input): LogicResult {
 	// (specs/one_vault_experience.md § R8). This passkey just did: the phrase
 	// goes from both vaults in one transaction, the root's first (its half
 	// opens the end-to-end content). A failure removes neither and is logged;
-	// the next unlock tries again.
+	// the next unlock tries again. While the root has not learned this passkey
+	// the phrase may be all that opens the root, so it stays until it has.
 	$passphrase_removed = false;
-	if (!VaultClientCustody::passphraseAllowed((int)$user->key)) {
+	if (!VaultClientCustody::passphraseAllowed((int)$user->key)
+			&& VaultClientCustody::rootKnowsPasskey((int)$user->key, (int)$passkey->key)) {
 		$phrases = new MultiUserEncryptionWrapping(['vault_id' => $vault->key, 'unlocker_type' => UserEncryptionWrapping::TYPE_PASSPHRASE]);
 		$root_vault = UserEncryptionVault::loadForUser((int)$user->key, VaultScopes::ROOT_SCOPE);
 		$root_phrases = $root_vault ? (new MultiUserEncryptionWrapping(['vault_id' => $root_vault->key,
@@ -151,6 +153,7 @@ function vault_unlock_passkey_logic(array $input): LogicResult {
 	]);
 }
 
+// @version 1.6 - a passphrase goes only once the root vault knows the passkey that unlocked
 // @version 1.5 - a window store that refuses reads as its own reason, not a failed passkey
 // @version 1.4 - no rotation_required answer: every vault key is X-Wing
 // @version 1.3 - a passkey unlock keeps the retired keys its output still opens (VaultPreviousKeys::adoptRetired)

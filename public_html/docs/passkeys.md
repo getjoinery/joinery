@@ -61,10 +61,13 @@ WebAuthn verification. A mismatched purpose or an expired stash raises
 because browser-session API requests are read-only on the web session (`ApiAuth`
 releases the session lock before dispatch); the step-up-verified marker, the
 proof for an authenticator app's set-up (kind `app_setup`) and a sign-in's demand
-for verification (kind `must_verify`) are rows of the same table. One ceremony is in flight per session — a new options call
-replaces any pending challenge — and expired rows are swept on every stash.
+for verification (kind `must_verify`) are rows of the same table. One ceremony is in flight per session and purpose — a new
+options call replaces that purpose's pending challenge and leaves the others, so one
+request can carry two answers (a new passkey's and an unlocker's) — and expired rows
+are swept on every stash. A challenge is deleted as it is read, so of two requests
+carrying one answer only one is taken.
 
-RP ID and origin come from the site's own domain
+RP ID and origin come from the site's own domain, in lower case as browsers send it
 (`LibraryFunctions::get_absolute_url()`) — there is no separate RP-ID/origin
 setting.
 
@@ -125,9 +128,10 @@ warning to the error log — no assertion is rejected on that basis alone.
 
 **The vault-activation flip** (docs/sealed_vault.md): passwordless sign-in is
 withdrawn from any account that has a [Sealed Vault](sealed_vault.md) —
-`logic/passkey_login_verify_logic.php` checks for one immediately after the
-assertion verifies and, if found, undoes the session `verifyAuthentication()`
-just established and rejects, pointing the user at their password.
+`logic/passkey_login_verify_logic.php` hands `verifyAuthentication()` a check
+that runs once the assertion has verified and before any session opens; for a
+vault holder it refuses, pointing the user at their password, and the visitor's
+session stays as it was, so the password form on the page still works.
 The options step says nothing of it: a vault holder is told only after the
 passkey is proved, so a typed name never reveals that its account has a vault.
 Step-up and vault-unlock ceremonies are unaffected — only passwordless
@@ -220,8 +224,8 @@ Where such a key is taken:
   refused, and the next ceremony of that sign-in asks `required`. A step-up is
   marked only when the answer itself was verified, so a touch signs in and
   confirms nothing sensitive.
-- **At "Sign in with a passkey"** only for an account that has no password. With
-  one, `verifyAuthentication()` refuses an answer that was only a touch, whatever
+- **At "Sign in with a passkey"** only for an account that has no password, and
+  only from such a key. Otherwise `verifyAuthentication()` refuses an answer that was only a touch, whatever
   key gave it: a key that can only be touched is told to sign in with the
   password and then the touch, any other is asked again with verification
   `required`.
@@ -230,9 +234,8 @@ Where such a key is taken:
   (`SessionControl::only_touch_factors()`). See
   [Account Security](account_security.md#enrollment-is-guarded).
 - **Not for anything sensitive.** Step-up, the second factor of a password
-  reset, signing and vault unlock require verification of every key, and a
-  passkey password reset is refused when a touch is all an account's keys can
-  give.
+  reset, signing and vault unlock require verification of every key, and so does
+  a password reset that a passkey authorizes on its own.
 
 An account whose only key records neither attachment nor transports cannot sign
 in with its touch and is not offered the app set-up: its owner needs an

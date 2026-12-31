@@ -15,6 +15,7 @@
  * to the site's administrator where the app could not be set up or would not do.
  * The passkey stays on offer, for a key that has been given a PIN since.
  *
+ * @version 1.6 - the review of a DNS account recovery offers no code form, which could not answer it; a refused code says why
  * @version 1.5 - a vault recovery code confirms too, for someone whose passkey is lost or elsewhere
  * @version 1.4 - names the passkeys that can answer, and says what to do when they are lost
  * @version 1.3 - an account whose keys can only be touched is told what to do instead
@@ -46,7 +47,8 @@ function verify_stepup_logic(array $input): LogicResult {
 		return LogicResult::redirect($return);
 	}
 
-	$has_totp = $user->has_totp_enabled();
+	// No code answers the review: the app may be the recovering person's own.
+	$has_totp = $user->has_totp_enabled() && !$for_review;
 	require_once(PathHelper::getIncludePath('data/passkey_credentials_class.php'));
 	$passkeys = new MultiPasskey(array('user_id' => (int)$user->key));
 	$passkeys->load();
@@ -74,19 +76,13 @@ function verify_stepup_logic(array $input): LogicResult {
 	// TOTP step-up submission.
 	if (!empty($_POST) && $has_totp) {
 		$checked = SecondFactorCode::check('stepup', $user, $input['totp_code'] ?? '');
-		if ($checked['reason'] === 'limited') {
-			return LogicResult::error('Too many attempts. Please wait 5 minutes and try again.');
-		}
-		if ($checked['reason'] === 'limited_account') {
-			return LogicResult::error(SecondFactorCode::ACCOUNT_LIMITED);
-		}
 		if (!$checked['ok']) {
 			return LogicResult::render(array(
 				'session' => $session, 'settings' => $settings,
 				'return' => $return, 'has_totp' => $has_totp, 'has_passkey' => $has_passkey,
-				'touch_only' => $touch_only, 'touch_only_app' => $touch_only_app,
+				'for_review' => $for_review, 'touch_only' => $touch_only, 'touch_only_app' => $touch_only_app,
 				'passkey_names' => $passkey_names, 'lost_passkey' => $lost_passkey, 'recovery_codes' => $recovery_codes, 'last_code_words' => $last_code_words,
-				'error' => 'That code did not match. Please try again.',
+				'error' => SecondFactorCode::refusalWords($checked['reason']),
 			));
 		}
 		$session->stamp_second_factor();
@@ -96,7 +92,7 @@ function verify_stepup_logic(array $input): LogicResult {
 	return LogicResult::render(array(
 		'session' => $session, 'settings' => $settings,
 		'return' => $return, 'has_totp' => $has_totp, 'has_passkey' => $has_passkey,
-		'touch_only' => $touch_only, 'touch_only_app' => $touch_only_app,
+		'for_review' => $for_review, 'touch_only' => $touch_only, 'touch_only_app' => $touch_only_app,
 		'passkey_names' => $passkey_names, 'lost_passkey' => $lost_passkey, 'recovery_codes' => $recovery_codes, 'last_code_words' => $last_code_words,
 		'error' => null,
 	));

@@ -173,8 +173,10 @@ depends on a consumer remembering it:
 
 So a passphrase account has a root with nothing under it: Fortress mail,
 Fortress folders and the password manager need a passkey that can hold a key.
-When such a passkey arrives, the unlock removes the phrase
-(`vault_unlock_passkey`) and the root takes content from then on.
+Once such a passkey opens both the account vault and the root, the unlock
+removes the phrase (`vault_unlock_passkey`) and the root takes content from
+then on. While the root has not learned the passkey the phrase stays, being
+what opens it.
 
 **A removed passphrase leaves no blob.** On either vault, a passphrase wrapping
 that is removed keeps its row for the record and has its
@@ -404,8 +406,9 @@ passkey must:
 - The **failure stamp** comes only from a verified ceremony.
   `PasskeyService::verifyDerivation()` stamps `pkc_prf_failed_time` after the
   assertion checks out, never before, so a forged request cannot mark someone
-  else's credential incapable. A later success clears the stamp — a firmware
-  or OS update can make a credential capable. The stamp is one of two evidence
+  else's credential incapable. A later success clears the stamp — another
+  browser, a firmware or an OS update can make a credential capable — so the
+  security page offers a stamped passkey **Try activating again**. The stamp is one of two evidence
   sets: registration-time signals alone can also prove a credential incapable,
   and must, since a U2F-only key cannot pass a UV-required assertion and so
   could never earn a stamp.
@@ -1044,8 +1047,16 @@ whichever came last.
   dead credential can never be re-derived (its PRF output is gone with it),
   and left alive it would otherwise miscount as a usable passkey in the floor.
 
+A count and the removal it allows are one step: every removal of a passkey, a
+vault unlocker or the authenticator app runs inside
+`VaultUnlock::holdUnlockers()`, one at a time per account, so two at once cannot
+each count what the other takes.
+
 Unlocking with a recovery code is exempt from the floor, and may spend the last
-one; confirming with one never does. Either drops the vault into
+one; confirming with one never does. An open window adds no unlocker (each
+enrolment takes an unlocker of its own), so the unlock dialog says before the
+last code is spent that somebody who has lost their passkey should use it on the
+security page instead, for new codes or a new passkey. Either drops the vault into
 `regenerate_recommended` (surfaced by `vault_status` and the unlock response)
 once fewer than 3 remain unused.
 
@@ -1553,9 +1564,12 @@ generation. (Minting a fresh generation on every retry would instead leave
 the vault permanently split across two generations — each pass retiring one
 and creating another — with every unlock able to read only half the
 content.) The completion response carries `completed_pending = true`, no
-recovery codes (the current generation's were minted by the interrupted
-attempt and never shown), and `regenerate_recommended = true`. Enrollment
-ceremonies refuse while two generations are live, so completion is the one
+recovery codes (the current generation's were made and shown by the attempt
+that was interrupted, and may not have been saved), and
+`regenerate_recommended = true`. It is finished with a passkey that already
+opens the new key, normally the one that began it: one that opens only the old
+key is refused, by name of the one to use, while such a passkey is there.
+Enrollment ceremonies refuse while two generations are live, so completion is the one
 road out of the interrupted state.
 
 **Retired keys stay reachable through the current one.** Content can reach an
@@ -2066,10 +2080,10 @@ sign-in as the second factor alongside their passkey.
 
 The other half of the flip: once an account has a vault, its passkey stops
 signing it in. `logic/passkey_login_verify_logic.php` checks
-`UserEncryptionVault::loadForUser($user_id)` right after the WebAuthn
-assertion verifies and, if a vault exists, undoes the session
-`PasskeyService::verifyAuthentication()` just established and rejects with a
-message pointing the user at their password. `logic/passkey_login_options_logic.php`
+`UserEncryptionVault::loadForUser($user_id)` once the WebAuthn assertion has
+verified and before `PasskeyService::verifyAuthentication()` opens a session,
+and, if a vault exists, refuses with a message pointing the user at their
+password. `logic/passkey_login_options_logic.php`
 makes the same check for an email-scoped request (the discoverable/usernameless
 flow can't know the account in advance, so the verify-side check is the actual
 enforcement — the options-side check is only an earlier, friendlier rejection

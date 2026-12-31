@@ -58,6 +58,16 @@ function vault_client_add_wrapping_logic(array $input): LogicResult {
 			return LogicResult::error('Confirm with your passkey before changing your vault unlockers.', ['requires_stepup' => true]);
 		}
 
+		// In the 30 days after a DNS account recovery nothing that opens this
+		// vault is replaced: a bad blob over a good one takes that passkey's way
+		// in away as surely as removing it (DnsRecovery::brakeMessage()).
+		if ($replaces) {
+			$brake = DnsRecovery::brakeMessage($session->get_user());
+			if ($brake !== null) {
+				return LogicResult::error($brake);
+			}
+		}
+
 		$db = DbConnector::get_instance()->get_db_link();
 		$db->beginTransaction();
 		try {
@@ -77,6 +87,7 @@ function vault_client_add_wrapping_logic(array $input): LogicResult {
 	return LogicResult::render(['added' => true]);
 }
 
+// @version 1.2 - replaces no wrapping in the 30 days after a DNS account recovery
 // @version 1.1 - `root` wrappings, and a root passkey wrapping (replacing that passkey's) for a passkey the account vault already has, need no step-up
 function vault_client_add_wrapping_logic_descriptor() {
 	return [

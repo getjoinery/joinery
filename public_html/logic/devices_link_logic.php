@@ -18,6 +18,7 @@
  * linked computer is a Drive sync client), or the user holds a client-custody
  * content vault (a phone reading Fortress mail).
  *
+ * @version 1.6 - refused to an administrator who is in the account through Log in as user, before a code is typed
  * @version 1.5 - the form is built from the person, as every API form is: its own address was handed the User where
  *                 it read the page's data, and failed
  * @version 1.4 - with Drive off the encrypted-folders checkbox is not offered, whatever vault is left over
@@ -33,6 +34,10 @@ function devices_link_logic(array $input): LogicResult {
 	$session->check_permission(0);
 	$user_id = (int)$session->get_user_id();
 
+	$refusal = ApiKey::visitorRefusal($user_id);
+	if ($refusal !== null) {
+		return LogicResult::error($refusal);
+	}
 	if (!DeviceLink::linking_available($user_id)) {
 		return LogicResult::error('There is nothing to hand a device: turn on Drive or set up an end-to-end vault first.');
 	}

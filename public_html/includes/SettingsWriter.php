@@ -41,6 +41,7 @@
  * settings writes is a circularity nobody wants to debug at 2am. Rollback is
  * reverting the constant.
  *
+ * @version 1.14 - a setting declared step_up is saved only with a fresh second-factor confirmation
  * @version 1.13 - mayChange(): a setting's declared access_class holds here, and a test's signed-in person is asked like a visitor
  * @version 1.12 - numberError() is public: the field says so under a stored value that is no number (B544)
  * @version 1.11 - a number setting takes a number only, whatever rules it declares: '3 months' was saved, and read as 3
@@ -138,6 +139,8 @@ class SettingsWriter {
 	 *   @type string[] $refused       Submitted names that are not writable settings.
 	 *   @type string[] $vault_blocked Names held back for want of an unlock window.
 	 *   @type array    $errors        name => list of validation messages.
+	 *   @type bool     $step_up_required The errors are for want of a confirmation
+	 *                                 (step_up settings); absent otherwise.
 	 *   @type string[] $cleared_secrets Secrets removed: the field was unlocked and came back blank.
 	 * }
 	 */
@@ -321,6 +324,19 @@ class SettingsWriter {
 		}
 
 		if (empty($changes)) {
+			return $result;
+		}
+
+		// A setting the sign-in protections hang on (step_up) is confirmed first,
+		// and asked before anything is stored: with passkeys switched off, an
+		// account that has nothing else would owe no confirmation at all.
+		$confirm = array_filter(array_keys($changes), array('SettingsDeclarations', 'needsStepUp'));
+		if ($confirm && !self::isServersOwn() && SessionControl::get_instance()->step_up_outstanding(null, 300)) {
+			foreach ($confirm as $name) {
+				$result['errors'][$name] = array('Confirm it is you, then save again. Nothing was saved.');
+			}
+			$result['step_up_required'] = true;
+			self::keepTyped($input);
 			return $result;
 		}
 
@@ -508,7 +524,8 @@ class SettingsWriter {
 				$lines[] = self::labelOf($name) . ': ' . implode(' ', (array)$messages);
 			}
 			$session->save_message(new DisplayMessage(
-				htmlspecialchars(implode(' | ', $lines)),
+				htmlspecialchars(implode(' | ', $lines))
+					. (!empty($result['step_up_required']) ? ' Confirm at /profile/verify-stepup in another tab, then press Save here.' : ''),
 				'Nothing saved',
 				$page_regex,
 				DisplayMessage::MESSAGE_ERROR,

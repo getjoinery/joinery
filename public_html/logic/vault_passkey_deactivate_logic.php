@@ -50,14 +50,20 @@ function vault_passkey_deactivate_logic(array $input): LogicResult {
 
 	// The same unlocker floor that gates a passkey revocation: deactivating
 	// must not leave the vault without a working unlocker set.
-	$refusal = VaultUnlock::passkeyFloorRefusal((int)$user->key, $credential_id, 'Deactivating');
+	$refusal = VaultUnlock::holdUnlockers((int)$user->key, function () use ($user, $credential_id) {
+		$refusal = VaultUnlock::passkeyFloorRefusal((int)$user->key, $credential_id, 'Deactivating');
+		if ($refusal === null) {
+			VaultUnlock::cleanupRevokedCredential((int)$user->key, $credential_id);
+		}
+		return $refusal;
+	});
 	if ($refusal !== null) {
 		return LogicResult::error($refusal);
 	}
-
-	VaultUnlock::cleanupRevokedCredential((int)$user->key, $credential_id);
 	// A window this passkey opened, here or elsewhere, ends with it.
 	VaultUnlock::lockAll((int)$user->key);
+	SecurityAlert::changed($user, 'The passkey "' . (trim((string)$credential->get('pkc_label')) ?: 'Passkey')
+		. '" was just stopped from opening your encrypted vault. It still signs you in.');
 
 	return LogicResult::render(['deactivated' => true]);
 }

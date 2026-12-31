@@ -1503,6 +1503,7 @@ never overwritten.
 | `show_when` | No | — | `{ "other_setting": "value" }` — reveals this field when that setting has that value; a list of values reveals it for any one of them. |
 | `secret` | No | `false` | A credential: never emits its stored value. Stored, it is a locked field with a Reset button; left locked it is kept, and after Reset a blank save removes it. See [Settings § Credentials](settings.md#credentials). |
 | `vault_gated` | No | `false` | Changing it requires an open vault unlock window. |
+| `step_up` | No | `false` | A change is confirmed with the person's second factor. |
 | `managed` | No | `false` | Machine-written. Never rendered. Mutually exclusive with `label`. |
 | `legacy_core` | No | `false` | Opts this one setting out of the prefix rule so it keeps an unprefixed core-era name. See below. |
 | `clearsPages` | No | — | Same-site paths whose static-cached pages (and everything under them) are cleared whenever its stored value changes (the settings form or `Setting::put()`) — e.g. `["/forum", "/sitemap"]` on a setting that turns public pages on or off, or `["/"]` (every cached page) on one that changes a header every page sends. The cache answers signed-out visitors before any code runs, so without it a page the setting turns off goes on being served. |

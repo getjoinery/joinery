@@ -74,7 +74,10 @@ function admin_settings_logic(array $input): LogicResult {
 		if (!empty($write['errors'])) {
 			return LogicResult::render(array(
 				'run_validation' => $run_validation,
-				'error_message'  => 'Nothing was saved — fix the fields flagged above and save again.'
+				'step_up_required' => !empty($write['step_up_required']),
+				'error_message'  => !empty($write['step_up_required'])
+					? 'Nothing was saved yet. This change needs your second factor: confirm in a new tab, come back to this one and save again.'
+					: 'Nothing was saved — fix the fields flagged above and save again.'
 			));
 		}
 

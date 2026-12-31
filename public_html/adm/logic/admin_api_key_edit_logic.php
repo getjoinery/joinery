@@ -7,6 +7,7 @@
  * through the record endpoints (docs/api.md § Scoped machine keys). A key's
  * scope is fixed when it is made; changing it means a new key.
  *
+ * @version 1.7 - no key of an account entered through Log in as user is made or changed: it acts as that account
  * @version 1.6 - making or changing a key is confirmed with the second factor
  * @version 1.5 - emptying the start or expires date clears it; a date with no hour is refused with a message
  * @version 1.4 - a key name longer than the column holds is refused with a message
@@ -46,6 +47,12 @@ function admin_api_key_edit_logic(array $input): LogicResult {
 	if ($api_key->key && $api_key->is_scoped()) {
 		return LogicResult::error('This key is limited to ' . $api_key->scope_label()
 			. '. A key\'s scope is fixed when it is made, so it cannot be edited here: make a new key and delete this one.');
+	}
+
+	// A key acts as its owner, and a new one's owner is the account that makes it.
+	$refusal = ApiKey::visitorRefusal((int)($api_key->key ? $api_key->get('apk_usr_user_id') : $session->get_user_id()));
+	if ($refusal !== null) {
+		return LogicResult::error($refusal);
 	}
 
 	// A key keeps working after the session that made it has ended, so making or

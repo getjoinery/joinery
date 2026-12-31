@@ -25,7 +25,12 @@ function admin_api_key_logic(array $input): LogicResult {
 	// A new secret, or a deleted key brought back, is a key that works after this
 	// session has ended: confirmed with the second factor, as making one is.
 	// Taking a key away never waits for one.
+	// A key of an account entered through Log in as user is not for the visitor.
 	if (in_array($action, array('regenerate_secret', 'undelete'), true)) {
+		$refusal = ApiKey::visitorRefusal((int)$api_key->get('apk_usr_user_id'));
+		if ($refusal !== null) {
+			return LogicResult::error($refusal);
+		}
 		$stepup = $session->require_recent_second_factor('/admin/admin_api_key?apk_api_key_id=' . (int)$api_key->key);
 		if ($stepup !== null) {
 			return $stepup;

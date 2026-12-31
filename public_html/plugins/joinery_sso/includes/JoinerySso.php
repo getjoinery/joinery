@@ -31,6 +31,7 @@
  * Every write this plugin makes with nobody signed in, or on a page view, is
  * made in this file (tests/unit/core_api_mechanical_test.php lists it).
  *
+ * @version 1.2 - no vouching for an account entered through Log in as user
  * @version 1.1 - an account made for an arriving person is not taken to the set-up wizard, which asked for a password it does not have
  * @version 1.0
  */
@@ -515,9 +516,14 @@ class JoinerySso {
 	/**
 	 * Why this site will not vouch for an account, or NULL when it will. A
 	 * site vouches only for accounts whose home it is, and only once their
-	 * email is confirmed (the arriving site would refuse it anyway).
+	 * email is confirmed (the arriving site would refuse it anyway). An
+	 * administrator in the account through Log in as user is not that person,
+	 * and the other site could not tell.
 	 */
 	public static function vouchRefusal(User $user): ?string {
+		if (Access::person((int)$user->key) !== (int)$user->key) {
+			return 'Only the person whose account this is can sign in to another site with it. You are signed in as them through Log in as user.';
+		}
 		$home = self::homeOf($user);
 		if ($home !== null) {
 			return 'Your account here signs in through ' . self::hostOf($home) . ', so that is the site to sign in from.';

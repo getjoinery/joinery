@@ -57,14 +57,7 @@ function verify_totp_logic(array $input): LogicResult{
 		if (!$checked['ok']) {
 			// A refusal re-shows the form with the reason (the page data rides
 			// along); over the API it is the same error.
-			$words = array(
-				'limited'         => 'Too many verification attempts. Please wait 5 minutes and try again.',
-				'limited_account' => SecondFactorCode::ACCOUNT_LIMITED,
-				'format'          => 'Please enter a 6-digit code from your authenticator app, or an 8-character backup code.',
-				'used'            => 'That code was already used to sign in. Wait for the next code in your app and enter that one.',
-				'no_match'        => 'That code did not match. Please try again.',
-			);
-			return LogicResult::error($words[$checked['reason']], $page_vars);
+			return LogicResult::error(SecondFactorCode::refusalWords($checked['reason']), $page_vars);
 		}
 
 		// Verified — complete the login

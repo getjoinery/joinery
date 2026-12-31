@@ -530,6 +530,33 @@ check($res->error !== null && empty($res->data['reset_authorized']), 'is refused
 $res = $reset(true);
 check(!empty($res->data['reset_authorized']), 'the same key with a PIN resets', $said($res));
 
+// What else the account holds changes nothing: the finder's touch would be the
+// second factor at the next sign-in too.
+$also = make_user('TouchAlsoApp');
+$also_key = new SoftKey(-7);
+$register($also, $also_key, 'touch');
+$db->prepare('UPDATE usr_users SET usr_totp_enabled_time = now() WHERE usr_user_id = ?')->execute(array((int)$also->key));
+$pinned = make_user('TouchPinned');
+$pinned_key = new SoftKey(-7);
+$register($pinned, $pinned_key, 'key');
+$reset_of = function (User $u, SoftKey $k, bool $verified) use ($call, $answer, $new_browser): array {
+	$new_browser();
+	$asked = array();
+	$go = function (bool $v) use ($call, $answer, $u, $k, &$asked): LogicResult {
+		$options = $call('password_reset_passkey_options', array('email' => $u->get('usr_email')));
+		$asked[] = (string)($options->data['options']['userVerification'] ?? '');
+		return $call('password_reset_passkey_verify', array('credential' => $answer($k, (array)($options->data['options'] ?? array()), $u, $v)));
+	};
+	return array($go($verified), $go(true), $asked);
+};
+list($res) = $reset_of($also, $also_key, false);
+check($res->error !== null && empty($res->data['reset_authorized']) && strpos((string)$res->error, Passkey::TOUCH_ONLY_WORDS) === 0,
+	'a touch is refused beside an authenticator app too', $said($res));
+list($res, $again, $asked) = $reset_of($pinned, $pinned_key, false);
+check($res->error === PasskeyService::VERIFY_AGAIN && empty($res->data['reset_authorized']), 'and from a key that has a PIN and was not asked for it', $said($res));
+check($asked === array('preferred', 'required') && !empty($again->data['reset_authorized']), 'which is asked again, for its PIN, and then resets',
+	implode(', ', $asked) . ' ' . $said($again));
+
 // ─────────────────────────────────────────────────────────────────────────────
 section('A password the site asks to be changed');
 

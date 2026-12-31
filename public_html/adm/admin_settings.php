@@ -66,6 +66,9 @@
 	if ($error_message): ?>
 		<div class="alert alert-danger">
 			<?php echo htmlspecialchars($error_message); ?>
+			<?php if (!empty($page_vars['step_up_required'])) { ?>
+				<a href="/profile/verify-stepup?return=/profile/security" target="_blank" rel="noopener">Confirm it is me</a>
+			<?php } ?>
 		</div>
 	<?php endif;
 

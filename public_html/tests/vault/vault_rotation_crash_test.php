@@ -173,6 +173,31 @@ $other = null;
 check(!VaultCeremonies::drainRunning((int)$user->key), 'once it ends, nothing is running');
 check(PHP_SAPI !== 'fpm-fcgi', 'here (not a web request) the re-seal runs inside the call, so the sections around this one see it finish');
 
+// ---- A passkey the new key does not know cannot finish it ---------------
+section('Finishing it with another passkey');
+$second = vault_fixture_passkey((int)$user->key, 'Second');
+$second_kek = random_bytes(32);
+$old_row = null;
+foreach (new MultiUserEncryptionWrapping(array('vault_id' => $vault_id, 'unlocker_type' => 'passkey')) as $w) {
+	if ((int)$w->get('uew_key_generation') === 2 && $w->get('uew_delete_time') === null) { $old_row = $w; }
+}
+$second_row = UserEncryptionWrapping::reserve($vault_id, UserEncryptionWrapping::TYPE_PASSKEY, (int)$second->key, 'Second', 2);
+$second_row->storeWrapped(VaultUnlock::openKey((int)$user->key, $old_row->unlocker($kek), [$second_row->wrapEntry($second_kek)])['wrappings'][0]);
+$consumer->armed = false;
+$calls_before = count($consumer->calls);
+$set = vault_fixture_code_set($fx['root_salt'], 10);
+$threw = '';
+SealedEgressGuard::reset();
+try {
+	$ceremonies->rotate($user, new UserEncryptionVault($vault_id, TRUE), (int)$second->key, 'label', $second_kek, '',
+		$set['set'], ['recovery' => vault_fixture_root_recovery($fx['root_salt'], $set, $fx['root_secret'])], false);
+} catch (VaultCeremonyException $e) { $threw = $e->getMessage(); }
+check(strpos($threw, 'does not open the new key') !== false && strpos($threw, 'Finish it with "') !== false, 'it is refused, by name of the one to use', $threw);
+$gens = UserEncryptionWrapping::liveGenerations($vault_id);
+sort($gens);
+check($gens === [2, 3] && count($consumer->calls) === $calls_before, 'and nothing was retired or re-sealed', json_encode($gens));
+$second_row->soft_delete();
+
 // ---- Completion: the retry converges instead of splitting forever -------
 section('Completion mode convergence');
 $consumer->armed = false;

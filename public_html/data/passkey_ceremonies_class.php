@@ -18,8 +18,9 @@ class PasskeyCeremonyException extends SystemBaseException {}
  * survive from an options call to its verify call lives here instead of in
  * $_SESSION. The kinds:
  *
- *   - 'challenge': the pending challenge for the session's one in-flight
- *     ceremony. Single-use - consumed (deleted) before verification.
+ *   - 'challenge': the pending challenge for one ceremony of the session,
+ *     one per purpose (pks_purpose). Single-use - deleted as it is read,
+ *     before verification.
  *   - 'stepup': the step-up-verified marker; its created time is what
  *     SessionControl::has_recent_second_factor() measures against, and its
  *     purpose is the account that confirmed (isStepUpOf()).

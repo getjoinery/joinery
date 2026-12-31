@@ -92,9 +92,10 @@ function admin_users_edit_logic(array $input): LogicResult {
 			if ($acting_brake !== null) {
 				return LogicResult::error($acting_brake);
 			}
-			// An address is where a password reset goes: confirmed with the second
-			// factor, as on the account's own page. A no-op without one.
-			$stepup = $email_changes ? $session->require_recent_second_factor('/admin/admin_users_edit?usr_user_id=' . (int)$user->key) : null;
+			// An address is where a password reset goes, and a level is everything
+			// that level may do: both confirmed with the second factor, as an
+			// address is on the account's own page. A no-op without one.
+			$stepup = $session->require_recent_second_factor('/admin/admin_users_edit?usr_user_id=' . (int)$user->key);
 			if ($stepup !== null) {
 				return $stepup;
 			}

@@ -18,6 +18,8 @@ Admin → Single Sign-On (`/plugins/joinery_sso/admin/admin_sso_sites`, class `c
 1. On the site people sign in **at** (the home site): add the other site under *Sites this site signs its people in to*.
 2. On the site people arrive **on**: add the home site under *Sites this site accepts people from*.
 
+Adding a site to either list asks the administrator for a recent second-factor confirmation: a site accepted here can sign in as any member who has none.
+
 An address is `https://host` (or `https://host:port`) and nothing else. Neither site holds a password, key or token for the other. Both must be on https.
 
 The setting **Make an account for a new arrival** (`joinery_sso_create_accounts`, on) decides whether someone with no account on the arriving site gets one.
@@ -27,7 +29,7 @@ To make the home site the only place to sign up, turn off *Registration active* 
 ## The rules
 
 - **Admins never arrive.** An account at staff level or above (`Access::staffLevel()`) on the arriving site is never linked or signed in from another site; it signs in there with its own password. A break-in on a home site therefore yields member sessions elsewhere, never an admin session.
-- **A site vouches only for accounts whose home it is.** An account that itself arrived from another site is not vouched for onward, so accepting site B never means accepting the sites B accepts.
+- **A site vouches only for accounts whose home it is.** An account that itself arrived from another site is not vouched for onward, so accepting site B never means accepting the sites B accepts. An administrator in an account through **Log in as user** is not vouched for either: the other site could not tell them from the member.
 - **An unconfirmed email matches nothing and makes nothing**, on either side.
 - **The arriving account's own rules come first.** Nothing about an existing account changes until they are met. A disabled or machine account is refused and its allowed sign-in addresses are checked (`Login2fa::mayBeVouched()`) before any write. A second factor it owes is asked before the session opens, and the arrival waits in the browser's session until the factor is proved; `/joinery_sso/finish` then links the account and brings it up to date.
 - **Linking an existing account needs no less than Forgot Password does.** The first link asks any second factor the account holds, whatever its cadence, and an account that does not allow a password reset by email is never linked.

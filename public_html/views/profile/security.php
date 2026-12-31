@@ -361,13 +361,6 @@
                     <p class="jy-security-note jy-mt-2">Passkey unlockers are managed from each passkey's Actions menu in the Passkeys section above.</p>
                 </div>
 
-                <div class="d-none" id="vault-codes-display">
-                    <h3 class="jy-mt-4">Recovery Codes</h3>
-                    <p>Store these somewhere safe. Each can be used once. They will not be shown again.</p>
-                    <pre class="jy-security-codes" id="vault-codes-pre"></pre>
-                    <button type="button" class="btn btn-primary" id="vault-codes-done-btn">Done</button>
-                </div>
-
                 <!-- Where this member's Private content may be read by AI
                      (PrivateContentConsent): one answer for Private chats and
                      everything they open — Drive, calendar, mail. Saved through
@@ -642,6 +635,7 @@ $pac_writer->end_form();
                 'lab_hint' => Access::permits(10),
                 'stepup'   => $page_vars['stepup'] ?? array('needed' => false, 'passkey' => false),
                 'only_touch' => !empty($page_vars['only_touch_factors']),
+                'in_app'   => SessionControl::get_instance()->is_app_session(),
             )), PageScript::src('assets/js/profile-security.js'); ?>
             <?php echo PublicPage::settings_layout_end(); ?>
         </div>
