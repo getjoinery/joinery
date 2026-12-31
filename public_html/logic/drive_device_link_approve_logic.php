@@ -19,13 +19,17 @@
  * Drive's key rides in `sealed_vault_key` (with `enable_vault`), the field the
  * shipped sync client reads. Every other client-custody scope the user chose
  * rides in `sealed_vault_keys` ({scope: blob}), each sealed to the same device
- * key in its own unlock. The device records which scopes it was handed.
+ * key in its own unlock. The device records which scopes it was handed. A
+ * device is handed only the vaults it uses: the Drive app on a computer takes
+ * Drive's alone (DeviceLink::vault_scopes_it_takes).
  *
  * A ceremony a signed-in app opened (device_key_enroll) is bound to that app's
  * key already: approving it mints nothing. The vaults handed over are recorded
  * on the SyncDevice row for that key — created here on the first handover,
  * reused after — and only the bound user may approve it.
  *
+ * @version 1.6 - a key for a vault the device does not use is refused: the Drive app on a computer takes Drive's
+ *   alone, and with Drive off a computer's own link is refused
  * @version 1.5 - refused to an administrator who is in the account through Log in as user
  * @version 1.4 - text cut to a length is cut between characters, never inside one
  * @version 1.3 - not gated on the Drive setting, so a site with end-to-end mail and Drive off can approve a phone.
@@ -123,6 +127,10 @@ function drive_device_link_approve_logic(array $input): LogicResult {
 	// that is not Drive's. Nothing is linked, and no credential minted, for
 	// less than that.
 	if (!Globalvars::get_instance()->get_setting('drive_active')) {
+		// A computer's own link is the Drive app, which uses Drive's key alone.
+		if (!$link->is_bound()) {
+			return LogicResult::error('Drive is off on this site, so a computer cannot be linked to it.');
+		}
 		if ($enable_vault) {
 			return LogicResult::error('Drive is off on this site, so there are no encrypted folders to hand a device.');
 		}
@@ -134,6 +142,14 @@ function drive_device_link_approve_logic(array $input): LogicResult {
 	$handed_scopes = array_keys($sealed_vault_keys);
 	if ($enable_vault && $sealed_vault_key !== '') {
 		array_unshift($handed_scopes, 'drive');
+	}
+	// A device is handed only the vaults it uses (DeviceLink::vault_scopes_it_takes):
+	// the Drive app on a computer opens Drive's key and no other.
+	foreach ($handed_scopes as $scope) {
+		if (!in_array($scope, $link->vault_scopes_it_takes(), true)) {
+			return LogicResult::error('This device does not use your ' . lcfirst(VaultScopes::labelFor($scope))
+				. ', so it cannot be given it. Untick it and approve again.');
+		}
 	}
 
 	$device_name = (string)$link->get('dlk_device_name');

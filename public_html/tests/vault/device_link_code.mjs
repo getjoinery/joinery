@@ -9,6 +9,7 @@
  *
  * Exit 0 = pass. Run by device_link_code_gate.sh.
  *
+ * @version 1.1 - reads the approval's own lookup answer (got), the one it checks and seals to
  * @version 1.0
  */
 
@@ -61,8 +62,8 @@ check(!(await DL.keyIsTheCodes(shown, null)), 'nothing to check is refused');
 // The check runs before any vault is opened or sealed.
 const approve = source.slice(source.indexOf('async function approve'));
 const at = (needle) => approve.indexOf(needle);
-check(at('keyIsTheCodes(code, resolved)') > 0 && at('keyIsTheCodes(code, resolved)') < at('sealVaultKeyFor(resolved.device_pubkey, SCOPE')
-	&& at('keyIsTheCodes(code, resolved)') < at('sealVaultKeyFor(resolved.device_pubkey,\n'),
+check(at('keyIsTheCodes(code, got)') > 0 && at('keyIsTheCodes(code, got)') < at('sealVaultKeyFor(got.device_pubkey, SCOPE')
+	&& at('keyIsTheCodes(code, got)') < at('sealVaultKeyFor(got.device_pubkey,\n'),
 	'approval checks the key before it seals any vault to it');
 
 console.log(failed ? `${failed} failed` : 'all passed');

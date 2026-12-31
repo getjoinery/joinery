@@ -328,9 +328,10 @@ ceremony) seals the vault **secret** key to that public key
 (`session.sealSecretKeyTo(devicePublicKey)`, the standard sealed-box primitive)
 and posts the result as `sealed_vault_key`. It seals only to a key the link
 code was made from (`docs/drive.md` § Device linking), so a key changed on the
-ceremony row is handed nothing. Any other browser-held vault the
-user chose rides beside it in `sealed_vault_keys` (`{scope: blob}`), each with
-its own unlock (`docs/sealed_vault.md` § Handing a vault to a device). The
+ceremony row is handed nothing. The sync client is handed Drive's key alone:
+other browser-held vaults ride in `sealed_vault_keys` (`{scope: blob}`) only to
+an app already signed in that uses them, each with its own unlock
+(`docs/sealed_vault.md` § Handing a vault to a device). The
 server stores ciphertext it has no key for, holds it until the device polls
 once, and scrubs it. The device row records the scopes it holds
 (`sde_vault_scopes`), shown on the security page's Sync Devices list.

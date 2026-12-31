@@ -33,6 +33,7 @@ require_once(PathHelper::getIncludePath('includes/SystemBase.php'));
  * the Drive approval page cannot approve a purpose's ceremony nor the other way
  * round. Empty is the Drive sync client, as before purposes existed.
  *
+ * @version 1.5.0 - vault_scopes_it_takes(): the Drive app on a computer is offered and handed Drive's key alone
  * @version 1.4.0 - dlk_purpose: a ceremony for an app purpose; load_open_by_code() matches the purpose
  * @version 1.3.1 - linking_available(): with Drive off, a leftover Drive vault does not open linking; only another
  *   content vault does
@@ -267,6 +268,26 @@ class DeviceLink extends SystemBase {
 	public function is_bound(): bool {
 		$v = $this->get('dlk_bound');
 		return $v === true || $v === 't' || $v === 1 || $v === '1';
+	}
+
+	/**
+	 * The vaults this device uses, so the only ones it is offered or handed.
+	 * A ceremony the device opened itself, with no purpose, is the Drive sync
+	 * client, which opens Drive's key and no other: a copy of the mail key on a
+	 * computer would be one more place it lives, for nothing. An app already
+	 * signed in (bound) can take any content vault. A purpose's ceremony hands
+	 * no vault at all.
+	 *
+	 * @return string[] scope names
+	 */
+	public function vault_scopes_it_takes(): array {
+		if ($this->purpose() !== null) {
+			return array();
+		}
+		if (!$this->is_bound()) {
+			return array('drive');
+		}
+		return VaultScopes::contentScopes();
 	}
 
 	/**

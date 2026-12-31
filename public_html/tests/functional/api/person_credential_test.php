@@ -151,6 +151,8 @@ harness_defer(function () use ($stepup_sid) {
 $info = drive_device_link_info_logic(array('code' => $enroll['link_code']));
 check(!$info->error && !empty($info->data['bound']) && $info->data['platform_label'] === 'iPhone',
 	'the owner sees a signed-in iPhone asking', (string)$info->error);
+check(in_array('mail', (array)($info->data['vault_scopes'] ?? array()), true),
+	'and the page may offer it the mail vault: a signed-in app can take any content vault');
 $none = drive_device_link_approve_logic(array('code' => $enroll['link_code']));
 check($none->error !== null, 'a bound ceremony handed no vault is refused');
 $keys_before = (int)$db->query("SELECT COUNT(*) FROM apk_api_keys WHERE apk_usr_user_id = " . (int)$owner->key)->fetchColumn();
@@ -258,9 +260,26 @@ check($bare->error !== null && $count_keys() === $before,
 $folders = drive_device_link_approve_logic(array('code' => $code, 'enable_vault' => true, 'sealed_vault_key' => 'drive-sealed-blob'));
 check($folders->error !== null && $count_keys() === $before,
 	'encrypted folders are not handed over while Drive is off', (string)$folders->error);
+// A computer's own link is the Drive app, which uses Drive's key alone: with
+// Drive off there is nothing it can be given, and the page says so first.
+$info = drive_device_link_info_logic(array('code' => $code));
+check($info->error !== null && strpos((string)$info->error, 'Drive is off') !== false,
+	'with Drive off, the page says a computer cannot be linked before anything is pressed', (string)$info->error);
 $mail_only = drive_device_link_approve_logic(array('code' => $code, 'sealed_vault_keys' => array('mail' => 'mail-sealed-blob-3')));
-check(!$mail_only->error && ($mail_only->data['vault_scopes'] ?? null) === array('mail'),
-	'handing over the mail vault links the device', (string)$mail_only->error);
+check($mail_only->error !== null && strpos((string)$mail_only->error, 'Drive is off') !== false && $count_keys() === $before,
+	'and a computer is not handed the mail vault: nothing is minted', (string)$mail_only->error);
+harness_set_setting_mem('drive_active', '1');
+$info = drive_device_link_info_logic(array('code' => $code));
+check(!$info->error && ($info->data['vault_scopes'] ?? null) === array('drive'),
+	'with Drive on, a computer\'s link is offered Drive\'s key alone', (string)$info->error);
+$mail_on = drive_device_link_approve_logic(array('code' => $code, 'sealed_vault_keys' => array('mail' => 'mail-sealed-blob-4')));
+check($mail_on->error !== null && strpos((string)$mail_on->error, 'mail vault') !== false && $count_keys() === $before,
+	'and is refused the mail vault', (string)$mail_on->error);
+$with_drive = drive_device_link_approve_logic(array('code' => $code, 'enable_vault' => true, 'sealed_vault_key' => 'drive-sealed-blob',
+	'sealed_vault_keys' => array('mail' => 'mail-sealed-blob-5')));
+check($with_drive->error !== null && strpos((string)$with_drive->error, 'mail vault') !== false && $count_keys() === $before,
+	'also beside Drive\'s key', (string)$with_drive->error);
+harness_set_setting_mem('drive_active', '0');
 $session->clear_api_user();
 
 // The six device actions pass the API's feature gate with Drive off: the gate

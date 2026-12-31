@@ -11,6 +11,8 @@
  * This is the one place a link code can be probed from, so a run of wrong codes
  * from one address shuts that address out for a while.
  *
+ * @version 1.4 - vault_scopes: the vaults this device uses, the only boxes the page shows; with Drive off a
+ *   computer's own link is refused here, before anything is pressed
  * @version 1.3 - not gated on the Drive setting, so a site with end-to-end mail and Drive off can approve a phone
  * @version 1.2 - code_nonce: the browser checks the device's key against the code before sealing to it
  * @version 1.1 - bound ceremonies: only their own user sees or acts on them; open to anyone holding a content vault
@@ -42,6 +44,12 @@ function drive_device_link_info_logic(array $input): LogicResult {
 		return LogicResult::error('That code is not valid, or it has expired. Codes last ten minutes — start again on the device for a fresh one.');
 	}
 
+	// With Drive off, a computer's own link (the Drive app) has nothing it can
+	// be given: say so before the person presses anything.
+	if (!$link->is_bound() && $link->purpose() === null && !Globalvars::get_instance()->get_setting('drive_active')) {
+		return LogicResult::error('Drive is off on this site, so a computer cannot be linked to it.');
+	}
+
 	return LogicResult::render(array(
 		'ok'           => true,
 		'device_name'  => $link->get('dlk_device_name'),
@@ -60,6 +68,8 @@ function drive_device_link_info_logic(array $input): LogicResult {
 		// With the key, what the code was made from: the browser works the code
 		// out again and hands a vault only to a key whose code is the one typed.
 		'code_nonce'     => $link->get('dlk_code_nonce'),
+		// The vaults this device uses: the page shows a box for these alone.
+		'vault_scopes'   => $link->vault_scopes_it_takes(),
 	));
 }
 

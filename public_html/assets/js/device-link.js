@@ -13,8 +13,14 @@
  *
  * Every other client-custody vault the user has set up has its own checkbox
  * (vault_scope_{scope}); each chosen one is unlocked and sealed the same way,
- * one unlock per vault, and travels in sealed_vault_keys.
+ * one unlock per vault, and travels in sealed_vault_keys. A box shows only once
+ * the code says what is asking, and only for a vault that device uses
+ * (vault_scopes): the Drive app on a computer is offered Drive's alone.
  *
+ * @version 1.9 - a vault box shows only for a vault the device uses, and none before the code resolves; approval
+ *   looks the code up before it reads the boxes, and a failed lookup hides them without taking a tick away; only
+ *   the newest lookup's answer counts, and the approval checks, seals to and names its own lookup's answer alone;
+ *   leaving the code field looks up only a code not looked up yet, so it cannot overtake an approval under way
  * @version 1.8 - a step-up the approval asks for is given with a passkey on this page and the same approval sent again
  * @version 1.7 - the linked message promises syncing only where Drive is on (driveOn)
  * @version 1.6 - a vault is sealed only to a device key the typed code was made from (keyIsTheCodes); a key that
@@ -37,7 +43,8 @@
 
 	var $ = function (id) { return document.getElementById(id); };
 
-	var resolved = null;      // the device details for the code currently entered
+	var lookups = 0;          // how many lookups have started: only the newest one's answer counts
+	var asked = null;         // the code the newest lookup is for; null once it failed
 
 	function alertBox(message, kind) {
 		var box = $('dlkAlert');
@@ -55,34 +62,56 @@
 			.map(function (box) { return { scope: box.name.slice('vault_scope_'.length), box: box }; });
 	}
 
+	// Show a box only for a vault this device uses (info.vault_scopes), and none
+	// while no code says what is asking. A tick is taken away only when the
+	// device is known not to use that vault, or cannot receive one: a lookup
+	// that fails for a passing reason hides the boxes and keeps what was ticked.
+	function showBoxesFor(info) {
+		var boxes = scopeCheckboxes();
+		if (vaultCheckbox()) { boxes.unshift({ scope: SCOPE, box: vaultCheckbox() }); }
+		boxes.forEach(function (s) {
+			var wrap = document.getElementById(s.box.name + '_container') || s.box.parentNode;
+			if (!info) { wrap.style.display = 'none'; return; }
+			var uses = Array.isArray(info.vault_scopes) ? info.vault_scopes : [];
+			var shown = uses.indexOf(s.scope) !== -1;
+			wrap.style.display = shown ? '' : 'none';
+			// A device that never offered a public key cannot be handed any
+			// vault key, so do not offer to.
+			if (!shown || !info.supports_vault) { s.box.checked = false; }
+			s.box.disabled = !shown || !info.supports_vault;
+		});
+	}
+
 	// ---- showing what is asking ---------------------------------------------
 
+	// The answer for the code in the field, or null. An answer that comes back
+	// after a newer lookup started is not this page's any more: it changes
+	// nothing, so a slow one cannot redraw the details or the boxes, or hand
+	// the approval another device's key.
 	async function resolveCode() {
+		var mine = ++lookups;
 		var field = codeField();
 		var code = field ? (field.value || '').trim() : '';
-		resolved = null;
+		asked = code;
 		$('dlkDetails').hidden = true;
-		if (code.length < 8) { return; }
+		if (code.length < 8) { showBoxesFor(null); return null; }
 
 		try {
 			var info = await api.post('drive_device_link_info', { code: code });
-			resolved = info;
+			if (mine !== lookups) { return null; }
 			$('dlkName').textContent = info.device_name || '';
 			$('dlkPlatform').textContent = info.platform_label || info.platform || '';
 			$('dlkIp').textContent = info.request_ip || 'unknown address';
 			$('dlkDetails').hidden = false;
 			alertBox('');
-
-			// A device that never offered a public key cannot be handed any
-			// vault key, so do not offer to.
-			var boxes = scopeCheckboxes().map(function (s) { return s.box; });
-			if (vaultCheckbox()) { boxes.push(vaultCheckbox()); }
-			boxes.forEach(function (cb) {
-				if (!info.supports_vault) { cb.checked = false; }
-				cb.disabled = !info.supports_vault;
-			});
+			showBoxesFor(info);
+			return info;
 		} catch (e) {
+			if (mine !== lookups) { return null; }
+			asked = null;
+			showBoxesFor(null);
 			alertBox(e.message || 'That code could not be checked.', 'danger');
+			return null;
 		}
 	}
 
@@ -162,6 +191,17 @@
 		var code = field ? (field.value || '').trim() : '';
 		if (!code) { alertBox('Enter the code shown on the device.', 'danger'); return; }
 
+		// The code being approved is looked up again before any box is read:
+		// the boxes say what this device uses only once it resolves, and a
+		// code changed just before the click is the one that counts. Its
+		// answer is kept here, and only it is checked, sealed to and named at
+		// the end.
+		var got = await resolveCode();
+		if (!got) {
+			if (code.length < 8) { alertBox('Enter the eight characters shown on the device.', 'danger'); }
+			return;   // otherwise resolveCode said why, or a newer lookup has the say
+		}
+
 		var cb = vaultCheckbox();
 		var wantVault = !!(cb && cb.checked && !cb.disabled);
 		var wantScopes = scopeCheckboxes().filter(function (s) { return s.box.checked && !s.box.disabled; });
@@ -169,17 +209,11 @@
 		try {
 			var body = { code: code };
 			if (wantVault || wantScopes.length) {
-				if (!resolved || !resolved.device_pubkey) {
-					await resolveCode();
-				}
-				if (!resolved || !resolved.device_pubkey) {
+				if (!got.device_pubkey) {
 					alertBox('This device cannot receive your vaults.', 'danger');
 					return;
 				}
-				// Always asked again for the code being approved, then checked.
-				await resolveCode();
-				if (!resolved) { return; }   // resolveCode said why
-				if (!(await keyIsTheCodes(code, resolved))) {
+				if (!(await keyIsTheCodes(code, got))) {
 					alertBox('Nothing was handed over. The key this site holds for that device is not the one its code was made from, '
 						+ 'so your vaults were not sent to it. Start again on the device; if this repeats, tell your site admin.', 'danger');
 					return;
@@ -187,14 +221,14 @@
 			}
 			if (wantVault) {
 				body.enable_vault = true;
-				body.sealed_vault_key = await sealVaultKeyFor(resolved.device_pubkey, SCOPE,
+				body.sealed_vault_key = await sealVaultKeyFor(got.device_pubkey, SCOPE,
 					'to give this device your encrypted folders');
 			}
 			// Each vault is its own keypair and its own unlock.
 			if (wantScopes.length) {
 				body.sealed_vault_keys = {};
 				for (var i = 0; i < wantScopes.length; i++) {
-					body.sealed_vault_keys[wantScopes[i].scope] = await sealVaultKeyFor(resolved.device_pubkey,
+					body.sealed_vault_keys[wantScopes[i].scope] = await sealVaultKeyFor(got.device_pubkey,
 						wantScopes[i].scope, 'to give this device this vault');
 				}
 			}
@@ -208,7 +242,7 @@
 			var res = (window.JoineryPasskeys && window.JoineryPasskeys.withStepUp)
 				? await window.JoineryPasskeys.withStepUp(post, back)
 				: await post();
-			alertBox(resolved && resolved.bound
+			alertBox(got.bound
 				? res.device_name + ' has its keys. Go back to the app — it picks them up in a few seconds.'
 				: res.device_name + (CFG.driveOn
 					? ' is linked. It will start syncing in a few seconds — you can close this page.'
@@ -286,10 +320,14 @@
 	window.JoineryDeviceLink = { codeForKey: codeForKey, keyIsTheCodes: keyIsTheCodes, normalizeCode: normalizeCode };
 
 	function init() {
+		showBoxesFor(null);
 		var field = codeField();
 		if (field) {
-			field.addEventListener('change', resolveCode);
-			field.addEventListener('blur', resolveCode);
+			// Leaving the field looks up a code not looked up yet. The same code
+			// again would only overtake an approval already under way.
+			var left = function () { return (field.value || '').trim() !== asked ? resolveCode() : null; };
+			field.addEventListener('change', left);
+			field.addEventListener('blur', left);
 		}
 		var form = field ? field.closest('form') : null;
 		interceptSubmit(form, approve);

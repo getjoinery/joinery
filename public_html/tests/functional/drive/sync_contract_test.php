@@ -386,22 +386,64 @@ if ($other_scope !== null) {
 		'a vault the user has not set up is refused');
 	$session->set_api_user($owner->key);
 
-	$approved = drive_device_link_approve_logic(array(
+	// A link the computer opened itself is the Drive app, which opens Drive's
+	// key and no other (DeviceLink::vault_scopes_it_takes).
+	$db = DbConnector::get_instance()->get_db_link();
+	$keys_before = (int)$db->query('SELECT COUNT(*) FROM apk_api_keys WHERE apk_usr_user_id = ' . (int)$owner->key)->fetchColumn();
+	$both = drive_device_link_approve_logic(array(
 		'code' => $c1,
 		'enable_vault' => true,
 		'sealed_vault_key' => 'drive-sealed-blob',
 		'sealed_vault_keys' => array($other_scope => 'other-sealed-blob'),
 	));
+	$register_minted($both);
+	check($both->error !== null
+		&& (int)$db->query('SELECT COUNT(*) FROM apk_api_keys WHERE apk_usr_user_id = ' . (int)$owner->key)->fetchColumn() === $keys_before,
+		'a computer is not handed a second vault beside Drive\'s, and nothing is minted', (string)$both->error);
+	check(DeviceLink::load_open_by_code($c1) !== null, 'and the refusal left the ceremony open');
+
+	$approved = drive_device_link_approve_logic(array(
+		'code' => $c1,
+		'enable_vault' => true,
+		'sealed_vault_key' => 'drive-sealed-blob',
+	));
 	$register_minted($approved);
-	check(!$approved->error, 'a device receives Drive and another vault in one approval', (string)$approved->error);
-	check(($approved->data['vault_scopes'] ?? null) === array('drive', $other_scope), 'the reply names both vaults');
+	check(!$approved->error && ($approved->data['vault_scopes'] ?? null) === array('drive'),
+		'it receives Drive\'s key alone', (string)$approved->error);
 	$l1r = new DeviceLink((int)$l1->key, true);
 	check($l1r->get('dlk_sealed_vault_key') === 'drive-sealed-blob', 'Drive\'s key is stored where the sync client collects it');
-	check(json_decode((string)$l1r->get('dlk_sealed_vault_keys'), true) === array($other_scope => 'other-sealed-blob'),
-		'the other vault\'s key is stored by scope');
+	check(in_array($l1r->get('dlk_sealed_vault_keys'), array(null, ''), true), 'and no other vault\'s key is stored');
 	$dev = new SyncDevice((int)$approved->data['device_id'], true);
-	check($dev->vault_scopes() === array('drive', $other_scope), 'the device records which vaults it holds');
-	check(($dev->export()['vault_scopes'] ?? null) === array('drive', $other_scope), 'and says so in its export');
+	check($dev->vault_scopes() === array('drive'), 'the device records the one vault it holds');
+	check(($dev->export()['vault_scopes'] ?? null) === array('drive'), 'and says so in its export');
+
+	// A link an app already signed in opened (device_key_enroll) can take any
+	// content vault: both keys are stored, the other one by scope.
+	$app = ApiKey::CreateSessionKey($owner->key, 'Vault Phone');
+	harness_register_row('apk_api_keys', 'apk_api_key_id', (int)$app['api_key']->key);
+	list($cb, $lb) = $open_link();
+	$lb->set('dlk_bound', true);
+	$lb->set('dlk_usr_user_id', (int)$owner->key);
+	$lb->set('dlk_apk_api_key_id', (int)$app['api_key']->key);
+	$lb->set('dlk_platform', SyncDevice::PLATFORM_IOS);
+	$lb->save();
+	$bound = drive_device_link_approve_logic(array(
+		'code' => $cb,
+		'enable_vault' => true,
+		'sealed_vault_key' => 'drive-sealed-blob-2',
+		'sealed_vault_keys' => array($other_scope => 'other-sealed-blob'),
+	));
+	if (!$bound->error && !empty($bound->data['device_id'])) {
+		harness_register_row('sde_sync_devices', 'sde_sync_device_id', (int)$bound->data['device_id']);
+	}
+	check(!$bound->error && ($bound->data['vault_scopes'] ?? null) === array('drive', $other_scope),
+		'a signed-in app receives Drive and another vault in one approval', (string)$bound->error);
+	$lbr = new DeviceLink((int)$lb->key, true);
+	check($lbr->get('dlk_sealed_vault_key') === 'drive-sealed-blob-2', 'Drive\'s key is stored in its own field');
+	check(json_decode((string)$lbr->get('dlk_sealed_vault_keys'), true) === array($other_scope => 'other-sealed-blob'),
+		'the other vault\'s key is stored by scope');
+	$bdev = new SyncDevice((int)$bound->data['device_id'], true);
+	check($bdev->vault_scopes() === array('drive', $other_scope), 'the app\'s device records both vaults');
 } else {
 	harness_skip('multi-vault handoff', 'no client-custody scope beyond drive is registered here');
 }

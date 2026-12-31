@@ -2624,9 +2624,15 @@ while one is pending. The status payload lists the key in use's wrappings in
 ### Handing a vault to a device
 
 The device-link page (`/profile/devices/link`) offers a checkbox for each
-browser-held vault the user has set up: Drive's (`enable_vault`, its key in
-`sealed_vault_key`, the field the shipped sync client reads) and one per other
-scope (its key in `sealed_vault_keys`, `{scope: blob}`). Each chosen vault is
+browser-held vault the user has set up that the device uses: Drive's
+(`enable_vault`, its key in `sealed_vault_key`, the field the shipped sync
+client reads) and one per other scope (its key in `sealed_vault_keys`,
+`{scope: blob}`). The boxes show once the code says what is asking. A link the
+device opened itself, with no purpose, is the Drive app on a computer, and it
+uses Drive's key alone; an app already signed in (below) can take any content
+vault. `DeviceLink::vault_scopes_it_takes()` is the list, `drive_device_link_info`
+returns it as `vault_scopes`, and approval refuses a key for any vault not on it.
+Each chosen vault is
 unlocked and its secret sealed to the device's public key in the browser
 (`session.sealSecretKeyTo()`), one unlock per vault. The device collects both
 fields once on its claim, and `sde_vault_scopes` records what it holds.
