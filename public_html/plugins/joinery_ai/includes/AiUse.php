@@ -8,8 +8,11 @@
  * site (AiHostJob), which answers it as it answers a program at home; the
  * answer comes back through here as it is made.
  *
- * WHO. The password is an app credential of the purpose `ai_use`, one per
- * computer, made and ended on Your Computers. It stands in the address, since
+ * WHO. The password is an app credential of the purpose `ai_use`. Each
+ * computer that runs AI gets one by itself, and its app shows the address
+ * (ai_host_address); it ends with that computer. Others are made on Your
+ * Computers, one for a computer that uses the AI, and all are ended there.
+ * It stands in the address, since
  * many programs have no good place for a key and some want one whatever it is;
  * with it there no header is looked at. Without it there, `Authorization:
  * Bearer` or `x-api-key` carries it. It opens nothing else, and nothing else
@@ -20,7 +23,8 @@
  *
  * WHAT. The list of models (models()), and POST in the three common forms
  * (FORMS). `/v1` may be missing or be there twice. A model this site does not
- * offer is answered by its default one, or the first computer's own.
+ * offer is answered by the own model of the computer whose app shows the
+ * address, else by the site's default one, or the first computer's own.
  *
  * THE ANSWER. Apache holds back what PHP writes until FILLER_BYTES are there, so
  * each piece of a stream is followed by a comment line of that size, which the
@@ -32,6 +36,7 @@
  * Nothing of a request or an answer is logged, and the row it passes through is
  * deleted at the end.
  *
+ * @version 1.2.0 - the address a computer's app shows: refused once that computer was removed, and its own model answers for a name nobody has
  * @version 1.1.1 - a place is a database lock, given back however the request ends
  * @version 1.1.0 - busy is a 503 with Retry-After; programs hold a third of the PHP workers at most
  */
@@ -126,9 +131,9 @@ class AiUse {
 	}
 
 	/**
-	 * The computers that have an address, first added first.
+	 * The addresses there are, first made first.
 	 *
-	 * @return array<int,ApiKey> by credential id; apk_name is the computer's name
+	 * @return array<int,ApiKey> by credential id; apk_name is the name of the computer it was made for
 	 */
 	public static function computers(): array {
 		$out = array();
@@ -147,9 +152,14 @@ class AiUse {
 		$method = (string)($_SERVER['REQUEST_METHOD'] ?? 'GET');
 
 		$who = ApiAuth::authenticateProgram($password, self::PURPOSE);
+		$shown_by = isset($who['refused']) ? null : AiHost::ofProgramAddress((int)$who['api_entry']->key);
+		// Its credential may have been revoked elsewhere than on Your Computers.
+		if ($shown_by && ($shown_by->get('aih_delete_time') || !$shown_by->credentialLive())) {
+			$who['refused'] = 'The computer this address came from was removed from this site';
+		}
 		if (isset($who['refused'])) {
 			$answer->refuse(401, $who['refused'] . (AppAccess::isAvailable(self::PURPOSE)
-				? '. Add this computer again under Joinery AI, Your Computers, and copy its new address.'
+				? '. Copy the address again from Joinery Local AI, or make another under Joinery AI, Your Computers.'
 				: '. An administrator can turn it on again; this address then works as before.'));
 			return;
 		}
@@ -186,7 +196,7 @@ class AiUse {
 		}
 		$most = self::atOnce();
 		$model = self::modelFor(is_string($asked->model ?? null) ? $asked->model : '', $there,
-			(string)Globalvars::get_instance()->get_setting('joinery_ai_default_model'));
+			(string)($there[$shown_by ? (int)$shown_by->key : 0][0]['id'] ?? Globalvars::get_instance()->get_setting('joinery_ai_default_model')));
 		$streamed = ($asked->stream ?? false) === true;
 		unset($asked);
 		if (!self::takePlace($most)) {
@@ -239,7 +249,7 @@ class AiUse {
 		$_REQUEST = array_map($without, $_REQUEST);
 	}
 
-	/** The model a request is for: the one it names, or the site's $default, when a computer that is there offers it; else the first computer's own. Pure. */
+	/** The model a request is for: the one it names, or $default, when a computer that is there offers it; else the first computer's own. Pure. */
 	public static function modelFor(string $named, array $there, string $default = ''): string {
 		foreach (array($named, $default) as $wanted) {
 			foreach ($there as $facts) {

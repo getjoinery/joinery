@@ -1,7 +1,8 @@
 <?php
 /**
  * joinery_ai/ai_use_remove — an admin removes a computer that uses this site's
- * AI, whichever admin added it. Its address stops working at once.
+ * AI, whichever admin added it, or the address a computer's app shows
+ * (AiHost::programAddress()). It stops working at once.
  *
  * @version 1.0.0
  */

@@ -11,10 +11,10 @@ use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, SIZE, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{
     CreateFontIndirectW, DeleteObject, DrawTextW, GetDC, GetMonitorInfoW, GetSysColor, GetSysColorBrush, GetTextExtentPoint32W, MonitorFromWindow,
     RedrawWindow, ReleaseDC, SelectObject, SetBkColor, SetTextColor, COLOR_GRAYTEXT, COLOR_WINDOW, COLOR_WINDOWTEXT, DT_CALCRECT, DT_NOPREFIX,
-    DT_WORDBREAK, HDC, HFONT, MONITORINFO, MONITOR_DEFAULTTONEAREST, RDW_ALLCHILDREN, RDW_ERASE, RDW_INVALIDATE,
+    DT_EDITCONTROL, DT_WORDBREAK, HDC, HFONT, MONITORINFO, MONITOR_DEFAULTTONEAREST, RDW_ALLCHILDREN, RDW_ERASE, RDW_INVALIDATE,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows_sys::Win32::System::SystemServices::{SS_ETCHEDHORZ, SS_ICON, SS_NOPREFIX};
+use windows_sys::Win32::System::SystemServices::{SS_EDITCONTROL, SS_ETCHEDHORZ, SS_ICON, SS_NOPREFIX};
 use windows_sys::Win32::UI::Controls::{InitCommonControlsEx, SetScrollInfo, ICC_STANDARD_CLASSES, INITCOMMONCONTROLSEX};
 use windows_sys::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForWindow, SystemParametersInfoForDpi};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, GetFocus, SetFocus};
@@ -27,6 +27,7 @@ const EDGE: i32 = 24;
 const BUTTONS: usize = 100;
 const PLAIN: usize = 10;
 const QUIET: usize = 11;
+const WORDS: WINDOW_STYLE = SS_NOPREFIX | SS_EDITCONTROL;
 
 const STYLE: WINDOW_STYLE = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_VSCROLL | WS_CLIPCHILDREN;
 
@@ -314,7 +315,8 @@ impl Window {
         (length * self.fonts.borrow().dpi as i32 + 48) / 96
     }
 
-    /// How large `text` is in one of the two letters, broken at `width`.
+    /// How large `text` is in one of the two letters, broken at `width`: between
+    /// words, or inside one that is wider, as an address can be (EDITCONTROL).
     fn size(&self, text: &str, title: bool, width: i32) -> (i32, i32) {
         let text = wide(text);
         let f = self.fonts.borrow();
@@ -324,7 +326,7 @@ impl Window {
             let dc = GetDC(self.window);
             let before = SelectObject(dc, if title { f.title } else { f.plain });
             let mut r = RECT { left: 0, top: 0, right: width, bottom: 0 };
-            DrawTextW(dc, text.as_ptr(), -1, &mut r, DT_CALCRECT | DT_WORDBREAK | DT_NOPREFIX);
+            DrawTextW(dc, text.as_ptr(), -1, &mut r, DT_CALCRECT | DT_WORDBREAK | DT_EDITCONTROL | DT_NOPREFIX);
             let mut line = SIZE { cx: 0, cy: 0 };
             GetTextExtentPoint32W(dc, text.as_ptr(), text.len() as i32 - 1, &mut line);
             SelectObject(dc, before);
@@ -467,9 +469,9 @@ impl Window {
         let (class, style, id, font) = match part.kind {
             Kind::Icon => ("STATIC", SS_ICON, PLAIN, f.plain),
             Kind::Rule => ("STATIC", SS_ETCHEDHORZ, PLAIN, f.plain),
-            Kind::Title => ("STATIC", SS_NOPREFIX, PLAIN, f.title),
-            Kind::Plain => ("STATIC", SS_NOPREFIX, PLAIN, f.plain),
-            Kind::Quiet => ("STATIC", SS_NOPREFIX, QUIET, f.plain),
+            Kind::Title => ("STATIC", WORDS, PLAIN, f.title),
+            Kind::Plain => ("STATIC", WORDS, PLAIN, f.plain),
+            Kind::Quiet => ("STATIC", WORDS, QUIET, f.plain),
             Kind::Button { enabled } => {
                 *button += 1;
                 ("BUTTON", WS_TABSTOP | if enabled { 0 } else { WS_DISABLED }, *button - 1, f.plain)

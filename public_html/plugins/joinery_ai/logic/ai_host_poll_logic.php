@@ -20,6 +20,12 @@
  * `web_search` says whether this site makes web searches for the programs that
  * use the computer's AI (ai_host_search).
  *
+ * `program_address` says how the address its app shows for programs stands
+ * (AiHost::programAddress()). An app that does not hold the one that is live
+ * asks for one (ai_host_address); one an admin ended here it does not ask for
+ * by itself.
+ *
+ * @version 1.7.0 - says how the computer's address for programs stands (program_address)
  * @version 1.6.0 - says whether this site searches the web for programs (web_search)
  * @version 1.5.0 - reads the report's updates, and hands over the update an admin asked for (do_update)
  * @version 1.4.1 - a name another endpoint declares is not made the site's default model
@@ -142,6 +148,7 @@ function ai_host_poll_logic(array $input): LogicResult {
 		'ollama_env' => AiHostProfiles::ollamaEnv($profile, $computer[0]),
 		'do_update'  => $do_update,
 		'web_search' => WebSearch::offered(),
+		'program_address' => $host->programAddress(),
 		'job'        => $job,
 		'poll_after' => 2,
 	));

@@ -1,6 +1,6 @@
 {
     "name": "Joinery AI",
-    "version": "0.9.55",
+    "version": "0.9.56",
     "security_fixes": {
         "0.9.52": "Giving another person's recipe a new owner, or sending its results to another address, is asked about first, written down and told to that person, and the runs so far stay with whom they ran for.",
         "0.9.51": "The Local AI app (0.2.16) no longer trusts the emSign certificates whose private keys leaked in October 2026: someone on the same network could pose as the site to it.",

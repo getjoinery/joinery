@@ -66,14 +66,14 @@ use crate::others::{self, Asked};
 use crate::profiles::{self, Computer};
 use crate::relay::{self, Outcome};
 use crate::search::{self, Brave, Search, Searcher};
-use crate::site::{LinkPoll, LinkStart, Site, SiteError};
+use crate::site::{LinkPoll, LinkStart, Site, SiteError, PROGRAMS};
 use crate::splash::{Runners, Splash};
 use crate::store::{self, Followed, Password, SavedSite, Store};
 use crate::update::{self, Offer, Updates, What};
 use serde_json::{json, Value};
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{Receiver, RecvTimeoutError, TryRecvError};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -97,6 +97,42 @@ pub struct SiteStatus {
     pub name: Option<String>,
     /// Empty when all is well; otherwise what is wrong with this site alone.
     pub trouble: String,
+    pub address: ProgramAddress,
+}
+
+/// The address a site gives for programs: what they are given to use this AI
+/// through it, at home and away.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub enum ProgramAddress {
+    /// There is none to show yet.
+    #[default]
+    None,
+    Known(Given),
+    /// The site is too old to give this computer one: a person makes one there.
+    OnItsPage,
+    /// There is none to show, and why. A person can ask for another. `live`:
+    /// the site gave one that is not kept here and may be in use; another ends it.
+    Gone { why: String, live: bool },
+}
+
+/// An address with the password in it, and as it is shown, without.
+#[derive(Clone, PartialEq)]
+pub struct Given {
+    pub whole: String,
+    pub shown: String,
+}
+
+impl Given {
+    pub fn new(base: &str, password: &str) -> Given {
+        let with = |password: &str| format!("{base}/{PROGRAMS}/{password}/v1");
+        Given { whole: with(password), shown: with(others::HIDDEN) }
+    }
+}
+
+impl std::fmt::Debug for Given {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.shown)
+    }
 }
 
 /// How an extra model stands on this computer.
@@ -178,6 +214,9 @@ pub enum Command {
     /// Search the web for programs with this key of the person's, once it has worked.
     SearchKey(String),
     SearchKeyRemove,
+    /// Have the site with this id give a new address for programs, in place of
+    /// the one there is, and answer with the whole of it, or why there is none.
+    NewAddress(String, Sender<Result<String, String>>),
     /// Answer what a program on another computer asked.
     Answer(Asked),
     Quit,
@@ -204,6 +243,19 @@ enum Standing {
     Shortfall(String),
 }
 
+/// What a site last said of the address it gives this computer for programs.
+#[derive(Debug, Clone, PartialEq)]
+enum Gives {
+    /// Nothing: it did not answer yet, or is too old to give one.
+    Unsaid,
+    /// It never gave one.
+    NoneYet,
+    /// It gave one whose password begins with this.
+    Live(String),
+    /// Somebody ended it there.
+    Ended,
+}
+
 struct Paired {
     saved: SavedSite,
     client: Site,
@@ -221,6 +273,15 @@ struct Paired {
     /// Does it search the web for programs? None until it said, which one that
     /// is too old never does.
     searches: Option<bool>,
+    /// The password in the address for programs, as it is kept here.
+    address: Option<String>,
+    gives: Gives,
+    /// It was asked for one and the answer never came: one it then calls live
+    /// is that one, which nobody has.
+    address_lost: bool,
+    /// Why the last try to get one failed, and when the next may be.
+    address_trouble: String,
+    address_due: Instant,
 }
 
 impl Paired {
@@ -229,6 +290,36 @@ impl Paired {
             Some(ago) if ago < SOON_FOR => POLL_SOON,
             Some(ago) if ago < LATER_FOR => POLL_LATER,
             _ => POLL_EVERY,
+        }
+    }
+
+    /// Is the address kept here the one that works at the site?
+    fn holds_the_live_one(&self) -> bool {
+        matches!((&self.gives, &self.address), (Gives::Live(id), Some(password)) if password.starts_with(&format!("{id}-")))
+    }
+
+    /// Did the site give one that is not kept here? Programs may use it, and
+    /// another copy of this app may have it.
+    fn live_elsewhere(&self) -> bool {
+        self.address.is_none() && matches!(self.gives, Gives::Live(_)) && !self.address_lost
+    }
+
+    /// Should it be asked for one, with no person asking? Not once somebody
+    /// ended it there, and never in place of one that may be in use.
+    fn wants_address(&self) -> bool {
+        let gives = matches!(self.gives, Gives::NoneYet | Gives::Live(_));
+        self.address.is_none() && gives && !self.live_elsewhere() && !matches!(self.standing, Standing::Unreachable(_))
+    }
+
+    fn program_address(&self) -> ProgramAddress {
+        let gone = |why: &str| ProgramAddress::Gone { why: why.into(), live: self.live_elsewhere() };
+        match (&self.address, &self.gives) {
+            (Some(password), _) => ProgramAddress::Known(Given::new(&self.saved.base, password)),
+            (None, Gives::Ended) => gone("Its address for programs was ended on the site."),
+            _ if self.live_elsewhere() => gone("The address for programs it gave before is not kept here."),
+            _ if !self.address_trouble.is_empty() => gone(&format!("It gave no address for programs: {}", self.address_trouble)),
+            (None, Gives::Unsaid) if self.answered => ProgramAddress::OnItsPage,
+            _ => ProgramAddress::None,
         }
     }
 }
@@ -314,6 +405,7 @@ const RETRY_SITE_AFTER: Duration = Duration::from_secs(10);
 const RETRY_SITE_AT_LEAST: Duration = Duration::from_secs(60);
 const RETRY_PREP_AFTER: Duration = Duration::from_secs(60);
 const RETRY_SLOT_AFTER: Duration = Duration::from_secs(60);
+const RETRY_ADDRESS_AFTER: Duration = Duration::from_secs(60);
 const EXTRAS_EVERY: Duration = Duration::from_secs(30);
 /// How long the earliest site is waited for at start before a later one is followed.
 pub const FOLLOW_GRACE: Duration = Duration::from_secs(30);
@@ -425,6 +517,7 @@ impl Agent {
         let mut kept: Vec<Paired> = Vec::new();
         for saved in self.store.sites() {
             let old = self.sites.iter().position(|p| p.saved.id == saved.id).map(|i| self.sites.remove(i));
+            let address = self.store.address(&saved.id);
             let secret = match &passwords {
                 Ok(map) => match map.get(&saved.id) {
                     Some(p) => Password::Known(p.clone()),
@@ -444,6 +537,7 @@ impl Agent {
                     }
                     site.client.set_secret(Some(p));
                     site.saved = saved;
+                    site.address = address;
                     kept.push(site);
                 }
                 Password::Unreadable(_) => {
@@ -452,6 +546,7 @@ impl Agent {
                         site.standing = Standing::Unreadable;
                     }
                     site.saved = saved;
+                    site.address = address;
                     kept.push(site);
                 }
             }
@@ -472,6 +567,7 @@ impl Agent {
                     Standing::Unreadable => "this computer's saved sign-in cannot be read right now".into(),
                     Standing::Shortfall(why) => why.clone(),
                 },
+                address: p.program_address(),
             })
             .collect()
     }
@@ -603,6 +699,13 @@ impl Agent {
             Command::SearchKey(key) => self.take_search_key(&key),
             Command::SearchKeyRemove => self.remove_search_key(),
             Command::PutOff(what) => self.updates.put_off(&self.store, what),
+            Command::NewAddress(id, tell) => {
+                let got = match self.sites.iter().position(|p| p.saved.id == id) {
+                    Some(i) => self.get_address(i),
+                    None => Err("This computer is no longer added to that site.".into()),
+                };
+                let _ = tell.send(got);
+            }
             Command::Answer(_) | Command::Quit => {}
         }
     }
@@ -620,6 +723,9 @@ impl Agent {
         let prep = self.prep.lock().unwrap().clone();
         self.step_updates(&prep);
         let Looked { state, ready_model, report, .. } = self.look(&prep);
+        if ready_model.is_some() {
+            self.step_addresses();
+        }
 
         // Sites in turn, starting after the one last served.
         let n = self.sites.len();
@@ -672,6 +778,58 @@ impl Agent {
             .min()
             .unwrap_or(POLL_EVERY)
             .clamp(Duration::from_millis(50), POLL_EVERY)
+    }
+
+    /// Once the AI can answer, get the address for programs from each site
+    /// that gives one: the person finds it in the window and copies it. One a turn.
+    fn step_addresses(&mut self) {
+        let now = Instant::now();
+        if let Some(i) = self.sites.iter().position(|p| p.wants_address() && now >= p.address_due) {
+            let _ = self.get_address(i);
+        }
+    }
+
+    /// Have site `i` give an address for programs, in place of any there is, and
+    /// keep it. Returns the whole of it.
+    fn get_address(&mut self, i: usize) -> Result<String, String> {
+        let p = &mut self.sites[i];
+        p.address_due = Instant::now() + RETRY_ADDRESS_AFTER;
+        // The site ends the one there is, so first: could another be kept?
+        let answer = self.store.can_keep_address(&p.saved.id).and_then(|()| {
+            p.client.quick_action("ai_host_address", &json!({})).map_err(|e| {
+                p.address_lost |= matches!(e, SiteError::Network(_));
+                e.to_string()
+            })
+        });
+        let got = answer.and_then(|data| {
+            // PREFIX-NAME-SECRET: the site calls it by the first two.
+            let password = data["password"].as_str().unwrap_or_default().to_string();
+            // It is copied, and from there it may end up in a terminal.
+            if !password.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+                return Err("what the site sent is no password".into());
+            }
+            let name = password.rsplit_once('-').map(|(name, _)| name.to_string()).filter(|n| !n.is_empty());
+            let name = name.ok_or("the site sent none")?;
+            self.store.set_address(&p.saved.id, Some(&password))?;
+            Ok((name, password))
+        });
+        match got {
+            Ok((name, password)) => {
+                p.gives = Gives::Live(name);
+                p.address_lost = false;
+                p.address_trouble.clear();
+                let whole = Given::new(&p.saved.base, &password).whole;
+                p.address = Some(password);
+                Ok(whole)
+            }
+            Err(why) => {
+                // The one there was may still work.
+                if p.address.is_none() {
+                    p.address_trouble = why.clone();
+                }
+                Err(why)
+            }
+        }
     }
 
     /// See to this computer and its programs, and what it can say of itself. It
@@ -760,6 +918,24 @@ impl Agent {
             self.updates.start(What::Ollama, version);
         }
         p.searches = data["web_search"].as_bool();
+        let address = &data["program_address"];
+        p.gives = match address["state"].as_str() {
+            Some("live") => Gives::Live(address["id"].as_str().unwrap_or_default().into()),
+            Some("ended") => Gives::Ended,
+            Some(_) => Gives::NoneYet,
+            None => Gives::Unsaid,
+        };
+        if p.address.is_none() && matches!(p.gives, Gives::Live(_)) {
+            // It may be here all the same: its file could not be read before.
+            p.address = self.store.address(&p.saved.id);
+        }
+        if p.holds_the_live_one() || matches!(p.gives, Gives::NoneYet | Gives::Ended) {
+            p.address_lost = false;
+        }
+        if p.gives != Gives::Unsaid && p.address.is_some() && !p.holds_the_live_one() {
+            p.address = None;
+            let _ = self.store.set_address(&p.saved.id, None);
+        }
         p.optional = data["optional_models"].as_array().cloned().unwrap_or_default();
         if data["profile"].is_object() {
             p.offer = Some((data["profile"].clone(), env_of(&data["ollama_env"])));
@@ -987,6 +1163,7 @@ impl Agent {
         if let Some(p) = self.sites.iter_mut().find(|p| p.saved.id == id) {
             p.standing = Standing::Starting;
             p.due = Instant::now();
+            p.address_due = Instant::now();
         }
     }
 
@@ -1394,6 +1571,11 @@ fn new_paired(saved: &SavedSite) -> Paired {
         answered: false,
         program: None,
         searches: None,
+        address: None,
+        gives: Gives::Unsaid,
+        address_lost: false,
+        address_trouble: String::new(),
+        address_due: Instant::now(),
     }
 }
 
@@ -2415,6 +2597,247 @@ mod tests {
             }
             (200, json!({"data": data}).to_string())
         })
+    }
+
+    /// What a pretend site does about the address for programs.
+    #[derive(Clone, Default)]
+    struct Office {
+        /// As the check-in says it; Null from a site that is too old.
+        says: Arc<Mutex<Value>>,
+        /// It refuses to give one, with this.
+        refuses: Arc<Mutex<Option<String>>>,
+        /// It gives one and the answer does not arrive whole.
+        loses: Arc<Mutex<bool>>,
+        /// How many it gave.
+        given: Arc<Mutex<u32>>,
+    }
+
+    /// A site that gives addresses, `jm-givenN-SECRETN` the Nth.
+    fn site_that_gives(office: &Office) -> Stand {
+        let office = office.clone();
+        stand(move |path, _| {
+            if path.ends_with("/ai_host_address") {
+                if let Some(why) = office.refuses.lock().unwrap().clone() {
+                    return (422, json!({"error": why}).to_string());
+                }
+                let mut n = office.given.lock().unwrap();
+                *n += 1;
+                *office.says.lock().unwrap() = json!({"state": "live", "id": format!("jm-given{n}")});
+                if *office.loses.lock().unwrap() {
+                    return (200, "{".into());
+                }
+                return (200, json!({"data": {"password": format!("jm-given{n}-SECRET{n}")}}).to_string());
+            }
+            (200, json!({"data": {"profile": {"key": "k", "model": OWN}, "program_address": *office.says.lock().unwrap()}}).to_string())
+        })
+    }
+
+    fn address_shown(agent: &Agent) -> ProgramAddress {
+        agent.status.lock().unwrap().sites[0].address.clone()
+    }
+
+    /// Why none is shown, and whether another ends one that may be in use.
+    fn none_shown(agent: &Agent) -> (String, bool) {
+        match address_shown(agent) {
+            ProgramAddress::Gone { why, live } => (why, live),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn asked_by_a_person(agent: &mut Agent, id: &str) -> Result<String, String> {
+        let (tell, answer) = std::sync::mpsc::channel();
+        agent.command(Command::NewAddress(id.into(), tell));
+        answer.recv().unwrap()
+    }
+
+    fn offices<const N: usize>() -> ([Office; N], [Stand; N]) {
+        let offices: [Office; N] = std::array::from_fn(|_| Office { says: Arc::new(Mutex::new(json!({"state": "none"}))), ..Office::default() });
+        let sites = std::array::from_fn(|i| site_that_gives(&offices[i]));
+        (offices, sites)
+    }
+
+    fn whole(site: &Stand, n: u32) -> String {
+        format!("{}/joinery_ai/use/jm-given{n}-SECRET{n}/v1", site.base)
+    }
+
+    #[test]
+    fn a_site_gives_its_address_without_being_asked_by_a_person_and_once() {
+        let ollama = pretend_ollama(Duration::ZERO);
+        let office = Office::default();
+        *office.says.lock().unwrap() = json!({"state": "none"});
+        let site = site_that_gives(&office);
+        let (mut agent, ids) = agent_for("address", &[&site], &ollama);
+        *agent.prep.lock().unwrap() = Prep::Running(Progress { done: 1, total: 2, detail: "Downloading".into() });
+        steps(&mut agent, 3);
+        assert_eq!((address_shown(&agent), calls(&site, "/ai_host_address")), (ProgramAddress::None, 0), "not before the AI can answer");
+
+        *agent.prep.lock().unwrap() = Prep::Done(OWN.into());
+        steps(&mut agent, 4);
+        let ProgramAddress::Known(given) = address_shown(&agent) else { panic!("{:?}", address_shown(&agent)) };
+        assert_eq!((given.whole, given.shown), (whole(&site, 1), format!("{}/joinery_ai/use/••••••••/v1", site.base)));
+        assert_eq!(calls(&site, "/ai_host_address"), 1);
+
+        // The next start has it, before the site said a word.
+        let (dir, slot) = (agent.store.dir().to_path_buf(), FakeSlot::default());
+        *slot.value.lock().unwrap() = Some(json!({&ids[0]: "secret"}).to_string());
+        let again = Agent::new(Store::open_with(&dir, Box::new(slot)).unwrap(), Ollama::external(&ollama.base, dir.join("models")), first_status());
+        assert_eq!(again.site_statuses()[0].address, address_shown(&agent));
+
+        // A new one, asked for by a person.
+        let ask = |agent: &mut Agent| asked_by_a_person(agent, &ids[0]);
+        assert_eq!(ask(&mut agent), Ok(whole(&site, 2)));
+        steps(&mut agent, 2);
+        assert!(matches!(address_shown(&agent), ProgramAddress::Known(g) if g.whole == whole(&site, 2)));
+        assert_eq!(calls(&site, "/ai_host_address"), 2);
+        // Refused, the one there is stays.
+        *office.refuses.lock().unwrap() = Some("Not for you.".into());
+        assert!(ask(&mut agent).unwrap_err().contains("Not for you."));
+        steps(&mut agent, 2);
+        assert!(matches!(address_shown(&agent), ProgramAddress::Known(g) if g.whole == whole(&site, 2)));
+        *office.refuses.lock().unwrap() = None;
+
+        // Ended on the site: gone here, and no other until a person asks.
+        *office.says.lock().unwrap() = json!({"state": "ended"});
+        steps(&mut agent, 3);
+        let (why, live) = none_shown(&agent);
+        assert!(why.contains("ended on the site") && !live, "{why}");
+        assert_eq!((agent.store.address(&ids[0]), calls(&site, "/ai_host_address")), (None, 3));
+        assert_eq!(ask(&mut agent), Ok(whole(&site, 3)));
+
+        agent.command(Command::Leave(ids[0].clone()));
+        assert_eq!(agent.store.address(&ids[0]), None, "it goes with the site");
+        assert!(ask(&mut agent).is_err());
+    }
+
+    #[test]
+    fn a_site_that_gives_no_address_is_shown_with_the_reason() {
+        let ollama = pretend_ollama(Duration::ZERO);
+        let office = Office::default();
+        let old = site_that_gives(&office);
+        let (mut agent, _) = agent_for("address-old", &[&old], &ollama);
+        assert_eq!(address_shown(&agent), ProgramAddress::None, "it has not said");
+        steps(&mut agent, 3);
+        assert_eq!((address_shown(&agent), calls(&old, "/ai_host_address")), (ProgramAddress::OnItsPage, 0));
+
+        // Updated since, but it refuses: said, and tried again a minute later.
+        *office.says.lock().unwrap() = json!({"state": "none"});
+        *office.refuses.lock().unwrap() = Some("This account may not.".into());
+        steps(&mut agent, 5);
+        assert!(none_shown(&agent).0.contains("This account may not."));
+        assert_eq!(calls(&old, "/ai_host_address"), 1);
+        *office.refuses.lock().unwrap() = None;
+        agent.sites[0].address_due = Instant::now();
+        steps(&mut agent, 2);
+        assert!(matches!(address_shown(&agent), ProgramAddress::Known(_)));
+
+        // What is no password is not copied, nor kept.
+        let odd = stand(|path, _| match path.ends_with("/ai_host_address") {
+            true => (200, json!({"data": {"password": "jm-given1-\nrun this\n-SECRET1"}}).to_string()),
+            false => (200, json!({"data": {"profile": {"key": "k", "model": OWN}, "program_address": {"state": "none"}}}).to_string()),
+        });
+        let (mut agent, ids) = agent_for("address-odd", &[&odd], &ollama);
+        steps(&mut agent, 10);
+        assert_eq!((none_shown(&agent).0.contains("no password"), calls(&odd, "/ai_host_address")), (true, 1), "nor asked for at every turn");
+        assert!(asked_by_a_person(&mut agent, &ids[0]).unwrap_err().contains("no password"));
+        assert_eq!(agent.store.address(&ids[0]), None);
+    }
+
+    /// Two copies of the app with one sign-in, as on a Mac that was copied to a new one.
+    #[test]
+    fn an_address_in_use_is_never_replaced_unasked() {
+        let ollama = pretend_ollama(Duration::ZERO);
+        let ([office], [site]) = offices();
+        let (mut one, ids) = agent_for("address-one", &[&site], &ollama);
+        let (mut two, theirs) = agent_for("address-two", &[&site], &ollama);
+        let turns = |one: &mut Agent, two: &mut Agent| {
+            for _ in 0..8 {
+                for agent in [&mut *one, &mut *two] {
+                    agent.sites[0].address_due = Instant::now();
+                    steps(agent, 1);
+                }
+            }
+        };
+        steps(&mut one, 3);
+        turns(&mut one, &mut two);
+        assert!(matches!(address_shown(&one), ProgramAddress::Known(g) if g.whole == whole(&site, 1)), "the first keeps its own");
+        let (why, live) = none_shown(&two);
+        assert!(why.contains("not kept here") && live, "{why}");
+        assert_eq!(calls(&site, "/ai_host_address"), 1);
+        // A person at the other wants one all the same: the first says so and leaves it at that.
+        assert_eq!(asked_by_a_person(&mut two, &theirs[0]), Ok(whole(&site, 2)));
+        turns(&mut one, &mut two);
+        assert!(none_shown(&one).1 && one.store.address(&ids[0]).is_none());
+        assert_eq!(calls(&site, "/ai_host_address"), 2);
+
+        // The one that was lost on the way here is nobody's: another in its place.
+        *office.says.lock().unwrap() = json!({"state": "none"});
+        *office.loses.lock().unwrap() = true;
+        steps(&mut one, 3);
+        assert_eq!((calls(&site, "/ai_host_address"), none_shown(&one).1), (3, false));
+        *office.loses.lock().unwrap() = false;
+        // Refused between: it is still the lost one.
+        *office.refuses.lock().unwrap() = Some("Not now.".into());
+        one.sites[0].address_due = Instant::now();
+        steps(&mut one, 2);
+        *office.refuses.lock().unwrap() = None;
+        one.sites[0].address_due = Instant::now();
+        steps(&mut one, 2);
+        assert!(matches!(address_shown(&one), ProgramAddress::Known(g) if g.whole == whole(&site, 4)));
+    }
+
+    #[test]
+    fn a_list_of_addresses_that_cannot_be_read_ends_none() {
+        let ollama = pretend_ollama(Duration::ZERO);
+        let ([a, b], [at_a, at_b]) = offices();
+        let (mut agent, ids) = agent_for("address-unread", &[&at_a, &at_b], &ollama);
+        steps(&mut agent, 6);
+        let given = |site: &Stand| calls(site, "/ai_host_address");
+        assert_eq!((given(&at_a), given(&at_b)), (1, 1));
+
+        // A folder in its place: there, and no reading it.
+        let (file, aside) = (agent.store.dir().join("site_addresses.json"), agent.store.dir().join("aside"));
+        std::fs::rename(&file, &aside).unwrap();
+        std::fs::create_dir(&file).unwrap();
+        agent.load_sites();
+        steps(&mut agent, 6);
+        assert!(none_shown(&agent).1);
+        assert!(asked_by_a_person(&mut agent, &ids[0]).unwrap_err().contains("cannot be read"));
+        assert!(agent.store.set_address(&ids[0], Some("jm-x-Y")).is_err(), "nor is it written over");
+
+        std::fs::remove_dir(&file).unwrap();
+        std::fs::rename(&aside, &file).unwrap();
+        steps(&mut agent, 6);
+        assert!(agent.site_statuses().iter().all(|s| matches!(s.address, ProgramAddress::Known(_))), "both are back");
+        assert_eq!((given(&at_a), given(&at_b), *a.given.lock().unwrap(), *b.given.lock().unwrap()), (1, 1, 1, 1));
+    }
+
+    #[test]
+    fn an_address_that_could_not_be_kept_is_not_asked_for() {
+        let ollama = pretend_ollama(Duration::ZERO);
+        let ([office], [site]) = offices();
+        let (mut agent, ids) = agent_for("address-full", &[&site], &ollama);
+        steps(&mut agent, 3);
+        // As on a full disk.
+        let blocked = agent.store.dir().join("site_addresses.json.tmp");
+        std::fs::create_dir(&blocked).unwrap();
+        assert!(asked_by_a_person(&mut agent, &ids[0]).unwrap_err().contains("could not be saved"));
+        steps(&mut agent, 3);
+        assert!(matches!(address_shown(&agent), ProgramAddress::Known(g) if g.whole == whole(&site, 1)), "the one in use stays");
+
+        // Nor over and over where there is none yet.
+        std::fs::remove_file(agent.store.dir().join("site_addresses.json")).unwrap();
+        agent.sites[0].address = None;
+        *office.says.lock().unwrap() = json!({"state": "none"});
+        for _ in 0..5 {
+            agent.sites[0].address_due = Instant::now();
+            steps(&mut agent, 1);
+        }
+        assert!(none_shown(&agent).0.contains("could not be saved"));
+        assert_eq!(calls(&site, "/ai_host_address"), 1);
+        std::fs::remove_dir(&blocked).unwrap();
+        agent.sites[0].address_due = Instant::now();
+        steps(&mut agent, 2);
+        assert!(matches!(address_shown(&agent), ProgramAddress::Known(g) if g.whole == whole(&site, 2)));
     }
 
     #[test]

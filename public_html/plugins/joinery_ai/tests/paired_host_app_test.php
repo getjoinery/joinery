@@ -19,6 +19,7 @@
  *    answers, and the answer comes back streamed and assembled
  *  - a failure in Ollama reaches the caller with Ollama's reason
  *  - a stop reaches the app, which drops its request to Ollama
+ *  - the app gets its address for programs from the site by itself, and it works
  *  - a program that asks through the site gets the stand-in's stream as it is,
  *    its next request waits for no ordinary check-in, and a failure is told
  *  - removing the computer on the site stops the app, which says so
@@ -186,8 +187,15 @@ check(strpos((string)@file_get_contents($ollama_log), 'ABORTED') !== false, 'and
 check($wait_for('/Ready, running/', 10) !== null, 'the app is ready again');
 
 section('A program on another computer asks through the site');
-$pc = ApiKey::CreateAppPassword((int)$admin->key, AiUse::PURPOSE, 'Stand-in PC');
-harness_register_model('ApiKey', (int)$pc['api_key']->key);
+// The address the app shows, which it got by itself once it was ready.
+$kept = function () use ($home) { return json_decode((string)@file_get_contents($home . '/site_addresses.json'), true) ?: array(); };
+$deadline = microtime(true) + 10;
+while (!$kept() && microtime(true) < $deadline) usleep(200000);
+$host = new AiHost($host_id, TRUE);
+harness_register_model('ApiKey', (int)$host->get('aih_programs_apk_id'));
+$pc = array('password' => (string)($kept()[$config['sites'][0]['id'] ?? ''] ?? ''));
+check($host->programAddress()['state'] === 'live' && strpos($pc['password'], $host->programAddress()['id'] . '-') === 0 && strpos($said, $pc['password']) === false,
+	'the app has the address of this site for programs, and prints nothing of it', json_encode($host->programAddress()));
 $ask = function (string $prompt, bool $streamed = true) use ($pc, $model) {
 	return api_request('POST', '/joinery_ai/use/' . $pc['password'] . '/v1/chat/completions', array(),
 		array('model' => $model, 'stream' => $streamed, 'messages' => array(array('role' => 'user', 'content' => $prompt))));
@@ -212,5 +220,6 @@ check(!file_exists($home . '/api-secret.secret') || trim((string)@file_get_conte
 	'and forgets its credential');
 $config = json_decode((string)@file_get_contents($home . '/config.json'), true);
 check(is_array($config) && ($config['sites'] ?? null) === array(), 'and the site is gone from its list', json_encode($config));
+check($kept() === array() && $ask('Say hi')['status'] === 400, 'the address for programs is gone from the app, and ended');
 
 harness_finish();

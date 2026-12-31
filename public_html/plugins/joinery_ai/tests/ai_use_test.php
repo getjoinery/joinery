@@ -5,7 +5,7 @@
  * slow: true
  * env: dev-only
  * needs: []
- * covers: [plugins/joinery_ai/serve.php, plugins/joinery_ai/includes/ai_use_route.php, plugins/joinery_ai/includes/AiUse.php, plugins/joinery_ai/includes/AiUseAnswer.php, plugins/joinery_ai/includes/AiHostWait.php, plugins/joinery_ai/data/ai_host_jobs_class.php, plugins/joinery_ai/logic/ai_host_stream_logic.php, plugins/joinery_ai/logic/ai_use_remove_logic.php]
+ * covers: [plugins/joinery_ai/serve.php, plugins/joinery_ai/includes/ai_use_route.php, plugins/joinery_ai/includes/AiUse.php, plugins/joinery_ai/includes/AiUseAnswer.php, plugins/joinery_ai/includes/AiHostWait.php, plugins/joinery_ai/data/ai_host_jobs_class.php, plugins/joinery_ai/logic/ai_host_stream_logic.php, plugins/joinery_ai/logic/ai_use_remove_logic.php, plugins/joinery_ai/logic/ai_host_address_logic.php, plugins/joinery_ai/data/ai_hosts_class.php]
  * timeout: 120
  */
 /**
@@ -23,6 +23,11 @@
  *    form of the stream; a program that hangs up frees the computer
  *  - too many at once is refused, and only a request that is still there counts
  *  - nothing of it stays in the database, and no log row holds the password
+ *  - the address a computer's own app shows: that computer's model answers for a
+ *    name nobody has. The app gets it by itself, and only the computer does; the
+ *    check-in says how it stands without its secret; a new one ends the one
+ *    before; an admin ends it, and the app is told so; it ends with the computer,
+ *    however that was removed
  */
 require_once(__DIR__ . '/../../../tests/functional/api/api_test_harness.php');
 api_test_boot($argv);
@@ -36,6 +41,8 @@ require_once(PathHelper::getIncludePath('logic/app_password_create_logic.php'));
 require_once(PathHelper::getIncludePath('plugins/joinery_ai/logic/ai_use_remove_logic.php'));
 
 $db = DbConnector::get_instance()->get_db_link();
+// Another run of this on the same site would take the places counted below. Given back with them.
+$db->query("SELECT pg_advisory_lock(hashtext('joinery_ai_use_test'))");
 $MODEL = 'usetest-' . substr(bin2hex(random_bytes(3)), 0, 6) . ':1b';
 $default_before = (string)Globalvars::get_instance()->get_setting('joinery_ai_default_model');
 harness_defer(function () use ($default_before) {
@@ -275,6 +282,17 @@ $a = $program('/chat/completions', '{"model":"' . $MODEL . '","messages":[]}');
 $went_right($pid);
 check($a['status'] === 400 && $a['text'] === '{"error":{"message":"no such tool"}}', 'a refusal of the computer\'s is passed on, as a 400', $a['status'] . ' ' . $a['text']);
 
+// Other computers may be paired with this site, and it may have a default model.
+$shown = $host->newProgramAddress();
+$host->load();
+harness_register_model('ApiKey', (int)$host->get('aih_programs_apk_id'));
+$pid = $computer(function ($job, $send, $finish) use ($MODEL) {
+	$send('{"n":1}', array('code' => 200, 'type' => 'application/json'));
+	return $finish(true) && $job['model'] === $MODEL;
+});
+$r = api_request('POST', '/joinery_ai/use/' . $shown . '/v1/chat/completions', array(), array('model' => 'gpt-5', 'messages' => array()));
+check($went_right($pid) && $r['raw'] === '{"n":1}', 'over the address its app shows, this computer answers for a name nobody has', $r['status'] . ' ' . $r['raw']);
+
 // ===========================================================================
 section('When it goes wrong');
 // ===========================================================================
@@ -361,5 +379,108 @@ $secret = ApiKey::SplitAppPassword($pw)['secret_key'];
 $left = $db->prepare('SELECT COUNT(*) FROM rql_request_logs WHERE rql_create_time > now() - interval \'10 minutes\' AND rql_request_logs::text ILIKE ?');
 $left->execute(array('%' . $secret . '%'));
 check((int)$left->fetchColumn() === 0, 'and no row of the request log holds the password');
+
+// ===========================================================================
+section('The address a computer\'s own app shows (ai_host_address)');
+// ===========================================================================
+
+$run_id = bin2hex(random_bytes(3));
+$name = 'Address test ' . $run_id;
+$boss = make_user('Aihaddr' . $run_id, 10);
+$made = ApiKey::CreateAppPassword((int)$boss->key, AiHost::PURPOSE, $name);
+harness_register_model('ApiKey', (int)$made['api_key']->key);
+$host = new AiHost(NULL);
+$host->set('aih_name', $name);
+$host->set('aih_apk_api_key_id', (int)$made['api_key']->key);
+$host->set('aih_usr_user_id', (int)$boss->key);
+$host->save();
+harness_register_model('AiHost', (int)$host->key);
+
+$call = function (string $action, string $password, array $body = array()) {
+	$r = harness_request('POST', '/api/v1/action/joinery_ai/' . $action, array('headers' => array('X-Joinery-App-Secret: ' . $password), 'body' => $body));
+	return array($r['status'], json_decode($r['body'], true)['data'] ?? array(), $r['body']);
+};
+$stands = fn() => $call('ai_host_poll', $made['password'], array('report' => array('state' => 'preparing', 'platform' => 'macos', 'memory_gb' => 32)))[1]['program_address'] ?? null;
+$get = function () use ($call, &$made, &$host) {
+	list($status, $data, $body) = $call('ai_host_address', $made['password']);
+	$host->load();
+	if ($host->get('aih_programs_apk_id')) harness_register_model('ApiKey', (int)$host->get('aih_programs_apk_id'));
+	return $status === 200 ? (string)($data['password'] ?? '') : 'refused: ' . $body;
+};
+$opens = fn(string $password) => harness_request('GET', AiUse::ROUTE . '/' . $password . '/v1/models');
+
+check($stands() === array('state' => 'none'), 'before that the check-in says there is none', json_encode($stands()));
+$first = $get();
+check(ApiKey::SplitAppPassword($first) !== null, 'it is given a password', preg_replace('/-[a-z2-7]{52}$/', '-…', $first));
+$now = $stands();
+check(($now['state'] ?? '') === 'live' && strpos($first, ($now['id'] ?? '?') . '-') === 0 && strlen($first) - strlen($now['id']) === 53,
+	'the check-in says it is live, by what it begins with and no more', json_encode($now));
+check($opens($first)['status'] === 200, 'it opens this site\'s AI');
+$r = $call('ai_host_poll', $first, array('report' => array()));
+check(in_array($r[0], array(401, 403), true), 'and nothing of the computer\'s own', (string)$r[0]);
+$r = $call('ai_host_address', $first);
+check(in_array($r[0], array(401, 403), true), 'so it gets no other address either', (string)$r[0]);
+
+// ===========================================================================
+section('Another in its place');
+// ===========================================================================
+
+$second = $get();
+$r = $opens($first);
+check($r['status'] === 400 && strpos($r['body'], 'Copy the address again from Joinery Local AI') !== false && strpos($r['body'], $first) === false,
+	'the old one is refused, and says where the new one is', $r['status'] . ' ' . substr($r['body'], 0, 300));
+check($opens($second)['status'] === 200 && strpos($second, $stands()['id'] . '-') === 0, 'the new one works, and is the one the check-in names');
+
+// ===========================================================================
+section('It on Your Computers');
+// ===========================================================================
+
+$jar = harness_jar_new('aihaddr');
+harness_web_login($jar, $boss->get('usr_email'), 'TestPassword_Aihaddr' . $run_id);
+$page = harness_request('GET', '/admin/joinery_ai/computers', array('jar' => $jar))['body'];
+check(substr_count($page, 'With the address Joinery Local AI shows on ' . $name . '.') === 1, 'the list says which computer it came from');
+$removed = ai_use_remove_logic(array('credential_id' => (int)$host->get('aih_programs_apk_id')));
+check(!$removed->error && $opens($second)['status'] === 400, 'an admin ends it there', (string)$removed->error);
+check($stands() === array('state' => 'ended'), 'the app is told that it was ended, so it does not get another by itself', json_encode($stands()));
+(new ApiKey((int)$host->get('aih_programs_apk_id'), TRUE))->permanent_delete();
+check($stands() === array('state' => 'ended'), 'also once that credential was deleted for good', json_encode($stands()));
+$third = $get();
+check($opens($third)['status'] === 200 && $stands()['state'] === 'live', 'a person who asks for one there gets one');
+
+// ===========================================================================
+section('It ends with the computer');
+// ===========================================================================
+
+$credential = new ApiKey((int)$made['api_key']->key, TRUE);
+$credential->set('apk_is_active', false);
+$credential->save();
+$r = $opens($third);
+check($r['status'] === 400 && strpos($r['body'], 'was removed from this site') !== false, 'its credential revoked elsewhere: refused', $r['status'] . ' ' . substr($r['body'], 0, 200));
+$credential->set('apk_is_active', true);
+$credential->save();
+check($opens($third)['status'] === 200, 'and not otherwise');
+// Removed by an answer that was slow: this object does not know of the address.
+$host->load();
+$late = new AiHost((int)$host->key, TRUE);
+$fourth = $get();
+$late->remove();
+$credentials = (new MultiApiKey(array('usr_user_id' => (int)$boss->key, 'purpose' => AiUse::PURPOSE, 'deleted' => false)))->count();
+check($opens($fourth)['status'] === 400 && $credentials === 0, 'removed: no address of it is left', (string)$credentials);
+$told = '';
+try { $late->newProgramAddress(); } catch (ApiKeyException $e) { $told = $e->getMessage(); }
+check($told !== '', 'and a removed one gets none', $told);
+
+// The computer's own credential deleted for good (API Keys, Permanent Delete) takes the computer along.
+$made = ApiKey::CreateAppPassword((int)$boss->key, AiHost::PURPOSE, $name . ' b');
+$host = new AiHost(NULL);
+$host->set('aih_name', $name . ' b');
+$host->set('aih_apk_api_key_id', (int)$made['api_key']->key);
+$host->set('aih_usr_user_id', (int)$boss->key);
+$host->save();
+$fifth = $get();
+$worked = $opens($fifth)['status'];
+(new ApiKey((int)$made['api_key']->key, TRUE))->permanent_delete();
+$left = (new MultiAiHost(array('ai_host_id' => (int)$host->key)))->count();
+check($worked === 200 && $left === 0 && $opens($fifth)['status'] === 400, 'its credential deleted for good: the address ends too', $worked . ', computers left ' . $left);
 
 harness_finish();

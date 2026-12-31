@@ -217,6 +217,7 @@ $makers = array(
 	'logic/drive_device_link_approve_logic.php' => 'refuses',
 	'adm/logic/admin_api_key_edit_logic.php' => 'refuses',
 	'plugins/dns_filtering/includes/DnsResolverAccess.php' => 'resolver_key_issue refuses',
+	'plugins/joinery_ai/data/ai_hosts_class.php' => 'CreateAppPassword() refuses; asked for by the computer itself, with its own credential',
 	'plugins/joinery_ai/logic/ai_host_link_approve_logic.php' => 'CreateAppPassword() refuses',
 	'plugins/mail_apps/includes/MailAppGateway.php' => 'CreateAppPassword() refuses',
 	'plugins/mailbox/includes/FleetProvisionSeeding.php' => 'a machine account\'s',
@@ -231,7 +232,7 @@ foreach (array('adm', 'ajax', 'api', 'data', 'includes', 'logic', 'plugins', 'ut
 		return $f->isDir() ? !in_array($f->getFilename(), array('tests', 'node_modules', 'vendor', 'assets'), true) : $f->getExtension() === 'php';
 	});
 	foreach ($walk as $file) {
-		if (preg_match('/new ApiKey\(\s*NULL\s*\)|ApiKey::Create(SessionKey|AppPassword)\(\$/i', (string)file_get_contents($file->getPathname()))) {
+		if (preg_match('/new ApiKey\(\s*NULL\s*\)|ApiKey::Create(SessionKey|AppPassword)\((\(int\)\s*)?\$/i', (string)file_get_contents($file->getPathname()))) {
 			$found[] = substr($file->getPathname(), strlen($root) + 1);
 		}
 	}

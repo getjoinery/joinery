@@ -1,7 +1,7 @@
 //! `joinery-local-ai`: the Joinery Local AI app.
 //!
 //! It has a window, and an icon with a menu: in the Mac's menu bar, or in
-//! Windows' notification area. They show what the app is doing, the address to
+//! Windows' notification area. They show what the app is doing, the addresses to
 //! give a program, and the sites it is paired with. The window opens when the
 //! app is opened and on its very first start, not when it starts at login.
 //! Elsewhere, or with `--headless`, it runs in the foreground and prints each
@@ -249,10 +249,10 @@ mod menu {
     //! removing the app.
 
     use super::{Command, Others, Status};
-    use jla::agent::{Extra, ExtraState, State};
+    use jla::agent::{Extra, ExtraState, ProgramAddress, State};
     use jla::face::{self, Act, Item};
     use std::path::Path;
-    use std::sync::mpsc::Sender;
+    use std::sync::mpsc::{channel, Receiver, Sender, TryRecvError};
     use std::sync::{Arc, Mutex};
     use std::time::{Duration, Instant};
     use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
@@ -292,6 +292,8 @@ mod menu {
         let open: Arc<Mutex<Vec<String>>> = Arc::default();
         let mut opened = false;
         let mut first_address = undecided;
+        // New addresses asked of a site: the agent gets them between two answers of the AI.
+        let mut coming: Vec<Receiver<Result<String, String>>> = Vec::new();
         loop {
             os::turn(|| {
                 let snapshot = status.lock().unwrap().clone();
@@ -329,6 +331,17 @@ mod menu {
                     first_address = false;
                     os::first_address(&others);
                 }
+                coming.retain(|answer| match answer.try_recv() {
+                    Ok(Ok(whole)) => {
+                        copy_site_address(&whole);
+                        false
+                    }
+                    Ok(Err(why)) => {
+                        os::tell(&format!("There is no new address: {why}"), true);
+                        false
+                    }
+                    Err(e) => e == TryRecvError::Empty,
+                });
                 for act in acts {
                     let base = |id: &str| snapshot.sites.iter().find(|s| s.id == id).map(|s| s.base.clone());
                     let extra = |model: &str| snapshot.extras.iter().find(|e| e.model == model);
@@ -370,8 +383,28 @@ mod menu {
                         }
                         Act::AddressOn => tell_if_failed(os::let_in(&others)),
                         Act::Copy => copy_address(&others),
+                        Act::CopySite(id) => {
+                            if let Some(ProgramAddress::Known(given)) = snapshot.sites.iter().find(|s| s.id == id).map(|s| &s.address) {
+                                copy_site_address(&given.whole);
+                            }
+                        }
+                        Act::NewSiteAddress(id) => {
+                            let ends = snapshot.sites.iter().find(|s| s.id == id).and_then(|s| match s.address {
+                                ProgramAddress::Known(_) => Some(ANOTHER),
+                                ProgramAddress::Gone { live: true, .. } => Some(IN_PLACE),
+                                _ => None,
+                            });
+                            if ends.is_none_or(|question| os::confirm(question, "New address")) {
+                                let (tell, answer) = channel();
+                                let _ = commands.send(Command::NewAddress(id, tell));
+                                coming.push(answer);
+                                if snapshot.state == State::Working {
+                                    os::tell("The new address comes once your AI has finished the answer it is on.", false);
+                                }
+                            }
+                        }
                         Act::NewAddress => {
-                            if os::confirm("Make a new address?\n\nUse this when the address got into the wrong hands. Programs with the old one stop working until you paste the new one.", "New address") {
+                            if os::confirm(ANOTHER, "New address") {
                                 match others.new_address() {
                                     Ok(()) => copy_address(&others),
                                     Err(why) => os::tell(&why, true),
@@ -434,17 +467,35 @@ mod menu {
         }
     }
 
-    /// Copy the address and say what to do with it.
+    /// Asked before an address is replaced.
+    const ANOTHER: &str = "Make a new address?\n\nUse this when the address got into the wrong hands. Programs with the old one stop working until you paste the new one.";
+
+    /// The same, where the one it ends is not kept here.
+    const IN_PLACE: &str = "Make a new address?\n\nThe site gave one before that is not kept here. Programs that have it stop working until you paste the new one.";
+
+    /// Copy the address a site gives for programs and say what to do with it.
+    fn copy_site_address(whole: &str) {
+        os::copy(whole);
+        say_copied(&format!("It works at home and away, while this {} is on. {WHOEVER}", os::COMPUTER));
+    }
+
+    const WHOEVER: &str = "Whoever has it can use this AI, so send it in a private way, and take it out of an error message before you pass one on.";
+
+    fn say_copied(reach: &str) {
+        os::tell(&format!("The address is copied.\n\nPaste it where your program asks for the address of your own AI, often called Base URL or API URL. If it also wants a key or a model, type anything.\n\n{reach}"), false);
+    }
+
+    /// Copy the address at home and say what to do with it.
     fn copy_address(others: &Others) {
         let Some(Ok(address)) = others.address() else { return };
         os::copy(&address.whole);
         others.copied(&address);
         let reach = match !address.alone {
-            true => format!("It works on your home network, while this {} is on. Whoever has it can use this AI, so send it in a private way, and take it out of an error message before you pass one on.", os::COMPUTER),
+            true => format!("It works on your home network, while this {} is on. {WHOEVER}", os::COMPUTER),
             false => format!("It works in programs on this {}.", os::COMPUTER),
         };
         let tailscale = address.tailscale.map(|t| format!("\n\nFor a computer on your Tailscale, put {t} in place of {}. That works away from home too.", address.place)).unwrap_or_default();
-        os::tell(&format!("The address is copied.\n\nPaste it where your program asks for the address of your own AI, often called Base URL or API URL. If it also wants a key or a model, type anything.\n\n{reach}{tailscale}"), false);
+        say_copied(&format!("{reach}{tailscale}"));
     }
 
     fn tell_if_failed(done: Result<(), String>) {

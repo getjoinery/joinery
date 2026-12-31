@@ -23,22 +23,24 @@
 require_once(__DIR__ . '/../../../tests/lib/harness.php');
 require_once(__DIR__ . '/../../../tests/lib/http.php');
 harness_boot();
-foreach (array('link_approve', 'link_info', 'link_deny', 'offer', 'remove', 'update', 'poll', 'stream', 'finish', 'search', 'unlink') as $f) {
+foreach (array('link_approve', 'link_info', 'link_deny', 'offer', 'remove', 'update', 'poll', 'stream', 'finish', 'search', 'address', 'unlink') as $f) {
 	require_once(PathHelper::getIncludePath('plugins/joinery_ai/logic/ai_host_' . $f . '_logic.php'));
 }
 
 section('Only the level that may change keys');
-foreach (array('link_approve', 'link_info', 'link_deny', 'offer', 'remove', 'update', 'poll', 'stream', 'finish', 'search', 'unlink') as $f) {
+foreach (array('link_approve', 'link_info', 'link_deny', 'offer', 'remove', 'update', 'poll', 'stream', 'finish', 'search', 'address', 'unlink') as $f) {
 	$needs = ('ai_host_' . $f . '_logic_descriptor')()['auth']['min_user_permission'] ?? 0;
 	check(!Access::allows($needs, 9) && Access::allows($needs, 10), "ai_host_$f: 10, not 9", json_encode($needs));
 }
 
 $boss = make_user('aihrboss', 10);
 harness_set_setting_mem('joinery_ai_paired_hosts_enabled', '1');
-$key = ApiKey::CreateAppPassword((int)$boss->key, AiHost::PURPOSE, 'Rights test')['api_key'];
+$run_id = bin2hex(random_bytes(3));
+$name = 'Rights test ' . $run_id;
+$key = ApiKey::CreateAppPassword((int)$boss->key, AiHost::PURPOSE, $name)['api_key'];
 harness_register_model('ApiKey', (int)$key->key);
 $host = new AiHost(NULL);
-$host->set('aih_name', 'Rights test');
+$host->set('aih_name', $name);
 $host->set('aih_apk_api_key_id', (int)$key->key);
 $host->set('aih_usr_user_id', (int)$boss->key);
 $host->set('aih_state', AiHost::STATE_READY);
@@ -62,11 +64,10 @@ foreach (array(9 => true, 10 => false) as $level => $refused) {
 $_SESSION = array();
 
 section('The page, for a level 8 and a level 10');
-$run_id = bin2hex(random_bytes(3));
 $pages = '/admin/joinery_ai/computers';
 // This site may have real computers, with updates of their own: read only the test's row.
-$own_row = function (string $body): string {
-	$rows = array_values(array_filter(explode('<tr', $body), fn($r) => strpos($r, '<strong>Rights test</strong>') !== false));
+$own_row = function (string $body) use ($name): string {
+	$rows = array_values(array_filter(explode('<tr', $body), fn($r) => strpos($r, '<strong>' . $name . '</strong>') !== false));
 	return count($rows) === 1 ? $rows[0] : '';
 };
 harness_http_boot($argv);

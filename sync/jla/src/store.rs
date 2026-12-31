@@ -13,6 +13,11 @@
 //! Windows keeps a value as UTF-16 and allows 2560 bytes, 1280 characters,
 //! which is where `MAX_SITES` comes from. A key for web searches is in it too.
 //!
+//! The passwords in the addresses the sites gave for programs are in
+//! `site_addresses.json`, which only this user can read, as the key of the home
+//! address is: they open the AI and nothing else, the person pastes them into
+//! programs that keep them in files of their own, and the slot has no room.
+//!
 //! An app before 0.3 kept one site (`site` and `name` in the file) and its
 //! password alone in the slot. `Store::open` carries that over: the file is
 //! written in list form first, then the slot is rewritten as the one-entry
@@ -39,6 +44,9 @@ pub const MAX_SITES: usize = 12;
 
 /// The longest value Windows Credential Manager keeps, in UTF-16 units.
 pub const SLOT_LIMIT_UTF16: usize = 1280;
+
+/// The passwords in the addresses the sites gave for programs, by site id.
+const ADDRESSES: &str = "site_addresses.json";
 
 /// The key for web searches, among the passwords in the slot. No site has this id.
 const SEARCH_KEY: &str = "brave";
@@ -91,6 +99,24 @@ struct Saved {
 pub fn kept_ollama(dir: &Path) -> Option<String> {
     let saved: Saved = serde_json::from_slice(&std::fs::read(dir.join("config.json")).ok()?).ok()?;
     saved.ollama
+}
+
+/// Write a file that only this user can read.
+pub fn write_private(path: &Path, text: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    let _ = std::fs::remove_file(path);
+    let mut open = std::fs::OpenOptions::new();
+    open.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut open, 0o600);
+    let mut file = open.open(path)?;
+    file.write_all(text.as_bytes())?;
+    // On the disk before it takes another's place: a power cut leaves one or the other.
+    file.sync_all()
+}
+
+fn not_saved(e: std::io::Error) -> String {
+    format!("it could not be saved ({e})")
 }
 
 /// What the slot says of one site's password.
@@ -289,6 +315,47 @@ impl Store {
         }
         if s.sites.len() != before || followed_gone {
             self.write(&s);
+        }
+        drop(s);
+        let _ = self.set_address(id, None);
+    }
+
+    /// The password in the address this site gave for programs.
+    pub fn address(&self, id: &str) -> Option<String> {
+        self.addresses().ok()?.remove(id)
+    }
+
+    /// Could one of this site be kept? Tried before the site gives it, which
+    /// ends the one there is.
+    pub fn can_keep_address(&self, id: &str) -> Result<(), String> {
+        let mut all = self.addresses()?;
+        all.insert(id.into(), "x".repeat(128));
+        let tmp = self.dir.join(format!("{ADDRESSES}.tmp"));
+        write_private(&tmp, &encode(&all)).and_then(|()| std::fs::remove_file(&tmp)).map_err(not_saved)
+    }
+
+    /// Keep, replace or (None) forget it.
+    pub fn set_address(&self, id: &str, password: Option<&str>) -> Result<(), String> {
+        let mut all = self.addresses()?;
+        let before = match password {
+            Some(p) => all.insert(id.into(), p.into()),
+            None => all.remove(id),
+        };
+        if before.as_deref() == password {
+            return Ok(());
+        }
+        let tmp = self.dir.join(format!("{ADDRESSES}.tmp"));
+        write_private(&tmp, &encode(&all)).and_then(|()| std::fs::rename(&tmp, self.dir.join(ADDRESSES))).map_err(not_saved)
+    }
+
+    /// A file that cannot be read may hold those of every site, so it is not
+    /// taken for none, nor written over. One that is no list holds nothing for
+    /// anybody: the next address starts it again.
+    fn addresses(&self) -> Result<BTreeMap<String, String>, String> {
+        match std::fs::read(self.dir.join(ADDRESSES)) {
+            Ok(text) => Ok(serde_json::from_slice(&text).unwrap_or_default()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(BTreeMap::new()),
+            Err(e) => Err(format!("{ADDRESSES} cannot be read ({e})")),
         }
     }
 
@@ -600,6 +667,27 @@ pub mod tests {
         assert!(refused.contains("Leave one first"), "{refused}");
         assert_eq!(store.sites().len(), MAX_SITES);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_address_of_a_site_goes_with_it_and_only_this_user_can_read_it() {
+        let dir = temp_dir("addresses");
+        let store = Store::open_with(&dir, Box::new(FakeSlot::default())).unwrap();
+        let ids: Vec<String> = ["a", "b"].iter().map(|n| store.add_site(&format!("https://{n}.example"), None).unwrap().id).collect();
+        store.set_address(&ids[0], None).unwrap();
+        assert!(!dir.join(ADDRESSES).exists(), "nothing is written before there is one");
+        store.set_address(&ids[0], Some("jm-first")).unwrap();
+        store.set_address(&ids[0], Some("jm-second")).unwrap();
+        store.set_address(&ids[1], Some("jm-other")).unwrap();
+        #[cfg(unix)]
+        assert_eq!(std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(dir.join(ADDRESSES)).unwrap().permissions()) & 0o777, 0o600);
+        assert!(!std::fs::read_to_string(dir.join("config.json")).unwrap().contains("jm-"));
+        let again = Store::open_with(&dir, Box::new(FakeSlot::default())).unwrap();
+        assert_eq!(again.address(&ids[0]).as_deref(), Some("jm-second"));
+        again.remove_site(&ids[0]);
+        assert_eq!((again.address(&ids[0]), again.address(&ids[1]).as_deref()), (None, Some("jm-other")));
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(again.set_address(&ids[0], Some("jm-third")).is_err(), "said when it cannot be kept");
     }
 
     fn old_form(dir: &Path) {

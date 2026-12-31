@@ -1045,14 +1045,14 @@ differ, so a change to the list goes into both and reaches the app with its next
 
 **One computer, several sites.** The app pairs with up to 12 sites
 (`store::MAX_SITES`) and serves them all with one Ollama and one model of its
-own. It lists each site with Open Your Computers and Leave, and *Add a
+own. It lists each site with its address for programs and *Leave this site*, and *Add a
 site*. It keeps the list in `config.json` in its folder and every site's app
 password in one item of the system credential store, as a JSON object keyed by
 an id it gives the site when the pairing is approved (`sync/jla/src/store.rs`);
 12 is what one Windows credential holds. A site whose password cannot be read
 (a locked keychain) stays in the list and is tried again each minute; a site is
 dropped only when it refuses the credential, when its password is no longer in
-the store, or by Leave. Leave is refused while the passwords cannot be read,
+the store, or by *Leave this site*. That is refused while the passwords cannot be read,
 since no site could be told. On a computer with a credential store, a store
 that will not open is never taken for an empty one. A `config.json` that is
 there and cannot be read or understood stops the app with a message and
@@ -1237,7 +1237,15 @@ be told not to think.
 the installer's SHA-256 from its pin file and the command that gives the
 downloaded file's own, to compare. What the app itself downloads it checks by itself.
 
-**The address.** Any program that lets its user add an AI of their own can use the
+**The addresses the app shows.** Any program that lets its user add an AI of their own
+takes an address. The app's window lists first the one of each site the computer is added
+to, `https://SITE/joinery_ai/use/PASSWORD/v1`, which works at home and away, and under it, as
+the alternate, the one at home. Each is shown whole, with dots for the password or key alone,
+and has *Copy the address* and *New address…*. Nobody makes a site's address: once the AI can
+answer, the app gets it from the site (see *Computers that use AI* below). With no site, or
+one too old to give an address, the one at home stands first.
+
+**The address at home.** A program can use the
 computer's AI directly, without a site (`sync/jla/src/others.rs`). The app gives one
 address, `http://NUMBER:11441/KEY/v1`, and *Copy the address* is all there is to set up:
 the key is in it, a model name the computer does not have is answered by the computer's
@@ -1481,7 +1489,33 @@ AI of their own, as the provider's address (base URL); whatever such a program a
 as a key may be anything, and a model it names that no computer has is answered with the
 site's own default model, or else the first computer's. A program that asks for address and
 key apart takes `https://SITE/joinery_ai/use/v1` and the password as `Authorization: Bearer`
-or `x-api-key`. The app's window opens the page with *Use it from anywhere…*.
+or `x-api-key`.
+
+**The address each app shows.** Every computer that runs AI has one such address of its own,
+and its app shows it, so nobody has to add a computer here. *Add a computer* is for an address
+one computer alone has, to end it without the others.
+
+- *How the app gets it.* The check-in says how the address stands (`program_address`,
+  `AiHost::programAddress()`): `none`, `ended`, or `live` with what its password begins with.
+  An app with none calls the action `ai_host_address`, which mints an
+  `ai_use` credential for the admin who added the computer and ends the one before
+  (`aih_programs_apk_id`). The app keeps the password in `site_addresses.json` in its folder,
+  which only that user can read. *New address…* in the app calls the same action.
+- *Never in place of one in use.* The app asks by itself where the site says `none`, or `live`
+  after its own request got no answer. Any other `live` one it does not hold may be in use, with
+  another copy of the app for one: it says so, and a person decides. It makes sure that it could
+  keep a new one before it asks, since the site then ends the old one.
+- *Without a confirmation.* Adding the computer took one, and a higher level than an address
+  does (`keys:write`), and gave the computer more: it is sent what people here ask the AI.
+- *Ending it.* It is in the list as *Any computer*, with the name of the computer whose app
+  shows it. Removed there, the app says so and gets no other until somebody presses *Get the
+  address…*. It ends with the computer, and `AiUse` refuses it as well once the computer's own
+  credential was revoked elsewhere. It does not end when its admin's level drops below what a
+  computer needs (`keys:write`): it stays what that admin may still make by hand on this page.
+- *Who answers.* Like any other, whichever computer has the model. A model name nobody has is
+  answered with the own model of the computer whose app shows the address.
+- An app before 0.2.18 opens this page with *Use it from anywhere…*, and a person adds the
+  computer that uses the AI by hand; so does a newer app at a site that is too old.
 
 - *The credential* is an app password for the purpose `ai_use` (`appAccess` in
   `plugin.json`, `permission` `config:write`, switched by `joinery_ai_paired_hosts_enabled`),

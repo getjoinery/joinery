@@ -17,6 +17,7 @@
  * (AiEndpointRegistry, models_source paired_hosts) while it is ready and has
  * asked within joinery_ai_paired_host_stale_minutes.
  *
+ * @version 1.5.0 - its address for programs (aih_programs_apk_id): newProgramAddress(), programAddress(), ofProgramAddress(); removing the computer ends it
  * @version 1.4.0 - the newer versions a computer offers (aih_updates), and the Ollama an admin asked it to update to (aih_update_asked)
  * @version 1.3.1 - written at the level that may change keys
  * @version 1.3.0 - an app that answers any program's request says so (aih_answers_programs); forPrograms()
@@ -47,12 +48,16 @@ class AiHost extends SystemBase {
 	/** On offer; being fetched or tried; could not be installed; did not work, so the old one is back. */
 	const UPDATE_STATES = array('offered', 'updating', 'failed', 'undone');
 
+	/** In aih_programs_apk_id: its address was ended and the credential deleted for good since. Empty would say it never had one. */
+	const ADDRESS_ENDED = 0;
+
 	/** The most models read from one report. */
 	const MAX_REPORTED_MODELS = 64;
 
 	protected static $foreign_key_actions = array(
 		'aih_usr_user_id'    => array('action' => 'permanent_delete'),
 		'aih_apk_api_key_id' => array('action' => 'permanent_delete'),
+		'aih_programs_apk_id' => array('action' => 'set_value', 'value' => self::ADDRESS_ENDED, 'source_table' => 'apk_api_keys'),
 	);
 
 	public static $field_specifications = array(
@@ -60,6 +65,8 @@ class AiHost extends SystemBase {
 		'aih_name'            => array('type' => 'varchar(64)', 'is_nullable' => false, 'required' => true),
 		// The app credential the computer signs in with; one computer, one credential.
 		'aih_apk_api_key_id'  => array('type' => 'int8', 'is_nullable' => false, 'required' => true, 'unique' => true),
+		// The credential (AiUse) in the address its app shows for programs; empty until the app asked for one.
+		'aih_programs_apk_id' => array('type' => 'int8', 'is_nullable' => true, 'index' => true),
 		// The admin who approved the pairing. The computer acts as them, so it
 		// stops when they can no longer change settings.
 		'aih_usr_user_id'     => array('type' => 'int4', 'is_nullable' => false, 'required' => true, 'index' => true),
@@ -227,14 +234,93 @@ class AiHost extends SystemBase {
 		return $key->key && !$key->get('apk_delete_time') && $key->get('apk_is_active');
 	}
 
-	/** Remove the computer: its credential is revoked, then the row. */
+	/** Its credential or its admin deleted for good takes this row along: the address for programs ends with it. */
+	public function permanent_delete($debug = false) {
+		if ($debug) {
+			return parent::permanent_delete($debug);
+		}
+		return $this->alone(function () {
+			self::endCredential((int)$this->get('aih_programs_apk_id'));
+			return parent::permanent_delete();
+		});
+	}
+
+	/** Remove the computer: its credential and its address for programs end, then the row. */
 	public function remove(): void {
-		$key = new ApiKey((int)$this->get('aih_apk_api_key_id'), TRUE);
-		if ($key->key && !$key->get('apk_delete_time')) {
+		$this->alone(function () {
+			self::endCredential((int)$this->get('aih_apk_api_key_id'));
+			self::endCredential((int)$this->get('aih_programs_apk_id'));
+			AiHostJob::failWaitingFor((int)$this->key, 'The computer was removed from this site.');
+			$this->soft_delete();
+		});
+	}
+
+	/**
+	 * Give the computer an address for programs, in place of any it has: the
+	 * app shows it, and its programs reach this site's AI by it (AiUse). It
+	 * belongs to the admin the computer acts as, and ends with the computer.
+	 *
+	 * @return string the password in it, which is not kept here
+	 * @throws ApiKeyException when that admin may not have one, or the computer is gone
+	 */
+	public function newProgramAddress(): string {
+		return $this->alone(function () {
+			if ($this->get('aih_delete_time')) {
+				throw new ApiKeyException('This computer was removed from this site.');
+			}
+			$made = ApiKey::CreateAppPassword((int)$this->get('aih_usr_user_id'), AiUse::PURPOSE, 'AI address of ' . $this->get('aih_name'));
+			self::endCredential((int)$this->get('aih_programs_apk_id'));
+			$this->set('aih_programs_apk_id', (int)$made['api_key']->key);
+			$this->save();
+			return $made['password'];
+		});
+	}
+
+	/**
+	 * How its address for programs stands: `none` when it never had one, `ended`
+	 * when an admin ended it here, or `live`, with `id`, what its password
+	 * begins with: the app sees by that whether it is the one it holds.
+	 */
+	public function programAddress(): array {
+		$id = $this->get('aih_programs_apk_id');
+		if ($id === null) {
+			return array('state' => 'none');
+		}
+		$key = (int)$id !== self::ADDRESS_ENDED ? new ApiKey((int)$id, TRUE) : null;
+		if (!$key || !$key->key || $key->get('apk_delete_time') || !$key->get('apk_is_active')) {
+			return array('state' => 'ended');
+		}
+		$prefix = ApiKey::APP_PASSWORD_PREFIX;
+		return array('state' => 'live', 'id' => $prefix . '-' . substr((string)$key->get('apk_public_key'), strlen($prefix)));
+	}
+
+	/** The computer whose app shows the address with this credential, a removed one too; null for one made on Your Computers. */
+	public static function ofProgramAddress(int $api_key_id): ?AiHost {
+		return (new MultiAiHost(array('programs_apk_id' => $api_key_id)))->first();
+	}
+
+	private static function endCredential(int $api_key_id): void {
+		$key = $api_key_id ? new ApiKey($api_key_id, TRUE) : null;
+		if ($key && $key->key && !$key->get('apk_delete_time')) {
 			$key->soft_delete();
 		}
-		AiHostJob::failWaitingFor((int)$this->key, 'The computer was removed from this site.');
-		$this->soft_delete();
+	}
+
+	/** Do $what in one transaction with this row locked and read again: an address made while the computer is removed would outlive it. */
+	private function alone(callable $what) {
+		$db = DbConnector::get_instance()->get_db_link();
+		$own = !$db->inTransaction();
+		if ($own) $db->beginTransaction();
+		try {
+			$db->prepare('SELECT 1 FROM aih_ai_hosts WHERE aih_ai_host_id = ? FOR UPDATE')->execute(array((int)$this->key));
+			$this->load();
+			$out = $what();
+			if ($own) $db->commit();
+			return $out;
+		} catch (Throwable $e) {
+			if ($own) $db->rollBack();
+			throw $e;
+		}
 	}
 
 	/**

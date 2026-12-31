@@ -18,6 +18,9 @@ use std::time::Duration;
 
 pub const PURPOSE: &str = "ai_host";
 
+/// Where a site answers programs: `BASE/PROGRAMS/PASSWORD/v1`.
+pub const PROGRAMS: &str = "joinery_ai/use";
+
 #[derive(Debug)]
 pub enum SiteError {
     /// The credential is refused or the computer was removed.

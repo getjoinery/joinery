@@ -1,7 +1,7 @@
 //! What the app shows a person: its menu and its window. Both are drawn from
 //! the same list, so they say and offer the same.
 
-use crate::agent::{ExtraState, State, Status, WAITS_FOR_SIGN_INS};
+use crate::agent::{ExtraState, Given, ProgramAddress, SiteStatus, State, Status, WAITS_FOR_SIGN_INS};
 use crate::ollama::truncate;
 use crate::others::Address;
 use crate::update::{Offer, OfferState, What};
@@ -14,6 +14,10 @@ pub enum Act {
     /// Open this site's page of computers, where one is added that uses this AI.
     Open(String),
     Leave(String),
+    /// Copy the address this site gives for programs.
+    CopySite(String),
+    /// Have this site give another, or one again.
+    NewSiteAddress(String),
     InstallExtra(String),
     RemoveExtra(String),
     /// Let programs use the AI, those of the network too.
@@ -53,6 +57,11 @@ pub struct Item {
 impl Item {
     fn new(gap: bool, text: &str) -> Item {
         Item { gap, text: truncate(text, 90), ..Item::default() }
+    }
+
+    /// An address is shown whole, however long: it wraps in the window.
+    fn address(shown: &str) -> Item {
+        Item { gap: true, text: shown.into(), ..Item::default() }
     }
 
     fn note(mut self, note: &str) -> Item {
@@ -119,24 +128,54 @@ pub fn waits_for_a_person(state: &State) -> bool {
     matches!(state, State::Problem(why) if why == WAITS_FOR_SIGN_INS)
 }
 
-/// The address, to be copied into a program: once the AI can answer.
-fn address_item(s: &Status, address: Option<&Result<Address, String>>, computer: &str) -> Option<Item> {
+/// The address a site gives for programs, which works from anywhere. `first`
+/// says what it is for.
+fn site_address_item(site: &SiteStatus, given: &Given, first: bool) -> Item {
+    let what_for = if first { "For any program that lets you add your own AI. Works at home and away." } else { "" };
+    Item::address(&given.shown)
+        .note(if site.trouble.is_empty() { what_for } else { &site.trouble })
+        .button("Copy the address", Act::CopySite(site.id.clone()))
+        .button("New address…", Act::NewSiteAddress(site.id.clone()))
+        .button(LEAVE, Act::Leave(site.id.clone()))
+}
+
+const LEAVE: &str = "Leave this site";
+
+/// A site with no address to show.
+fn site_item(site: &SiteStatus, first: bool) -> Item {
+    let item = Item::new(true, &site.base);
+    let item = match &site.address {
+        ProgramAddress::OnItsPage => item.note(if first { FROM_ANYWHERE } else { "" }).button("Use it from anywhere…", Act::Open(site.id.clone())),
+        ProgramAddress::Gone { why, .. } => item.note(why).button("Get the address…", Act::NewSiteAddress(site.id.clone())),
+        _ => item,
+    };
+    let item = if site.trouble.is_empty() { item } else { item.note(&site.trouble) };
+    item.button(LEAVE, Act::Leave(site.id.clone()))
+}
+
+/// The address at home, to be copied into a program: once the AI can answer.
+/// It is the `alternate` where a site gives one that works from anywhere.
+fn address_item(s: &Status, address: Option<&Result<Address, String>>, computer: &str, alternate: bool) -> Option<Item> {
     if s.models.is_empty() {
         let first = s.sites.is_empty() && matches!(s.state, State::Preparing { .. });
         return first.then(|| Item::new(true, "Once this is done, you copy the address for your programs here."));
     }
     let stop = |item: Item| item.button("Stop…", Act::AddressOff);
     Some(match address {
+        None if alternate => Item::new(true, "An alternate address, for your home network only.").button("Get the address…", Act::AddressOn),
         None => Item::new(true, "Other programs can use this AI too.").button("Get the address…", Act::AddressOn),
+        Some(Err(why)) if alternate => stop(Item::new(true, &format!("The address for your home network does not work: {why}"))),
         Some(Err(why)) => stop(Item::new(true, &format!("Other programs cannot use this AI: {why}"))),
         Some(Ok(a)) => {
-            let item = Item::new(true, &a.shown).button("Copy the address", Act::Copy);
+            let item = Item::address(&a.shown).button("Copy the address", Act::Copy);
             let note = if a.changed {
                 format!("This {computer} has a new network address. Copy it into your programs again.")
             } else if !a.theirs.is_empty() {
                 format!("Not at {}: another program here answers there.", a.theirs.join(" and "))
             } else if a.offline {
                 format!("This {computer} is on no network now, so only programs on it can use this AI.")
+            } else if alternate {
+                format!("Alternate, {} only.", if a.alone { format!("for programs on this {computer}") } else { "home network".into() })
             } else if !a.alone {
                 "For any program that lets you add your own AI. Works on your home network.".into()
             } else {
@@ -275,17 +314,19 @@ pub fn items(s: &Status, address: Option<&Result<Address, String>>, computer: &s
     if s.app_unchecked {
         out.push(Item::new(true, "A newer Joinery Local AI may be ready. Get it at getjoinery.com."));
     }
-    out.extend(address_item(s, address, computer));
+    // The addresses that work from anywhere first, then the one at home.
+    let given = |site: &SiteStatus| match &site.address {
+        ProgramAddress::Known(given) if !s.models.is_empty() => Some(given.clone()),
+        _ => None,
+    };
+    let known: Vec<Item> = s.sites.iter().filter_map(|site| given(site).map(|g| (site, g))).enumerate().map(|(i, (site, g))| site_address_item(site, &g, i == 0)).collect();
+    let alternate = !known.is_empty();
+    out.extend(known);
+    out.extend(address_item(s, address, computer, alternate));
     out.extend(search_item(s));
-    let good = s.sites.iter().position(|site| site.trouble.is_empty() && !s.models.is_empty());
-    for (i, site) in s.sites.iter().enumerate() {
-        out.push(
-            Item::new(true, &site.base)
-                .note(if good == Some(i) { FROM_ANYWHERE } else { &site.trouble })
-                .button("Use it from anywhere…", Act::Open(site.id.clone()))
-                .button("Leave", Act::Leave(site.id.clone())),
-        );
-    }
+    let by_hand = |site: &SiteStatus| site.address == ProgramAddress::OnItsPage && site.trouble.is_empty() && !s.models.is_empty();
+    let first = s.sites.iter().position(by_hand);
+    out.extend(s.sites.iter().enumerate().filter(|(_, site)| given(site).is_none()).map(|(i, site)| site_item(site, first == Some(i))));
     match (s.sites.is_empty(), &s.state) {
         // Nothing to offer a site.
         (true, State::TooSmall(_)) => {}
@@ -318,7 +359,7 @@ mod tests {
     }
 
     fn found(network: bool, changed: bool) -> Result<Address, String> {
-        Ok(Address { whole: "http://192.168.1.167:11441/SECRET/v1".into(), shown: "http://192.168.1.167:11441/…".into(), place: "192.168.1.167:11441".into(), network, offline: false, changed, tailscale: None, alone: !network, theirs: vec![] })
+        Ok(Address { whole: "http://192.168.1.167:11441/SECRET/v1".into(), shown: "http://192.168.1.167:11441/••••••••/v1".into(), place: "192.168.1.167:11441".into(), network, offline: false, changed, tailscale: None, alone: !network, theirs: vec![] })
     }
 
     #[test]
@@ -335,7 +376,7 @@ mod tests {
         s.state = State::Ready;
         s.models = vec!["m".into()];
         assert_eq!(acts(&items(&s, None, "Mac")), [Act::AddressOn, Act::Pair, Act::Remove, Act::Quit]);
-        s.sites = vec![SiteStatus { id: "1".into(), base: "https://a.example".into(), name: None, trouble: "cannot be reached".into() }];
+        s.sites = vec![SiteStatus { id: "1".into(), base: "https://a.example".into(), name: None, trouble: "cannot be reached".into(), address: ProgramAddress::OnItsPage }];
         s.extras = vec![Extra { model: "m".into(), label: "Muse".into(), about: String::new(), download_gb: 9, state: ExtraState::Available }];
         let on = items(&s, Some(&found(true, false)), "Mac");
         assert_eq!(
@@ -362,6 +403,54 @@ mod tests {
         s.models.clear();
         assert_eq!(items(&s, None, "Mac")[0].note, "", "not before the AI can answer");
         assert!(site_question(true, "PC").contains("this PC") && !site_question(false, "PC").contains("getjoinery"));
+    }
+
+    #[test]
+    fn a_sites_address_comes_first_and_the_one_at_home_is_the_alternate() {
+        let mut s = first_status().lock().unwrap().clone();
+        s.models = vec!["m".into()];
+        let known = |base: &str| ProgramAddress::Known(Given::new(base, "jm-name-SECRET"));
+        let site = |id: &str, base: &str, address| SiteStatus { id: id.into(), base: base.into(), name: None, trouble: String::new(), address };
+        let long = format!("https://{}.example", "a-long-name.".repeat(9).trim_end_matches('.'));
+        s.sites = vec![site("1", "https://old.example", ProgramAddress::OnItsPage), site("2", "https://a.example", known("https://a.example")), site("3", &long, known(&long))];
+        let home = found(true, false);
+        let all = items(&s, Some(&home), "Mac");
+        let line = |i: usize| (all[i].text.as_str(), all[i].note.as_str());
+        assert_eq!(line(0), ("https://a.example/joinery_ai/use/••••••••/v1", "For any program that lets you add your own AI. Works at home and away."));
+        assert_eq!(acts(&all[..1]), [Act::CopySite("2".into()), Act::NewSiteAddress("2".into()), Act::Leave("2".into())]);
+        assert_eq!(line(1), (format!("{long}/joinery_ai/use/••••••••/v1").as_str(), ""), "whole, however long, and what it is for is said once");
+        assert_eq!(line(2), ("http://192.168.1.167:11441/••••••••/v1", "Alternate, home network only."));
+        assert_eq!(line(3), ("https://old.example", FROM_ANYWHERE));
+        assert!(!format!("{all:?} {s:?}").contains("SECRET"), "nor does what is printed of the status hold the password");
+
+        let alternate = |address: Option<Result<Address, String>>| items(&s, address.as_ref(), "PC").remove(2);
+        assert_eq!(alternate(Some(found(false, false))).note, "Alternate, for programs on this PC only.");
+        assert_eq!(alternate(Some(found(true, true))).note, "This PC has a new network address. Copy it into your programs again.");
+        assert_eq!(acts(&[alternate(None)]), [Act::AddressOn]);
+        assert!(alternate(Some(Err("the port is taken".into()))).text.starts_with("The address for your home network does not work"));
+
+        s.sites.remove(0);
+        s.sites[0].trouble = "cannot be reached: no answer".into();
+        let away = items(&s, Some(&home), "Mac").remove(0);
+        assert_eq!((away.text.as_str(), away.note.as_str()), ("https://a.example/joinery_ai/use/••••••••/v1", "cannot be reached: no answer"), "it stays where it is");
+        s.models.clear();
+        assert_eq!(items(&s, Some(&home), "Mac").iter().filter(|i| i.text.contains("••")).count(), 0, "none before the AI can answer");
+    }
+
+    #[test]
+    fn a_site_without_an_address_says_why_and_offers_to_get_one() {
+        let mut s = first_status().lock().unwrap().clone();
+        s.models = vec!["m".into()];
+        let mut entry = |address, trouble: &str| {
+            s.sites = vec![SiteStatus { id: "1".into(), base: "https://a.example".into(), name: None, trouble: trouble.into(), address }];
+            let item = items(&s, None, "Mac").remove(1);
+            assert_eq!(item.text, "https://a.example");
+            (item.note.clone(), acts(&[item]))
+        };
+        let leave = || Act::Leave("1".into());
+        assert_eq!(entry(ProgramAddress::None, ""), (String::new(), vec![leave()]), "it is on its way");
+        assert_eq!(entry(ProgramAddress::Gone { why: "It was ended.".into(), live: false }, ""), ("It was ended.".into(), vec![Act::NewSiteAddress("1".into()), leave()]));
+        assert_eq!(entry(ProgramAddress::OnItsPage, "cannot be reached"), ("cannot be reached".into(), vec![Act::Open("1".into()), leave()]));
     }
 
     #[test]
@@ -401,7 +490,7 @@ mod tests {
         s.models = vec!["m".into()];
         let item = |address| items(&s, Some(&address), "PC").remove(0);
         let home = item(found(true, false));
-        assert_eq!((home.text.as_str(), home.note.as_str()), ("http://192.168.1.167:11441/…", "For any program that lets you add your own AI. Works on your home network."));
+        assert_eq!((home.text.as_str(), home.note.as_str()), ("http://192.168.1.167:11441/••••••••/v1", "For any program that lets you add your own AI. Works on your home network."));
         assert_eq!(item(found(true, true)).note, "This PC has a new network address. Copy it into your programs again.");
         let beside = found(true, false).map(|a| Address { theirs: vec!["127.0.0.1:11441".into(), "192.168.1.167:11441".into()], ..a });
         assert_eq!(item(beside).note, "Not at 127.0.0.1:11441 and 192.168.1.167:11441: another program here answers there.");

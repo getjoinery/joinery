@@ -223,12 +223,15 @@ pub struct Asked {
     _stands: Stands,
 }
 
+/// What stands for a key or a password in an address that is shown.
+pub const HIDDEN: &str = "••••••••";
+
 /// Where a program finds this AI.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Address {
     /// What the program is given. The key is in it.
     pub whole: String,
-    /// The same to look at, without the key.
+    /// The same to look at, with `HIDDEN` for the key.
     pub shown: String,
     /// Number and port, as they stand in it.
     pub place: String,
@@ -291,13 +294,7 @@ pub fn saved_key(dir: &Path) -> Option<String> {
 }
 
 fn save_key(dir: &Path, key: &str) -> std::io::Result<()> {
-    let path = dir.join(KEY_FILE);
-    let _ = std::fs::remove_file(&path);
-    let mut open = std::fs::OpenOptions::new();
-    open.write(true).create_new(true);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut open, 0o600);
-    open.open(&path)?.write_all(key.as_bytes())
+    crate::store::write_private(&dir.join(KEY_FILE), key)
 }
 
 fn save_new_key(dir: &Path) -> Result<String, String> {
@@ -617,7 +614,7 @@ fn address(numbers: &Numbers, port: u16, key: &str, network: bool, copied: Optio
     let here = here.ok_or_else(|| format!("another program here has its port, {port}"))?;
     Ok(Address {
         whole: format!("http://{}/{key}/v1", place(here)),
-        shown: format!("http://{}/…", place(here)),
+        shown: format!("http://{}/{HIDDEN}/v1", place(here)),
         place: place(here),
         network,
         offline: network && number.is_none(),
@@ -2011,7 +2008,7 @@ pub(crate) mod tests {
         let told = |numbers: &Numbers, network, copied: Option<&str>| address(numbers, PORT, "abc", network, copied.map(ip), &[]).unwrap();
 
         let a = told(&home, true, None);
-        assert_eq!((a.whole.as_str(), a.shown.as_str(), a.network, a.tailscale.as_deref()), ("http://192.168.1.167:11441/abc/v1", "http://192.168.1.167:11441/…", true, None));
+        assert_eq!((a.whole.as_str(), a.shown.as_str(), a.network, a.tailscale.as_deref()), ("http://192.168.1.167:11441/abc/v1", "http://192.168.1.167:11441/••••••••/v1", true, None));
         assert_eq!(told(&numbers("fd7a::1", ""), true, None).whole, "http://[fd7a::1]:11441/abc/v1");
 
         // The home number, though Tailscale's is there: most computers at home are not on it.
