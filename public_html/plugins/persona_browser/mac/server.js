@@ -10,8 +10,10 @@
 // post-container selector used to decide what markup to snapshot.
 //
 // Endpoints (all require Authorization: Bearer <token> from config.json):
-//   GET  /health          -> service + engine + per-persona profile state;
-//                            without the token, only that the service answers
+//   GET  /health          -> service + engine + whether its Firefox is there +
+//                            per-persona profile state; ok is false without the
+//                            browser. Without the token, only that the service
+//                            answers
 //   POST /content         -> { persona } : scroll the feed, return
 //                            { loggedIn, needsLogin, url, posts:[<html>], media:{src:file} }
 //   GET  /media/<file>    -> bytes of a cached post image (downloaded during a read)
@@ -30,6 +32,9 @@ const http = require('http');
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+// The browser lives in this folder, not in Playwright's shared cache, which other
+// programs on the Mac use and which can be emptied at any time.
+process.env.PLAYWRIGHT_BROWSERS_PATH = require('path').join(__dirname, 'browsers');
 const { firefox, chromium } = require('playwright');
 
 const CONFIG = JSON.parse(fs.readFileSync(path.join(__dirname, 'config.json'), 'utf8'));
@@ -86,6 +91,7 @@ async function readFeed(persona) {
     return { loggedIn: false, needsLogin: true, reason: 'no profile — run login.sh', posts: [], media: {} };
   }
 
+  if (!browserInstalled()) throw new Error('its Firefox is missing: run install.sh on the Mac again');
   const ctx = await firefox.launchPersistentContext(profileDir, { headless: true });
   try {
     const page = ctx.pages()[0] || await ctx.newPage();
@@ -219,6 +225,11 @@ function authed(req) {
   return crypto.timingSafeEqual(hash(m[1]), hash(CONFIG.token));
 }
 
+// Whether the Firefox this service starts is on the disk.
+function browserInstalled() {
+  return fs.existsSync(firefox.executablePath());
+}
+
 function personaState() {
   const out = {};
   for (const id of Object.keys(CONFIG.personas)) {
@@ -231,7 +242,9 @@ async function handle(req, res) {
   const url = new URL(req.url, `http://${CONFIG.bind}`);
 
   if (req.method === 'GET' && url.pathname === '/health') {
-    return send(res, 200, authed(req) ? { ok: true, engine: 'firefox', personas: personaState() } : { ok: true });
+    if (!authed(req)) return send(res, 200, { ok: true });
+    const installed = browserInstalled();
+    return send(res, 200, { ok: installed, engine: 'firefox', browserInstalled: installed, personas: personaState() });
   }
 
   if (!authed(req)) return send(res, 401, { error: 'unauthorized' });

@@ -98,6 +98,13 @@ $page->admin_header(array(
                 <div class="pb-banner info">Checking Facebook for new posts — this takes ~30 seconds. Hit <strong>Refresh</strong> again shortly to see them.</div>
             <?php endif; ?>
 
+            <?php if ($configured && $fetch_error !== ''): ?>
+                <div class="pb-banner warn">
+                    <strong>The last pull failed</strong> (<?php echo htmlspecialchars($fetch_error_time); ?>):
+                    <?php echo htmlspecialchars($fetch_error); ?>
+                </div>
+            <?php endif; ?>
+
             <?php if (empty($items) && !$configured): ?>
                 <div class="pb-banner warn">
                     <strong>Not set up yet.</strong> Add the service endpoint and token under

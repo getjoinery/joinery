@@ -10,7 +10,8 @@ require_once(PathHelper::getIncludePath('plugins/persona_browser/data/persona_st
  *
  * Idempotent: re-seeing a post is a no-op (the (owner, persona, dedup_key)
  * unique constraint plus an existence check). A non-ok read (needs-login /
- * service down) leaves the stored feed untouched.
+ * service down) leaves the stored feed untouched and is an error, so the
+ * Scheduled Tasks page and the feed page both say so.
  */
 class FetchFeedTask implements ScheduledTaskInterface {
 
@@ -19,7 +20,7 @@ class FetchFeedTask implements ScheduledTaskInterface {
         // Only fire the success chain (the ad-marking recipe) when this run
         // actually added posts — no new posts, nothing to judge.
         return [
-            'status'    => 'success',
+            'status'    => $result['status'],
             'message'   => $result['message'],
             'run_chain' => $result['new'] > 0,
         ];
@@ -31,7 +32,8 @@ class FetchFeedTask implements ScheduledTaskInterface {
     }
 
     /**
-     * Fetch + upsert, returning the count of new posts and a summary line. One
+     * Fetch + upsert, returning a status (as run()'s), the count of new posts
+     * and a summary line. One
      * at a time: a read drives the one real browser for half a minute, so the
      * hourly run and any press of Refresh that finds one running leave it to it.
      */
@@ -41,7 +43,7 @@ class FetchFeedTask implements ScheduledTaskInterface {
         $q = $db->prepare('SELECT pg_try_advisory_lock(hashtextextended(?, 0))');
         $q->execute([$lock]);
         if (!$q->fetchColumn()) {
-            return ['new' => 0, 'message' => 'persona_browser: skipped (a fetch is already running)'];
+            return ['status' => 'skipped', 'new' => 0, 'message' => 'persona_browser: skipped (a fetch is already running)'];
         }
         try {
             return self::fetchLocked($persona);
@@ -56,11 +58,13 @@ class FetchFeedTask implements ScheduledTaskInterface {
         $feed = $client->get_feed($persona);
 
         if ($feed['state'] !== 'ok') {
-            return [
-                'new'     => 0,
-                'message' => "persona_browser: skipped ({$feed['state']}"
-                           . (!empty($feed['error']) ? ': ' . $feed['error'] : '') . ')',
-            ];
+            if ($feed['state'] === 'not_configured') {
+                return ['status' => 'skipped', 'new' => 0, 'message' => 'persona_browser: skipped (not set up)'];
+            }
+            $why = $feed['state'] === 'needs_login'
+                ? 'Facebook is signed out on the Mac: run login.sh there'
+                : 'the service on the Mac could not read the feed' . (!empty($feed['error']) ? ': ' . $feed['error'] : '');
+            return ['status' => 'error', 'new' => 0, 'message' => mb_substr('persona_browser: ' . $why, 0, 480)];
         }
 
         $cache_dir = PersonaFeedItem::media_cache_dir();
@@ -162,6 +166,7 @@ class FetchFeedTask implements ScheduledTaskInterface {
         $stories_note = self::syncStories($persona, $feed['stories'] ?? [], $client, $cache_dir);
 
         return [
+            'status'  => 'success',
             'new'     => $new,
             'message' => "persona_browser: {$new} new post(s), {$media_saved} image(s) cached"
                        . ($refreshed > 0 ? ", {$refreshed} reformatted" : '')

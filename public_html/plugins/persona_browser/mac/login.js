@@ -1,6 +1,9 @@
 // Headed Firefox with a persistent Facebook profile. Log in by hand, then close
 // the window (or Ctrl+C). This is the one step that must be a human: it holds
 // an aged, real login the headless reader later reuses.
+// The browser lives in this folder, not in Playwright's shared cache, which other
+// programs on the Mac use and which can be emptied at any time.
+process.env.PLAYWRIGHT_BROWSERS_PATH = require("path").join(__dirname, "browsers");
 const { firefox } = require("playwright");
 const PROFILE = process.env.HOME + "/persona-browser/profiles/facebook";
 (async () => {

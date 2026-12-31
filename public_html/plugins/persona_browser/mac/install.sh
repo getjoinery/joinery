@@ -78,7 +78,10 @@ done
 chmod +x "$APP_DIR/login.sh"
 
 # --- 4. dependencies + Firefox engine --------------------------------------
+# Firefox goes in this folder (server.js looks for it there), not in Playwright's
+# shared cache, which other programs use and which can be emptied at any time.
 echo "==> Installing dependencies (this downloads Playwright's Firefox)"
+export PLAYWRIGHT_BROWSERS_PATH="$APP_DIR/browsers"
 ( cd "$APP_DIR" && npm install --no-audit --no-fund && npx --yes playwright install firefox )
 
 # --- 5. config.json (keep an existing token and page hosts) -----------------

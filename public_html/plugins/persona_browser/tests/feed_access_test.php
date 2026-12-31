@@ -14,6 +14,7 @@
  *
  * Run: php tests/run.php db --only=plugins/persona_browser/tests/feed_access_test.php
  *
+ * @version 1.1 - a failed fetch is an error
  * @version 1.0
  */
 require_once(__DIR__ . '/../../../tests/lib/harness.php');
@@ -111,6 +112,7 @@ check($said['new'] === 0 && strpos($said['message'], 'already running') !== fals
 $other->prepare('SELECT pg_advisory_unlock(hashtextextended(?, 0))')->execute(array('persona_browser_fetch:' . $persona));
 $said = FetchFeedTask::fetchResult($persona);
 check(strpos($said['message'], 'already running') === false, 'the next one runs', $said['message']);
+check($said['status'] === 'error' && strpos($said['message'], 'could not read the feed') !== false, 'and a fetch that could not reach the Mac is an error, not a success', json_encode($said));
 $ask->execute(array('persona_browser_fetch:' . $persona));
 check((bool)$ask->fetchColumn(), 'and has let go of its place afterwards');
 

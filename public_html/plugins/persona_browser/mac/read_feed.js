@@ -2,6 +2,9 @@
 // login still holds. Prints the final URL and whether you're still signed in,
 // and saves a screenshot to feed.png. Use it to verify a login stuck; the
 // service (server.js) is what Joinery actually calls.
+// The browser lives in this folder, not in Playwright's shared cache, which other
+// programs on the Mac use and which can be emptied at any time.
+process.env.PLAYWRIGHT_BROWSERS_PATH = require("path").join(__dirname, "browsers");
 const { firefox } = require("playwright");
 const PROFILE = process.env.HOME + "/persona-browser/profiles/facebook";
 (async () => {

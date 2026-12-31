@@ -133,8 +133,15 @@ function persona_browser_feed_logic(array $input): LogicResult {
         return strcmp($b['seen_utc'], $a['seen_utc']);
     });
 
+    // The hourly pull's own words when the last one failed: without them a feed
+    // that has stopped filling looks like a quiet one.
+    $task = (new MultiScheduledTask(['task_class' => 'FetchFeedTask', 'active' => true, 'deleted' => false]))->first();
+    $failed = $task && $task->get('sct_last_run_status') === 'error';
+
     return LogicResult::render([
         'session'    => $session,
+        'fetch_error' => $failed ? preg_replace('/^persona_browser: /', '', (string)$task->get('sct_last_run_message')) : '',
+        'fetch_error_time' => $failed ? $task->get_local('sct_last_run_time', 'M j, g:i A') : '',
         'items'      => $items,
         'configured' => $client->is_configured(),
         'fetching'   => !empty($input['fetching']),

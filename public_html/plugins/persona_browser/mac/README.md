@@ -72,6 +72,13 @@ service after changing it.
 | `login.js`/`login.sh` | Headed login you run by hand.                               |
 | `read_feed.js`  | Manual "is my login still good?" check.                           |
 | `package.json`  | Playwright dependency.                                             |
+| `browsers/`     | The Firefox this service starts, put here by `install.sh`.         |
+
+## Is it well?
+
+`GET /health` with the token answers `ok: false` and `browserInstalled: false` when
+its Firefox is missing; running `./install.sh` again puts it back. A pull that fails
+is an error on the site's Scheduled Tasks page and a notice on the feed page.
 
 ## Managing the service
 

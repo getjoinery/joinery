@@ -13,6 +13,7 @@
  *
  * Run: php tests/run.php safe --filter=persona_browser_mac_service
  *
+ * @version 1.2 - a missing browser
  * @version 1.1 - POST /read
  * @version 1.0
  */
@@ -29,7 +30,7 @@ fclose($probe);
 copy(PathHelper::getIncludePath('plugins/persona_browser/mac/server.js'), $dir . '/server.js');
 file_put_contents($dir . '/node_modules/playwright/index.js', <<<'JS'
 // Chrome, as far as POST /read uses it: it answers with a page naming what it was opened with.
-module.exports = { firefox: {}, chromium: { launchPersistentContext: async (dir, options) => {
+module.exports = { firefox: { executablePath: () => process.env.PLAYWRIGHT_BROWSERS_PATH + '/firefox' }, chromium: { launchPersistentContext: async (dir, options) => {
   let at = '';
   const page = {
     goto: async address => { at = address; if (/slow/.test(address)) throw new Error('Timeout 45000ms exceeded'); return {
@@ -76,6 +77,16 @@ section('With it');
 if ($ask('/health')[0] !== 200) { check(false, 'the service still runs'); harness_finish(); }
 $state = json_decode($ask('/health', $token)[1], true);
 check(($state['personas'] ?? null) === array('facebook' => array('profileExists' => false)), 'the state of each saved login', json_encode($state));
+check(($state['ok'] ?? null) === false && ($state['browserInstalled'] ?? null) === false, 'a missing Firefox is not ok', json_encode($state));
+mkdir($dir . '/profiles/facebook', 0777, true);
+$c = curl_init("http://127.0.0.1:$port/content");
+curl_setopt_array($c, array(CURLOPT_RETURNTRANSFER => true, CURLOPT_TIMEOUT => 5, CURLOPT_POSTFIELDS => '{"persona":"facebook"}', CURLOPT_HTTPHEADER => array('Authorization: Bearer ' . $token)));
+$answer = (string)curl_exec($c);
+check(curl_getinfo($c, CURLINFO_RESPONSE_CODE) === 500 && strpos($answer, 'Firefox is missing') !== false, 'and a read says so', $answer);
+mkdir($dir . '/browsers');
+touch($dir . '/browsers/firefox');
+$state = json_decode($ask('/health', $token)[1], true);
+check(($state['ok'] ?? null) === true, 'with Firefox in its own folder it is ok', json_encode($state));
 check($ask('/media/a.png', $token) === array(200, 'picture'), 'a cached picture');
 foreach (array('/media/%' => 400, '/media/.' => 404, '/media/..%2Fconfig.json' => 404) as $path => $expected) {
 	list($status) = $ask($path, $token);
