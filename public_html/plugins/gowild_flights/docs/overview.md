@@ -4,7 +4,7 @@ A list of Frontier GoWild fares out of one home airport or two, for the owner's 
 
 ## Using it
 
-**GoWild Flights** in the admin menu (`/plugins/gowild_flights/admin/admin_gowild_flights`) shows every fare found that has not left yet, by destination, cheapest first, with the seats left where Frontier says and when it was checked. A flight's link opens that search on Frontier's site, where it is booked. The page reads stored rows only.
+**GoWild list**, under **GoWild Flights** in the admin menu (`/plugins/gowild_flights/admin/admin_gowild_flights`), shows every fare found that has not left yet, by destination, cheapest first, with the seats left where Frontier says and when it was checked. A flight's link opens that search on Frontier's site, where it is booked. The page reads stored rows only.
 
 **Home airports.** The plugin's settings (**Change the home airports** on the page, or Plugin Settings) name the home airport, Philadelphia unless changed, and an alternate one, which may be blank. The choices are the airports in the United States, Puerto Rico and the U.S. Virgin Islands that Frontier flies from. With two, the page lists both together, each row saying which airport it leaves from, and has a tab for each alone. A new airport's list starts at the next check and fills up over a few hours; the list of one taken off is deleted.
 
@@ -14,7 +14,7 @@ A list of Frontier GoWild fares out of one home airport or two, for the owner's 
 
 ## Searching any flight
 
-**GoWild Search** in the admin menu (`/plugins/gowild_flights/admin/admin_gowild_search`, or **Search any flight** on the list) makes one search of Frontier's site, with the options its own form has:
+**GoWild Search**, beside it in the menu and on a tab at the top of the list (`/plugins/gowild_flights/admin/admin_gowild_search`), makes one search of Frontier's site, with the options its own form has:
 
 - round trip or one way, in dollars or miles;
 - from any of its airports, to any it sells flights to from there;

@@ -7,6 +7,7 @@
  * flights out, each with the flights back. The box at the top hides the ones
  * over a price, and stays as it was left.
  *
+ * @version 1.4.0 - the search is a tab at the top; says when the international days are not read yet
  * @version 1.3.1 - a link to the search
  * @version 1.3.0 - more than one home airport
  * @version 1.2.0 - flights over a price can be hidden
@@ -37,12 +38,13 @@ $cities = array_unique(array_column($from === '' ? $homes : array($homes[$from])
 
 $page = new AdminPage();
 $page->admin_header(array(
-	'menu-id' => 'gowild-flights',
+	'menu-id' => 'gowild-list',
 	'page_title' => 'GoWild Flights',
 	'readable_title' => $chosen ? $homes[$chosen['home']]['city'] . ' to ' . $chosen['city'] . ' and back' : 'GoWild Flights from ' . implode(' and ', $cities),
 	'breadcrumbs' => $chosen ? array('GoWild Flights' => $self, $chosen['city'] => '') : array('GoWild Flights' => ''),
 	'session' => $session,
 ));
+echo AdminPage::tab_menu(array('GoWild list' => $self, 'GoWild Search' => '/plugins/gowild_flights/admin/admin_gowild_search'), $chosen ? null : 'GoWild list');
 
 if (!$configured) {
 	echo '<div class="alert alert-warning">Persona Browser has no address or token for the Mac, so nothing can be checked. '
@@ -61,7 +63,7 @@ if (!$chosen && count($homes) > 1) {
 	foreach (array_keys($homes) as $home) {
 		$tabs[$named($home)] = $self . '?from=' . $home;
 	}
-	echo AdminPage::tab_menu($tabs, $from === '' ? 'Both' : $named($from));
+	echo AdminPage::subtab_menu($tabs, $from === '' ? 'Both' : $named($from));
 }
 
 $at_most = $max ? ' at $' . number_format($max) . ' or less' : '';
@@ -154,7 +156,6 @@ echo '<p>Checked so far: ' . $progress['domestic']['read'] . ' of ' . $progress[
 	. $progress['international']['read'] . ' of ' . $progress['international']['days'] . ' international days. '
 	. ($newest ? 'Last answer ' . htmlspecialchars($ago($newest)) . '. ' : '')
 	. 'Times are local to each airport. Prices include taxes and fees; open a flight to check it and book. '
-	. '<a href="/plugins/gowild_flights/admin/admin_gowild_search">Search any flight</a> &middot; '
 	. '<a href="/admin/admin_settings_plugins?plugin=gowild_flights">Change the home airports</a></p>';
 
 /** Under a destination: the button that asks for the flights back, or what the asking brought. */
@@ -193,7 +194,9 @@ $show = function (string $title, array $places, string $none) use ($page, $line,
 };
 
 $show('Next 24 hours', $soon, 'No GoWild seats' . $at_most . ' found yet for the next 24 hours.');
-$show('International, next 10 days', $abroad, 'No international GoWild seats' . $at_most . ' found yet.');
+$show('International, next 10 days', $abroad, $progress['international']['read']
+	? 'No international GoWild seats' . $at_most . ' found yet.'
+	: 'Not checked yet. International days are read once every domestic day has been.');
 if ($later) {
 	$show('Domestic, later tomorrow', $later, '');
 }

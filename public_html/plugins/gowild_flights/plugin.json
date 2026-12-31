@@ -1,6 +1,6 @@
 {
     "name": "GoWild Flights",
-    "version": "0.8.5",
+    "version": "0.8.6",
     "description": "Keeps a list of Frontier GoWild fares out of a home airport, and an alternate one if you like: everywhere for the next day, and international destinations for the next ten, with the flights back from any of them on request. A second page searches any flight Frontier sells, with the options of its own form. Reads Frontier's public search pages, signed out, one every 15 seconds at the most for the list and one for each search, through the Persona Browser's Mac.",
     "author": "Joinery",
     "license": "PolyForm-Noncommercial-1.0.0",
@@ -17,16 +17,22 @@
         {
             "slug": "gowild-flights",
             "title": "GoWild Flights",
-            "url": "/plugins/gowild_flights/admin/admin_gowild_flights",
             "icon": "ticket-alt",
-            "order": 41
-        },
-        {
-            "slug": "gowild-search",
-            "title": "GoWild Search",
-            "url": "/plugins/gowild_flights/admin/admin_gowild_search",
-            "icon": "map-marker-alt",
-            "order": 42
+            "order": 41,
+            "items": [
+                {
+                    "slug": "gowild-list",
+                    "title": "GoWild list",
+                    "url": "/plugins/gowild_flights/admin/admin_gowild_flights",
+                    "order": 0
+                },
+                {
+                    "slug": "gowild-search",
+                    "title": "GoWild Search",
+                    "url": "/plugins/gowild_flights/admin/admin_gowild_search",
+                    "order": 1
+                }
+            ]
         }
     ],
     "settingsGroups": {"gowild_flights": "Airports and price"},

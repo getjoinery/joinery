@@ -6,6 +6,7 @@
  * travelers and their ages, a promo code, dollars or miles. Lists every flight
  * with every fare, and links to the same search on Frontier, where it is booked.
  *
+ * @version 1.1.0 - tabs to the list and back
  * @version 1.0.0
  */
 require_once(PathHelper::getIncludePath('includes/AdminPage.php'));
@@ -25,6 +26,7 @@ $page->admin_header(array(
 	'breadcrumbs' => array('GoWild Flights' => $list, 'Search' => ''),
 	'session' => $session,
 ));
+echo AdminPage::tab_menu(array('GoWild list' => $list, 'GoWild Search' => $self), 'GoWild Search');
 
 if (!$configured) {
 	echo '<div class="alert alert-warning">Persona Browser has no address or token for the Mac, so nothing can be searched. '
