@@ -79,8 +79,11 @@ look tries it again, at any hour, until it serves. A newer package may still go 
 meanwhile. Held updates, or a DNS service that is switched off, stop that too: somebody is
 at work on the server. Until it serves `update_reason` is `dns_down` or `caddy_down`.
 
-A program that was put back is remembered by its hash and not tried again; the next
-package with another program is.
+A program that was put back is remembered by its hash and tried once more, on a later
+night (12 hours or more after), once the old one serves: the server may have been too busy
+to answer. Until then `update_reason` is `dns_once` or `caddy_once`, and the other server
+waits. Put back a second time it is not tried again, whichever package carries it, and
+`update_reason` is `dns` or `caddy`; the next package with another program is tried.
 
 The settings, the Caddyfile, the Cloudflare token, the certificates and the logs are
 never written by an update.
@@ -90,7 +93,7 @@ never written by an update.
 | Stop updates | `touch /etc/scrolldaddy/hold_updates`; delete the file to go on |
 | Look at once | `bash /opt/joinery-agent/tree/public_html/plugins/dns_filtering/provisioning/dns_server_update.sh now` (turn, checks and hold still count) |
 | See what it did | `journalctl -u joinery-dns-update` |
-| Try a program again that was put back | delete `/var/lib/scrolldaddy-update/put_back`, then look at once |
+| Try a program again at once, or one that was put back twice | delete `/var/lib/scrolldaddy-update/put_back`, then look at once |
 
 `/var/lib/scrolldaddy-update/update.json` records the last look. `/health` passes it
 on, which is how the other server knows whose turn it is and how the management node

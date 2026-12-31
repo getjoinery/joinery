@@ -1183,12 +1183,23 @@ check($dns_says(array('service_uptime_seconds' => 9999999), $all_updates) === nu
 check($dns_says(array('update_state' => 'held', 'update_reason' => 'held', 'update_checked' => '2027-01-01T06:00:00Z')) === null
 	&& strpos($dns_page(), 'Updates are held on the server') !== false, 'a held server: nothing, and the page says it is held');
 
-$v = $dns_says(array('update_state' => 'rolled_back', 'update_reason' => 'dns', 'update_tried' => '0.9.21', 'update_since' => '2027-01-10T09:15:00Z'));
+$v = $dns_says(array('update_state' => 'rolled_back', 'update_reason' => 'dns_once', 'update_tried' => '0.9.21', 'update_since' => '2027-01-10T09:15:00Z'));
 check($v !== null && $v['title'] === 'A DNS server put an update back: package 0.9.21' && $v['severity'] === 'warning' && $v['parts'] === array('put back 0.9.21')
-	&& strpos($v['detail']['Put back'], 'the previous one is back and serving') !== false && $v['detail']['Runs'] === 'DNS program 2.1.0, Caddy 2.11.9, package 0.9.20',
+	&& strpos($v['detail']['Put back'], 'the previous one is back and serving, and the new one is tried once more on a later night. The other DNS server waits meanwhile.') !== false
+	&& $v['detail']['Runs'] === 'DNS program 2.1.0, Caddy 2.11.9, package 0.9.20',
 	'an update put back: at once, a warning', json_encode($v));
+check(strpos($v['detail']['Possible cause'], 'a server too busy to answer') !== false && strpos($v['detail']['Possible cause'], 'put_back') === false,
+	'  it says that load may be the cause', json_encode($v));
+check(strpos($dns_page(), 'Package 0.9.21 was put back: the new DNS program did not serve; the previous one is back and serving, and the new one is tried once more on a later night.') !== false,
+	'  and the page that it is tried once more', $dns_page());
+$v = $dns_says(array('update_state' => 'rolled_back', 'update_reason' => 'caddy', 'update_tried' => '0.9.21'));
+check($v !== null && $v['severity'] === 'warning' && $v['parts'] === array('put back twice 0.9.21')
+	&& strpos($v['detail']['Put back'], 'not tried again. The other DNS server does not try the package either.') !== false
+	&& strpos($v['detail']['Possible cause'], 'delete /var/lib/scrolldaddy-update/put_back') !== false,
+	'put back a second time: a new part, so it is told again, with what to do', json_encode($v));
 $v = $dns_says(array('update_state' => 'rolled_back', 'update_reason' => 'caddy_down', 'update_tried' => '0.9.21'));
-check($v !== null && $v['severity'] === 'critical', 'and critical when the old one does not serve either', json_encode($v));
+check($v !== null && $v['severity'] === 'critical' && $v['parts'] === array('put back 0.9.21', 'does not serve since 0.9.21'),
+	'and critical when the old one does not serve either, with a part of its own: it is told also when the put-back was ignored', json_encode($v));
 $v = $dns_says(array('update_state' => 'refused', 'update_reason' => 'signature'));
 check($v !== null && $v['parts'] === array('refused signature'), 'a refused package: at once', json_encode($v));
 
@@ -1225,7 +1236,7 @@ check($v !== null && $v['title'] === 'A DNS server refused the released package,
 // The words cover what the updater writes, both ways.
 $updater = (string)file_get_contents(PathHelper::getIncludePath('plugins/dns_filtering/provisioning/dns_server_update.sh'));
 preg_match_all('/(?:finish (waiting|cannot_look|rolled_back)|(not_ready)|(refuse)|record (waiting)) ([a-z_]+)(?= |$)/m', $updater, $m, PREG_SET_ORDER);
-$written = array('rolled_back' => array('dns', 'caddy', 'dns_down', 'caddy_down'));
+$written = array('rolled_back' => array('dns', 'caddy', 'dns_once', 'caddy_once', 'dns_down', 'caddy_down'));
 foreach ($m as $w) {
 	$state = $w[1] ?: ($w[2] ?: ($w[3] ? 'refused' : $w[4]));
 	$written[$state][] = $w[5];

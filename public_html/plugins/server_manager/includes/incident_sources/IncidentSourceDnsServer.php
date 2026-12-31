@@ -19,14 +19,14 @@
  *
  * Not raised:
  *   - for a held server: somebody chose it, and the node's page shows it;
- *   - for one that waits because the other server put the package back: the
- *     other server's incident says it, and one fault is told once;
+ *   - for one that waits because the other server put the package back, once or
+ *     for good: the other server's incident says it, and one fault is told once;
  *   - for a server that says none of this: an older program, or no DNS server.
  *
  * Each trouble is a part of the condition (IncidentSource), so a new one is
  * news while an older one is still open.
  *
- * @version 1.0
+ * @version 1.1
  */
 class IncidentSourceDnsServer implements IncidentSource {
 
@@ -42,8 +42,10 @@ class IncidentSourceDnsServer implements IncidentSource {
 	/** The updater's reasons, by state, in words. */
 	const REASONS = array(
 		'rolled_back' => array(
-			'dns'        => 'the new DNS program did not serve; the previous one is back and serving',
-			'caddy'      => 'the new Caddy did not serve; the previous one is back and serving',
+			'dns_once'   => 'the new DNS program did not serve; the previous one is back and serving, and the new one is tried once more on a later night',
+			'caddy_once' => 'the new Caddy did not serve; the previous one is back and serving, and the new one is tried once more on a later night',
+			'dns'        => 'the new DNS program did not serve, on two nights; the previous one is back and serving, and the new one is not tried again',
+			'caddy'      => 'the new Caddy did not serve, on two nights; the previous one is back and serving, and the new one is not tried again',
 			'dns_down'   => 'the new DNS program did not serve, and the previous one could not be put back or does not serve either; the server tries again every 15 minutes, unless its updates are held',
 			'caddy_down' => 'the new Caddy did not serve, and the previous one could not be put back or does not serve either; the server tries again every 15 minutes, unless its updates are held',
 		),
@@ -162,10 +164,18 @@ class IncidentSourceDnsServer implements IncidentSource {
 		if ($state === 'rolled_back') {
 			$tried = $said['update_tried'] ?? 'unknown';
 			$titles[] = 'A DNS server put an update back: package ' . $tried;
-			$detail['Put back'] = 'package ' . $tried . ': ' . self::reason($said) . '. The package is not tried again; the other server does not try it either.';
-			$parts[] = 'put back ' . $tried;
+			$twice = in_array($reason, array('dns', 'caddy'), true);
+			$detail['Put back'] = 'package ' . $tried . ': ' . self::reason($said) . '. The other DNS server '
+				. ($twice ? 'does not try the package either.' : 'waits meanwhile.');
+			$detail['Possible cause'] = 'the new program, or a server too busy to answer in the first half minute after the change: '
+				. 'an attack, many queries or little memory.'
+				. ($twice ? ' To have it tried again, delete /var/lib/scrolldaddy-update/put_back on the server.' : '');
+			// The second time is news: from then on nothing happens by itself.
+			$parts[] = ($twice ? 'put back twice ' : 'put back ') . $tried;
 			if (substr($reason, -5) === '_down') {
 				$severity = IncidentRecord::SEVERITY_CRITICAL;
+				// News of its own: the second try can end so, and the first may have been ignored by then.
+				$parts[] = 'does not serve since ' . $tried;
 			}
 		} elseif ($state === 'refused') {
 			$titles[] = 'A DNS server refused the released package';

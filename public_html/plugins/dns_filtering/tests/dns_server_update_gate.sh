@@ -80,6 +80,7 @@ R="$DNS_UPDATE_ROOT"
 case "$1" in
     restart)
         mkdir -p "$S/running"
+        cat "$R/var/lib/scrolldaddy-update/swapping."* > "$S/swapping_at_restart" 2> /dev/null
         case "$2" in
             scrolldaddy-dns) cp "$R/usr/local/bin/scrolldaddy-dns" "$S/running/scrolldaddy-dns" ;;
             caddy) cp "$R/usr/bin/caddy" "$S/running/caddy" ;;
@@ -332,7 +333,7 @@ echo "it does not stay up after the swap"
 for how in dies dieslater restarts; do
     server; package 1.0.1 2.2.0 "$how"
     began=$SECONDS
-    chk "$how: the old one is back, and without waiting" "$(DNS_UPDATE_WAIT=20 run run)|$(said state reason tried package)|$(runs)|$(cmp -s "$BIN" "$S/running/scrolldaddy-dns" && echo same)|$([ $(( SECONDS - began )) -lt 10 ] && echo soon)" "0|rolled_back|dns|1.0.1||2.1.0|same|soon"
+    chk "$how: the old one is back, and without waiting" "$(DNS_UPDATE_WAIT=20 run run)|$(said state reason tried package)|$(runs)|$(cmp -s "$BIN" "$S/running/scrolldaddy-dns" && echo same)|$([ $(( SECONDS - began )) -lt 10 ] && echo soon)" "0|rolled_back|dns_once|1.0.1||2.1.0|same|soon"
 done
 }
 
@@ -340,12 +341,12 @@ group_swap() {
 echo "it does not serve after the swap"
 for how in degraded endless othersays; do
     server; package 1.0.1 2.2.0 "$how"
-    chk "$how: the old one is back" "$(run run)|$(said state reason tried package)|$(runs)|$(cmp -s "$BIN" "$S/running/scrolldaddy-dns" && echo same)" "0|rolled_back|dns|1.0.1||2.1.0|same"
+    chk "$how: the old one is back" "$(run run)|$(said state reason tried package)|$(runs)|$(cmp -s "$BIN" "$S/running/scrolldaddy-dns" && echo same)" "0|rolled_back|dns_once|1.0.1||2.1.0|same"
 done
 : > "$S/prime_calls"; clock 3700
-chk "it is not tried again" "$(run run)|$(said state)|$(grep -c . "$S/prime_calls")" "0|rolled_back|0"
+chk "it is not tried again that night" "$(run run)|$(said state)|$(grep -c . "$S/prime_calls")" "0|rolled_back|0"
 CADDY_NEW=2.12.0 package 1.0.2 2.2.0 othersays; clock 8000
-chk "nor from a later package that still carries it, whose new Caddy goes in" "$(run run)|$(said state reason tried)|$(runs)|$(runs_caddy)|$(grep -c . "$S/prime_calls")" "0|rolled_back|dns|1.0.2|2.1.0|v2.12.0|0"
+chk "nor from a later package that still carries it, whose new Caddy goes in" "$(run run)|$(said state reason tried)|$(runs)|$(runs_caddy)|$(grep -c . "$S/prime_calls")" "0|rolled_back|dns_once|1.0.2|2.1.0|v2.12.0|0"
 CADDY_NEW=2.12.0 package 1.0.3 2.2.1; clock 11610
 chk "the next good one goes in" "$(run run)|$(said state tried package)|$(runs)" "0|current||1.0.3|2.2.1"
 }
@@ -368,8 +369,7 @@ for kind in dns caddy; do
     chk "$kind, the service switched off: the same" "$(run run)|$(said state reason)|$(inplace)|$(grep -c restart "$S/systemctl_calls")" "0|rolled_back|${kind}_down|$new|0"
     rm "$S/switched_off"
     chk "$kind, room again: the old one is back at the next look, whatever the hour" "$(run run)|$(inplace)|$(ls "$ST" | grep -c swapping)|$(grep -c 'is back and serving' "$S/out")" "0|$old|0|1"
-    export DNS_UPDATE_NOW="$(date -u -d "2027-01-11 07:00:00" +%s)"; : > "$S/systemctl_calls"
-    chk "$kind, then nothing more is restarted, and the package is not tried again" "$(run run)|$(said state)|$(inplace)|$(grep -c restart "$S/systemctl_calls")" "0|rolled_back|$old|0"
+    chk "$kind, then nothing more is restarted, and it is said to be tried once more" "$(: > "$S/systemctl_calls"; run run)|$(said state reason again)|$(inplace)|$(grep -c restart "$S/systemctl_calls")" "0|rolled_back|${kind}_once|2027-01-10T18:15:00Z|$old|0"
 done
 
 }
@@ -384,7 +384,7 @@ for kind in dns caddy; do
     [ "$kind" = caddy ] || { sed -i 's/^        slow dns .*$/        slow dns \&\& { echo endless; exit; }/' "$BIN"; systemctl restart scrolldaddy-dns; }   # no whole answer is no answer
     chk "$kind: said as down" "$(run run)|$(said state reason)" "0|rolled_back|${kind}_down"
     rm "$S/slow"; clock 900; : > "$S/systemctl_calls"
-    chk "$kind: it serves by the next look, which says so and restarts nothing" "$(run run)|$(said state reason tried)|$(runs)|$(runs_caddy)|$(ls "$ST" | grep -c swapping)|$(grep -c restart "$S/systemctl_calls")" "0|rolled_back|${kind}|1.0.1|2.1.0|v2.11.9|0|0"
+    chk "$kind: it serves by the next look, which says so and restarts nothing" "$(run run)|$(said state reason tried)|$(runs)|$(runs_caddy)|$(ls "$ST" | grep -c swapping)|$(grep -c restart "$S/systemctl_calls")" "0|rolled_back|${kind}_once|1.0.1|2.1.0|v2.11.9|0|0"
 done
 
 echo "the old one never serves again, and a newer package comes"
@@ -398,7 +398,7 @@ server; package 1.0.1 2.2.0 dies; touch "$S/full"; run run > /dev/null
 package 1.0.2 2.2.1 degraded; clock 3700; : > "$S/prime_calls"
 chk "one that does not serve either: the program kept is still the last good one" "$(run run)|$(said state reason tried)|$(bash "$ST/previous/scrolldaddy-dns" --version)" "0|rolled_back|dns_down|1.0.2|scrolldaddy-dns 2.1.0"
 rm "$S/full"; clock 4600
-chk "  and it goes back" "$(run run)|$(said state reason tried)|$(runs)" "0|rolled_back|dns|1.0.2|2.1.0"
+chk "  and it goes back" "$(run run)|$(said state reason tried)|$(runs)" "0|rolled_back|dns_once|1.0.2|2.1.0"
 }
 
 group_samebad() {
@@ -410,12 +410,110 @@ for kind in dns caddy; do
     bad 1.0.2; clock 3700
     chk "$kind: it is not taken" "$(run run)|$(said state reason tried package)" "0|rolled_back|${kind}_down|1.0.2|"
     rm "$S/full"; clock 4600; run run > /dev/null; clock 5500
-    chk "$kind, room again: the old one runs, and it is said as put back, not as current" "$(run run)|$(said state reason tried package)|$(runs)|$(runs_caddy)" "0|rolled_back|${kind}|1.0.2||2.1.0|v2.11.9"
+    chk "$kind, room again: the old one runs, and it is said as put back, not as current" "$(run run)|$(said state reason tried package)|$(runs)|$(runs_caddy)" "0|rolled_back|${kind}_once|1.0.2||2.1.0|v2.11.9"
     record="$ST/update.json"
     server; echo 203.0.113.5 > "$S/own_ip"; echo 203.0.113.9 > "$S/peer_ip"; bad 1.0.2; clock 9000
     python3 -I -c 'import json,sys; print(json.dumps({"status":"ok",**{"update_"+k:v for k,v in json.load(open(sys.argv[1])).items()}}))' "$record" > "$S/peer"
     chk "$kind, and so the other server never takes it" "$(run run)|$(said state reason)|$(grep -c restart "$S/systemctl_calls")" "0|waiting|peer_put_back|0"
 done
+}
+
+# DAY HH:MM of January 2027; the night of the 10th is the first.
+at() { export DNS_UPDATE_NOW="$(date -u -d "2027-01-$1 $2:00" +%s)"; }
+again() {  # KIND
+local kind="$1" new
+echo "a program that was put back is tried once more, on a later night"
+# `slow` keeps the new one silent while it is being tried: a server too busy to answer.
+new() { if [ "$kind" = dns ]; then package "$1" 2.2.0; else CADDY_NEW=2.12.0 package "$1"; fi; }
+new=2.2.0; [ "$kind" = caddy ] && new=2.12.0
+tries() { grep -c "^restart $([ "$kind" = dns ] && echo scrolldaddy-dns || echo caddy)\$" "$S/systemctl_calls"; }
+fresh() { : > "$S/systemctl_calls"; : > "$S/curl_calls"; }
+fetched() { grep -c publish_theme "$S/curl_calls"; }
+server; new 1.0.1; echo "$new" > "$S/slow"
+chk "$kind: the first time" "$(run run)|$(said state reason tried again)|$(runs)|$(runs_caddy)" "0|rolled_back|${kind}_once|1.0.1|2027-01-10T18:15:00Z|2.1.0|v2.11.9"
+rm "$S/slow"; fresh; at 10 09:25
+chk "$kind: not again that night, nor fetched, though it would serve" "$(run run)|$(tries)|$(fetched)|$(said reason)" "0|0|0|${kind}_once"
+at 10 15:00
+chk "$kind: nor by hand that day" "$(run now)|$(tries)|$(grep -c 'waiting for a later night' "$S/out")" "1|0|1"
+at 11 06:00
+chk "$kind: the next night it is, and goes in" "$(run run)|$(said state reason tried again package)|$(runs)|$(runs_caddy)|$(grep -c . "$ST/put_back")" \
+    "0|current||||1.0.1|$([ "$kind" = dns ] && echo "2.2.0|v2.11.9" || echo "2.1.0|v2.12.0")|0"
+
+server; new 1.0.1; echo "$new" > "$S/slow"; run run > /dev/null; fresh; at 11 06:00
+chk "$kind: it fails again: refused for good" "$(run run)|$(tries)|$(said state reason tried again)|$(runs)|$(runs_caddy)" "0|2|rolled_back|$kind|1.0.1||2.1.0|v2.11.9"
+chk "$kind: a power cut in between would have been told from a put-back" "$(cut -d' ' -f2,3 "$S/swapping_at_restart")" "1.0.1 1"
+rm "$S/slow"; fresh; at 11 06:20; run run > /dev/null; at 12 06:00
+chk "$kind: not tried or fetched on any other night" "$(run run)|$(tries)|$(fetched)|$(said state reason)" "0|0|0|rolled_back|$kind"
+new 1.0.2; at 13 06:00
+chk "$kind: nor from a later package" "$(run run)|$(tries)|$(said state reason tried again)" "0|0|rolled_back|$kind|1.0.2|"
+rm "$ST/put_back"; at 13 07:15
+chk "$kind: until somebody deletes the list" "$(run run)|$(said state package)" "0|current|1.0.2"
+
+server; new 1.0.1; echo "$new" > "$S/slow"; run run > /dev/null; rm "$S/slow"
+new 1.0.2; at 10 07:20; fresh
+chk "$kind: a later package the same night still waits" "$(run run)|$(tries)|$(said reason tried again)" "0|0|${kind}_once|1.0.2|2027-01-10T18:15:00Z"
+at 11 06:00
+chk "$kind: and brings it the next" "$(run run)|$(said state package)" "0|current|1.0.2"
+
+server; new 1.0.1; echo "$new" > "$S/slow"; run run > /dev/null
+echo "$([ "$kind" = dns ] && echo 2.1.0 || echo 2.11.9)" > "$S/slow"
+{ cut -d' ' -f1 "$ST/put_back"; echo "1.0.1 0"; } | paste -sd' ' > "$ST/swapping.$kind"
+fresh; at 11 06:00; run run > /dev/null; at 11 06:15
+chk "$kind: while the previous one does not serve, it is not tried nor fetched" "$(run run)|$(said state reason)|$(fetched)|$(runs)|$(runs_caddy)" "0|rolled_back|${kind}_down|0|2.1.0|v2.11.9"
+rm "$S/slow"; at 11 06:30
+chk "$kind: and is as soon as that one does" "$(run run)|$(said state package)" "0|current|1.0.1"
+
+server; new 1.0.1; echo "$new" > "$S/slow"; touch "$S/full"; run run > /dev/null
+new 1.0.2; at 11 06:00
+chk "$kind: still in place, the disk being full, it is not taken from a later package either" "$(run run)|$(said state reason tried package)" "0|rolled_back|${kind}_down|1.0.2|"
+}
+group_againdns() { again dns; }
+group_againcaddy() { again caddy; }
+
+group_againcut() {
+local kind how want key
+key_of() { if [ "$kind" = dns ]; then cat "$1" "$R/etc/systemd/system/scrolldaddy-dns.service"; else cat "$1"; fi | sha256sum | cut -d' ' -f1; }
+echo "the power goes during the second try"
+for kind in dns caddy; do
+    for how in serves dies; do
+        server; mkdir -p "$ST/previous"; cp "$BIN" "$ST/previous/scrolldaddy-dns"; cp "$CADDY" "$ST/previous/caddy"; echo "unit one" > "$ST/previous/scrolldaddy-dns.service"
+        if [ "$kind" = dns ]; then dns_program "$BIN" 2.2.0 "$how"; else caddy_program "$CADDY" 2.12.0 "$how"; fi
+        key="$(key_of "$([ "$kind" = dns ] && echo "$BIN" || echo "$CADDY")")"
+        echo "$key $NOW0" > "$ST/put_back"; echo "$key 1.0.1 1" > "$ST/swapping.$kind"; at 11 06:05
+        echo '{"state":"swapping","tried":"1.0.1","again":"2027-01-10T18:15:00Z"}' > "$ST/update.json"
+        [ "$how" = serves ] && want="0||0" || want="0|$kind||2"
+        chk "$kind, it $how: $([ "$how" = serves ] && echo "it is kept" || echo "that was the second time")" "$(run run)|$([ "$how" = serves ] || said reason again)|$(grep -c "^$key " "$ST/put_back")" "$want"
+        chk "  and that program runs" "$(runs)|$(runs_caddy)" "$(case "$kind$how" in dnsserves) echo "2.2.0|v2.11.9" ;; caddyserves) echo "2.1.0|v2.12.0" ;; *) echo "2.1.0|v2.11.9" ;; esac)"
+    done
+done
+for kind in dns caddy; do
+    server
+    if [ "$kind" = dns ]; then package 1.0.1 2.2.0 dies; else CADDY_NEW="2.12.0 silent" package 1.0.1; fi
+    run run > /dev/null; key="$(cut -d' ' -f1 "$ST/put_back")"; echo "$key 1.0.1 1" > "$ST/swapping.$kind"
+    at 11 06:05; run run > /dev/null; at 11 06:20; run run > /dev/null
+    chk "$kind, before the new one was in place: the old one serving clears nothing, and the second try is the last" \
+        "$(said state reason again)|$(grep -c "^$key " "$ST/put_back")|$(runs)|$(runs_caddy)" "rolled_back|$kind||2|2.1.0|v2.11.9"
+    : > "$S/systemctl_calls"; at 12 06:00
+    chk "  no third" "$(run run)|$(grep -c '^restart' "$S/systemctl_calls")" "0|0"
+done
+server; mkdir -p "$ST/previous"; cp "$BIN" "$ST/previous/scrolldaddy-dns"; echo "unit one" > "$ST/previous/scrolldaddy-dns.service"
+dns_program "$BIN" 2.2.0 dies; echo "aa 1.0.1 1" > "$ST/swapping.dns"; touch "$S/full"; at 11 06:05
+chk "the list deleted meanwhile: a first time again, and its put-back is still finished later" "$(run run)|$(said reason)|$(rm "$S/full"; at 11 06:20; run run)|$(grep -c 'is back and serving' "$S/out")|$(runs)|$(grep -c . "$ST/put_back")" "0|dns_down|0|1|2.1.0|1"
+}
+
+group_againpeer() {
+echo "the other server waits for the second result"
+server; package 1.0.1 2.2.0; echo 2.2.0 > "$S/slow"; run run > /dev/null; local one="$ST/update.json"
+peer_says() { python3 -I -c 'import json,sys; print(json.dumps({"status":"ok",**{"update_"+k:v for k,v in json.load(open(sys.argv[1])).items()}}))' "$one" > "$S/peer"; }
+local r1="$DNS_UPDATE_ROOT" s1="$S"
+server; echo 203.0.113.5 > "$S/own_ip"; echo 203.0.113.9 > "$S/peer_ip"; package 1.0.1 2.2.0; local r2="$DNS_UPDATE_ROOT" s2="$S"
+peer_says; at 11 05:00; echo 09:00 > "$R/etc/scrolldaddy/reboot_time"
+chk "put back once there: not tried here" "$(run run)|$(said reason)|$(runs)" "0|peer_put_back|2.1.0"
+export DNS_UPDATE_ROOT="$r1" S="$s1"; rm "$S/slow"; at 11 06:00; run run > /dev/null
+export DNS_UPDATE_ROOT="$r2" S="$s2"; peer_says; at 11 06:30
+chk "it went in there at the second try: this one still gives it its hour" "$(run run)|$(said reason)|$(runs)" "0|peer_first|2.1.0"
+at 11 07:05
+chk "and then follows" "$(run run)|$(said state package)|$(runs)" "0|current|1.0.1|2.2.0"
 }
 
 group_turn() {
@@ -462,7 +560,7 @@ chk "what it said is shown without the token" "$(grep -c 'unknown directive near
 server; CADDY_NEW="2.12.0 nomodule" package 1.0.1
 chk "one without the Cloudflare module is not swapped in" "$(run run)|$(said state reason)|$(runs_caddy)" "0|not_ready|caddy_config|v2.11.9"
 server; CADDY_NEW="2.12.0 silent" package 1.0.1
-chk "one that does not answer goes back" "$(run run)|$(said state reason tried)|$(runs_caddy)|$(cmp -s "$CADDY" "$S/running/caddy" && echo same)" "0|rolled_back|caddy|1.0.1|v2.11.9|same"
+chk "one that does not answer goes back" "$(run run)|$(said state reason tried)|$(runs_caddy)|$(cmp -s "$CADDY" "$S/running/caddy" && echo same)" "0|rolled_back|caddy_once|1.0.1|v2.11.9|same"
 }
 
 group_setup() {
@@ -473,7 +571,7 @@ clock 60; : > "$S/systemctl_calls"
 chk "the next look starts the program that is in place, and keeps it when it serves" "$(run run)|$(runs)|$(ls "$ST" | grep -c swapping)" "0|2.3.0|0"
 dns_program "$BIN" 2.4.0 dies; echo "11 1.0.4" > "$ST/swapping.dns"; mkdir -p "$ST/previous"; dns_program "$ST/previous/scrolldaddy-dns" 2.3.0; echo "unit one" > "$ST/previous/scrolldaddy-dns.service"
 export DNS_UPDATE_NOW="$(date -u -d "2027-01-10 15:00:00" +%s)"
-chk "and puts the old one back when it does not, whatever the hour" "$(run run)|$(said state reason tried)|$(runs)" "0|rolled_back|dns|1.0.4|2.3.0"
+chk "and puts the old one back when it does not, whatever the hour" "$(run run)|$(said state reason tried)|$(runs)" "0|rolled_back|dns_once|1.0.4|2.3.0"
 server; package 1.0.1 2.2.0; mkdir -p "$ST"; echo '{"state":"swapping","since":"2027-01-10T06:00:00Z","checked":"2027-01-10T06:00:00Z"}' > "$ST/update.json"
 export DNS_UPDATE_NOW="$(date -u -d "2027-01-10 15:00:00" +%s)"
 chk "a look that ended before it changed anything is not said to be changing it all day" "$(run run)|$(said state reason since)|$(runs)" "0|waiting|window|2027-01-10T06:00:00Z|2.1.0"
@@ -507,7 +605,7 @@ chk "any other machine: nothing is done and nothing said" "$(inst --machine /x)|
 chk "setup is never run by a test" "$(inst setup --reboot-time=09:00)" "1"
 }
 
-GROUPS_ALL="hours package prime down swap putback slowback samebad turn caddy setup"
+GROUPS_ALL="hours package prime down swap putback slowback samebad againdns againcaddy againcut againpeer turn caddy setup"
 for group in $GROUPS_ALL; do
     mkdir -p "$T/$group"
     ( n=0; "group_$group"; echo "$passed $failed" > "$T/$group/count" ) > "$T/$group/said" 2>&1 &

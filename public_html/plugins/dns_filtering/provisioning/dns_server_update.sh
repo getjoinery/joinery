@@ -4,7 +4,7 @@
 # and its Caddy, at the released version by itself
 # (specs/dns_servers_update_themselves.md WP3).
 #
-# Version: 1.0
+# Version: 1.1
 #
 # Both programs ship in the dns_filtering plugin's signed package. A timer runs
 # this every 15 minutes. In the quiet hours before the server's reboot hour it
@@ -18,6 +18,8 @@
 #   3. checks that it serves, and puts the old one back when it does not, again
 #      at every look until the old one serves;
 #   4. does the same for Caddy.
+# A program that was put back is tried once more on a later night: the server may
+# have been too busy to answer, or somebody may have kept it so.
 # How it went is written to /var/lib/scrolldaddy-update/update.json, which the
 # DNS program passes on in /health: that is how the other server knows whose
 # turn it is, and how the management node hears that something is wrong.
@@ -27,9 +29,9 @@
 #   dns_server_update.sh first   put the programs on a server being set up
 #                                (install_dns_server.sh setup runs it)
 #
-# To stop it: touch /etc/scrolldaddy/hold_updates. A program that was put back
-# is remembered by its hash and never tried again; to try it again on purpose,
-# delete /var/lib/scrolldaddy-update/put_back.
+# To stop it: touch /etc/scrolldaddy/hold_updates. A program that was put back is
+# remembered by its hash. Put back twice, it is never tried again; to try it
+# again on purpose, or sooner, delete /var/lib/scrolldaddy-update/put_back.
 #
 # It never touches scrolldaddy.env, dns.json, the Caddyfile, the Cloudflare
 # token, the certificates or the logs, and reads nothing from the DNS program's
@@ -76,14 +78,16 @@ STATE="${TROOT}/var/lib/scrolldaddy-update"
 RECORD="${STATE}/update.json"
 ASKED="${STATE}/asked"          # when the release server last answered, and what it said
 RETRY="${STATE}/retry_after"    # a package that was not ready is not tried again before this
-PUT_BACK="${STATE}/put_back"    # hashes of the programs that were put back
-SWAPPING="${STATE}/swapping"    # .dns, .caddy: a swap, or a put-back, that is not finished
+PUT_BACK="${STATE}/put_back"    # a line for each time a program was put back: its hash, and when
+SWAPPING="${STATE}/swapping"    # .dns, .caddy: a swap, or a put-back, that is not finished:
+                                # its hash, the package, and how often it had been put back before
 PREVIOUS="${STATE}/previous"
 PACKAGE="${STATE}/package"
 # Where the package's own list says its files are; the agent holds it to that.
 PKG="${PACKAGE}/public_html/plugins/${PLUGIN}"
 
 HOUR=3600
+LATER=$(( 12 * HOUR ))          # more than the quiet hours of one night, less than the time to the next
 UNPACKED_MAX="${TROOT:+${DNS_UPDATE_UNPACKED_MAX:-}}"; UNPACKED_MAX="${UNPACKED_MAX:-400000000}"   # bytes; several times what a package is
 POLL="${TROOT:+${DNS_UPDATE_POLL:-}}"; POLL="${POLL:-1}"
 WAIT="${TROOT:+${DNS_UPDATE_WAIT:-}}"    # a test does not wait half a minute for what never comes
@@ -110,7 +114,6 @@ now() { if [ -n "$TROOT" ] && [ -n "${DNS_UPDATE_NOW:-}" ]; then echo "$DNS_UPDA
 version_ok() { [[ "$1" =~ ^[0-9]{1,4}\.[0-9]{1,5}\.[0-9]{1,6}$ ]]; }
 # True when $1 is a lower version than $2.
 older() { [ "$1" != "$2" ] && [ "$(printf '%s\n%s\n' "$1" "$2" | sort -V | head -n 1)" = "$1" ]; }
-was_put_back() { [ -n "$1" ] && grep -qx "$1" "$PUT_BACK" 2> /dev/null; }  # KEY
 hash_of() { sha256sum < "$1" 2> /dev/null | cut -d' ' -f1; }
 
 # One value of a JSON object in a file: text or a number as it is, anything
@@ -139,27 +142,66 @@ env_value() {  # NAME
     sed -n "s/^$1=//p" "$ENV_FILE" | tail -n 1 | sed -e 's/^"\(.*\)"$/\1/' -e "s/^'\(.*\)'\$/\1/"
 }
 
+# --- what was put back -----------------------------------------------------------------
+put_backs() {  # KEY: how often
+    local times=0
+    [ -z "$1" ] || times="$(grep -c "^$1 " "$PUT_BACK" 2> /dev/null)"
+    echo "${times:-0}"
+}
+again_at() {  # KEY: from when it is tried once more, in seconds; nothing when it is not
+    local at
+    [ "$(put_backs "$1")" = 1 ] || return 0
+    at="$(sed -n "s/^$1 \([0-9]\{1,11\}\)$/\1/p" "$PUT_BACK")"
+    [ -z "$at" ] || echo $(( at + LATER ))
+}
+# The swap of KIND ended in a put-back that is not finished: it was put back more
+# often than when that swap began.
+going_back() {  # KIND
+    local key="" times=""
+    [ -f "${SWAPPING}.$1" ] && read -r key _ times < "${SWAPPING}.$1"
+    [ "$(put_backs "$key")" -gt "${times:-0}" ]
+}
+# Not to be tried now. One whose previous program is not serving yet waits for
+# that as well: until then nothing says which of the two is at fault.
+barred() {  # KIND KEY
+    local at
+    [ "$(put_backs "$2")" -gt 0 ] || return 1
+    going_back "$1" && return 0
+    at="$(again_at "$2")"
+    [ -z "$at" ] || [ "$(now)" -lt "$at" ]
+}
+# The program in place, named as a mark names it.
+in_place() {  # KIND
+    if [ "$1" = dns ]; then cat "$DNS_BIN" "$DNS_UNIT_FILE" | sha256sum | cut -d' ' -f1; else hash_of "$CADDY_BIN"; fi
+}
+# It served: nothing is held against it any more.
+cleared() { [ ! -f "$PUT_BACK" ] || sed -i "/^$1 /d" "$PUT_BACK"; }  # KEY
+put_back_reason() {  # KIND KEY
+    if [ -n "$(again_at "$2")" ]; then echo "${1}_once"; else echo "$1"; fi
+}
+
 # --- the record ----------------------------------------------------------------------
-# What this server took last and when, what it tried and put back, and how the
-# last look went. `since` is when the present state began; the states of being
-# behind (waiting, not_ready, cannot_look, and swapping, which lasts seconds) are
-# one state for that, so a server that waits one hour and cannot look the next
-# still counts its days.
+# What this server took last and when, what it tried and put back and from when
+# that is tried once more (`again`), and how the last look went. `since` is when
+# the present state began; the states of being behind (waiting, not_ready,
+# cannot_look, and swapping, which lasts seconds) are one state for that, so a
+# server that waits one hour and cannot look the next still counts its days.
 install -d -m 755 "$STATE" || { echo "dns server update: ${STATE} could not be made" >&2; exit 1; }
 TAKEN="$(json_get "$RECORD" package)"
 TAKEN_AT="$(json_get "$RECORD" taken)"
 TRIED="$(json_get "$RECORD" tried)"
+AGAIN="$(time_of "$RECORD" again)"
 version_ok "$TAKEN" || TAKEN=""
 version_ok "$TRIED" || TRIED=""
 # A server being set up has nothing yet, whatever an earlier life left here.
-[ "$CMD" != first ] || { TAKEN=""; TAKEN_AT=""; TRIED=""; rm -f "${SWAPPING}.dns" "${SWAPPING}.caddy"; }
+[ "$CMD" != first ] || { TAKEN=""; TAKEN_AT=""; TRIED=""; AGAIN=""; rm -f "${SWAPPING}.dns" "${SWAPPING}.caddy"; }
 
 # The program, dns or caddy, whose previous one was put back and has not served
 # since. Nothing when there is none.
 down_now() {
     local kind
     for kind in dns caddy; do
-        [ -f "${SWAPPING}.${kind}" ] && was_put_back "$(cut -d' ' -f1 "${SWAPPING}.${kind}")" && { echo "$kind"; return; }
+        going_back "$kind" && { echo "$kind"; return; }
     done
 }
 
@@ -168,10 +210,12 @@ record() {  # STATE REASON; a program that is down is said before anything else
     down="$(down_now)"
     [ -z "$down" ] || set -- rolled_back "${down}_down"
     [ -x "$CADDY_BIN" ] && caddy="$("$CADDY_BIN" version 2> /dev/null | head -n 1 | cut -d' ' -f1)"
-    python3 -I - "$RECORD" "$(now)" "$1" "$2" "$TAKEN" "$TAKEN_AT" "$TRIED" "${caddy#v}" <<'PY' || say "WARNING - the record could not be written"
+    python3 -I - "$RECORD" "$(now)" "$1" "$2" "$TAKEN" "$TAKEN_AT" "$TRIED" "$AGAIN" "${caddy#v}" <<'PY' || say "WARNING - the record could not be written"
 import json, os, sys, time
-path, at, state, reason, package, taken, tried, caddy = sys.argv[1:9]
-now = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(int(at)))
+path, at, state, reason, package, taken, tried, again, caddy = sys.argv[1:10]
+def told(seconds):
+    return time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(int(seconds)))
+now = told(at)
 try:
     with open(path, encoding='utf-8') as f:
         old = json.load(f)
@@ -184,7 +228,8 @@ same = (was in behind and state in behind) or (
     was == state and old.get('package') == package and old.get('tried', '') == tried)
 since = old.get('since') if same and isinstance(old.get('since'), str) else now
 new = {'state': state, 'reason': reason, 'since': since, 'checked': now,
-       'package': package, 'taken': taken, 'tried': tried, 'caddy': caddy}
+       'package': package, 'taken': taken, 'tried': tried,
+       'again': told(again) if again else '', 'caddy': caddy}
 tmp = path + '.new'
 with open(tmp, 'w', encoding='utf-8') as f:
     json.dump({k: v for k, v in new.items() if v != ''}, f)
@@ -209,7 +254,7 @@ finish() {  # STATE REASON WORDS
 }
 take() {  # the package is what this server runs now
     TAKEN="$WANTED"; TAKEN_AT="$(date -u -d "@$(now)" +%Y-%m-%dT%H:%M:%SZ)"
-    [ -n "$(down_now)" ] || TRIED=""
+    [ -n "$(down_now)" ] || { TRIED=""; AGAIN=""; }
     rm -f "$RETRY"
     rm -rf "${PACKAGE:?}"
     finish current "" "$1"
@@ -330,12 +375,20 @@ is_back() {  # KIND
         cmp -s "${PREVIOUS}/caddy" "$CADDY_BIN" && caddy_serves old
     fi
 }
+# The package is worth another look as soon as one program in it is.
+again_with() {  # KEY
+    local at; at="$(again_at "$1")"
+    if [ -n "$at" ] && { [ -z "$AGAIN" ] || [ "$at" -lt "$AGAIN" ]; }; then AGAIN="$at"; fi
+}
 rolled_back() {  # KIND KEY: put KIND back and say so
-    was_put_back "$2" || echo "$2" >> "$PUT_BACK"
+    local next="it was the second time, so it is not tried again"
+    echo "$2 $(now)" >> "$PUT_BACK"
     TRIED="$WANTED"
+    again_with "$2"
+    [ -z "$(again_at "$2")" ] || next="it is tried once more on a later night"
     if "back_out_$1"; then
         rm -f "${SWAPPING}.$1"
-        finish rolled_back "$1" "the new $1 program of package ${WANTED} did not serve; the previous one is back and serving"
+        finish rolled_back "$(put_back_reason "$1" "$2")" "the new $1 program of package ${WANTED} did not serve; the previous one is back and serving; ${next}"
     fi
     # The mark stays, so the next look goes on with it.
     finish rolled_back "$1_down" "the new $1 program of package ${WANTED} did not serve, and the previous one could not be put back or does not serve either"
@@ -350,25 +403,31 @@ rolled_back() {  # KIND KEY: put KIND back and say so
 #   it does not: a newer package may be what helps. Updates held since, or the
 #   service switched off, mean that somebody is at work here: then it is only
 #   looked at.
+[ ! -f "${SWAPPING}.dns" ] && [ ! -f "${SWAPPING}.caddy" ] || AGAIN=""
 for kind in dns caddy; do
     [ -f "${SWAPPING}.${kind}" ] || continue
-    key=""; WANTED=""
-    read -r key WANTED < "${SWAPPING}.${kind}"
-    if was_put_back "$key"; then
+    key=""; WANTED=""; times=""
+    read -r key WANTED times < "${SWAPPING}.${kind}"
+    if going_back "$kind"; then
         TRIED="${TRIED:-$WANTED}"
+        again_with "$key"
         if is_back "$kind" || { [ ! -e "$HOLD" ] && systemctl is-enabled --quiet "$DNS_UNIT" 2> /dev/null && "back_out_${kind}"; }; then
             rm -f "${SWAPPING}.${kind}"
             say "the previous ${kind} program is back and serving"
         else
             say "the previous ${kind} program is not back or does not serve"
         fi
-        record rolled_back "$kind"
+        record rolled_back "$(put_back_reason "$kind" "$key")"
         continue
     fi
     say "the last run was cut short while it swapped the ${kind} program"
+    # Somebody deleted put_back since: this is a first try again.
+    [ "$(put_backs "$key")" -ge "${times:-0}" ] || echo "${key} ${WANTED} 0" > "${SWAPPING}.${kind}"
     if { [ "$kind" = dns ] && restart_dns && dns_serves new; } \
             || { [ "$kind" = caddy ] && systemctl restart "$CADDY_UNIT" && caddy_serves new; }; then
         say "it serves"
+        # Cut short before the new one was in place, it is the old one that serves.
+        if [ "$(in_place "$kind")" = "$key" ]; then cleared "$key"; else again_with "$key"; fi
     elif [ -f "${PREVIOUS}/$([ "$kind" = dns ] && echo scrolldaddy-dns || echo caddy)" ]; then
         rolled_back "$kind" "$key"
     fi
@@ -425,8 +484,9 @@ fi
 if [ -n "$TAKEN" ] && older "$WANTED" "$TAKEN"; then
     refuse older "${SERVER} says ${WANTED} is released, older than ${TAKEN} here; an older package is never put back"
 fi
-if [ "$WANTED" = "$TRIED" ] && [ -s "$PUT_BACK" ] && [ "$(json_get "$RECORD" state)" = rolled_back ]; then
-    finish rolled_back "$(json_get "$RECORD" reason)" "package ${WANTED} was put back here; waiting for a newer one"
+if [ "$WANTED" = "$TRIED" ] && [ -s "$PUT_BACK" ] && [ "$(json_get "$RECORD" state)" = rolled_back ] \
+        && { [ -n "$(down_now)" ] || [ -z "$AGAIN" ] || [ "$(now)" -lt "$AGAIN" ]; }; then
+    finish rolled_back "$(json_get "$RECORD" reason)" "package ${WANTED} was put back here; waiting for $([ -z "$AGAIN" ] || echo "a later night, or ")a newer one"
 fi
 if [ "$CMD" = run ] && at="$(head -n 1 "$RETRY" 2> /dev/null)" && [[ "$at" =~ ^[0-9]+$ ]] && [ "$(now)" -lt "$at" ]; then
     exit 0
@@ -478,18 +538,22 @@ done
 # --- does either program differ from the one here? ----------------------------------------------
 DNS_KEY="$(cat "$NEW_DNS" "$NEW_UNIT" | sha256sum | cut -d' ' -f1)"
 CADDY_KEY="$(hash_of "$NEW_CADDY")"
-need_dns=0; need_caddy=0; refused_before=""
+need_dns=0; need_caddy=0; refused_before=""; AGAIN=""
+leave_out() {  # KIND KEY
+    refused_before="${refused_before:-$(put_back_reason "$1" "$2")}"
+    again_with "$2"
+}
 if ! cmp -s "$NEW_DNS" "$DNS_BIN" || ! cmp -s "$NEW_UNIT" "$DNS_UNIT_FILE"; then need_dns=1; fi
 cmp -s "$NEW_CADDY" "$CADDY_BIN" || need_caddy=1
 # One that is still in place because its put-back is not finished is refused all
 # the same: taken for current, it would go to the other server next.
-if { [ "$need_dns" = 1 ] || [ -f "${SWAPPING}.dns" ]; } && was_put_back "$DNS_KEY"; then need_dns=0; refused_before=dns; fi
-if { [ "$need_caddy" = 1 ] || [ -f "${SWAPPING}.caddy" ]; } && was_put_back "$CADDY_KEY"; then need_caddy=0; refused_before="${refused_before:-caddy}"; fi
+if { [ "$need_dns" = 1 ] || [ -f "${SWAPPING}.dns" ]; } && barred dns "$DNS_KEY"; then need_dns=0; leave_out dns "$DNS_KEY"; fi
+if { [ "$need_caddy" = 1 ] || [ -f "${SWAPPING}.caddy" ]; } && barred caddy "$CADDY_KEY"; then need_caddy=0; leave_out caddy "$CADDY_KEY"; fi
 settled() {  # WORDS: everything this package can bring is in
     if [ -n "$refused_before" ]; then
         TRIED="$WANTED"
         rm -rf "${PACKAGE:?}"
-        finish rolled_back "$refused_before" "package ${WANTED} still carries the ${refused_before} program that was put back here; that one is not tried again"
+        finish rolled_back "$refused_before" "package ${WANTED} still carries the ${refused_before%_once} program that was put back here; that one is $([ "$refused_before" = "${refused_before%_once}" ] && echo "not tried again" || echo "tried once more on a later night")"
     fi
     take "$1"
 }
@@ -606,8 +670,9 @@ if [ "$need_dns" = 1 ]; then
     [ -f "${SWAPPING}.dns" ] \
         || { install -m 700 "$DNS_BIN" "${PREVIOUS}/scrolldaddy-dns" && install -m 600 "$DNS_UNIT_FILE" "${PREVIOUS}/scrolldaddy-dns.service"; } \
         || not_ready install "the running DNS program could not be kept"
-    echo "${DNS_KEY} ${WANTED}" > "${SWAPPING}.dns"
+    echo "${DNS_KEY} ${WANTED} $(put_backs "$DNS_KEY")" > "${SWAPPING}.dns"
     if put_in "$NEW_DNS" "$DNS_BIN" 755 && put_in "$NEW_UNIT" "$DNS_UNIT_FILE" 644 && restart_dns && dns_serves new "$new_version"; then
+        cleared "$DNS_KEY"
         rm -f "${SWAPPING}.dns"
         examples
         say "the DNS program ${new_version} serves"
@@ -654,8 +719,9 @@ if [ "$need_caddy" = 1 ]; then
     caddy_accepts || not_ready caddy_config "the new Caddy does not accept this server's configuration"
     alone_now caddy
     [ -f "${SWAPPING}.caddy" ] || install -m 700 "$CADDY_BIN" "${PREVIOUS}/caddy" || not_ready install "the running Caddy could not be kept"
-    echo "${CADDY_KEY} ${WANTED}" > "${SWAPPING}.caddy"
+    echo "${CADDY_KEY} ${WANTED} $(put_backs "$CADDY_KEY")" > "${SWAPPING}.caddy"
     if put_in "$NEW_CADDY" "$CADDY_BIN" 755 && systemctl restart "$CADDY_UNIT" && caddy_serves new; then
+        cleared "$CADDY_KEY"
         rm -f "${SWAPPING}.caddy"
         say "the new Caddy serves"
     else
