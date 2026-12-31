@@ -16,13 +16,14 @@ serde_json = "1"
 # pulled in GTK would put a desktop dependency on every server that installs the
 # client.
 [target.'cfg(target_os = "linux")'.dependencies]
-ksni = { version = "0.3", default-features = false, features = ["tokio", "blocking"] }
+ksni = { version = "0.4", default-features = false, features = ["zruntime", "blocking"] }
 
 [target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
-tray-icon = "0.19"
+tray-icon = "0.29"
 
-# The application object and the event pump the native tray needs. The same
-# versions tray-icon itself builds on, so these add no new crates.
+# The application object and the event pump the native tray needs: on a Mac the
+# objc2 versions tray-icon itself builds on, on Windows the windows-sys the rest
+# of the workspace uses, so these add no new crates.
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSEvent", "NSResponder", "NSRunningApplication"] }

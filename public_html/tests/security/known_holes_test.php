@@ -43,7 +43,7 @@
  *
  * Run: php tests/run.php --filter=known_holes
  *
- * @version 1.2 - the DNS server's repository is read
+ * @version 1.3
  * @version 1.1
  */
 
@@ -58,13 +58,8 @@ harness_boot();
 const ACCEPTED = array(
 	array('where' => 'sync/Cargo.lock', 'until' => '2027-01-31', 'why' => 'Drive and the Local AI app update their crates with their next build (card 417)', 'ids' => array(
 		'RUSTSEC-2026-0620', // curve25519-dalek
-		'GHSA-wrw7-89jp-8q8g', 'RUSTSEC-2024-0429', // glib
 		'RUSTSEC-2026-0459', // libsqlite3-sys
 		'RUSTSEC-2026-0543', // chrono
-		'RUSTSEC-2024-0370', // proc-macro-error
-		'RUSTSEC-2026-0371', // zbus_names
-		'RUSTSEC-2026-0370', // zvariant
-		'RUSTSEC-2026-0372', // zvariant_derive
 	)),
 );
 

@@ -345,7 +345,7 @@ mod platform {
                     ksni::menu::StandardItem {
                         label: entry.label.clone(),
                         enabled: entry.enabled,
-                        activate: Box::new(move |this: &mut Item| {
+                        activate: Box::new(move |this: &mut Item, _token: Option<String>| {
                             let _ = this.clicks.send(id.to_string());
                         }),
                         ..Default::default()

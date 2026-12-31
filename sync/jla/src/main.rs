@@ -510,9 +510,10 @@ mod menu {
         (menu, ids)
     }
 
-    /// A picture `build.rs` drew.
+    /// A picture `build.rs` drew. Two pixels to a point: the menu bar draws its
+    /// 36 as 18 points. Windows has no points and does not read it.
     fn picture(rgba: &[u8], side: u32) -> Option<Icon> {
-        Icon::from_rgba(rgba.to_vec(), side, side).ok()
+        Icon::from_rgba_with_scale(rgba.to_vec(), side, side, 2.0).ok()
     }
 
     #[cfg(target_os = "macos")]
@@ -619,9 +620,9 @@ mod menu {
                     let _ = i.set_tooltip(Some(line));
                 }
                 None => {
-                    let mut b = TrayIconBuilder::new().with_menu(Box::new(menu)).with_title(sign).with_tooltip(line).with_icon_as_template(true);
+                    let mut b = TrayIconBuilder::new().with_menu(Box::new(menu)).with_title(sign).with_tooltip(line);
                     if let Some(j) = picture(include_bytes!(concat!(env!("OUT_DIR"), "/menu.rgba")), 36) {
-                        b = b.with_icon(j);
+                        b = b.with_icon_templated(j);
                     }
                     *icon = b.build().ok();
                 }
