@@ -33,6 +33,7 @@
  * @version 1.0
  */
 require_once(__DIR__ . '/../lib/harness.php');
+require_once(__DIR__ . '/../lib/page.php');
 require_once(__DIR__ . '/../lib/tree_walk.php');
 require_once(__DIR__ . '/../lib/route.php');
 harness_boot();
@@ -42,7 +43,7 @@ $child = __DIR__ . '/fixtures/route_in_child.php';
 
 /** Run the child; answers [status, stdout]. */
 function ppa_child(string $child, array $args): array {
-	$cmd = escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg($child);
+	$cmd = harness_child_php() . ' ' . escapeshellarg($child);
 	foreach ($args as $a) {
 		$cmd .= ' ' . escapeshellarg($a);
 	}

@@ -169,6 +169,14 @@ Every PHP suite shares one compile cache (`{site root}/cache/tests/opcache`),
 checked against each file's modification time on every include. Temp
 directories and the site's `cache/` are excluded, because suites write PHP
 there and rewrite it within the same second. The `deploy` tier does not use it.
+A process a suite starts for itself uses the same cache when its command begins
+with `harness_child_php()` (`tests/lib/page.php`) in place of `PHP_BINARY`; a
+page rendered that way takes a third less time.
+
+A suite's database sessions do not wait for the disk at each commit
+(`synchronous_commit=off`, given through `PGOPTIONS`, so what the suite starts
+has it too). Every other session sees the commit at once. A suite run by hand
+waits, and so takes longer than the runner says.
 
 ### `--changed`: run what the change can reach
 

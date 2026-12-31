@@ -10,6 +10,7 @@
  * Loaded by tests/run.php, which loads the harness, the coverage map and the
  * gate first and sets $tier_arg.
  *
+ * @version 1.2 - a suite's database session does not wait for the disk at each commit
  * @version 1.1 - what a suite's pages ran joins its result (private_web.php)
  * @version 1.0
  */
@@ -116,17 +117,25 @@ function run_one_start($d, $root, $timeout_s) {
 	// dash cannot express closing a two-digit descriptor.
 	$closes = '';
 	for ($fd = 3; $fd <= 31; $fd++) { $closes .= ' ' . $fd . '>&-'; }
+	// What a suite's database sessions start with, and those of the processes it
+	// starts (libpq reads PGOPTIONS).
+	$pg = array();
+	// A commit does not wait for the disk to confirm it, which is a third of
+	// some suites' time. Every session sees the commit at once all the same; only a
+	// crash of the whole machine could lose the last of them. Not where a suite
+	// runs on somebody's site.
+	if (($GLOBALS['tier_arg'] ?? '') !== 'deploy' && ($d['meta']['env'] ?? '') !== 'prod-verify') $pg[] = '-c synchronous_commit=off';
 	// A `parallel: true` shell gate runs beside suites that use the database.
-	// It works with stand-ins, and any real session one opens is read-only
-	// (libpq reads PGOPTIONS), as harness_boot() makes a pooled PHP suite's.
-	$read_only = $is_sh && !empty($d['meta']['parallel'])
-		? 'PGOPTIONS=' . escapeshellarg('-c default_transaction_read_only=on') . ' ' : '';
+	// It works with stand-ins, and any real session one opens is read-only,
+	// as harness_boot() makes a pooled PHP suite's.
+	if ($is_sh && !empty($d['meta']['parallel'])) $pg[] = '-c default_transaction_read_only=on';
+	$pg_options = $pg ? 'PGOPTIONS=' . escapeshellarg(implode(' ', $pg)) . ' ' : '';
 	// The suite's name rides along, so a change the git guard refuses names it.
 	$cmd = 'bash -c ' . escapeshellarg(
 		'exec' . $closes . '; ' . runner_suite_command($d, $root,
 			'env ' . (!empty($d['_in_place']) ? '-u ' . PRIVATE_COPY_ENV . ' -u ' . WORKER_DATABASE_ENV . ' -u ' . PRIVATE_WEB_ENV . ' ' : '')
 			. PRIVATE_WEB_SUITE_ENV . '=' . escapeshellarg(private_web_note_name(harness_rel($path, $root))) . ' '
-			. (!empty($d['_database']) ? WORKER_DATABASE_ENV . '=' . escapeshellarg($d['_database']) . ' ' : '') . $read_only . REPO_GUARD_SUITE_ENV . '=' . escapeshellarg(preg_replace('/[^A-Za-z0-9_.:-]/', '_', (string)$d['meta']['name']))
+			. (!empty($d['_database']) ? WORKER_DATABASE_ENV . '=' . escapeshellarg($d['_database']) . ' ' : '') . $pg_options . REPO_GUARD_SUITE_ENV . '=' . escapeshellarg(preg_replace('/[^A-Za-z0-9_.:-]/', '_', (string)$d['meta']['name']))
 			. ' timeout -k 5s ' . (int)$timeout_s . 's ' . $inner));
 
 	// Capture stdout/stderr to temp files, not pipes: a child that writes more

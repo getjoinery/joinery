@@ -20,6 +20,7 @@
  *
  * Run: php tests/run.php test-db --filter=sign_finish
  *
+ * @version 1.1 - a log a hundred past what the certificate lists, not seven hundred
  * @version 1.0
  */
 
@@ -155,14 +156,12 @@ section('a long log makes a bounded certificate');
 
 $s = $signed(array(array('Ada', 'ada@example.test', 1)));
 $lid = (int)$s['request']->key;
-$t0 = microtime(true);
-for ($i = 0; $i < 1000; $i++) SignLog::append($lid, null, 'reminded', array('count' => 1), false);
-check(SignFinisher::finish($s['request']) === 'completed', 'a request with over a thousand log entries still finishes');
+for ($i = 0; $i < SignFinisher::MAX_EVENTS + 100; $i++) SignLog::append($lid, null, 'reminded', array('count' => 1), false);
+check(SignFinisher::finish($s['request']) === 'completed', 'a request with more log entries than the certificate lists still finishes');
 $s['request']->load();
 $big_pdf = (string)(new File((int)$s['request']->get('snr_fil_file_id_final'), true))->read_bytes();
 $big_words = (string)DocumentText::extractBytes($big_pdf, 'application/pdf', 400000)['text'];
-$total = SignLog::count($lid, 'reminded') + 7;
-check(preg_match('/and (\d+) more; the full log is kept by the site/', $big_words, $m) === 1 && (int)$m[1] > 700, 'its certificate lists 300 entries and says how many more there are', $m[0] ?? 'no line');
+check(preg_match('/and (\d+) more; the full log is kept by the site/', $big_words, $m) === 1 && (int)$m[1] > 100 && (int)$m[1] < 120, 'its certificate lists 300 entries and says how many more there are', $m[0] ?? 'no line');
 $pages = PdfWriter::describe($big_pdf)['pages'];
 check(count($pages) > 2 && count($pages) <= 1 + 20, 'and stays inside the pages kept free for it', (string)count($pages));
 $caught();

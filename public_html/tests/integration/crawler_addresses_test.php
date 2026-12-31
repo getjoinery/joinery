@@ -37,6 +37,7 @@
 if (php_sapi_name() !== 'cli') { echo "This test must be run from the command line.\n"; exit(1); }
 
 require_once(__DIR__ . '/../lib/harness.php');
+require_once(__DIR__ . '/../lib/page.php');
 harness_boot();
 
 /** Ask for /documentation with a query, as ca_child() answers. */
@@ -50,7 +51,7 @@ function ca_child(string $path, string $query = '', array $settings = array()): 
 	$code = '$_GET = array(); parse_str(' . var_export($query, true) . ', $_GET);'
 		. '$argv = ' . var_export($argv, true) . ';'
 		. 'require ' . var_export(PathHelper::getIncludePath('tests/integration/fixtures/route_in_child.php'), true) . ';';
-	$proc = proc_open(array(PHP_BINARY, '-r', $code), array(1 => array('pipe', 'w'), 2 => array('pipe', 'w')), $pipes);
+	$proc = proc_open(harness_child_php() . ' -r ' . escapeshellarg($code), array(1 => array('pipe', 'w'), 2 => array('pipe', 'w')), $pipes);
 	$out = stream_get_contents($pipes[1]);
 	$err = stream_get_contents($pipes[2]);
 	fclose($pipes[1]);

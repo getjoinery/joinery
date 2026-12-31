@@ -30,6 +30,7 @@
 if (php_sapi_name() !== 'cli') { echo "This test must be run from the command line.\n"; exit(1); }
 
 require_once(__DIR__ . '/../../../tests/lib/harness.php');
+require_once(__DIR__ . '/../../../tests/lib/page.php');
 require_once(__DIR__ . '/../../../tests/lib/test_plugins.php');
 harness_boot();
 
@@ -39,7 +40,7 @@ $site_has_blog = PluginHelper::isPluginActive($NAME);
 
 /** Run the child router; answers its status. */
 function bf_child_status(string $child, string $path): int {
-	$cmd = escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg($child) . ' route ' . escapeshellarg($path);
+	$cmd = harness_child_php() . ' ' . escapeshellarg($child) . ' route ' . escapeshellarg($path);
 	$proc = proc_open($cmd, array(1 => array('pipe', 'w'), 2 => array('pipe', 'w')), $pipes);
 	stream_get_contents($pipes[1]);
 	$err = stream_get_contents($pipes[2]);

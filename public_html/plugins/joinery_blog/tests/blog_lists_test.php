@@ -32,6 +32,7 @@
 if (php_sapi_name() !== 'cli') { echo "This test must be run from the command line.\n"; exit(1); }
 
 require_once(__DIR__ . '/../../../tests/lib/harness.php');
+require_once(__DIR__ . '/../../../tests/lib/page.php');
 harness_boot();
 harness_set_setting_mem('email_dry_run', '1');
 
@@ -73,7 +74,7 @@ harness_defer(function () use ($tag) {
 
 $child = PathHelper::getIncludePath('tests/integration/fixtures/route_in_child.php');
 $get = function (string $path, string $theme = 'default') use ($child): array {
-	$proc = proc_open(array(PHP_BINARY, $child, 'route', $path, 'blog_active=1', 'alternate_homepage=/welcome', 'theme_template=' . $theme), array(1 => array('pipe', 'w'), 2 => array('pipe', 'w')), $pipes);
+	$proc = proc_open(harness_child_php() . ' ' . implode(' ', array_map('escapeshellarg', array($child, 'route', $path, 'blog_active=1', 'alternate_homepage=/welcome', 'theme_template=' . $theme))), array(1 => array('pipe', 'w'), 2 => array('pipe', 'w')), $pipes);
 	$out = stream_get_contents($pipes[1]);
 	$err = stream_get_contents($pipes[2]);
 	proc_close($proc);

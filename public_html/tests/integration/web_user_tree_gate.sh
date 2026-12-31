@@ -162,7 +162,8 @@ gives() {
 }
 printf 'chown -R www-data:www-data \\\n    "${S}/public_html" "${S}/x"\n  chown -R www-data:www-data "$SITE_ROOT"\n' > "$T/bad.sh"
 chk "a script that did would be seen" "$(gives "$T/bad.sh" | wc -l)" "2"
-found="$(find "$ROOT/maintenance_scripts" "$ROOT"/public_html/plugins/*/provisioning -name '*.sh' -print0 2>/dev/null | while IFS= read -r -d '' f; do gives "$f" | sed "s|^|${f##*/}: |"; done)"
+# Only a script with the words in it can.
+found="$(grep -rlZF --include='*.sh' 'www-data:www-data' "$ROOT/maintenance_scripts" "$ROOT"/public_html/plugins/*/provisioning 2>/dev/null | while IFS= read -r -d '' f; do gives "$f" | sed "s|^|${f##*/}: |"; done)"
 chk "and none does" "$found" ""
 
 echo "== the question, asked by what runs the tree as root =="

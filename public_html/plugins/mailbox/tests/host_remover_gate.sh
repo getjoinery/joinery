@@ -96,16 +96,17 @@ while [ $# -gt 0 ]; do
         *) shift ;;
     esac
 done
-[ "$have_sql" = 1 ] || sql="$(cat)"
+# bash's own words where there are some: this runs some 150 times, and each program it starts counts.
+[ "$have_sql" = 1 ] || { IFS= read -r -d '' sql; while [[ "$sql" == *$'\n' ]]; do sql="${sql%$'\n'}"; done; }
 case "${PGPASSWORD:-}" in ''|handedpw|rolepw|adminpw) pwlog="${PGPASSWORD:-}" ;; *) pwlog=other ;; esac
-echo "psql user=$user pw=$pwlog db=$db $(printf '%s' "$sql" | tr '\n' ' ') [$(for k in d r; do [ -n "${v[$k]+x}" ] && printf '%s=%s ' "$k" "${v[$k]}"; done)]" >> "$D/log"
+echo "psql user=$user pw=$pwlog db=$db ${sql//$'\n'/ } [$(for k in d r; do [ -n "${v[$k]+x}" ] && printf '%s=%s ' "$k" "${v[$k]}"; done)]" >> "$D/log"
 [ -f "$D/pgdown" ] && { echo "psql: error: connection to server failed" >&2; exit 2; }
 if [ "$user" = joinery_gee ]; then   # the site's own user, with the password in its config
     [ "${PGPASSWORD:-}" = rolepw ] || { echo 'psql: error: FATAL:  password authentication failed for user "joinery_gee"' >&2; exit 2; }
     grep -qxF -- "$db" "$D/databases" || { echo "psql: error: FATAL:  database \"$db\" does not exist" >&2; exit 2; }
 elif [ -z "${PGPASSWORD:-}" ]; then
     [ -f "$D/peer" ] || { echo 'psql: error: connection to server on socket failed: FATAL:  Peer authentication failed for user "postgres"' >&2; exit 2; }
-elif [ ! -f "$D/pgpass" ] || [ "$PGPASSWORD" != "$(cat "$D/pgpass")" ]; then
+elif [ ! -f "$D/pgpass" ] || [ "$PGPASSWORD" != "$(<"$D/pgpass")" ]; then
     echo 'psql: error: connection to server on socket failed: FATAL:  password authentication failed for user "postgres"' >&2; exit 2
 fi
 case "$sql" in

@@ -25,6 +25,10 @@
  * checked instead is that no route can reach it — it lives outside the web root
  * and has no twin in utils/. The guard itself is pinned by installer_contract.
  *
+ * The first run is the tool as shipped, hashing at full strength. The others
+ * hash at a test process's cost (User::password_hash_options()): a full hash
+ * and its check take most of a second, and prove nothing more.
+ *
  * Run: php tests/account_security/admin_password_reset_test.php
  */
 
@@ -35,12 +39,25 @@ require_once(__DIR__ . '/../lib/vault_fixtures.php');
 
 $tool = dirname(PathHelper::getRootDir()) . '/maintenance_scripts/sysadmin_tools/reset_admin_password.php';
 
+/** Makes the tool hash at a test process's cost. */
+const APR_CHEAP_HASH = "<?php define('JOINERY_TEST_FAST_HASH', true);\n";
+
 /**
  * Run the tool with a password handed over in a file, the way callers are
  * expected to (an argument would be visible in ps and in shell history).
- * $prepend: a PHP file run before the tool. Returns [exit_code, combined_output].
+ * $prepend: a PHP file run before the tool ('' for none; left out, one that
+ * makes its hashes cheap). Returns [exit_code, combined_output].
  */
 function apr_run($tool, array $args, $password = null, $prepend = null) {
+	static $cheap = null;
+	if ($prepend === null) {
+		if ($cheap === null) {
+			$cheap = tempnam(sys_get_temp_dir(), 'aprc');
+			file_put_contents($cheap, APR_CHEAP_HASH);
+			harness_defer(function () use ($cheap) { @unlink($cheap); });
+		}
+		$prepend = $cheap;
+	}
 	$pw_file = null;
 	if ($password !== null) {
 		$pw_file = tempnam(sys_get_temp_dir(), 'apr');
@@ -48,7 +65,7 @@ function apr_run($tool, array $args, $password = null, $prepend = null) {
 		file_put_contents($pw_file, $password . "\n");
 		$args[] = '--password-file=' . $pw_file;
 	}
-	$cmd = escapeshellarg(PHP_BINARY) . ($prepend !== null ? ' -d auto_prepend_file=' . escapeshellarg($prepend) : '') . ' ' . escapeshellarg($tool);
+	$cmd = escapeshellarg(PHP_BINARY) . ($prepend !== '' ? ' -d auto_prepend_file=' . escapeshellarg($prepend) : '') . ' ' . escapeshellarg($tool);
 	foreach ($args as $arg) {
 		$cmd .= ' ' . escapeshellarg($arg);
 	}
@@ -83,11 +100,12 @@ $target = make_user('ResetTarget', 10);
 $target_email = $target->get('usr_email');
 $new_password = 'HarnessReset_' . bin2hex(random_bytes(6));
 
-list($rc, $out) = apr_run($tool, array('--email=' . $target_email, '--yes'), $new_password);
+list($rc, $out) = apr_run($tool, array('--email=' . $target_email, '--yes'), $new_password, '');
 check($rc === 0, 'the tool exits cleanly', $out);
 
 $reloaded = apr_reload($target->key);
 check($reloaded->check_password($new_password), 'the new password authenticates');
+check(!password_needs_rehash((string)$reloaded->get('usr_password'), PASSWORD_ARGON2ID), 'and is stored at full strength');
 check((bool)$reloaded->get('usr_force_password_change'),
 	'the account is flagged to choose a new password at next sign-in',
 	'what is typed here is a way in, not a permanent credential');
@@ -109,7 +127,7 @@ section('On a site still being installed, and when it fails');
 // An install sets the admin password before it installs the Composer packages.
 $prepend = tempnam(sys_get_temp_dir(), 'aprp');
 harness_defer(function () use ($prepend) { @unlink($prepend); });
-$no_packages = '<?php require_once(' . var_export(PathHelper::getIncludePath('includes/PathHelper.php'), true) . ");\n"
+$no_packages = APR_CHEAP_HASH . 'require_once(' . var_export(PathHelper::getIncludePath('includes/PathHelper.php'), true) . ");\n"
 	. "PathHelper::setComposerVendorPath('/nonexistent/vendor');\n";
 file_put_contents($prepend, $no_packages);
 $early_password = 'HarnessEarly_' . bin2hex(random_bytes(6));

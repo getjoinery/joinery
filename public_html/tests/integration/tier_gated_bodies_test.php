@@ -34,6 +34,7 @@
 if (php_sapi_name() !== 'cli') { echo "This test must be run from the command line.\n"; exit(1); }
 
 require_once(__DIR__ . '/../lib/harness.php');
+require_once(__DIR__ . '/../lib/page.php');
 require_once(__DIR__ . '/../lib/logic.php');
 harness_boot();
 
@@ -45,7 +46,7 @@ $base_settings = array('blog_active=1', 'events_active=1', 'products_active=1', 
 
 /** The page at $path as a visitor gets it. */
 $render = function (string $path, array $settings = array()) use ($child, $base_settings): string {
-	$cmd = escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg($child) . ' route ' . escapeshellarg(ltrim($path, '/'));
+	$cmd = harness_child_php() . ' ' . escapeshellarg($child) . ' route ' . escapeshellarg(ltrim($path, '/'));
 	foreach (array_merge($base_settings, $settings) as $s) {
 		$cmd .= ' ' . escapeshellarg($s);
 	}

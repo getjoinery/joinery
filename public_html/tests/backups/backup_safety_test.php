@@ -32,6 +32,7 @@
  *
  * Run: php tests/backups/backup_safety_test.php
  *
+ * @version 1.9 - its many rows go in one statement
  * @version 1.8 - no more rows than it takes to pass every page size and a thousand
  * @version 1.7 - a backup is released only by one that could replace it: a site that moved to a full backup every time,
  *                and one on database-only backups
@@ -380,17 +381,13 @@ section('A site with years of runs');
 // object that is not there is a delete done.
 $years = 'safety-years-' . getmypid();
 $y_plan = array_merge($plan, array('slug' => $years, 'keep_days' => 30));
-// Thousands of rows: made in one transaction a batch and removed in one.
+// Over a thousand rows: made in one transaction a batch, and removed in one
+// statement, which leaves nothing behind: no deletion rule starts at a run.
 $db = DbConnector::get_instance()->get_db_link();
 $y_rows = array();
 harness_defer(function () use (&$y_rows, $db) {
 	if ($db->inTransaction()) { $db->rollBack(); }
-	$db->beginTransaction();
-	foreach ($y_rows as $id) {
-		$h = new BackupHistory($id, TRUE);
-		if ($h->key) { $h->permanent_delete(); }
-	}
-	$db->commit();
+	$db->prepare('DELETE FROM bkh_backup_history WHERE bkh_backup_history_id = ANY(?::bigint[])')->execute(array('{' . implode(',', $y_rows) . '}'));
 });
 $y_row = function (array $o) use ($target, $years, &$y_rows, $fx) {
 	static $n = 0;

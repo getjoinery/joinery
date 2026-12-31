@@ -38,6 +38,7 @@
  *
  * Run: php tests/run.php test-db --filter=fortress_level_change
  *
+ * @version 1.11 - the Setup tab's checks look up no real DNS
  * @version 1.10 - a message that cannot move, kept as it is by its owner
  * @version 1.9 - B560: what the Setup tab says of a copy that would not go; B573: a raise after a stopped lowering
  * @version 1.8 - B519: what the Setup tab says of messages that could not move
@@ -433,6 +434,9 @@ try {
 		}
 		return array('status' => '', 'summary' => '(no row)', 'detail' => '');
 	};
+	// The domain's DNS has nothing to say here, and need not be asked for it.
+	DnsResolver::setBackend(new class { public function getRecords($name, $type) { return array(); } });
+	harness_defer(function () { DnsResolver::clearBackend(); });
 	$said = $setup_says();
 	check($said['status'] === InboundEmailSetupCheck::WARN
 		&& strpos($said['summary'], '4 messages are still stored unencrypted, because the move to Fortress did not work for them') !== false

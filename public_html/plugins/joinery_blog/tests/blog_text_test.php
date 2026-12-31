@@ -53,7 +53,7 @@ if (!PluginHelper::isPluginActive('joinery_blog')) {
 $run = bin2hex(random_bytes(3));
 $child = PathHelper::getIncludePath('tests/integration/fixtures/route_in_child.php');
 $render = function (string $path, array $settings = array()) use ($child): string {
-	$cmd = escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg($child) . ' route ' . escapeshellarg(ltrim($path, '/'));
+	$cmd = harness_child_php() . ' ' . escapeshellarg($child) . ' route ' . escapeshellarg(ltrim($path, '/'));
 	foreach (array_merge(array('blog_active=1', 'comments_active=1', 'show_comments=1', 'theme_template=default'), $settings) as $s) {
 		$cmd .= ' ' . escapeshellarg($s);
 	}
@@ -126,11 +126,12 @@ foreach (array('default', 'phillyzouk-html5', 'galactictribune-html5', 'jeremytu
 		"$theme: the reader sees what was typed");
 	check(strpos($html, "<script>alert('$run')") === false && strpos($html, '<ann@x' . $run) === false, "$theme: a tag in it is text");
 }
+$admin = (int)make_user('BtAdmin', 10)->key;
 foreach (array(1 => 'approved', 0 => 'not approved') as $approved => $state) {
 	$comment->set('cmt_is_approved', (bool)$approved);
 	$comment->save();
 	list($form) = harness_page_in_child('plugins/joinery_blog/admin/admin_comment_edit.php', array(
-		'get' => array('cmt_comment_id' => (string)$comment->key), 'user' => (int)make_user('BtAdmin' . $approved, 10)->key, 'level' => 10));
+		'get' => array('cmt_comment_id' => (string)$comment->key), 'user' => $admin, 'level' => 10));
 	check(preg_match('~name="cmt_is_approved".*?<option value="(\d)" selected>(\w+)<~s', $form, $m) === 1 && $m[1] === (string)$approved && $m[2] === ($approved ? 'Yes' : 'No'),
 		"its admin form opens as $state", json_encode(array_slice($m, 1)) . ' ' . strlen($form) . ' bytes');
 }
@@ -238,7 +239,6 @@ $_SESSION = array();
 check($stored === 3 && preg_match('/Try again in \d+ seconds/', $told) === 1, 'a member may leave three', $stored . ' ' . $told);
 
 section('An admin sees who wrote it');
-$admin = (int)make_user('BtLook', 10)->key;
 foreach (array('admin_comment' => array('cmt_comment_id' => (string)$new->key), 'admin_comments' => array('offset' => '0')) as $page => $get) {
 	list($html) = harness_page_in_child("plugins/joinery_blog/admin/$page.php", array('get' => $get, 'user' => $admin, 'level' => 10));
 	check(preg_match('~Somebody Else \(<a href=.\?/admin/admin_user\?usr_user_id=' . $fast->key . '~', str_replace('"/admin', '"?/admin', str_replace("'/admin", "'?/admin", $html))) === 1,

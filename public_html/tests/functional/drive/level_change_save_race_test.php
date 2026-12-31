@@ -214,10 +214,11 @@ $big = $plain('x');
 $slow = lcr_tmp('');
 $fh = fopen($slow, 'wb');
 $mb = random_bytes(1048576);
-for ($i = 0; $i < 160; $i++) { fwrite($fh, $mb); }
+// Long enough to seal that a save lands well inside it: some 800 ms, for a save of 20.
+for ($i = 0; $i < 64; $i++) { fwrite($fh, $mb); }
 fclose($fh);
 check(lcr_save(new File((int)$big->key, true), FileBlob::createFromPath($slow, 'application/octet-stream', true), $uid) === null,
-	'construction: a file of 160 MB');
+	'construction: a file of 64 MB');
 $child_src = $scratch . '/raise.php';
 file_put_contents($child_src, "<?php\nrequire_once(" . var_export(PathHelper::getIncludePath('tests/lib/harness.php'), true) . ");\n"
 	. "require_once(PathHelper::getIncludePath('includes/VaultUnlock.php'));\nVaultUnlock::loadConsumerBootstraps();\n"

@@ -7,9 +7,26 @@
  * earlier in the process has loaded a class: either would end or spoil the
  * test's own process. A test that only draws a page can include it itself.
  *
+ * @version 1.2 - harness_child_php(): a child uses the compile cache its suite was started with
  * @version 1.1 - the child checks a signed-in person's saves, and has the suite's database, mail settings and root queue
  * @version 1.0
  */
+
+/**
+ * The start of a command line that runs PHP in a process of its own. The runner
+ * starts a suite with a compile cache (opcache_flags() in launch.php), and what
+ * the suite starts this way uses the same one, or it would compile the platform
+ * from source each time: a third of what a page takes. A suite started without
+ * a cache starts its children without one.
+ */
+function harness_child_php(): string {
+	$cmd = escapeshellarg(PHP_BINARY);
+	if (!ini_get('opcache.enable_cli') || (string)ini_get('opcache.file_cache') === '') return $cmd;
+	foreach (array('enable_cli', 'file_cache', 'file_cache_only', 'validate_timestamps', 'revalidate_freq', 'blacklist_filename') as $name) {
+		$cmd .= ' -d ' . escapeshellarg('opcache.' . $name . '=' . ini_get('opcache.' . $name));
+	}
+	return $cmd;
+}
 
 /**
  * Open the page file $path (relative to public_html) as a browser would.
@@ -32,7 +49,7 @@
  * @return array{0: string, 1: int, 2: string} what was sent, the status code, and what went to stderr
  */
 function harness_page_in_child(string $path, array $request = array()): array {
-	$cmd = escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg(PathHelper::getIncludePath('tests/integration/fixtures/page_in_child.php'));
+	$cmd = harness_child_php() . ' ' . escapeshellarg(PathHelper::getIncludePath('tests/integration/fixtures/page_in_child.php'));
 	$proc = proc_open($cmd, array(0 => array('pipe', 'r'), 1 => array('pipe', 'w'), 2 => array('file', $errors = tempnam(sys_get_temp_dir(), 'page_in_child_'), 'w')), $pipes);
 	$mail = array();
 	foreach (array('email_service', 'email_fallback_service', 'smtp_host', 'smtp_port', 'smtp_auth', 'email_test_mode', 'email_test_recipient') as $name) {

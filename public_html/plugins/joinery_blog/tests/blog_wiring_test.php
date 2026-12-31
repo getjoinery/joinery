@@ -32,6 +32,7 @@
 if (php_sapi_name() !== 'cli') { echo "This test must be run from the command line.\n"; exit(1); }
 
 require_once(__DIR__ . '/../../../tests/lib/harness.php');
+require_once(__DIR__ . '/../../../tests/lib/page.php');
 require_once(__DIR__ . '/../../../tests/lib/test_plugins.php');
 require_once(__DIR__ . '/../../../tests/lib/route.php');
 harness_boot();
@@ -42,7 +43,7 @@ $child = PathHelper::getIncludePath('tests/integration/fixtures/route_in_child.p
 
 /** Run the child router; answers [status, stdout]. */
 function bw_child(string $child, array $args): array {
-	$cmd = escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg($child);
+	$cmd = harness_child_php() . ' ' . escapeshellarg($child);
 	foreach ($args as $a) {
 		$cmd .= ' ' . escapeshellarg($a);
 	}
