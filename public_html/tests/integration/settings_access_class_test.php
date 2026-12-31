@@ -93,6 +93,9 @@ $post = function (array $fields) {
 $r = $post(array('email_test_mode' => '1', 'email_test_recipient' => 'mine@example.com'));
 check(!empty($r->data['errors']) && $stored('email_test_recipient') !== 'mine@example.com', 'the Email page redirects no mail for a level 8', json_encode($r->data));
 
+// The harness holds the mail service at smtp in memory; stored has to agree,
+// or posting the stored one reads as choosing another, which is then checked.
+Setting::put('email_service', 'smtp');
 $same = array('smtp_host' => (string)$stored('smtp_host'), 'email_service' => (string)$stored('email_service'), 'defaultemailname' => 'Set Class');
 $r = $post($same);
 check(empty($r->data['errors']) && $stored('defaultemailname') === 'Set Class', 'their save of the rest of the page goes through, the locked values unchanged', json_encode($r->data));

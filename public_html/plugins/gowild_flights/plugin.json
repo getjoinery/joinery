@@ -1,7 +1,7 @@
 {
     "name": "GoWild Flights",
-    "version": "0.8.4",
-    "description": "Keeps a list of Frontier GoWild fares out of a home airport, and an alternate one if you like: everywhere for the next day, and international destinations for the next ten, with the flights back from any of them on request. Reads Frontier's public search pages, signed out, one every 15 seconds at the most, through the Persona Browser's Mac.",
+    "version": "0.8.5",
+    "description": "Keeps a list of Frontier GoWild fares out of a home airport, and an alternate one if you like: everywhere for the next day, and international destinations for the next ten, with the flights back from any of them on request. A second page searches any flight Frontier sells, with the options of its own form. Reads Frontier's public search pages, signed out, one every 15 seconds at the most for the list and one for each search, through the Persona Browser's Mac.",
     "author": "Joinery",
     "license": "PolyForm-Noncommercial-1.0.0",
     "status": "experimental",
@@ -18,8 +18,15 @@
             "slug": "gowild-flights",
             "title": "GoWild Flights",
             "url": "/plugins/gowild_flights/admin/admin_gowild_flights",
-            "icon": "flight",
+            "icon": "ticket-alt",
             "order": 41
+        },
+        {
+            "slug": "gowild-search",
+            "title": "GoWild Search",
+            "url": "/plugins/gowild_flights/admin/admin_gowild_search",
+            "icon": "map-marker-alt",
+            "order": 42
         }
     ],
     "settingsGroups": {"gowild_flights": "Airports and price"},
@@ -48,12 +55,6 @@
             "type": "number",
             "validation": {"number": true, "min": 1, "messages": {"min": "Enter 1 or more, or nothing to show every flight.", "number": "Enter whole dollars, in digits only."}},
             "helptext": "Flights that cost more are left off the GoWild Flights page, out and back. Blank shows every flight."
-        },
-        {
-            "name": "gowild_flights_airports",
-            "default": "",
-            "managed": true,
-            "helptext": "The airports that can be a home, each with its city and time zone, as Frontier's list last named them. Written by GowildSweep once a day."
         },
         {
             "name": "gowild_flights_failures",

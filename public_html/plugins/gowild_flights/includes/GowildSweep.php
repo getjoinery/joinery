@@ -3,7 +3,8 @@
  * GowildSweep - keeps the list of GoWild fares, one read of Frontier's site at
  * a time. Each step reads whatever is most overdue:
  *
- *   - the list of destinations, once a day, and at once for a new home airport;
+ *   - the list of airports and where each is sold to, once a day, and at once
+ *     when there is none or for a new home airport;
  *   - every domestic destination, today and tomorrow (Frontier opens GoWild
  *     seats on them the day before);
  *   - every international destination, today and the ten days after it, leaving
@@ -18,6 +19,7 @@
  * It stops itself, rather than trying again, when Frontier turns it away or
  * when reads keep failing: a person starts it again.
  *
+ * @version 1.4.0 - every airport on the list is kept (GowildAirport)
  * @version 1.3.0 - the home airport is a setting, and there can be two
  * @version 1.2.0 - the flights back, when asked for
  * @version 1.1.0 - domestic answers kept an hour, international ones six
@@ -47,7 +49,6 @@ class GowildSweep {
 	const FAILURES_SETTING = 'gowild_flights_failures';
 
 	const HOME_SETTINGS = array('gowild_flights_home', 'gowild_flights_alternate_home');
-	const AIRPORTS_SETTING = 'gowild_flights_airports';
 
 	/** @var callable fn(string $url, ?string $variable): array, PersonaBrowserClient::read_page()'s answer */
 	private $read;
@@ -76,8 +77,13 @@ class GowildSweep {
 
 	/** The airports that can be a home, as Frontier last listed them. @return array[] code => {city, zone} */
 	public static function airports(): array {
-		$listed = json_decode((string)Globalvars::get_instance()->get_setting(self::AIRPORTS_SETTING, true, true), true);
-		return is_array($listed) && $listed ? $listed : array('PHL' => array('city' => 'Philadelphia', 'zone' => GowildFrontier::EASTERN));
+		$airports = array();
+		foreach (MultiGowildAirport::by_code() as $code => $airport) {
+			if ($airport->get('gwa_zone')) {
+				$airports[$code] = array('city' => (string)$airport->get('gwa_city'), 'zone' => (string)$airport->get('gwa_zone'));
+			}
+		}
+		return $airports ?: array('PHL' => array('city' => 'Philadelphia', 'zone' => GowildFrontier::EASTERN));
 	}
 
 	/** The same, as the settings offer them. @return string[] code => "Philadelphia (PHL)" */
@@ -213,7 +219,7 @@ class GowildSweep {
 		foreach ($destinations as $destination) {
 			$listed[$destination->home()] = max($listed[$destination->home()], self::seconds($destination->get('gwd_listed_time')));
 		}
-		if ($listed && $this->now - min($listed) >= self::PLACES_SECONDS) {
+		if ($listed && ($this->now - min($listed) >= self::PLACES_SECONDS || count(new MultiGowildAirport()) === 0)) {
 			return array('read' => 'places');
 		}
 
@@ -277,9 +283,22 @@ class GowildSweep {
 
 	/** @param ?string $text Frontier's list: the airports there are, and the destinations from each home */
 	private function store_places(?string $text): int {
-		Setting::put(self::AIRPORTS_SETTING, json_encode(GowildFrontier::airports($text), JSON_UNESCAPED_UNICODE));
+		$airports = GowildFrontier::airports($text);
+		$rows = MultiGowildAirport::by_code();
+		foreach (array_diff_key($rows, $airports) as $gone) {
+			$gone->permanent_delete();
+		}
+		foreach ($airports as $code => $airport) {
+			$row = $rows[$code] ?? new GowildAirport(NULL);
+			$row->set('gwa_code', $code);
+			$row->set('gwa_city', $airport['city']);
+			$row->set('gwa_region', $airport['region']);
+			$row->set('gwa_zone', $airport['zone']);
+			$row->set('gwa_sold_to', implode(' ', $airport['sold_to']));
+			$row->save();
+		}
 		foreach (array_keys($this->homes) as $home) {
-			$places = GowildFrontier::places($text, $home);
+			$places = GowildFrontier::places($airports, $home);
 			foreach (new MultiGowildDestination() as $row) {
 				if ($row->home() !== $home) {
 					continue;

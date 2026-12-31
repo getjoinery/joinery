@@ -7,6 +7,7 @@
  * flights out, each with the flights back. The box at the top hides the ones
  * over a price, and stays as it was left.
  *
+ * @version 1.3.1 - a link to the search
  * @version 1.3.0 - more than one home airport
  * @version 1.2.0 - flights over a price can be hidden
  * @version 1.1.0 - the flights back
@@ -153,6 +154,7 @@ echo '<p>Checked so far: ' . $progress['domestic']['read'] . ' of ' . $progress[
 	. $progress['international']['read'] . ' of ' . $progress['international']['days'] . ' international days. '
 	. ($newest ? 'Last answer ' . htmlspecialchars($ago($newest)) . '. ' : '')
 	. 'Times are local to each airport. Prices include taxes and fees; open a flight to check it and book. '
+	. '<a href="/plugins/gowild_flights/admin/admin_gowild_search">Search any flight</a> &middot; '
 	. '<a href="/admin/admin_settings_plugins?plugin=gowild_flights">Change the home airports</a></p>';
 
 /** Under a destination: the button that asks for the flights back, or what the asking brought. */

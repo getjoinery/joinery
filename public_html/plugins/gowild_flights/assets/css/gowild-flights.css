@@ -2,6 +2,7 @@
 .gowild-list { clear: both; list-style: none; margin: 0; padding: 0; }
 .gowild-list li { padding: .15rem 0; }
 .gowild-day { font-weight: 600; }
+.gowild-den { white-space: nowrap; }
 .gowild-few { color: #b45309; font-weight: 600; }
 .gowild-muted { color: var(--jy-muted, #6b7280); }
 .gowild-filter { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; margin-bottom: 1rem; }
@@ -14,3 +15,14 @@
 .gowild-back summary { cursor: pointer; font-weight: 600; }
 .gowild-back summary::before { content: "\25B8\00a0"; }
 .gowild-back[open] > summary::before { content: "\25BE\00a0"; }
+/* The search form: six columns, two on a phone; an airport's name takes more than one. */
+.gowild-search { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 0 1rem; align-items: end; margin-bottom: 1.5rem; }
+.gowild-search #trip_container, .gowild-search #pay_container { display: flex; flex-wrap: wrap; gap: 0 1rem; grid-column: span 2; }
+.gowild-search #pay_container { grid-column-end: -1; grid-column-start: 3; }
+.gowild-search #trip_container > .form-label, .gowild-search #pay_container > .form-label { flex-basis: 100%; }
+.gowild-search #from_container, .gowild-search #to_container { grid-column: span 2; }
+@media (max-width: 767px) {
+	.gowild-search { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+	.gowild-search input.form-control { padding-left: .5rem; padding-right: .5rem; }
+	.gowild-search #trip_container, .gowild-search #pay_container, .gowild-search #from_container, .gowild-search #to_container { grid-column: 1 / -1; }
+}

@@ -12,6 +12,7 @@
  *
  * Run: php tests/run.php test-db --filter=gowild_flights_sweep
  *
+ * @version 1.4.0 - every airport on the list is kept
  * @version 1.3.0 - more than one home airport
  * @version 1.2.0 - flights over a price are hidden
  * @version 1.1.0 - the flights back
@@ -20,16 +21,16 @@
 require_once(__DIR__ . '/../../../tests/lib/harness.php');
 harness_boot();
 harness_test_mode();
-foreach (array('data/gowild_destinations_class.php', 'data/gowild_checks_class.php', 'includes/GowildFrontier.php', 'includes/GowildSweep.php') as $file) {
+foreach (array('data/gowild_airports_class.php', 'data/gowild_destinations_class.php', 'data/gowild_checks_class.php', 'includes/GowildFrontier.php', 'includes/GowildSweep.php') as $file) {
 	require_once(PathHelper::getIncludePath('plugins/gowild_flights/' . $file));
 }
 $clear = function () {
 	foreach (new MultiGowildDestination() as $row) { $row->permanent_delete(); }
+	foreach (new MultiGowildAirport() as $row) { $row->permanent_delete(); }
 	Setting::put(GowildSweep::FAILURES_SETTING, '0');
 	Setting::put('gowild_flights_max_price', '');
 	Setting::put('gowild_flights_home', 'PHL');
 	Setting::put('gowild_flights_alternate_home', '');
-	Setting::put(GowildSweep::AIRPORTS_SETTING, '');
 };
 $clear();
 harness_defer($clear);
@@ -83,6 +84,17 @@ check(count($abroad) === 9 && !array_intersect(array('PHL-CUN 2027-01-05', 'PHL-
 $check = $check_of('ATL', '2026-12-29');
 check((float)$check->get_json_decoded('gwc_flights')[0]['price'] === 15.41 && (int)$check->get('gwc_flights_sold') === 1, 'the fares are stored');
 check(count(new MultiGowildCheck()) === 15, 'one row for each destination and day');
+$airports = MultiGowildAirport::by_code();
+check(array_keys($airports) === array('ATL', 'CUN', 'MCO', 'PHL', 'SJU') && $airports['PHL']->sold_to() === array('ATL', 'CUN', 'MCO', 'SJU') && $airports['CUN']->sold_to() === array(),
+	'and one for each airport on the list, with where it is sold to', json_encode(array_keys($airports)));
+foreach ($airports as $code => $airport) { if ($code !== 'PHL') { $airport->permanent_delete(); } }
+$extra = new GowildAirport(NULL);
+$extra->set('gwa_code', 'ZZZ'); $extra->set('gwa_city', 'Nowhere'); $extra->save();
+check($drain($now) === array(), 'some missing is not a reason to read the list again');
+foreach (new MultiGowildAirport() as $airport) { $airport->permanent_delete(); }
+check($drain($now) === array('places') && array_keys(MultiGowildAirport::by_code()) === array_keys($airports), 'none at all is', json_encode($asked));
+$extra = new GowildAirport(NULL);
+$extra->set('gwa_code', 'ZZZ'); $extra->set('gwa_city', 'Nowhere'); $extra->save();
 
 section('Reading again');
 $later = $drain($now + 3 * $hour + 60);   // a minute past midnight: a new day
@@ -107,6 +119,7 @@ check(array_slice($order, 1, 6) === array('CUN-PHL 2027-01-03', 'CUN-PHL 2027-01
 $row = $check_of('CUN', '2027-01-05');
 check(count((array)$row->get_json_decoded('gwc_back_flights')) === 1 && $row->get('gwc_read_time') === null, 'stored beside the flights out, which are left as they were');
 $reads_back = function (array $order): int { return count(array_filter($order, function ($a) { return strpos($a, '-PHL ') !== false; })); };
+check(in_array('places', $order, true) && !isset(MultiGowildAirport::by_code()['ZZZ']), 'a day later the list of airports is read again, and one no longer on it goes');
 check($reads_back($drain($at + 14 * $hour)) === 0, 'and read once');
 $ask('MCO', '2026-12-30', $at + 14 * $hour);
 $answer = array('value' => 'changed');
@@ -316,7 +329,9 @@ check($result['status'] === 'skipped' && strpos($result['message'], 'Frontier li
 $places = (string)file_get_contents(__DIR__ . '/fixtures/places.json');
 
 section('The day at another airport');
-Setting::put(GowildSweep::AIRPORTS_SETTING, json_encode(array('DEN' => array('city' => 'Denver', 'zone' => 'America/Denver'), 'PHL' => array('city' => 'Philadelphia', 'zone' => 'America/New_York'))));
+$denver = MultiGowildAirport::by_code()['DEN'] ?? new GowildAirport(NULL);
+$denver->set('gwa_code', 'DEN'); $denver->set('gwa_city', 'Denver'); $denver->set('gwa_zone', 'America/Denver');
+$denver->save();
 Setting::put('gowild_flights_home', 'DEN');
 Setting::put('gowild_flights_alternate_home', 'PHL');
 $sweep = new GowildSweep($frontier, strtotime('2026-12-29 06:00:00 UTC'));
