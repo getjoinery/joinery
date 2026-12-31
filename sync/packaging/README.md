@@ -223,7 +223,7 @@ same variables as the Drive client (`MACOS_SIGN_IDENTITY`,
 `windows-localai/build.ps1` builds the same app for a Windows PC,
 and its installer, `JoineryLocalAI-<v>-windows-x64-setup.exe`
 (about 4 MB), x64 only. The installer carries only the app: the app downloads
-Ollama's Windows build itself (1.7 GB, pinned by version, size and SHA-256 in
+Ollama's Windows build itself (1.8 GB, pinned by version, size and SHA-256 in
 `sync/jla/src/dist.rs`). The
 installer is per-user (NSIS, no administrator), starts the app at logon
 (`HKCU\...\Run`, value `JoineryLocalAI`, with `--at-login`), and its uninstaller leaves the site

@@ -1099,7 +1099,7 @@ it: on a Mac, *Open Anyway* in Privacy & Security; on Windows, *More info*, then
 *Run anyway*.
 
 **What the app downloads to run a model.** The installers carry only the app (about
-2 MB on a Mac, 4 MB on Windows). On its first start the app downloads Ollama (190 MB on a Mac, 1.7 GB on Windows),
+2 MB on a Mac, 4 MB on Windows). On its first start the app downloads Ollama (200 MB on a Mac, 1.8 GB on Windows),
 and later Splash (140 MB) on a Mac whose model can use it. Version, address, size and
 SHA-256 of each are compiled in (`sync/jla/src/dist.rs`), so a file that differs in any
 way is deleted and never started, whoever sent it. On a Mac the app falls back on

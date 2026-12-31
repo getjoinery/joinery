@@ -1,7 +1,7 @@
 //! The programs that run a model, downloaded by the app rather than shipped in
 //! its installer: Ollama on every computer, and Splash on a Mac it helps.
 //!
-//! They are the bulk of what the app needs (190 MB and 140 MB on a Mac, 1.7 GB
+//! They are the bulk of what the app needs (200 MB and 140 MB on a Mac, 1.8 GB
 //! on Windows, whose Ollama carries the NVIDIA libraries), and most Macs never
 //! use Splash. So the installers stay small and an update of the app fetches
 //! only what changed. Each pin (version, address, size, SHA-256) is compiled
@@ -53,13 +53,13 @@ pub struct Dist {
 pub static OLLAMA_WINDOWS: Dist = Dist {
     name: "Ollama",
     key: "ollama",
-    version: "0.40.21",
-    file: "ollama-windows-amd64-0.40.21.zip",
-    url: "https://github.com/ollama/ollama/releases/download/v0.40.21/ollama-windows-amd64.zip",
+    version: "0.40.26",
+    file: "ollama-windows-amd64-0.40.26.zip",
+    url: "https://github.com/ollama/ollama/releases/download/v0.40.26/ollama-windows-amd64.zip",
     spare: None,
-    size: 1_742_541_101,
-    sha256: "fa72024c5efea1161a595d09838e045f2a100feb8ab0c01f4d5b3c9d92c64130",
-    unpacked: 2_620_000_000,
+    size: 1_812_044_673,
+    sha256: "29af00634c3e9122d0c48bc4973b96b5a1fd62ce359b0a25043c36c522bfc891",
+    unpacked: 2_750_000_000,
     program: "ollama.exe",
     in_a_folder: false,
 };
@@ -68,13 +68,13 @@ pub static OLLAMA_WINDOWS: Dist = Dist {
 pub static OLLAMA_MACOS: Dist = Dist {
     name: "Ollama",
     key: "ollama",
-    version: "0.40.21",
-    file: "ollama-darwin-0.40.21.tgz",
-    url: "https://github.com/ollama/ollama/releases/download/v0.40.21/ollama-darwin.tgz",
-    spare: Some("https://getjoinery.com/static_files/local_ai/ollama-darwin-0.40.21.tgz"),
-    size: 191_122_583,
-    sha256: "f6eb3742fafa6ed9bfe337ddcb8047a4fc369bb75f4eb4097761624e19c012ac",
-    unpacked: 650_000_000,
+    version: "0.40.26",
+    file: "ollama-darwin-0.40.26.tgz",
+    url: "https://github.com/ollama/ollama/releases/download/v0.40.26/ollama-darwin.tgz",
+    spare: Some("https://getjoinery.com/static_files/local_ai/ollama-darwin-0.40.26.tgz"),
+    size: 199_141_603,
+    sha256: "9398294c675959cbe0e01aa87682dc01efd36a38d307eaa7ce1ba4bae040ab3c",
+    unpacked: 680_000_000,
     program: "ollama",
     in_a_folder: false,
 };
@@ -84,13 +84,13 @@ pub static OLLAMA_MACOS: Dist = Dist {
 pub static SPLASH: Dist = Dist {
     name: "Splash",
     key: "splash",
-    version: "1.9.1-m1",
-    file: "splash-1.9.1-m1.tgz",
-    url: "https://github.com/paperniuk/splash/releases/download/1.9.1-m1/splash-1.9.1-m1-arm64-macos26.tar.gz",
-    spare: Some("https://getjoinery.com/static_files/local_ai/splash-1.9.1-m1.tgz"),
-    size: 137_211_306,
-    sha256: "9d12028bcb455cd5c3fda364be2c904c10576499db23e9bd368026b5da3b1289",
-    unpacked: 480_000_000,
+    version: "1.9.3-m1",
+    file: "splash-1.9.3-m1.tgz",
+    url: "https://github.com/paperniuk/splash/releases/download/1.9.3-m1/splash-1.9.3-m1-arm64-macos26.tar.gz",
+    spare: Some("https://getjoinery.com/static_files/local_ai/splash-1.9.3-m1.tgz"),
+    size: 143_975_664,
+    sha256: "4d994c86bee07d3c5ab2481515ad6cadb92d50bb63c21f5c4e3400c6a68b54e4",
+    unpacked: 495_000_000,
     program: "python/bin/python3",
     in_a_folder: true,
 };
@@ -297,14 +297,14 @@ mod tests {
     fn an_ollama_updated_to_is_run_only_while_it_is_newer_than_the_pin_and_there() {
         let dir = scratch("kept");
         let runs = |kept: Option<&str>| kept_or_pin(&dir, kept, &OLLAMA_MACOS).version;
-        assert_eq!(runs(Some("0.40.26")), "0.40.21", "its folder is not there");
-        for v in ["0.40.26", "0.40.9"] {
+        assert_eq!(runs(Some("0.40.30")), "0.40.26", "its folder is not there");
+        for v in ["0.40.30", "0.40.9"] {
             fs::create_dir_all(dir.join(format!("ollama-{v}"))).unwrap();
             fs::write(dir.join(format!("ollama-{v}/ollama")), b"").unwrap();
         }
-        assert_eq!(runs(Some("0.40.26")), "0.40.26");
-        assert_eq!(runs(Some("0.40.9")), "0.40.21", "a newer app brings a newer one");
-        assert_eq!((runs(None), runs(Some("../x"))), ("0.40.21", "0.40.21"));
+        assert_eq!(runs(Some("0.40.30")), "0.40.30");
+        assert_eq!(runs(Some("0.40.9")), "0.40.26", "a newer app brings a newer one");
+        assert_eq!((runs(None), runs(Some("../x"))), ("0.40.26", "0.40.26"));
         let at = OLLAMA_WINDOWS.at(&Release { version: "0.41.0".into(), size: 2 * OLLAMA_WINDOWS.size, ..Release::default() });
         assert_eq!((at.file, at.spare, at.program), ("ollama-windows-amd64-0.41.0.zip", None, "ollama.exe"));
         assert!(at.unpacked > OLLAMA_WINDOWS.unpacked * 19 / 10, "{}", at.unpacked);
@@ -431,7 +431,7 @@ mod tests {
     /// a folder to leave them in.
     #[cfg(unix)]
     #[test]
-    #[ignore = "downloads 330 MB from GitHub"]
+    #[ignore = "downloads 340 MB from GitHub"]
     fn the_real_programs_download_match_their_pins_and_unpack() {
         let keep = std::env::var_os("JLA_KEEP").map(PathBuf::from);
         let dir = keep.clone().unwrap_or_else(|| scratch("real"));
@@ -441,7 +441,7 @@ mod tests {
             let program = ensure(&dir, &d, |_| {}).unwrap_or_else(|e| panic!("{}: {e}", d.file));
             assert!(program.exists());
         }
-        assert_eq!(left(&dir), ["ollama-0.40.21", "splash-1.9.1-m1"]);
+        assert_eq!(left(&dir), ["ollama-0.40.26", "splash-1.9.3-m1"]);
         if keep.is_none() {
             fs::remove_dir_all(&dir).unwrap();
         }

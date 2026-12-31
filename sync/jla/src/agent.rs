@@ -1761,8 +1761,8 @@ mod tests {
         }
     }
 
-    /// An agent that runs its own Ollama, a stand-in of version 0.40.21, and is
-    /// offered 0.40.26, whose program is the shell script `new`. In it, SELF is
+    /// An agent that runs its own Ollama, a stand-in of the pinned version, and is
+    /// offered 0.99.1, whose program is the shell script `new`. In it, SELF is
     /// what a working one runs.
     #[cfg(unix)]
     fn agent_with_a_newer_ollama(tag: &str, new: &str, sites: &[&Stand]) -> Agent {
@@ -1778,14 +1778,14 @@ mod tests {
             std::fs::set_permissions(at, std::fs::Permissions::from_mode(0o755)).unwrap();
         };
         let old: &'static dist::Dist = &dist::OLLAMA_MACOS;
-        script(&dist::exe(&dir, old), "export OLLAMA_STAND_IN_VERSION=0.40.21; SELF");
+        script(&dist::exe(&dir, old), &format!("export OLLAMA_STAND_IN_VERSION={}; SELF", old.version));
         let making = dir.join("making");
         script(&making.join("ollama"), new);
         let made = dir.join("made.tgz");
         assert!(std::process::Command::new("tar").arg("-czf").arg(&made).arg("-C").arg(&making).arg("ollama").status().unwrap().success());
         let body = std::fs::read(&made).unwrap();
         let release = update::Release {
-            version: "0.40.26".into(),
+            version: "0.99.1".into(),
             file: "ollama-darwin.tgz".into(),
             size: body.len() as u64,
             sha256: crate::model::tests::sha_of(&body),
@@ -1818,28 +1818,28 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_newer_ollama_takes_over_once_nothing_else_is_under_way() {
-        let mut agent = agent_with_a_newer_ollama("newer", "export OLLAMA_STAND_IN_VERSION=0.40.26; SELF", &[]);
+        let mut agent = agent_with_a_newer_ollama("newer", "export OLLAMA_STAND_IN_VERSION=0.99.1; SELF", &[]);
         until(&mut agent, "offered", |a| offer(a) == Some(update::OfferState::Offered) && shown(a) == State::Ready);
-        assert_eq!(agent.ollama.version().as_deref(), Some("0.40.21"));
-        assert_eq!(agent.report(&Prep::Idle, None, false)["updates"], json!([{"name": "ollama", "version": "0.40.26", "state": "offered"}]));
+        assert_eq!(agent.ollama.version().as_deref(), Some(dist::OLLAMA_MACOS.version));
+        assert_eq!(agent.report(&Prep::Idle, None, false)["updates"], json!([{"name": "ollama", "version": "0.99.1", "state": "offered"}]));
 
         // A model is being downloaded through the old one: it waits.
         *agent.extra_prep.lock().unwrap() = ("other".into(), Prep::Running(Progress { done: 0, total: 0, detail: String::new() }));
-        agent.command(Command::Update(What::Ollama, "0.40.26".into()));
+        agent.command(Command::Update(What::Ollama, "0.99.1".into()));
         until(&mut agent, "waiting", |a| offer(a) == Some(update::OfferState::Waiting));
         // Nor does tidying up the old copies take it away.
         agent.old_ollamas_removed = false;
         steps(&mut agent, 3);
-        assert!(agent.store.dir().join("ollama-0.40.26/ollama").exists(), "it is still there");
-        assert_eq!((offer(&agent), agent.ollama.version().as_deref()), (Some(update::OfferState::Waiting), Some("0.40.21")));
+        assert!(agent.store.dir().join("ollama-0.99.1/ollama").exists(), "it is still there");
+        assert_eq!((offer(&agent), agent.ollama.version().as_deref()), (Some(update::OfferState::Waiting), Some(dist::OLLAMA_MACOS.version)));
         *agent.extra_prep.lock().unwrap() = (String::new(), Prep::Idle);
 
         agent.step();
-        assert_eq!((offer(&agent), agent.ollama.version().as_deref()), (None, Some("0.40.26")));
+        assert_eq!((offer(&agent), agent.ollama.version().as_deref()), (None, Some("0.99.1")));
         steps(&mut agent, 1);
         let dir = agent.store.dir().to_path_buf();
-        assert_eq!(store::kept_ollama(&dir).as_deref(), Some("0.40.26"), "the next start runs it");
-        assert!(!dir.join("ollama-0.40.21").exists() && dir.join("ollama-0.40.26").exists(), "the old one is gone");
+        assert_eq!(store::kept_ollama(&dir).as_deref(), Some("0.99.1"), "the next start runs it");
+        assert!(!dist::exe(&dir, &dist::OLLAMA_MACOS).exists() && dir.join("ollama-0.99.1").exists(), "the old one is gone");
         steps(&mut agent, 2);
         assert_eq!(shown(&agent), State::Ready);
         // Asked again, there is nothing newer.
@@ -1856,23 +1856,23 @@ mod tests {
         for (tag, new, why, beside) in [
             // Seen beside the old one, which goes on; the last two only once it is in its place.
             ("ends", "exit 3", "stopped as it started", true),
-            ("lies", "export OLLAMA_STAND_IN_VERSION=0.40.25; SELF", "version 0.40.25", true),
-            ("later", "case $OLLAMA_MODELS in */models) exit 3;; esac; export OLLAMA_STAND_IN_VERSION=0.40.26; SELF", "stopped as it started", false),
-            ("wrong", "export OLLAMA_STAND_IN_VERSION=0.40.26 OLLAMA_STAND_IN_SAYS=apple; SELF", "test question wrong", false),
+            ("lies", "export OLLAMA_STAND_IN_VERSION=0.99.0; SELF", "version 0.99.0", true),
+            ("later", "case $OLLAMA_MODELS in */models) exit 3;; esac; export OLLAMA_STAND_IN_VERSION=0.99.1; SELF", "stopped as it started", false),
+            ("wrong", "export OLLAMA_STAND_IN_VERSION=0.99.1 OLLAMA_STAND_IN_SAYS=apple; SELF", "test question wrong", false),
         ] {
             let mut agent = agent_with_a_newer_ollama(tag, new, &[]);
             until(&mut agent, "offered", |a| offer(a) == Some(update::OfferState::Offered) && shown(a) == State::Ready);
             let old = agent.ollama.pid();
-            agent.command(Command::Update(What::Ollama, "0.40.26".into()));
+            agent.command(Command::Update(What::Ollama, "0.99.1".into()));
             until(&mut agent, "undone", |a| matches!(offer(a), Some(update::OfferState::Undone(e)) if e.contains(why)));
-            assert_eq!(agent.ollama.version().as_deref(), Some("0.40.21"), "{tag}");
+            assert_eq!(agent.ollama.version().as_deref(), Some(dist::OLLAMA_MACOS.version), "{tag}");
             assert_eq!(agent.ollama.pid() == old, beside, "{tag}: did the old one go on?");
             steps(&mut agent, 1);
             assert_eq!(shown(&agent), State::Ready, "{tag}");
             let dir = agent.store.dir().to_path_buf();
-            assert_eq!((store::kept_ollama(&dir), agent.store.ollama_refused().as_deref()), (None, Some("0.40.26")), "{tag}");
-            assert!(dir.join("ollama-0.40.21").exists() && !dir.join("ollama-0.40.26").exists(), "{tag}");
-            assert!(!agent.updates.start(What::Ollama, "0.40.26"), "{tag}: not tried again");
+            assert_eq!((store::kept_ollama(&dir), agent.store.ollama_refused().as_deref()), (None, Some("0.99.1")), "{tag}");
+            assert!(dist::exe(&dir, &dist::OLLAMA_MACOS).exists() && !dir.join("ollama-0.99.1").exists(), "{tag}");
+            assert!(!agent.updates.start(What::Ollama, "0.99.1"), "{tag}: not tried again");
             agent.updates.look_now();
             until(&mut agent, "not offered again", |a| offer(a).is_none());
             agent.ollama.stop();
@@ -1883,21 +1883,21 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_site_can_press_update_for_what_is_on_offer_and_for_nothing_else() {
-        let wanted = Arc::new(Mutex::new("0.40.27".to_string()));
+        let wanted = Arc::new(Mutex::new("0.99.2".to_string()));
         let asks = wanted.clone();
         let site = stand(move |path, _| {
             let data = if path.ends_with("/ai_host_poll") { json!({"shortfall": "none", "do_update": *asks.lock().unwrap()}) } else { json!({}) };
             (200, json!({"data": data}).to_string())
         });
-        let mut agent = agent_with_a_newer_ollama("asked", "export OLLAMA_STAND_IN_VERSION=0.40.26; SELF", &[&site]);
+        let mut agent = agent_with_a_newer_ollama("asked", "export OLLAMA_STAND_IN_VERSION=0.99.1; SELF", &[&site]);
         until(&mut agent, "offered", |a| offer(a) == Some(update::OfferState::Offered) && a.ready.is_some());
         steps(&mut agent, 3);
         assert_eq!(offer(&agent), Some(update::OfferState::Offered), "another version than the one on offer");
-        *wanted.lock().unwrap() = "0.40.26".into();
+        *wanted.lock().unwrap() = "0.99.1".into();
         for p in agent.sites.iter_mut() {
             p.due = Instant::now();
         }
-        until(&mut agent, "updated", |a| a.ollama.version().as_deref() == Some("0.40.26"));
+        until(&mut agent, "updated", |a| a.ollama.version().as_deref() == Some("0.99.1"));
         let polled = polls(&site);
         assert!(polled.iter().any(|p| p["report"]["updates"][0]["state"] == "offered"));
         agent.ollama.stop();

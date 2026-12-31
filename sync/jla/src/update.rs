@@ -969,7 +969,7 @@ pub(crate) mod tests {
     fn no_newer_ollama_is_looked_for_before_there_is_one() {
         let dir = temp_dir("update-none");
         let mut u = Updates::new(&dir, Some(&dist::OLLAMA_MACOS), false);
-        let new = release("0.40.26", b"x");
+        let new = release("0.99.1", b"x");
         u.ways.ollama = Arc::new(move || Ok(new.clone()));
         u.look_now();
         u.tend(None);
@@ -990,7 +990,7 @@ pub(crate) mod tests {
         let program = dist::exe(&dir, &dist::OLLAMA_MACOS);
         fs::create_dir_all(program.parent().unwrap()).unwrap();
         fs::write(program, b"").unwrap();
-        let new = release("0.40.26", b"x");
+        let new = release("0.99.1", b"x");
         let (go, wait) = std::sync::mpsc::channel::<()>();
         let (found, wait) = (new.clone(), Mutex::new(wait));
         u.ways.ollama = Arc::new(move || {

@@ -91,7 +91,8 @@ pub struct HelperFile {
     pub sha256: &'static str,
 }
 
-/// Measured on an M1 Max with 32 GB on 2026-12-23, with Splash 1.9.1-m1.
+/// Measured on an M1 Max with 32 GB: Qwen4 with Splash 1.9.3-m1 on 2026-12-31,
+/// Muse Glimmer with 1.9.1-m1 on 2026-12-23.
 pub static PLANS: [Plan; 2] = [
     Plan {
         key: "qwen4-35b-q3kxl",
@@ -126,8 +127,8 @@ pub static PLANS: [Plan; 2] = [
                 HelperFile { name: "model.safetensors", size: 1_750_416_504, sha256: "65247c973f2469b9766c89d3792a57f58977aef0231b0509dab86810ba5d962e" },
             ],
         },
-        // How much of a long prompt the Neural Engine reads. 1.9.1-m1 cannot
-        // work this out itself on an M1 (its issue 195).
+        // How much of a long prompt the Neural Engine reads, as measured with
+        // 1.9.1-m1, which could not work it out itself on an M1 (its issue 195).
         args: &["--ane-ffn-share", "0.54", "--ane-ffn-minimum-rows", "275"],
     },
 ];

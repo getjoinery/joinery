@@ -169,7 +169,7 @@
             "match": "qwen4*35b-a3b*",
             "tier": "capable",
             "basis": "measured",
-            "evidence": "2026-12-04 Unsloth UD-Q3_K_XL on a 32 GB M1 Max, against qwen3.6:35b-a3b on the same prompts: email_security_corpus 41 msgs 21/21 phish at score >=7 (qwen3.6 19/21), 0/20 ham at >=3; MarkAdvertisements 85 posts 49/56 ads, 0/29 false flags (qwen3.6 53/56, 2/29); 6/6 tool-call checks (qwen3.6 4/6); about 3x faster per email. Larger quants (IQ4_XS to Q5_K_M) scored no better. 2026-12-23, the same Mac with Splash 1.9.1-m1 in place of Ollama: 20/21 phish, 0/20 ham, 49/56 ads, 0/29 false flags, 5/5 tool-call checks; 9.4 s an email and 1.1 s a post.",
+            "evidence": "2026-12-04 Unsloth UD-Q3_K_XL on a 32 GB M1 Max, against qwen3.6:35b-a3b on the same prompts: email_security_corpus 41 msgs 21/21 phish at score >=7 (qwen3.6 19/21), 0/20 ham at >=3; MarkAdvertisements 85 posts 49/56 ads, 0/29 false flags (qwen3.6 53/56, 2/29); 6/6 tool-call checks (qwen3.6 4/6); about 3x faster per email. Larger quants (IQ4_XS to Q5_K_M) scored no better. 2026-12-23, the same Mac with Splash 1.9.1-m1 in place of Ollama: 20/21 phish, 0/20 ham, 49/56 ads, 0/29 false flags, 5/5 tool-call checks; 9.4 s an email and 1.1 s a post. 2026-12-31 with Splash 1.9.3-m1: 21/21 phish, 0/20 ham at >=7 (1/20 at >=3), 51/56 ads, 0/29 false flags, 15/15 tool-call checks; 12 s an email and 1.5 s a post; a 10,000-token prompt read in 11.6 s against 12.7 s with 1.9.1-m1.",
             "defaults": {
                 "temperature": 1.0,
                 "top_p": 0.95
