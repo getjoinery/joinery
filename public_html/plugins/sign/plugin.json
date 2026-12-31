@@ -1,6 +1,6 @@
 {
     "name": "Joinery Sign",
-    "version": "0.8.13",
+    "version": "0.8.14",
     "security_fixes": {
         "0.8.13": "An administrator in an account through Log in as user can no longer sign as that person, and the log and certificate name them when they send."
     },
