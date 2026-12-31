@@ -6,9 +6,10 @@
 # env: any
 # needs: [node]
 # timeout: 60
-# covers: [public_html/tests/unit/file_preview_window.mjs, public_html/assets/js/file-preview.js, public_html/tests/lib/mini_dom.mjs, public_html/plugins/mailbox/assets/mailbox_reader.js]
+# covers: [public_html/tests/unit/file_preview_window.mjs, public_html/assets/js/file-preview.js, public_html/tests/unit/text_editor_window.mjs, public_html/assets/js/text-editor.js, public_html/tests/lib/mini_dom.mjs, public_html/plugins/mailbox/assets/mailbox_reader.js]
 #
-# Runs the file preview window (assets/js/file-preview.js) under Node.
+# Runs the file preview window (assets/js/file-preview.js) and the text editor that
+# opens in its frame (assets/js/text-editor.js) under Node, each whatever the other says.
 # Shell-gate contract: exit 0 = pass, non-zero = fail.
 
 set -euo pipefail
@@ -19,4 +20,7 @@ if ! command -v node >/dev/null 2>&1; then
 	exit 1
 fi
 
-node "$HERE/file_preview_window.mjs"
+failed=0
+node "$HERE/file_preview_window.mjs" || failed=1
+node "$HERE/text_editor_window.mjs" || failed=1
+exit $failed
