@@ -47,6 +47,7 @@ require_once(PathHelper::getIncludePath('plugins/joinery_ai/includes/ModelSchema
  *   field_min       -> field >= value     (numerics)
  *   field_max       -> field <= value
  *
+ * @version 1.10 - what an administrator inside a member's account has a chat read is written down (card 446)
  * @version 1.9 - a filter equal to null finds the empty columns, one equal to false the rows that say no
  * @version 1.8 - a reader below a model's read level reads an ownerless model as the site shows it: its public
  *   rows only, with what its page holds back held back (PublicRows), and not at all where it says no such rule
@@ -230,7 +231,8 @@ class ModelQueryExecutor {
         // MailboxReadAudit): the audit needs each row's id, which rides along
         // in the query when the caller did not ask for it and is taken back
         // off before the rows are returned. An owner-scoped read is the
-        // reader's own mail and is never foreign.
+        // reader's own mail and is never foreign, unless somebody else is in
+        // their account (Log in as user).
         $mail_read = $class === 'InboundEmailMessage' && class_exists('MailReadBudget');
         // Every mail read is budgeted (an owner-scoped read of one's own mail
         // too); only a read across users is audited as foreign.
@@ -297,12 +299,12 @@ class ModelQueryExecutor {
         if ($audit_pkey !== null) {
             $uid = $ctx->actingUserId();
             $ids = array_column($rows, $audit_pkey);
-            if ($audit_foreign) {
+            if ($audit_foreign || Access::person($uid) !== $uid) {
                 // This path is scoped by the person's level, not by a mailbox
                 // viewer (a viewer built here has no session and is never
                 // all-access), so the audit is told the surface reached everything.
                 MailboxReadAudit::messages($audit_viewer ?? MailboxViewer::forUser($uid, self::actingLevel($uid)),
-                    MailboxReadAudit::SURFACE_AI_QUERY, $ids, true);
+                    MailboxReadAudit::SURFACE_AI_QUERY, $ids, $audit_foreign);
             }
             // The rows count against the acting person's read budget; a paused
             // budget surfaces as the tool's error (QueryModelTool catches it). A

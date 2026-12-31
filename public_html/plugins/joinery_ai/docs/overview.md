@@ -90,7 +90,7 @@ A recipe is a row in `rcp_recipes` with:
 
 - **mode** (`rcp_mode`) — `agent` (default) or `pipeline`. Chosen when the recipe is created and shown as static text afterwards; it swaps which of the fields below apply — see [Item pipeline recipes](#item-pipeline-recipes).
 - **prompt** — the system + user message text the LLM sees. In pipeline mode this is optional — blank means the selected job's `defaultPrompt()` runs, and the edit form displays that text rather than an empty box, with a **Customize** control that copies it into an editable field. Clearing the field back to empty returns the recipe to the job's own wording. Customizing stamps the built-in wording as it stood at that moment into `rcp_prompt_baseline` — the fork point. When a later release improves the built-in, the edit page compares the two and shows an upstream-changed notice with the current built-in, so the operator can merge or revert instead of drifting behind silently. Reverting clears the baseline; a prompt customized before the baseline existed has no fork point, so no notice is shown for it.
-- **owner** (`rcp_owner_user_id`) — the user the run executes as. `RecipeRunContext::owner_user_id` and `owner_timezone` are derived from this.
+- **owner** (`rcp_owner_user_id`) — the user the run executes as. `RecipeRunContext::owner_user_id` and `owner_timezone` are derived from this. See [Changing the owner or where results go](#changing-the-owner-or-where-results-go).
 - **allowed tools** (`rcp_allowed_tools`) — JSON array of tool names. Only listed tools are exposed to the LLM. Unknown names are silently skipped (the runner logs them to the trace). Agent mode only.
 - **allowed models** (`rcp_allowed_models`) — JSON array of class names. Drives both the schema block in the system prompt and the per-recipe gate in `query_model`. Empty array = no model reads. Agent mode only.
 - **pipeline job** (`rcp_pipeline_job`) / **source config** (`rcp_source_config`) — which registered job drives the run, and its per-recipe binding config. Pipeline mode only. Like mode, the job is chosen at creation and static afterwards: `aip_recipe_item_log` is unique on `(recipe, item_key)` and item keys are job-scoped, so repointing a saved recipe at another job would reinterpret everything it has already processed against a different namespace — the new job would read every past item as done and silently do nothing.
@@ -99,6 +99,31 @@ A recipe is a row in `rcp_recipes` with:
 - **acts on others' content** (`rcp_allow_tainted_writes`) — pipeline mode only: the owner's acknowledgment that the job reads text other people wrote and writes a fixed field from the verdict on its own. An agent-mode recipe that reads content written by other people — an allowed model with `$ai_untrusted_fields`, a web tool, or a carried workspace — needs no acknowledgment, because it does not write on its own: every mutating tool call is queued as a proposed action the owner approves or declines, exactly as in chat (`RecipeRunContext::queuesWrites()`; see [Proposed actions](#proposed-actions)). Its own workspace is the one write it keeps inline (`RecipeRunContext::OWN_STATE_TOOLS`): nothing but that recipe reads it, and it is wrapped as untrusted when it does. The edit form computes which case applies, live, from the same inputs `TaintGate::evaluate()` reads, and says so above the checkbox. A run that queued anything says how many changes are waiting in `rcr_status_note`.
 
 Recipes are configured at `/admin/joinery_ai` (dashboard) and edited at `/admin/joinery_ai/edit`. `rcp_max_iterations` is the max tool-loop iterations in agent mode and the max items processed per run (batch size) in pipeline mode; `rcp_allowed_actions` and `rcp_workspace` are agent-mode only, same as the tool/model allow-lists.
+
+### Changing the owner or where results go
+
+A recipe reads its owner's mail and acts for them, and its results can say what
+it read. So a change that gives another person's recipe a new owner, makes
+somebody else the owner of one, or sends another person's results to an email
+address other than their own is handled as giving somebody a mailbox is
+(`RecipeAccessChanges`, `includes/RecipeAccessChanges.php`):
+
+- **Asked.** The edit page comes back unsaved, says what the change does and
+  whom it concerns, and saves once the box is ticked. The tick confirms exactly
+  that change. A change that concerns only the person making it is not asked
+  about. After **Log in as user** the person making the change is the
+  administrator.
+- **Written down.** `Recipe::save()` writes an `ai_recipe_access_change` row to
+  the event log in the same transaction, whatever path the save came by. The
+  edit page lists the last 90 days.
+- **Told.** The owner before and after get the notice `ai_recipe.access_changed`,
+  by email too unless they switch that off, but for whoever made the change.
+
+The runs so far stay with the person they ran for. `RecipeRunner` puts the owner
+on the run as it starts (`rcr_owner_user_id`), and `RecipeRun::access_owner_is()`,
+the dashboard card and `get_recent_outputs` go by that; a run that names nobody
+is its recipe's owner's. What the recipe keeps between runs (`rcp_workspace`) is
+emptied, unless its owner hands the recipe over themselves.
 
 ### Scheduling
 

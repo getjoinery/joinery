@@ -250,6 +250,57 @@ SystemBase::server_initiated_write(function () use ($own) { $own->save(); });
 harness_register_row('ieg_inbound_email_mailbox_grants', 'ieg_inbound_email_mailbox_grant_id', (int)$own->key);
 $holder_svc->getThread($alias_id, $thread1);
 check(count($rows_for($vid)) === 4, 'an administrator who holds the mailbox too is a holder: no new row');
+
+// A saved draft is its author's alone, whoever else holds the mailbox.
+$draft = new InboundEmailMessage(NULL);
+$draft->set('iem_direction', 'draft');
+$draft->set('iem_iea_inbound_email_alias_id', $alias_id);
+$draft->set('iem_ied_inbound_email_domain_id', (int)$domain->key);
+$draft->set('iem_draft_author_user_id', $hid);
+$draft->set('iem_subject', 'Draft ' . $suffix);
+$draft->set('iem_body_html', '<p>Not sent yet.</p>');
+SystemBase::server_initiated_write(function () use ($draft) { $draft->save(); });
+harness_register_model('InboundEmailMessage', (int)$draft->key);
+require_once(PathHelper::getIncludePath('plugins/mailbox/logic/draft_get_logic.php'));
+$open = function () use ($draft) { return draft_get_logic(array('draft_id' => (int)$draft->key)); };
+$r = $open();
+$f = MailboxReadAudit::parseNote($rows_for($vid)[4] ?? '');
+check(($r->data['subject'] ?? '') === 'Draft ' . $suffix && ($f['surface'] ?? null) === MailboxReadAudit::SURFACE_DRAFT && ($f['ids'] ?? null) === array((int)$draft->key),
+	'the administrator opens the holder\'s draft: written down', json_encode(array($f, $r->error)));
 $session->clear_api_user();
+$session->set_api_user($hid);
+$r = $open();
+check(($r->data['subject'] ?? '') === 'Draft ' . $suffix && $rows_for($hid) === array(), 'its author opens it: no row', (string)$r->error);
+$session->clear_api_user();
+
+// A chat turn runs in a program of its own with no session; the request that
+// starts it hands over who is signed in.
+if (PluginHelper::isPluginActive('joinery_ai')) {
+	$own->permanent_delete();
+	// A member's chat reads the mail recorded as theirs, here by a model on this server.
+	$m1 = new InboundEmailMessage($id1, TRUE);
+	$m1->set('iem_sealed_owner_user_id', $hid);
+	SystemBase::server_initiated_write(function () use ($m1) { $m1->save(); });
+	$ask = function (int $person) use ($hid, $id1): string {
+		$code = 'require ' . var_export(PathHelper::getIncludePath('includes/PathHelper.php'), true) . ';'
+			. 'Access::setPerson(' . $hid . ', ' . $person . ');'
+			. '$chat = new AiConversation(NULL); $chat->set("aic_owner_user_id", ' . $hid . '); $chat->set("aic_data_access", true);'
+			. '$ctx = new ChatTurnContext($chat, ' . $hid . ', 0, ""); $ctx->setEndpointTrust("local");'
+			. 'echo count(ModelQueryExecutor::query("InboundEmailMessage", array("iem_inbound_email_message_id" => ' . $id1 . '), array(), 5, array("iem_subject"), $ctx));';
+		return (string)shell_exec(escapeshellarg(PHP_BINARY) . ' -r ' . escapeshellarg($code) . ' 2>&1');
+	};
+	$read = $ask($hid);
+	check($read === '1' && $rows_for($hid) === array(), 'the holder has their chat read a message: no row', $read);
+	$read = $ask($vid);
+	$f = MailboxReadAudit::parseNote($rows_for($vid)[5] ?? '');
+	check($read === '1' && ($f['surface'] ?? null) === MailboxReadAudit::SURFACE_AI_QUERY && ($f['ids'] ?? null) === array($id1) && $rows_for($hid) === array(),
+		'the administrator has it read one: written down under their name', $read . ' ' . json_encode($f));
+	$src = function (string $path): string { return (string)file_get_contents(PathHelper::getIncludePath('plugins/joinery_ai/' . $path)); };
+	check(strpos($src('logic/chat_send_logic.php'), 'ChatWorkerSpawner::spawn((int)$assistant_msg->key, Access::person($uid))') !== false
+		&& strpos($src('cli/run_chat_turn.php'), 'Access::setPerson($uid, (int)($argv[2] ?? 0));') !== false,
+		'the request hands that to the worker, and the worker takes it');
+} else {
+	harness_skip('joinery_ai plugin inactive: no chat to read mail through');
+}
 
 harness_finish();

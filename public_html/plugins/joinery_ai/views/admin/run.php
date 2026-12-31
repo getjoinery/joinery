@@ -5,7 +5,8 @@
  * URL: /admin/joinery_ai/run?rcr_recipe_run_id=N
  *
  * What the run did (status, times, tokens, cost) is for every admin who opens
- * the page. What it read and wrote is its owner's alone, whatever the level: a
+ * the page. What it read and wrote is for the person it ran for alone, whatever
+ * the level, and stays theirs when the recipe is given another owner: a
  * recipe reads its owner's mail, and another person's mail is opened only
  * deliberately, by a level 10 admin with a second factor, in the mail reader.
  */
@@ -163,7 +164,7 @@ if ((string)$run->get('rcr_status_note') !== '') {
 
 if (!$is_owner) {
     $page->begin_box(['title' => 'Results']);
-    echo '<p class="mb-0">What this run read and wrote is shown only to the recipe\'s owner.</p>';
+    echo '<p class="mb-0">What this run read and wrote is shown only to the person it ran for.</p>';
     $page->end_box();
 }
 

@@ -113,6 +113,7 @@ if (!isset($owner_options[$current_owner]) && $current_owner !== '') {
 }
 $formwriter->dropinput('rcp_owner_user_id', 'Owner', [
     'options' => $owner_options,
+    'helptext' => 'The recipe runs as this person: it can read what they can, mail included, and acts for them.',
 ]);
 
 // --- Mode ---
@@ -790,6 +791,7 @@ echo $advanced_delivery_html;
 echo $advanced_limits_html;
 echo '</div>';
 
+RecipeAccessChanges::renderQuestion($formwriter, $confirm_change ?? null);
 $formwriter->submitbutton('btn_submit', $is_new ? 'Create' : 'Save');
 
 if (!$is_new) {
@@ -801,6 +803,18 @@ if (!$is_new) {
 }
 
 echo $formwriter->end_form();
+
+$access_changes = RecipeAccessChanges::forRecipe((int)$recipe->key);
+if ($access_changes) {
+    echo '<h3>Changes to who this recipe runs as and where its results go</h3>'
+        . '<p class="jy-muted">The last ' . RecipeAccessChanges::LIST_DAYS . ' days.</p>'
+        . '<table class="jy-table jy-w-full"><thead><tr><th>When</th><th>Who</th><th>What</th></tr></thead><tbody>';
+    foreach ($access_changes as $change) {
+        echo '<tr><td>' . htmlspecialchars(LibraryFunctions::convert_time($change['time'], 'UTC', $session->get_timezone(), 'M j, Y g:i a'))
+            . '</td><td>' . htmlspecialchars($change['who']) . '</td><td>' . htmlspecialchars($change['what']) . '</td></tr>';
+    }
+    echo '</tbody></table>';
+}
 
 // Inputs for the live "is this needed?" badge. Emitted from the same sources
 // TaintGate reads, so the badge cannot drift from the rule it describes.

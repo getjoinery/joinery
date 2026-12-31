@@ -4531,8 +4531,9 @@ ids={list}`: metadata only, never a subject, an address or a body. The code that
 authorized the read writes it, after the scope decision and before the content
 leaves: `getThread()` (surface `thread`), `listThreads()` (`list`, the previewed
 messages), the source, original, attachment, attachment-text, forensic and
-sender-context pages, a download started (`export`, with the count) and
-`query_model` over `InboundEmailMessage` (`ai_query`). The attachment retrieval
+sender-context pages, a saved draft opened in the composer (`draft`), a download
+started (`export`, with the count) and `query_model` over `InboundEmailMessage`
+(`ai_query`; the worker of a chat turn is told who sent it). The attachment retrieval
 helper itself never writes one: it does not authorize and unattended work calls
 it too. The reader is the person really there (`Access::person()`): an
 administrator who came into the holder's account with **Log in as user** is

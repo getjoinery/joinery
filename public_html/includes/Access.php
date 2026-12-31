@@ -43,6 +43,7 @@
  * user moved into somebody's account, the administrator, with that account named
  * in the note.
  *
+ * @version 1.5 - setPerson(): a program that goes on with a request's work names the same person (card 446)
  * @version 1.4 - person(): a row made in a Log in as user session names the administrator (card 438)
  * @version 1.3
  */
@@ -177,12 +178,28 @@ final class Access {
 		return $allowed;
 	}
 
+	/** @var array<int, int> account => who acts in it, where a program was told (setPerson()) */
+	private static $person_of = array();
+
+	/**
+	 * For a program that goes on with the work of a signed-in request, and so
+	 * has no session of its own (the worker of a chat turn): what account
+	 * $user_id does here is done by $person_id. The request hands on what
+	 * person() told it. A web request has its session to say who is there, so
+	 * it may not call this; core_api_mechanical_test.php names every caller.
+	 */
+	public static function setPerson(int $user_id, int $person_id): void {
+		if (PHP_SAPI !== 'cli') throw new LogicException('Access::setPerson() is for a program a request starts, never for the request.');
+		if ($user_id > 0 && $person_id > 0) self::$person_of[$user_id] = $person_id;
+	}
+
 	/**
 	 * Whom a record of what account $user_id did names: the administrator who is
 	 * really there, when that is this request's account and they came into it
 	 * with Log in as user; else $user_id itself.
 	 */
 	public static function person(int $user_id): int {
+		if (isset(self::$person_of[$user_id])) return self::$person_of[$user_id];
 		$session = SessionControl::get_instance();
 		if ($user_id <= 0 || (int)$session->get_user_id() !== $user_id) return $user_id;
 		return (int)$session->get_user_id(TRUE) ?: $user_id;

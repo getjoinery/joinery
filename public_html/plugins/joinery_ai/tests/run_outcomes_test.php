@@ -29,6 +29,7 @@ if (php_sapi_name() !== 'cli') { echo "This test must be run from the command li
 
 require_once(__DIR__ . '/../../../tests/lib/harness.php');
 require_once(__DIR__ . '/../../../tests/lib/llm_fixtures.php');
+require_once(__DIR__ . '/fixtures/stand_in_ai.php');
 harness_boot();
 require_once(PathHelper::getIncludePath('plugins/joinery_ai/tasks/RecipeDispatcher.php'));
 harness_test_mode();
@@ -37,37 +38,7 @@ $db = DbConnector::get_instance()->get_db_link();
 // ---------------------------------------------------------------------------
 // The stand-in model server and a catalog that knows only it.
 
-$sock = stream_socket_server('tcp://127.0.0.1:0');
-$port = (int)substr(strrchr(stream_socket_get_name($sock, false), ':'), 1);
-fclose($sock);
-$server = proc_open(array(PHP_BINARY, '-S', '127.0.0.1:' . $port, __DIR__ . '/fixtures/stand_in_model.php'),
-	array(0 => array('file', '/dev/null', 'r'), 1 => array('file', '/dev/null', 'w'), 2 => array('file', '/dev/null', 'w')), $pipes);
-harness_defer(function () use ($server) { proc_terminate($server); proc_close($server); });
-for ($i = 0; $i < 50 && !($up = @fsockopen('127.0.0.1', $port, $en, $es, 0.2)); $i++) usleep(100000);
-if ($up) fclose($up);
-
-/** Serve these stand-in models and no others, so there is no sibling to fall over to. */
-function ro_catalog(array $ids, string $trust = 'cloud'): void {
-	global $port;
-	static $previous = null;
-	$dir = harness_scratch_dir('run_outcomes_catalog');
-	file_put_contents($dir . '/ai_endpoints.json', json_encode(array('endpoints' => array(array(
-		'key' => 'standin', 'label' => 'Stand-in', 'dialect' => 'openai', 'base_url' => "http://127.0.0.1:$port/v1",
-		'api_key_setting' => null, 'trust' => $trust, 'trust_note' => 'A stand-in.',
-		'models' => array_map(function (string $id): array {
-			return array('id' => $id, 'label' => 'Stand-in ' . $id, 'tier' => 'capable', 'thinking' => 'none', 'tools' => true,
-				'context' => 32768, 'max_output' => 4096, 'cost' => array('input' => 10, 'output' => 50));
-		}, $ids))))));
-	file_put_contents($dir . '/ai_model_reference.json', '[]');
-	$was = AiEndpointRegistry::useCatalogFiles($dir . '/ai_endpoints.json', $dir . '/ai_model_reference.json');
-	AiEndpointRegistry::clearCache();
-	if ($previous === null) {
-		$previous = $was;
-		harness_defer(function () use ($previous) {
-			AiEndpointRegistry::useCatalogFiles($previous[0] ?? null, $previous[1] ?? null);
-		});
-	}
-}
+StandInAi::serve();
 harness_set_setting_mem('joinery_ai_global_monthly_token_cap', '0');
 
 $mail = array();
@@ -127,7 +98,7 @@ try {
 	// -----------------------------------------------------------------------
 	section('A recipe whose provider stops answering part way through');
 
-	ro_catalog(array('breaks'));
+	StandInAi::catalog(array('breaks'));
 	$broken = ro_recipe((int)$owner->key, 'broken', 'breaks');
 	$run = ro_run($broken, RecipeRun::STATUS_PENDING);
 	RecipeRunner::run($run);
@@ -141,7 +112,7 @@ try {
 		'and its owner is sent the failure email', json_encode($mail));
 
 	$mail = array();
-	ro_catalog(array());
+	StandInAi::catalog(array());
 	$lost = ro_recipe((int)$owner->key, 'nomodel', '');
 	$run = ro_run($lost, RecipeRun::STATUS_PENDING);
 	RecipeRunner::run($run);
@@ -149,7 +120,7 @@ try {
 	check($run->get('rcr_status') === RecipeRun::STATUS_FAILED && count($mail) === 1,
 		'a recipe with no model to run on sends it too', $run->get('rcr_error') . ' ' . json_encode($mail));
 
-	ro_catalog(array('works'));
+	StandInAi::catalog(array('works'));
 	$fine = ro_recipe((int)$owner->key, 'fine', 'works');
 	$run = ro_run($fine, RecipeRun::STATUS_PENDING);
 	RecipeRunner::run($run);
@@ -160,7 +131,7 @@ try {
 	// -----------------------------------------------------------------------
 	section('A member\'s own copy of a shipped mail recipe');
 
-	ro_catalog(array('judges'), 'local'); // mail is read by a model on this server
+	StandInAi::catalog(array('judges'), 'local'); // mail is read by a model on this server
 	$mail = array();
 	$member = make_user('RunOutcomesMember', 0);
 	$domain = new InboundEmailDomain(NULL);
@@ -260,7 +231,7 @@ try {
 	$member->save();
 
 	// What each is told when it fails.
-	ro_catalog(array());
+	StandInAi::catalog(array());
 	$bodies = array();
 	EmailSender::$capture = function ($template, $to, $vars, $message) use (&$bodies) { $bodies[] = (string)$message->getTextBody(); return true; };
 	RecipeRunner::run(ro_run(new Recipe((int)$own->key, TRUE), RecipeRun::STATUS_PENDING));
@@ -278,7 +249,7 @@ try {
 	// -----------------------------------------------------------------------
 	section('An item whose provider stops answering on the second try');
 
-	ro_catalog(array('garbles'));
+	StandInAi::catalog(array('garbles'));
 	$judge = new class implements PipelineJobInterface {
 		public function id(): string { return 'harness_judge'; }
 		public function label(): string { return 'Harness judge'; }
@@ -310,7 +281,7 @@ try {
 	// -----------------------------------------------------------------------
 	section('A chat message whose provider stops answering part way through');
 
-	ro_catalog(array('breaks'));
+	StandInAi::catalog(array('breaks'));
 	$conversation = new AiConversation(NULL);
 	$conversation->set('aic_owner_user_id', (int)$owner->key);
 	$conversation->set('aic_security_level', AiConversation::LEVEL_STANDARD);

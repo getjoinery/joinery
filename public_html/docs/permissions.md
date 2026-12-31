@@ -90,6 +90,9 @@ The row names the person really there (`Access::person()`): in a session that
 **Log in as user** moved into somebody's account it is the administrator, and
 the note ends with `as user {id}`. A record of your own that says who did
 something asks `Access::person($user_id)` too, or `$session->get_user_id(TRUE)`.
+A program that goes on with a request's work has no session: the request hands
+it that id, and it calls `Access::setPerson($user_id, $person_id)` first, as the
+worker of a chat turn does.
 
 ## Declaring
 

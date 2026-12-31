@@ -130,6 +130,20 @@ class Recipe extends SystemBase {
         return (int)$user_id > 0 && (int)$this->access_stored('rcp_owner_user_id') === (int)$user_id;
     }
 
+    /**
+     * Whom the stored row belongs to and where it sends its results, whatever a
+     * form set on this copy since: no owner and no address for a new one.
+     *
+     * @return array{owner:int, email:string}
+     */
+    public function stored_access(): array {
+        if (!$this->key) return array('owner' => 0, 'email' => '');
+        return array(
+            'owner' => (int)$this->access_stored('rcp_owner_user_id'),
+            'email' => trim((string)$this->access_stored('rcp_delivery_email')),
+        );
+    }
+
     /** Is this a recipe a test made (tests/lib/harness.php), not one anyone uses? */
     public static function is_fixture_name(string $name): bool {
         return strncmp($name, self::FIXTURE_NAME_PREFIX, strlen(self::FIXTURE_NAME_PREFIX)) === 0;
@@ -140,6 +154,12 @@ class Recipe extends SystemBase {
      * process (harness_boot marks it with JOINERY_TEST_FAST_HASH) no recipe
      * is created or renamed into that name, or it would silently never run.
      * A row already so named saves as before.
+     *
+     * A recipe given another owner starts clean for them. The runs so far stay
+     * with the owner they ran for (rcr_owner_user_id), and what it kept between
+     * runs is emptied, unless its owner hands it over themselves. That change,
+     * and one of where its results go, is written down in the same transaction
+     * and told to the people it concerns (RecipeAccessChanges).
      */
     function save($debug = false) {
         $name = (string)$this->get('rcp_name');
@@ -155,7 +175,23 @@ class Recipe extends SystemBase {
                     . "': that name marks the test suites' own recipes, which are never scheduled.");
             }
         }
-        return parent::save($debug);
+        $change = RecipeAccessChanges::of($this);
+        $was_owner = $this->stored_access()['owner'];
+        $moves = $this->key && $was_owner > 0 && $was_owner !== (int)$this->get('rcp_owner_user_id');
+        if ($change === null && !$moves) {
+            return parent::save($debug);
+        }
+        $result = DbConnector::transaction(function () use ($debug, $change, $was_owner, $moves) {
+            if ($moves) {
+                RecipeRun::keepWithOwner((int)$this->key, $was_owner);
+                if ($change === null || $change['actor'] !== $was_owner) $this->set('rcp_workspace', null);
+            }
+            $saved = parent::save($debug);
+            if ($change !== null) RecipeAccessChanges::record((int)$this->key, $change);
+            return $saved;
+        });
+        if ($change !== null) RecipeAccessChanges::tell($this, $change);
+        return $result;
     }
 
     /**

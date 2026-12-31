@@ -7,6 +7,7 @@
  *   ceremony       the protection change's checklist and submit gating, with
  *                  the domain's current level and add-ons.
  *
+ * @version 1.3 - the passkey prompt is JoineryPasskeys.confirming(), which names the passkeys that can answer
  * @version 1.2 - an unfinished checklist holds back Save, never the checklist's own fix buttons
  * @version 1.1 - the passkey confirmation calls go through joineryApi.post
  */
@@ -234,29 +235,29 @@ if (CFG.ceremony) {
 		function api(action, body) {
 			return window.joineryApi.post(action, body || {});
 		}
-		api('passkey_stepup_options').catch(function (err) {
-			// The server could not even start a passkey ceremony (e.g.
-			// no passkeys enrolled — TOTP-only admin): hand the whole
-			// submission to the server-side redirect ceremony instead.
-			err.useServerCeremony = true;
-			throw err;
-		}).then(function (opts) {
-			return JoineryPasskeys.authenticate(opts.options);
-		}).then(function (credential) {
+		JoineryPasskeys.confirming(function () {
+			return api('passkey_stepup_options').catch(function (err) {
+				// The server could not even start a passkey ceremony (e.g.
+				// no passkeys enrolled — TOTP-only admin): hand the whole
+				// submission to the server-side redirect ceremony instead.
+				err.anotherWay = true;
+				throw err;
+			});
+		}, JoineryPasskeys.authenticate).then(function (credential) {
 			return api('passkey_stepup_verify', { credential: credential });
 		}).then(function () {
 			stepupDone = true;
 			form.submit();
 		}).catch(async function (err) {
-			if (err && err.useServerCeremony) { form.submit(); return; }
+			if (err && err.anotherWay) { form.submit(); return; }
 			stepupInFlight = false;
 			if (submit) { submit.disabled = false; submit.textContent = btnLabel; }
-			var msg = ((err && err.name) ? err.name + ': ' : '') + ((err && err.message) ? err.message : 'Passkey confirmation failed.');
+			var msg = (err && err.message) || 'Passkey confirmation failed.';
 			// A refused passkey must never dead-end the save — offer the
-			// authenticator-code ceremony as the alternate path.
+			// server's page, which also takes a code, as the other path.
 			if (window.JoineryModal && JoineryModal.confirmAsync) {
-				var useCode = await JoineryModal.confirmAsync(msg + ' You can try the passkey again, or confirm with your authenticator code instead.', { confirmLabel: 'Use authenticator code', cancelLabel: 'Try passkey again', confirmStyle: 'primary' });
-				if (useCode) { stepupDone = true; form.submit(); }
+				var another = await JoineryModal.confirmAsync(msg + ' You can also confirm another way.', { confirmLabel: 'Confirm another way', cancelLabel: 'Try passkey again', confirmStyle: 'primary' });
+				if (another) { stepupDone = true; form.submit(); }
 			}
 		});
 	});

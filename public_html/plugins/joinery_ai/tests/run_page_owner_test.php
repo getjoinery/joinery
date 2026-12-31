@@ -21,6 +21,8 @@
  */
 require_once(__DIR__ . '/../../../tests/lib/harness.php');
 require_once(__DIR__ . '/../../../tests/lib/http.php');
+require_once(__DIR__ . '/../../../tests/lib/logic.php');
+require_once(__DIR__ . '/fixtures/stand_in_ai.php');
 harness_boot();
 
 $run_id = bin2hex(random_bytes(3));
@@ -77,7 +79,7 @@ foreach (array('owner', 'other', 'staff') as $who) {
 		check($r['status'] === 200 && strpos($r['body'], '4321 in') !== false, $label . ': opens, with its tokens', (string)$r['status']);
 		check(array_values(array_intersect(array_keys($said), $shown)) === ($who === 'owner' ? array_values(array_intersect(array_keys($said), $holds)) : array()),
 			$label . ': ' . ($who === 'owner' ? 'shows what it read and wrote' : 'shows none of what it read or wrote'), implode(', ', $shown));
-		check((strpos($r['body'], 'is shown only to the recipe') !== false) === ($who !== 'owner'), $label . ': ' . ($who === 'owner' ? 'without the note' : 'and says who may see it'));
+		check((strpos($r['body'], 'is shown only to the person it ran for') !== false) === ($who !== 'owner'), $label . ': ' . ($who === 'owner' ? 'without the note' : 'and says who may see it'));
 	}
 }
 
@@ -102,13 +104,21 @@ $now = new Recipe((int)$agent->key, TRUE);
 check($r['status'] === 200 && strpos($r['body'], $note) !== false && strpos($r['body'], $kept) === false
 	&& (int)$now->get('rcp_owner_user_id') === (int)$people['owner']->key,
 	'a refused save that names oneself the owner does not show it either', $r['status'] . ', owner ' . $now->get('rcp_owner_user_id'));
+// Saved here rather than over HTTP: a save picks a model, and which AI the site has set up is its own affair.
+StandInAi::catalog(array('works'));
 foreach (array('other' => $kept, 'owner' => 'MINE-' . $run_id) as $who => $after) {
 	$name = $agent->get('rcp_name') . ' by ' . $who;
-	harness_request('POST', $edit, array('jar' => $jars[$who], 'encode' => 'form', 'body' => array('edit_primary_key_value' => (int)$agent->key,
-		'rcp_name' => $name, 'rcp_prompt' => 'Test', 'rcp_workspace' => 'MINE-' . $run_id, 'rcp_runs' => 'manual')));
+	$session = SessionControl::get_instance();
+	$session->set_api_user((int)$people[$who]->key);
+	try {
+		$saved = harness_call_logic('plugins/joinery_ai/logic/admin_edit_logic.php', 'admin_joinery_ai_edit_logic', array('edit_primary_key_value' => (int)$agent->key,
+			'rcp_name' => $name, 'rcp_prompt' => 'Test', 'rcp_workspace' => 'MINE-' . $run_id, 'rcp_runs' => 'manual'));
+	} finally {
+		$session->clear_api_user();
+	}
 	$now = new Recipe((int)$agent->key, TRUE);
 	check($now->get('rcp_name') === $name && $now->get('rcp_workspace') === $after, $who . ': a save ' . ($who === 'owner' ? 'changes it' : 'changes the rest and leaves it'),
-		$now->get('rcp_name') . ', ' . $now->get('rcp_workspace'));
+		$now->get('rcp_name') . ', ' . $now->get('rcp_workspace') . ' ' . $saved->error);
 }
 $agent = new Recipe((int)$agent->key, TRUE);
 $kept = (string)$agent->get('rcp_workspace');

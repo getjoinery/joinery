@@ -17,6 +17,7 @@
  * {draft_id, alias_id, fortress: true, sealed_ad_prefix, thread_key, sealed: {key, sealed_dek, sealed_ad_prefix, iem_*}
  * or null before its first sealed save, parts: [{id, mime_part, size_bytes, inline}]}.
  *
+ * @version 1.3 - an administrator who opens a member's draft after Log in as user is written down (MailboxReadAudit)
  * @version 1.2 - a draft that is not there any more says what became of it, with a reason code
  * @version 1.1 - the Fortress draft's sealed shape
  * @version 1.0.1
@@ -55,6 +56,7 @@ function draft_get_logic(array $input): LogicResult {
 	if (!empty($data['locked'])) {
 		return LogicResult::render(array('locked' => true));
 	}
+	MailboxReadAudit::messages($viewer, MailboxReadAudit::SURFACE_DRAFT, array($draft_id));
 	return LogicResult::render($data);
 }
 

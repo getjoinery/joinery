@@ -1,7 +1,8 @@
 {
     "name": "Joinery AI",
-    "version": "0.9.51",
+    "version": "0.9.53",
     "security_fixes": {
+        "0.9.52": "Giving another person's recipe a new owner, or sending its results to another address, is asked about first, written down and told to that person, and the runs so far stay with whom they ran for.",
         "0.9.51": "The Local AI app (0.2.16) no longer trusts the emSign certificates whose private keys leaked in October 2026: someone on the same network could pose as the site to it.",
         "0.9.49": "What a recipe run read, wrote and kept for the next run, such as mail subjects and summaries, is shown only to the recipe's owner; other admins see its status and cost.",
         "0.9.47": "A chat that holds both the site's data and text a stranger wrote asks before the AI opens a web page or searches; a recipe is refused."
@@ -167,6 +168,30 @@
         "advanced": "Advanced"
     },
     "settingsCollapsedGroups": ["advanced"],
+    "signals": {
+        "ai_recipe.access_changed": {
+            "label": "An AI recipe of yours was changed",
+            "description": "Somebody else changed who one of your AI recipes runs as, or where it sends its results, or made you the owner of one.",
+            "category": "AI",
+            "payload": {
+                "recipe_id": "Recipe id",
+                "recipe_name": "The recipe's name",
+                "who": "Who made the change",
+                "what": "What changed, in words",
+                "link": "The recipe's page, or empty for somebody it does not open for",
+                "source_user_id": "Who made the change; never told of it",
+                "recipients": "The owner before and after, but for whoever made the change"
+            },
+            "notify": {
+                "ntf_type": "system",
+                "supports_topic": false,
+                "default_email": true,
+                "title_template": "{who} changed the AI recipe {recipe_name}",
+                "body_template": "{what}",
+                "link_template": "{link}"
+            }
+        }
+    },
     "settings": [
         {
             "name": "joinery_ai_selection_policy",

@@ -5,6 +5,7 @@
  * pass them to register()/authenticate()/derive(), then POST the returned
  * object back to the matching verify action.
  *
+ * @version 1.13 - the refusal of a person who chose another way says so (anotherWay)
  * @version 1.12 - confirming(): names the passkeys and asks, for any ceremony; create() keeps a new passkey's root secret in the browser
  * @version 1.11 - stepUp() names the passkeys that can answer before the browser asks, until one has answered in this browser
  * @version 1.10 - a vault secret a key made without verifying its person is dropped at creation: unlock never gets that one
@@ -370,7 +371,8 @@ window.JoineryPasskeys = (function () {
 	 * reset, only fails there. Resolves true when the person was asked and
 	 * said go on, false when there was nothing to ask (one of these passkeys
 	 * has answered in this browser before, or another dialog is open).
-	 * Choosing another way is a refusal, as dismissing the prompt is.
+	 * Choosing another way is a refusal, as dismissing the prompt is; its
+	 * anotherWay tells a page that offers a second try that none is wanted.
 	 */
 	async function nameThem(opt) {
 		var names = opt.passkeys || [];
@@ -385,6 +387,7 @@ window.JoineryPasskeys = (function () {
 		if (go) return true;
 		var no = new Error('No passkey was used.');
 		no.name = 'NotAllowedError';
+		no.anotherWay = true;
 		throw no;
 	}
 

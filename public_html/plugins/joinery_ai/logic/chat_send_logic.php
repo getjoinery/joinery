@@ -166,7 +166,7 @@ function chat_send_logic(array $input): LogicResult {
     // A protected conversation must NOT go to the CLI worker: its unlock window
     // is bound to the web server's PHP-FPM (a separate CLI process can't see
     // the secret key to decrypt history), so it runs in-process below.
-    if (!$needs_window && ChatWorkerSpawner::spawn((int)$assistant_msg->key)) {
+    if (!$needs_window && ChatWorkerSpawner::spawn((int)$assistant_msg->key, Access::person($uid))) {
         $payload['status'] = AiConversationMessage::STATUS_RUNNING;
         return LogicResult::render($payload);
     }

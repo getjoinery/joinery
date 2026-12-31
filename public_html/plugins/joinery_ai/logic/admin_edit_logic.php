@@ -320,6 +320,13 @@ function admin_joinery_ai_edit_logic(array $input): LogicResult {
         } catch (SystemBaseException $e) {
             return LogicResult::error($e->getMessage(), ['recipe' => $recipe, 'session' => $session]);
         }
+        // Another person's recipe, or one that is to run as another person: say
+        // what the change does and save it once that is confirmed.
+        $confirm_change = RecipeAccessChanges::confirmation($recipe);
+        if ($confirm_change !== null && !RecipeAccessChanges::confirmed($input, $confirm_change)) {
+            return LogicResult::error(RecipeAccessChanges::notSavedYet(),
+                ['recipe' => $recipe, 'session' => $session, 'confirm_change' => $confirm_change]);
+        }
         $recipe->save();
 
         // CHOOSING Manually only is also a stop button: it cancels queued runs

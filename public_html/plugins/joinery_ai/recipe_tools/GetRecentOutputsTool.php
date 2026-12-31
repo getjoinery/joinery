@@ -9,7 +9,8 @@ require_once(PathHelper::getIncludePath('plugins/joinery_ai/data/recipe_runs_cla
  *
  * Lets recipes read each other — a "weekly digest of digests" pattern, or a
  * stock-research recipe checking what the news-digest recipe surfaced. Scoped
- * to the current recipe's owner so cross-user leakage is impossible.
+ * to the current recipe's owner so cross-user leakage is impossible: only
+ * recipes they own, and of those only the runs that ran for them.
  */
 class GetRecentOutputsTool implements RecipeToolInterface {
 
@@ -68,7 +69,7 @@ class GetRecentOutputsTool implements RecipeToolInterface {
 
         // Pull recent successful runs.
         $runs = new MultiRecipeRun(
-            ['recipe_id' => (int)$target_recipe->key, 'status' => RecipeRun::STATUS_SUCCESS],
+            ['recipe_id' => (int)$target_recipe->key, 'status' => RecipeRun::STATUS_SUCCESS, 'ran_as' => $ctx->actingUserId()],
             ['rcr_started_time' => 'DESC'],
             $limit
         );

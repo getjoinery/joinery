@@ -1,8 +1,9 @@
 {
     "name": "Mailbox",
     "description": "Self-hosted email: receiving, forwarding, local mailboxes, webmail reader, IMAP sync, DKIM/SRS",
-    "version": "1.0.55",
+    "version": "1.0.57",
     "security_fixes": {
+        "1.0.56": "What an administrator reads through the AI chat, or a saved draft they open, from inside a member's account is written down under the administrator's name.",
         "1.0.55": "What an administrator reads of a member's mail from inside the member's account is written down under the administrator's name.",
         "1.0.54": "The relay's web server is built with a Go release that closes known ways to slow it down.",
         "1.0.52": "The AI is told that the HTML body, headers, recipients, attachment names and AI summary of a received message are a stranger's words, not only the sender, subject and plain body.",

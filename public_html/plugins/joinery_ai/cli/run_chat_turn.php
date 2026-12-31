@@ -2,12 +2,14 @@
 /**
  * CLI worker for a single Joinery AI chat turn.
  *
- * Spawned via `php run_chat_turn.php <message_id>` by the /api/v1 chat
- * actions (ChatWorkerSpawner) so the request returns a poll handle
+ * Spawned via `php run_chat_turn.php <message_id> <person_id>` by the /api/v1
+ * chat actions (ChatWorkerSpawner) so the request returns a poll handle
  * immediately and the turn runs in its own process — the same detached-worker
  * mechanism recipe runs use. Loads the assistant placeholder row and its
  * conversation, then finalizes it in place (running → complete | failed) so the
- * client's chat_poll surfaces the result.
+ * client's chat_poll surfaces the result. The person is who was signed in when
+ * the message was sent: the chat's owner, or the administrator who came into
+ * their account with Log in as user.
  *
  * CLI-only — bails immediately if invoked over HTTP.
  */
@@ -19,7 +21,7 @@ if (php_sapi_name() !== 'cli') {
 }
 
 if ($argc < 2) {
-    fwrite(STDERR, "Usage: php run_chat_turn.php <message_id>\n");
+    fwrite(STDERR, "Usage: php run_chat_turn.php <message_id> [person_id]\n");
     exit(2);
 }
 
@@ -46,6 +48,7 @@ if (!$conversation->key) {
     exit(3);
 }
 $uid = (int)$conversation->get('aic_owner_user_id');
+Access::setPerson($uid, (int)($argv[2] ?? 0));
 
 // Long-running task; the runner has its own internal per-turn ceiling.
 set_time_limit(0);

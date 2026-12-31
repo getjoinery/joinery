@@ -38,9 +38,10 @@ function joinery_ai_dashboard_logic(array $input): LogicResult {
                     FROM rcr_recipe_runs
                     WHERE rcr_rcp_recipe_id IN ($placeholders)
                       AND rcr_status = ?
+                      AND (rcr_owner_user_id = ? OR rcr_owner_user_id IS NULL)
                       AND rcr_delete_time IS NULL
                     ORDER BY rcr_rcp_recipe_id, rcr_started_time DESC";
-            $params = array_merge($ids, [RecipeRun::STATUS_SUCCESS]);
+            $params = array_merge($ids, [RecipeRun::STATUS_SUCCESS, (int)$owner_user_id]);
             $q = $db->prepare($sql);
             $q->execute($params);
             foreach ($q->fetchAll(PDO::FETCH_ASSOC) as $row) {

@@ -14,17 +14,20 @@ class ChatWorkerSpawner {
      * Kick off run_chat_turn.php for $message_id. Returns true when a worker
      * was spawned, false when background execution isn't available (exec
      * disabled) so the caller can fall back to running the turn synchronously.
+     * $person_id is who is really signed in (Access::person()): the worker has
+     * no session, and what the turn reads is written down under their name.
      */
-    public static function spawn(int $message_id): bool {
-        return self::spawnWorker('plugins/joinery_ai/cli/run_chat_turn.php', $message_id);
+    public static function spawn(int $message_id, int $person_id): bool {
+        return self::spawnWorker('plugins/joinery_ai/cli/run_chat_turn.php', $message_id, $person_id);
     }
 
     /**
      * Kick off another turn worker of the same shape — a CLI script under the
      * tree that takes one assistant message id (the support desk's
-     * run_support_turn.php). Same detachment, same log, same fallback answer.
+     * run_support_turn.php), and a person's id when it has one. Same
+     * detachment, same log, same fallback answer.
      */
-    public static function spawnWorker(string $script_path, int $message_id): bool {
+    public static function spawnWorker(string $script_path, int $message_id, int $person_id = 0): bool {
         if (!self::canSpawn($script_path)) return false;
 
         $script = PathHelper::getIncludePath($script_path);
@@ -32,7 +35,8 @@ class ChatWorkerSpawner {
         // the recipe worker log for one AI audit trail.
         $log = PathHelper::getSiteRoot() . '/logs/joinery_ai_worker.log';
 
-        $cmd = escapeshellarg(self::phpBinary()) . ' ' . escapeshellarg($script) . ' ' . (int)$message_id;
+        $cmd = escapeshellarg(self::phpBinary()) . ' ' . escapeshellarg($script) . ' ' . $message_id
+            . ($person_id > 0 ? ' ' . $person_id : '');
         // The trailing & detaches; redirecting stdio to the log keeps an audit
         // trail without blocking. Failures inside the worker still surface via
         // the assistant row's failed status + error.

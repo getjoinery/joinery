@@ -363,6 +363,17 @@ check(count($stale) === 0,
 	'and every listed caller still needs to be',
 	$stale ? 'no longer writes: ' . implode(', ', $stale) : 'all still in use');
 
+section('Only a program that goes on with a request\'s work says who is there');
+
+// Access::setPerson() decides whose name the audit writes down.
+$said_by = array();
+foreach (tree_walk(PathHelper::getBasePath()) as $file) {
+	$rel = ltrim(str_replace(PathHelper::getBasePath(), '', $file->getPathname()), '/');
+	if ($file->getExtension() !== 'php' || preg_match('#(^|/)(tests|specs|docs)/#', $rel) || $rel === 'includes/Access.php') continue;
+	if (strpos((string)file_get_contents($file->getPathname()), 'Access::setPerson(') !== false) $said_by[] = $rel;
+}
+check($said_by === array('plugins/joinery_ai/cli/run_chat_turn.php'), 'Access::setPerson() is called by the chat worker alone', implode(', ', $said_by));
+
 section('Writes past the model check are a rule that already decided');
 
 // rule_checked_write() runs writes a rule of the caller's own has already

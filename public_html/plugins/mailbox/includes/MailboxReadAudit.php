@@ -42,6 +42,7 @@
  * the guard's threshold, so an undeclared write would throw and take the page
  * down. A failed write is logged and never breaks the read that noticed.
  *
+ * @version 1.3 - a saved draft opened in the composer is a read too (card 446)
  * @version 1.2 - an administrator in a holder's account (Log in as user) is written down (card 438)
  * @version 1.1 - messages() takes $reaches_everything for a surface the viewer does not scope (the AI query path), since a
  *                viewer built without a session is never all-access (WP3)
@@ -66,11 +67,12 @@ class MailboxReadAudit {
 	const SURFACE_FORENSIC        = 'forensic';         // the admin message page
 	const SURFACE_AI_QUERY        = 'ai_query';         // query_model over InboundEmailMessage
 	const SURFACE_SENDER_CONTEXT  = 'sender_context';   // the sender panel beside a thread
+	const SURFACE_DRAFT           = 'draft';            // a saved draft opened in the composer (draft_get)
 
 	const SURFACES = array(
 		self::SURFACE_THREAD, self::SURFACE_LIST, self::SURFACE_SOURCE, self::SURFACE_ORIGINAL,
 		self::SURFACE_ATTACHMENT, self::SURFACE_ATTACHMENT_TEXT, self::SURFACE_EXPORT,
-		self::SURFACE_FORENSIC, self::SURFACE_AI_QUERY, self::SURFACE_SENDER_CONTEXT,
+		self::SURFACE_FORENSIC, self::SURFACE_AI_QUERY, self::SURFACE_SENDER_CONTEXT, self::SURFACE_DRAFT,
 	);
 
 	/** How far back the holder's view looks. */

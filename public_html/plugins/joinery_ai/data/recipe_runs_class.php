@@ -15,6 +15,8 @@ class RecipeRun extends SystemBase {
     protected static $foreign_key_actions = array(
         // 'rcp' prefix collides: convention would resolve to RelayCloudProvision, not Recipe
         'rcr_rcp_recipe_id' => array('action' => 'permanent_delete', 'source_class' => 'Recipe'),
+        // The run holds what it read of this person's mail and records.
+        'rcr_owner_user_id' => array('action' => 'permanent_delete', 'source_table' => 'usr_users'),
     );
 
     const STATUS_PENDING    = 'pending';
@@ -36,6 +38,10 @@ class RecipeRun extends SystemBase {
     public static $field_specifications = array(
         'rcr_recipe_run_id'            => array('type'=>'int8', 'is_nullable'=>false, 'serial'=>true),
         'rcr_rcp_recipe_id'     => array('type'=>'int8', 'required'=>true),
+        // Whom it ran as: set when the run starts, and kept when the recipe is
+        // given another owner. Empty on a run that has not started, and on one
+        // whose recipe has had one owner throughout.
+        'rcr_owner_user_id'     => array('type'=>'int4'),
         'rcr_started_time'      => array('type'=>'timestamp(6)', 'default'=>'now()'),
         'rcr_completed_time'    => array('type'=>'timestamp(6)'),
         'rcr_status'            => array('type'=>'varchar(20)', 'default'=>'pending'),
@@ -110,15 +116,29 @@ class RecipeRun extends SystemBase {
     public static $seal_on_save = false;
 
     /**
-     * A run is its recipe's: whoever owns the recipe (rcp_owner_user_id) owns
-     * the run and what it read. Read through the stored recipe id.
+     * A run and what it read belong to the person it ran as. One that names
+     * nobody (rcr_owner_user_id) is its recipe's owner's, read through the
+     * stored recipe id.
      */
     public function access_owner_is($user_id): bool {
         if ((int)$user_id <= 0) return false;
+        $ran_as = (int)$this->access_stored('rcr_owner_user_id');
+        if ($ran_as > 0) return $ran_as === (int)$user_id;
         $stmt = DbConnector::get_instance()->get_db_link()->prepare(
             'SELECT rcp_owner_user_id FROM rcp_recipes WHERE rcp_recipe_id = ?');
         $stmt->execute(array((int)$this->access_stored('rcr_rcp_recipe_id')));
         return (int)$stmt->fetchColumn() === (int)$user_id;
+    }
+
+    /**
+     * The recipe is being given another owner: every run that has started stays
+     * with $owner_id, whom it ran as. One still waiting will run as the new one.
+     */
+    public static function keepWithOwner(int $recipe_id, int $owner_id): void {
+        DbConnector::get_instance()->get_db_link()->prepare(
+            'UPDATE rcr_recipe_runs SET rcr_owner_user_id = ?
+              WHERE rcr_rcp_recipe_id = ? AND rcr_owner_user_id IS NULL AND rcr_status <> ?')
+            ->execute(array($owner_id, $recipe_id, self::STATUS_PENDING));
     }
 
     /** The row DEK for this run, held for the run's duration. Never persisted. */
@@ -290,6 +310,12 @@ class MultiRecipeRun extends SystemMultiBase {
 
         if (isset($this->options['status'])) {
             $filters['rcr_status'] = [$this->options['status'], PDO::PARAM_STR];
+        }
+
+        if (isset($this->options['ran_as'])) {
+            // The runs of a recipe this person owns that are theirs: not those
+            // that ran for an owner before them (RecipeRun::access_owner_is()).
+            $filters['(rcr_owner_user_id'] = SqlCondition::bind('= ? OR rcr_owner_user_id IS NULL)', (int)$this->options['ran_as']);
         }
 
         if (isset($this->options['active'])) {

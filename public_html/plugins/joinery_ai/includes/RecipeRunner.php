@@ -58,6 +58,8 @@ class RecipeRunner {
         $recipe = null;
         try {
             $recipe = self::loadRecipe($run);
+            // What it reads is this person's, whoever owns the recipe later.
+            $run->set('rcr_owner_user_id', (int)$recipe->get('rcp_owner_user_id') ?: null);
 
             // A run that reads protected material IS protected material
             // (specs/implemented/sealed_content_egress.md § Layer 1). Decided here, before
@@ -562,13 +564,31 @@ class RecipeRunner {
 
         // Persist any set_workspace mutation back to the recipe row. Only on
         // success — failed/timeout runs leave the prior workspace untouched per
-        // spec, so the LLM doesn't poison its own state on a half-run.
+        // spec, so the LLM doesn't poison its own state on a half-run. Nor when
+        // the recipe was given another owner meanwhile: it is not theirs to read.
+        // The row is held from the look to the save, so no owner arrives between.
         if ($workspace_after !== (string)$run->contentOrNull('rcr_workspace_before')) {
-            $recipe->set('rcp_update_time', gmdate('Y-m-d H:i:s'));
-            $recipe->save();
+            DbConnector::transaction(function ($db) use ($recipe) {
+                $q = $db->prepare('SELECT rcp_owner_user_id FROM rcp_recipes WHERE rcp_recipe_id = ? FOR UPDATE');
+                $q->execute(array((int)$recipe->key));
+                if ((int)$q->fetchColumn() !== (int)$recipe->get('rcp_owner_user_id')) return;
+                $recipe->set('rcp_update_time', gmdate('Y-m-d H:i:s'));
+                $recipe->save();
+            });
         }
 
         self::sendSuccessEmailIfConfigured($recipe, $run, $text);
+    }
+
+    /**
+     * Where this run's mail goes: the address the recipe has now, so that one
+     * its owner took away while the run was going gets nothing. A recipe given
+     * to somebody else meanwhile has their address; this run keeps its own.
+     */
+    private static function deliveryAddress(Recipe $recipe): string {
+        $now = (new Recipe((int)$recipe->key, TRUE))->stored_access();
+        return $now['owner'] === (int)$recipe->get('rcp_owner_user_id')
+            ? $now['email'] : trim((string)$recipe->get('rcp_delivery_email'));
     }
 
     /**
@@ -577,7 +597,7 @@ class RecipeRunner {
      * inbox noise for recipes the user only wants to glance at via dashboard.
      */
     private static function sendSuccessEmailIfConfigured(Recipe $recipe, RecipeRun $run, string $text): void {
-        $to = trim((string)$recipe->get('rcp_delivery_email'));
+        $to = self::deliveryAddress($recipe);
         if ($to === '') return;
 
         // Mail is an unencrypted channel. A sealed run's tally is exactly the
@@ -714,7 +734,7 @@ class RecipeRunner {
             require_once(PathHelper::getIncludePath('includes/EmailSender.php'));
 
             $user = new User($owner_id, true);
-            $to = $recipe->get('rcp_delivery_email') ?: $user->get('usr_email');
+            $to = self::deliveryAddress($recipe) ?: $user->get('usr_email');
             if (!$to) return;
 
             // The run's page is the operators'. A member whose own copy of a
