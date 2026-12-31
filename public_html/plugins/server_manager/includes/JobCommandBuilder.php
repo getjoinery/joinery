@@ -7386,13 +7386,14 @@ class JobCommandBuilder {
 	 * The authorized_keys lines in $text that are safe to install: a bare public
 	 * key (type, key, optional comment) and nothing else. A line with options
 	 * (command=, from=, restrict) or anything unreadable is dropped, never
-	 * installed without its options.
+	 * installed without its options. Lines end at \r and \n alone: \R also ends
+	 * one at the byte 0x85, which is half of letters such as Å.
 	 *
 	 * @return string[]
 	 */
 	public static function root_key_lines($text) {
 		$out = [];
-		foreach (preg_split('/\R/', (string)$text) as $line) {
+		foreach (preg_split('/\r\n|\r|\n/', (string)$text) as $line) {
 			$line = trim($line);
 			if ($line !== '' && preg_match('/^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp(?:256|384|521)|sk-ssh-ed25519@openssh\.com|sk-ecdsa-sha2-nistp256@openssh\.com) [A-Za-z0-9+\/=]+(?: [A-Za-z0-9._@:+=,\/ -]{0,100})?$/', $line)) {
 				$out[$line] = $line;

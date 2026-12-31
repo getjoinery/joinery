@@ -1274,7 +1274,7 @@ class SiteCopyRunner {
 		$output = self::job_output($job);
 		if ((string)$job->get('mjb_status') !== 'completed') {
 			$err = trim((string)$job->get('mjb_error_message'));
-			$tail = trim(implode("\n", array_slice(preg_split('/\R/', $output), -6)));
+			$tail = trim(implode("\n", array_slice(preg_split('/\r\n|\r|\n/', $output), -6)));
 			self::halt($copy, 'The copy\'s install on its host failed' . ($err !== '' ? ': ' . $err : '') . ($tail !== '' ? ' (' . $tail . ')' : ''));
 			return false;
 		}

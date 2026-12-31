@@ -41,6 +41,7 @@
  * aeadEncryptGcm produce these same bytes. selfCheck() proves that against the
  * shared vectors in tests/vault/fixtures/xwing_vector.json and edge_vector.json.
  *
+ * @version 2.6 - passphraseForms(): an accented phrase opens whichever way the keyboard wrote its letters
  * @version 2.5 - a phrase is never hashed with settings outside KDF_RANGE, whatever the server names
  *   (vaultKdfParams()); the Argon2 module is loaded with its integrity hash, and asked for again after a load that failed
  * @version 2.4 - answerProof(): a vault proof (FortressProof) opened under its own scope only, answered as an HMAC
@@ -185,6 +186,18 @@ window.VaultCrypto = (function () {
 			type: window.argon2.ArgonType.Argon2id,
 		})]).finally(function () { clearTimeout(timer); });
 		return new Uint8Array(result.hash);
+	}
+
+	// The ways a typed phrase may have been written when it was set, in the order
+	// to try them. A keyboard sends an accented letter as one character or as the
+	// letter and its accent, which look the same and hash differently. A new
+	// phrase is always hashed in the first form, the composed one; the others are
+	// for phrases set as typed. A phrase without accents has one form.
+	function passphraseForms(passphrase) {
+		var typed = String(passphrase);
+		return [typed.normalize('NFC'), typed.normalize('NFD'), typed].filter(function (form, i, all) {
+			return all.indexOf(form) === i;
+		});
 	}
 
 	async function kekFromPassphrase(passphrase, saltB64, kdfParams) {
@@ -717,6 +730,7 @@ window.VaultCrypto = (function () {
 		b64decode: b64decode,
 		kekFromPrf: kekFromPrf,
 		kekFromRecoveryCode: kekFromRecoveryCode,
+		passphraseForms: passphraseForms,
 		kekFromPassphrase: kekFromPassphrase,
 		b64urlEncode: b64urlEncode,
 		b64urlDecode: b64urlDecode,

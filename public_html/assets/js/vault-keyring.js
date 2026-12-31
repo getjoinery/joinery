@@ -23,6 +23,8 @@
  * (assets/js/passkeys.js), joineryApi (assets/js/joinery-api.js), and for
  * ensureUnlocked() JoineryModal (assets/js/base.js).
  *
+ * @version 1.20 - a phrase with an accent opens from every keyboard (VaultCrypto.passphraseForms()); a new one is set
+ *   in its composed form
  * @version 1.19 - a passphrase is hashed only with settings VaultCrypto.vaultKdfParams() lets through; a browser that
  *   could not load the encryption is told to reload first
  * @version 1.18 - a right recovery code whose use could not be recorded says so, not that the code is wrong
@@ -267,7 +269,7 @@ window.VaultKeyring = (function () {
 		}
 
 		if (opts.passphrase) {
-			var ppkek = await VaultCrypto.kekFromPassphrase(opts.passphrase, opts.salt, VaultCrypto.vaultKdfParams(opts.kdfParams));
+			var ppkek = await VaultCrypto.kekFromPassphrase(VaultCrypto.passphraseForms(opts.passphrase)[0], opts.salt, VaultCrypto.vaultKdfParams(opts.kdfParams));
 			var ppblob = await VaultCrypto.wrapSecretKey(secretKeyBytes, ppkek, adFor(scope, 'passphrase'));
 			wrappings.push({ unlocker_type: 'passphrase', wrapped_secret_key: ppblob, salt: opts.salt });
 		}
@@ -328,14 +330,17 @@ window.VaultKeyring = (function () {
 	async function unlockWithPassphrase(scope, passphrase, st) {
 		st = st || await status(scope);
 		if (!st.set_up) throw new Error('Your vault is not set up.');
-		var kek = await VaultCrypto.kekFromPassphrase(passphrase, st.salt, VaultCrypto.vaultKdfParams(st.kdf_params));
 		var ad = adFor(scope, 'passphrase');
 		var pp = st.wrappings.filter(function (w) { return w.unlocker_type === 'passphrase'; });
-		for (var i = 0; i < pp.length; i++) {
-			try {
-				var secret = await VaultCrypto.unwrapSecretKey(pp[i].wrapped_secret_key, kek, ad);
-				return await provenSession(scope, secret, st.public_key);
-			} catch (e) { if (e && e.keyMismatch) throw e; /* wrong passphrase for this row - try next */ }
+		var forms = VaultCrypto.passphraseForms(passphrase);
+		for (var f = 0; f < forms.length; f++) {
+			var kek = await VaultCrypto.kekFromPassphrase(forms[f], st.salt, VaultCrypto.vaultKdfParams(st.kdf_params));
+			for (var i = 0; i < pp.length; i++) {
+				try {
+					var secret = await VaultCrypto.unwrapSecretKey(pp[i].wrapped_secret_key, kek, ad);
+					return await provenSession(scope, secret, st.public_key);
+				} catch (e) { if (e && e.keyMismatch) throw e; /* wrong passphrase for this row - try next */ }
+			}
 		}
 		throw new Error('Incorrect passphrase.');
 	}
@@ -1157,15 +1162,45 @@ window.VaultKeyring = (function () {
 			rootSession: made ? made.session : null };
 	}
 
-	// The passphrase: one Argon2id run, the account half posted, the root half
-	// kept. Resolves { res, rootSession }.
+	// A typed phrase against the root: { account, rootSession }, the account
+	// half to post and the root it opens. The root is tried here first, so it
+	// says which way the phrase was written when it was set
+	// (VaultCrypto.passphraseForms()); where it knows no form, rootSession is
+	// null and the account half is the phrase's exactly as typed.
+	async function openRootWithPhrase(rootSt, phrase) {
+		var forms = VaultCrypto.passphraseForms(phrase);
+		var asTyped = null;
+		for (var i = 0; i < forms.length; i++) {
+			var k = await VaultCrypto.passphraseKeks(forms[i], rootSt.salt, rootSt.kdf_params);
+			var rootSession = await openRoot(rootSt, k.root, 'passphrase');
+			if (rootSession) {
+				if (asTyped) asTyped.fill(0);
+				return { account: k.account, rootSession: rootSession };
+			}
+			if (forms[i] === String(phrase)) asTyped = k.account; else k.account.fill(0);
+		}
+		return { account: asTyped, rootSession: null };
+	}
+
+	// The passphrase: one Argon2id run for each way it may be written, the
+	// account half posted, the root half kept. Resolves { res, rootSession }.
 	async function passphraseUnlock(st, phrase) {
 		var rootSt = st.root || {};
 		if (!rootSt.set_up) throw new Error('Your vault is not set up for a passphrase on this account.');
-		var k = await VaultCrypto.passphraseKeks(phrase, rootSt.salt, rootSt.kdf_params);
-		var res = await api('vault_unlock_passphrase', { passphrase_kek: VaultCrypto.b64urlEncode(k.account) });
-		k.account.fill(0);
-		return { res: res, rootSession: await openRoot(rootSt, k.root, 'passphrase') };
+		var k = await openRootWithPhrase(rootSt, phrase);
+		try {
+			var res = await api('vault_unlock_passphrase', { passphrase_kek: VaultCrypto.b64urlEncode(k.account) });
+			if (res && res.success === false && k.rootSession) {
+				k.rootSession.lock();
+				k.rootSession = null;
+			}
+			return { res: res, rootSession: k.rootSession };
+		} catch (e) {
+			if (k.rootSession) k.rootSession.lock();
+			throw e;
+		} finally {
+			k.account.fill(0);
+		}
 	}
 
 	// A recovery code: the account half posted, which spends it with its root
@@ -1204,10 +1239,10 @@ window.VaultKeyring = (function () {
 		}
 		if (!rootSt.set_up) throw new Error('Unlock your vault with your passkey first: that finishes setting it up.');
 		if (method === 'passphrase') {
-			var p = await VaultCrypto.passphraseKeks(value, rootSt.salt, rootSt.kdf_params);
+			var p = await openRootWithPhrase(rootSt, value);
 			var u = { passphrase_kek: VaultCrypto.b64urlEncode(p.account) };
 			p.account.fill(0);
-			return { unlocker: u, rootSession: await openRoot(rootSt, p.root, 'passphrase') };
+			return { unlocker: u, rootSession: p.rootSession };
 		}
 		var c = await VaultCrypto.codeKeks(value, rootSt.salt);
 		var cu = { code_kek: VaultCrypto.b64urlEncode(c.account) };
@@ -1232,7 +1267,7 @@ window.VaultKeyring = (function () {
 	 * account KEK to post and the root's wrapping of the same phrase.
 	 */
 	async function passphraseEnrolment(rootSt, rootSession, phrase) {
-		var k = await VaultCrypto.passphraseKeks(phrase, rootSt.salt, rootSt.kdf_params);
+		var k = await VaultCrypto.passphraseKeks(VaultCrypto.passphraseForms(phrase)[0], rootSt.salt, rootSt.kdf_params);
 		var out = {
 			passphrase_kek: VaultCrypto.b64urlEncode(k.account),
 			root_passphrase: { unlocker_type: 'passphrase', salt: rootSt.salt,
@@ -1254,7 +1289,7 @@ window.VaultKeyring = (function () {
 		var fresh = await newRoot();
 		var set = await makeCodeSet(fresh.salt);
 		if (opts.passphrase) {
-			var k = await VaultCrypto.passphraseKeks(opts.passphrase, fresh.salt, fresh.kdfParams);
+			var k = await VaultCrypto.passphraseKeks(VaultCrypto.passphraseForms(opts.passphrase)[0], fresh.salt, fresh.kdfParams);
 			var made = await rootPayload(fresh, set, { phraseRootKek: k.root });
 			var phraseKek = VaultCrypto.b64urlEncode(k.account);
 			k.account.fill(0);
@@ -1306,9 +1341,9 @@ window.VaultKeyring = (function () {
 			return openRoot(rootSt, d.kek, 'passkey', d.credentialId);
 		}
 		if (method === 'passphrase') {
-			var p = await VaultCrypto.passphraseKeks(value, rootSt.salt, rootSt.kdf_params);
+			var p = await openRootWithPhrase(rootSt, value);
 			p.account.fill(0);
-			return openRoot(rootSt, p.root, 'passphrase');
+			return p.rootSession;
 		}
 		var c = await VaultCrypto.codeKeks(value, rootSt.salt);
 		c.account.fill(0);

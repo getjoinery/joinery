@@ -34,6 +34,10 @@ class PasskeyCeremonyException extends SystemBaseException {}
  *     key, for setting up an authenticator app and nothing else
  *     (PasskeyService::appSetupProven()); its purpose is the account.
  *
+ *   - 'totp_setup': an authenticator app is being set up from a phone app, whose
+ *     calls share no session: kept under the phone's session key instead
+ *     (TotpSetup); its purpose is the account.
+ *
  *   - 'must_verify': a passkey that can verify its person answered a sign-in
  *     without doing so: the next ceremony of that sign-in requires it.
  *

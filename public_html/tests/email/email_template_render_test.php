@@ -85,6 +85,9 @@ check(LibraryFunctions::htmlToText('<p><a href="https://example.com/buy"><img sr
 	&& LibraryFunctions::htmlToText('Hi<a href="https://example.com/x"></a>') === 'Hi', 'a link around a picture goes by its description, or its address alone');
 $blocks = LibraryFunctions::htmlToText('Your order:<table><tr><td>Tea</td><td>$3</td></tr><tr><td><div><b>Cup</b></div></td><td>$9</td></tr></table>Thanks<ul><li>One</li></ul><div><div>Bye</div></div>');
 check($blocks === "Your order:\nTea $3\nCup\n$9\n\nThanks\nOne\n\nBye", 'words beside a list, a box or a cell are not run together', json_encode($blocks));
+$foreign = "Årsmöte\nhälsar Åsa. Всё хорошо: хлеб, чай ✅ à la carte… 中央";
+check(LibraryFunctions::htmlToText('<p>' . $foreign . '</p>') === str_replace("\n", ' ', $foreign), 'letters of every language come through whole',
+	json_encode(LibraryFunctions::htmlToText('<p>' . $foreign . '</p>'), JSON_INVALID_UTF8_SUBSTITUTE | JSON_UNESCAPED_UNICODE));
 
 section('fluent compose: recipients, from, getters');
 $msg->from('from@dev.example', 'From Name')->to('rcpt@dev.example', 'Recipient');

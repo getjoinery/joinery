@@ -162,6 +162,15 @@ stored KDF params outside the range a vault can be made with
 (`VaultCrypto.vaultKdfParams()`), so a site cannot name cheap ones and guess
 the phrase from the half it is posted.
 
+A keyboard may write an accented letter as one character or as the letter and
+its accent, and the two hash differently. A phrase is set in its composed form
+(Unicode NFC), so it opens the vault from another computer whichever way that
+one writes it. Unlocking tries the composed form, the fully split form (NFD) and
+the phrase exactly as typed (`VaultCrypto.passphraseForms()`), for vaults whose
+phrase was hashed as typed. More than one Argon2id run happens only for a phrase
+with accents that does not fit the first time. The browser tries its root
+wrapping to learn which form fits and posts one account half.
+
 **Nothing is kept under a root a passphrase opens.** What opens the root opens
 every content vault under it, so a guessable phrase must never be a way in to
 end-to-end content. Two rules in `VaultClientCustody` hold that, and neither

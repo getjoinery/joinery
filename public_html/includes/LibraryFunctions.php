@@ -862,7 +862,9 @@ class LibraryFunctions {
 		$steps = array(
 			'~<!--.*?-->~s' => '',
 			'~<(style|script|head)\b[^>]*>.*?</\1\s*>~is' => '',
-			'~\s*\R\s*~' => ' ',   // a line break in the source is a space
+			// A line break in the source is a space. Not \R: without the u flag it
+			// takes the byte 0x85 for one, the second half of Å and of the Russian х.
+			'~\s*[\n\r\x0B\x0C]\s*~' => ' ',
 			'~<br\b[^>]*>\s*~i' => "\n",
 			'~</(p|h[1-6])\s*>\s*~i' => "\n\n",
 			'~</(div|tr|li|table|ul|ol)\s*>\s*~i' => "\n",

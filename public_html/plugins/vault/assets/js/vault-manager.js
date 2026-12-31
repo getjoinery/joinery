@@ -9,6 +9,7 @@
  * the encrypted entries, and wipes them in its onLock handler: every
  * plaintext lives only in this tab's memory and the lock discards it.
  *
+ * @version 2.4 - a backup's passphrase with an accent opens it from every keyboard
  * @version 2.3 - an otpauth address is read whole: its digits, period and algorithm make the code and the countdown
  * @version 2.2 - with an account vault the auto-lock select gives way to 'Locks with your vault'
  * @version 2.1 - a failed call's toast carries the "Report a problem" link (joineryApi.reportLink).
@@ -571,7 +572,7 @@
 		if (!pass) return;
 		try {
 			var salt = VaultCrypto.b64encode(VaultCrypto.randomBytes(16));
-			var kek = await VaultCrypto.kekFromPassphrase(pass, salt, VaultCrypto.DEFAULT_KDF_PARAMS);
+			var kek = await VaultCrypto.kekFromPassphrase(VaultCrypto.passphraseForms(pass)[0], salt, VaultCrypto.DEFAULT_KDF_PARAMS);
 			var payload = JSON.stringify(entries.map(function (e) { return e.record; }));
 			var blob = await VaultCrypto.encrypt(payload, kek);
 			var backup = { format: 'joinery-vault-backup', version: 1, kdf: VaultCrypto.DEFAULT_KDF_PARAMS, salt: salt, blob: blob };
@@ -625,11 +626,14 @@
 		if (data && data.format === 'joinery-vault-backup') {
 			var pass = window.prompt('Enter the passphrase for this backup file.');
 			if (!pass) throw new Error('Import cancelled.');
-			var kek = await VaultCrypto.kekFromPassphrase(pass, data.salt, data.kdf || VaultCrypto.DEFAULT_KDF_PARAMS);
-			var plain;
-			try { plain = await VaultCrypto.decrypt(data.blob, kek); }
-			catch (e) { throw new Error('Wrong passphrase for that backup.'); }
-			return JSON.parse(plain);
+			var forms = VaultCrypto.passphraseForms(pass);
+			for (var f = 0; f < forms.length; f++) {
+				var kek = await VaultCrypto.kekFromPassphrase(forms[f], data.salt, data.kdf || VaultCrypto.DEFAULT_KDF_PARAMS);
+				var plain;
+				try { plain = await VaultCrypto.decrypt(data.blob, kek); } catch (e) { continue; }
+				return JSON.parse(plain);
+			}
+			throw new Error('Wrong passphrase for that backup.');
 		}
 		if (data && Array.isArray(data.items)) {   // Bitwarden JSON export
 			return data.items.map(function (it) {

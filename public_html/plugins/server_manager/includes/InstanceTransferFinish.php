@@ -318,7 +318,7 @@ class InstanceTransferFinish {
 			return true;
 		}
 		$notes = array();
-		foreach (preg_split('/\R/', (string)$node->get('mgn_notes')) as $line) {
+		foreach (preg_split('/\r\n|\r|\n/', (string)$node->get('mgn_notes')) as $line) {
 			if (stripos($line, 'awaiting deletion') === false && stripos($line, 'Deletion withdrawn') === false) {
 				$notes[] = $line;
 			}

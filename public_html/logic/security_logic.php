@@ -63,7 +63,7 @@ function security_logic(array $input): LogicResult{
 	$page_vars['confirm_email_first'] = $user->confirm_email_first();
 	if ($page_vars['confirm_email_first'] !== null
 			&& in_array($action, array('start_enable', 'confirm_enable', 'set_recovery_email'), true)) {
-		unset($_SESSION['totp_setup_secret']);
+		TotpSetup::forget();
 		if ($session->is_api_context()) {
 			return LogicResult::error($page_vars['confirm_email_first']);
 		}
@@ -286,22 +286,27 @@ function security_logic(array $input): LogicResult{
 	}
 
 	if ($action === 'start_enable' && !$page_vars['totp_enabled']) {
-		// 20-byte secret (RFC 4226 recommendation for SHA-1) -> 32 base32
-		// chars, the industry-standard length for manual entry. The library
-		// default of 64 bytes produces a 103-char key with no practical
-		// security gain.
-		$totp = \OTPHP\TOTP::generate(null, 20);
-		$_SESSION['totp_setup_secret'] = $totp->getSecret();
+		TotpSetup::begin($user);
 		// Fall through to display the QR
 	}
 
 	if ($action === 'confirm_enable' && !$page_vars['totp_enabled']) {
-		if (empty($_SESSION['totp_setup_secret'])) {
-			$msgtxt = 'Setup expired. Please start again.';
-			$message = new DisplayMessage($msgtxt, 'Setup expired', '/\/profile\/security.*/',
-				DisplayMessage::MESSAGE_ERROR, DisplayMessage::MESSAGE_DISPLAY_IN_PAGE, 'securitybox', TRUE);
-			$session->save_message($message);
+		// Nothing to finish: the set-up's time is over, or the same request sent
+		// twice (a double tap) has just finished it.
+		$nothing_to_finish = function () use ($session, $user) {
+			list($title, $msgtxt) = (new User($user->key, TRUE))->has_totp_enabled()
+				? array('Already on', 'Your authenticator app was switched on a moment ago. If you did not see your backup codes, make new ones.')
+				: array('Setup expired', 'Setup expired. Please start again.');
+			if ($session->is_api_context()) {
+				return LogicResult::error($msgtxt);
+			}
+			$session->save_message(new DisplayMessage($msgtxt, $title, '/\/profile\/security.*/',
+				DisplayMessage::MESSAGE_ERROR, DisplayMessage::MESSAGE_DISPLAY_IN_PAGE, 'securitybox', TRUE));
 			return LogicResult::redirect('/profile/security');
+		};
+		$setup_secret = TotpSetup::pending($user);
+		if ($setup_secret === null) {
+			return $nothing_to_finish();
 		}
 
 		$submitted = isset($input['totp_code']) ? trim($input['totp_code']) : '';
@@ -313,13 +318,13 @@ function security_logic(array $input): LogicResult{
 			$session->save_message($message);
 
 			$page_vars['setup_in_progress'] = true;
-			$page_vars['secret'] = $_SESSION['totp_setup_secret'];
-			$page_vars['provisioning_uri'] = _build_totp_uri($_SESSION['totp_setup_secret'], $user, $settings);
+			$page_vars['secret'] = $setup_secret;
+			$page_vars['provisioning_uri'] = _build_totp_uri($setup_secret, $user, $settings);
 			$page_vars['qr_uri'] = _build_qr_data_uri($page_vars['provisioning_uri']);
 			return LogicResult::render($page_vars);
 		}
 
-		$candidate_totp = \OTPHP\TOTP::createFromSecret($_SESSION['totp_setup_secret']);
+		$candidate_totp = \OTPHP\TOTP::createFromSecret($setup_secret);
 		if (!$candidate_totp->verify($canonical, null, 1)) {
 			$msgtxt = 'That code did not match. Please try again.';
 			$message = new DisplayMessage($msgtxt, 'Invalid code', '/\/profile\/security.*/',
@@ -327,16 +332,18 @@ function security_logic(array $input): LogicResult{
 			$session->save_message($message);
 
 			$page_vars['setup_in_progress'] = true;
-			$page_vars['secret'] = $_SESSION['totp_setup_secret'];
-			$page_vars['provisioning_uri'] = _build_totp_uri($_SESSION['totp_setup_secret'], $user, $settings);
+			$page_vars['secret'] = $setup_secret;
+			$page_vars['provisioning_uri'] = _build_totp_uri($setup_secret, $user, $settings);
 			$page_vars['qr_uri'] = _build_qr_data_uri($page_vars['provisioning_uri']);
 			return LogicResult::render($page_vars);
 		}
 
-		// Code valid — enable 2FA on the account
-		$user->enable_totp($_SESSION['totp_setup_secret']);
+		// Code valid — enable 2FA on the account, once: the same request sent
+		// twice would replace the backup codes the first answer showed.
+		if (!TotpSetup::finish($user, $setup_secret)) {
+			return $nothing_to_finish();
+		}
 		$backup_codes = $user->generate_backup_codes();
-		unset($_SESSION['totp_setup_secret']);
 		PasskeyService::endAppSetup();
 		SecurityAlert::changed($user, 'An authenticator app was just added to your account.');
 
@@ -354,7 +361,7 @@ function security_logic(array $input): LogicResult{
 	}
 
 	if ($action === 'cancel_enable') {
-		unset($_SESSION['totp_setup_secret']);
+		TotpSetup::forget();
 		return LogicResult::redirect('/profile/security');
 	}
 
@@ -543,10 +550,11 @@ function security_logic(array $input): LogicResult{
 	}
 
 	// Default render — set up display state if a setup is currently in progress
-	if (!$page_vars['totp_enabled'] && !empty($_SESSION['totp_setup_secret']) && $page_vars['app_setup_asks'] === null) {
+	$setup_secret = !$page_vars['totp_enabled'] && $page_vars['app_setup_asks'] === null ? TotpSetup::pending($user) : null;
+	if ($setup_secret !== null) {
 		$page_vars['setup_in_progress'] = true;
-		$page_vars['secret'] = $_SESSION['totp_setup_secret'];
-		$page_vars['provisioning_uri'] = _build_totp_uri($_SESSION['totp_setup_secret'], $user, $settings);
+		$page_vars['secret'] = $setup_secret;
+		$page_vars['provisioning_uri'] = _build_totp_uri($setup_secret, $user, $settings);
 		$page_vars['qr_uri'] = _build_qr_data_uri($page_vars['provisioning_uri']);
 	}
 

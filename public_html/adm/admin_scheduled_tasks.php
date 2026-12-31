@@ -1,5 +1,5 @@
 <?php
-/** @joinery-admin class=config */
+/** @joinery-admin level=10 */
 /**
  * Scheduled Tasks Admin Page
  *

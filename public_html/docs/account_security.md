@@ -1419,7 +1419,10 @@ from Settings) renders app sessions and TOTP status natively, backed by two
   `revoke_all_app_sessions` for sessions. The enable flow's response carries
   the `provisioning_uri` (an `otpauth://` string) the native screen renders
   as a QR with `CIFilter.qrCodeGenerator` — the same value the web page's SVG
-  QR encodes.
+  QR encodes. Between the two steps the pending key is kept by `TotpSetup`: in
+  the session for a browser, under the phone's own session key for an app, whose
+  calls need not send a cookie back. There it lasts 15 minutes; after that
+  `confirm_enable` answers with an error saying to start again.
 
 Revoking the session key that made the request signs the native app out
 immediately through the client's existing 401 handling

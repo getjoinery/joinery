@@ -1910,6 +1910,8 @@ foreach (array('check_status', 'install_node') as $orphan_type) {
 section('Root keys: only a bare key is ever put on root');
 check(JobCommandBuilder::root_key_lines("ssh-rsa AAAB+/= c\nfrom=\"1.2.3.4\" ssh-rsa AAAB x\nnot a key") === array('ssh-rsa AAAB+/= c'),
 	'root_key_lines keeps bare keys only');
+check(JobCommandBuilder::root_key_lines("from=\"10.0.0.1\" ssh-rsa AAAB a \xC3\x85 ssh-rsa AAAB x\nfrom=\"10.0.0.1\" ssh-rsa AAAB \xC3\x85ssh-rsa AAAB x") === [],
+	'a letter in the comment does not cut a line in two and free the key from its options');
 
 section('verify_backup: the same links as a Prepare, plus a level, and nothing destructive');
 
