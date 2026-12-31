@@ -3,18 +3,22 @@
  * GowildSweep - keeps the list of GoWild fares, one read of Frontier's site at
  * a time. Each step reads whatever is most overdue:
  *
- *   - the list of destinations, once a day;
+ *   - the list of destinations, once a day, and at once for a new home airport;
  *   - every domestic destination, today and tomorrow (Frontier opens GoWild
  *     seats on them the day before);
  *   - every international destination, today and the ten days after it, leaving
  *     out the days its schedule says it does not fly.
  *
- * Flights back to Philadelphia are read only when somebody asks for them
+ * It does so for each home airport (homes()): one, or two when the settings
+ * name an alternate. The destinations of an airport that is home no longer go.
+ *
+ * Flights back to the home airport are read only when somebody asks for them
  * (ask_for_way_back()), once for each asking, ahead of the rest.
  *
  * It stops itself, rather than trying again, when Frontier turns it away or
  * when reads keep failing: a person starts it again.
  *
+ * @version 1.3.0 - the home airport is a setting, and there can be two
  * @version 1.2.0 - the flights back, when asked for
  * @version 1.1.0 - domestic answers kept an hour, international ones six
  * @version 1.0.0
@@ -23,8 +27,10 @@ class GowildSweep {
 	const DOMESTIC_DAYS_AHEAD = 1;
 	const INTERNATIONAL_DAYS_AHEAD = 10;
 
-	// How old an answer may get before it is read again. Together they ask for
-	// about three of the four reads a minute the task has, at the most.
+	// How old an answer may get before it is read again. For one large home
+	// airport they ask for about three of the four reads a minute the task has.
+	// Two can ask for more than there are: the most overdue still goes first,
+	// so every answer gets somewhat older than this.
 	const DOMESTIC_SECONDS = 3600;
 	const INTERNATIONAL_SECONDS = 6 * 3600;
 	// A day with no flights at all is unlikely to gain one.
@@ -40,13 +46,47 @@ class GowildSweep {
 	const FAILURES_BEFORE_STOP = 5;
 	const FAILURES_SETTING = 'gowild_flights_failures';
 
+	const HOME_SETTINGS = array('gowild_flights_home', 'gowild_flights_alternate_home');
+	const AIRPORTS_SETTING = 'gowild_flights_airports';
+
 	/** @var callable fn(string $url, ?string $variable): array, PersonaBrowserClient::read_page()'s answer */
 	private $read;
 	private int $now;
+	/** @var array[] homes() */
+	private array $homes;
 
 	public function __construct(?callable $read = null, ?int $now = null) {
 		$this->read = $read ?? array(new PersonaBrowserClient(), 'read_page');
 		$this->now = $now ?? time();
+		$this->homes = self::homes();
+	}
+
+	/** The home airports, the alternate last. @return array[] code => {city, zone} */
+	public static function homes(): array {
+		$airports = self::airports();
+		$homes = array();
+		foreach (self::HOME_SETTINGS as $name) {
+			$code = (string)Globalvars::get_instance()->get_setting($name, true, true);
+			if (preg_match('/^[A-Z]{3}$/D', $code)) {
+				$homes[$code] = $airports[$code] ?? array('city' => $code, 'zone' => GowildFrontier::EASTERN);
+			}
+		}
+		return $homes;
+	}
+
+	/** The airports that can be a home, as Frontier last listed them. @return array[] code => {city, zone} */
+	public static function airports(): array {
+		$listed = json_decode((string)Globalvars::get_instance()->get_setting(self::AIRPORTS_SETTING, true, true), true);
+		return is_array($listed) && $listed ? $listed : array('PHL' => array('city' => 'Philadelphia', 'zone' => GowildFrontier::EASTERN));
+	}
+
+	/** The same, as the settings offer them. @return string[] code => "Philadelphia (PHL)" */
+	public static function airport_choices(): array {
+		$choices = array();
+		foreach (self::airports() as $code => $airport) {
+			$choices[$code] = $airport['city'] . " ($code)";
+		}
+		return $choices;
 	}
 
 	/** One read, stored. @return array a scheduled task's result */
@@ -57,20 +97,21 @@ class GowildSweep {
 			return self::result('success', self::UP_TO_DATE);
 		}
 		$destination = $next['destination'] ?? null;
-		$code = $destination ? (string)$destination->get('gwd_code') : '';
+		$home = $destination ? $destination->home() : '';
+		$away = $destination ? $destination->airport() : '';
 		$date = $next['date'] ?? '';
 		if ($next['read'] === 'places') {
 			$what = 'the list of destinations';
 			$page = ($this->read)(GowildFrontier::places_url(), null);
 		} elseif ($next['read'] === 'schedule') {
-			$what = "the schedule for $code";
-			$page = ($this->read)(GowildFrontier::schedule_url($code), null);
+			$what = "the schedule for $home-$away";
+			$page = ($this->read)(GowildFrontier::schedule_url($home, $away), null);
 		} elseif ($next['read'] === 'back') {
-			$what = "the way back from $code on $date";
-			$page = ($this->read)(GowildFrontier::flights_url($code, $date, true), GowildFrontier::FLIGHTS_VARIABLE);
+			$what = "the way back, $away-$home, on $date";
+			$page = ($this->read)(GowildFrontier::flights_url($away, $home, $date), GowildFrontier::FLIGHTS_VARIABLE);
 		} else {
-			$what = "$code on $date";
-			$page = ($this->read)(GowildFrontier::flights_url($code, $date), GowildFrontier::FLIGHTS_VARIABLE);
+			$what = "$home-$away on $date";
+			$page = ($this->read)(GowildFrontier::flights_url($home, $away, $date), GowildFrontier::FLIGHTS_VARIABLE);
 		}
 
 		// Nothing was asked of Frontier, so nothing is counted or marked as tried.
@@ -89,13 +130,13 @@ class GowildSweep {
 				throw new GowildUnreadable((string)$page['error']);
 			}
 			if ($next['read'] === 'places') {
-				$found = $this->store_places(GowildFrontier::places($page['value'])) . ' destinations';
+				$found = $this->store_places($page['value']) . ' destinations';
 			} elseif ($next['read'] === 'schedule') {
 				$this->store_schedule($destination, GowildFrontier::schedule($page['value']));
 				$found = 'read';
 			} else {
 				$back = $next['read'] === 'back';
-				$day = GowildFrontier::flights($page['value'], $code, $date, $back);
+				$day = GowildFrontier::flights($page['value'], $back ? $away : $home, $back ? $home : $away, $date);
 				$this->store_flights($destination, $date, $day, $back);
 				$found = count($day['flights']) . ' of ' . $day['sold'] . ' flights have GoWild seats';
 			}
@@ -106,11 +147,16 @@ class GowildSweep {
 		return self::result('success', ucfirst($what) . ": $found.");
 	}
 
+	/** Today's date at a destination's home airport, now or at $at. */
+	public function today(GowildDestination $destination, ?int $at = null): string {
+		return GowildFrontier::today($at ?? $this->now, $this->homes[$destination->home()]['zone'] ?? GowildFrontier::EASTERN);
+	}
+
 	/** The days wanted for a destination, soonest first, as they are now or were at $at. */
-	public function dates(bool $international, ?int $at = null): array {
+	public function dates(GowildDestination $destination, ?int $at = null): array {
 		$dates = array();
-		$today = (int)strtotime(GowildFrontier::today($at ?? $this->now) . ' UTC');
-		for ($i = 0; $i <= ($international ? self::INTERNATIONAL_DAYS_AHEAD : self::DOMESTIC_DAYS_AHEAD); $i++) {
+		$today = (int)strtotime($this->today($destination, $at) . ' UTC');
+		for ($i = 0; $i <= ($destination->get('gwd_is_international') ? self::INTERNATIONAL_DAYS_AHEAD : self::DOMESTIC_DAYS_AHEAD); $i++) {
 			$dates[] = gmdate('Y-m-d', $today + $i * 86400);
 		}
 		return $dates;
@@ -132,8 +178,8 @@ class GowildSweep {
 		if ($this->now - $asked >= self::BACK_SECONDS) {
 			return array();
 		}
-		$from = max((string)$destination->get('gwd_back_from'), GowildFrontier::today($this->now));
-		$dates = $this->dates((bool)$destination->get('gwd_is_international'), $asked);
+		$from = max((string)$destination->get('gwd_back_from'), $this->today($destination));
+		$dates = $this->dates($destination, $asked);
 		return array_values(array_filter($dates, function ($date) use ($from) { return $date >= $from; }));
 	}
 
@@ -163,11 +209,11 @@ class GowildSweep {
 			return $back;
 		}
 
-		$listed = 0;
+		$listed = array_fill_keys(array_keys($this->homes), 0);
 		foreach ($destinations as $destination) {
-			$listed = max($listed, self::seconds($destination->get('gwd_listed_time')));
+			$listed[$destination->home()] = max($listed[$destination->home()], self::seconds($destination->get('gwd_listed_time')));
 		}
-		if ($this->now - $listed >= self::PLACES_SECONDS) {
+		if ($listed && $this->now - min($listed) >= self::PLACES_SECONDS) {
 			return array('read' => 'places');
 		}
 
@@ -175,7 +221,7 @@ class GowildSweep {
 		$best_due = 1.0;
 		foreach ($destinations as $destination) {
 			$international = (bool)$destination->get('gwd_is_international');
-			foreach ($this->dates($international) as $i => $date) {
+			foreach ($this->dates($destination) as $i => $date) {
 				if ($international && !$destination->flies_on($date)) {
 					continue;
 				}
@@ -229,20 +275,28 @@ class GowildSweep {
 		return $time ? (int)strtotime($time . ' UTC') : 0;
 	}
 
-	private function store_places(array $places): int {
-		foreach (new MultiGowildDestination() as $row) {
-			$code = (string)$row->get('gwd_code');
-			if (!isset($places[$code])) {
-				$row->permanent_delete();   // no longer sold; its checks go with it
-				continue;
+	/** @param ?string $text Frontier's list: the airports there are, and the destinations from each home */
+	private function store_places(?string $text): int {
+		Setting::put(self::AIRPORTS_SETTING, json_encode(GowildFrontier::airports($text), JSON_UNESCAPED_UNICODE));
+		foreach (array_keys($this->homes) as $home) {
+			$places = GowildFrontier::places($text, $home);
+			foreach (new MultiGowildDestination() as $row) {
+				if ($row->home() !== $home) {
+					continue;
+				}
+				$code = $row->airport();
+				if (!isset($places[$code])) {
+					$row->permanent_delete();   // no longer sold; its checks go with it
+					continue;
+				}
+				$this->store_place($row, $places[$code]);
+				unset($places[$code]);
 			}
-			$this->store_place($row, $places[$code]);
-			unset($places[$code]);
-		}
-		foreach ($places as $code => $place) {
-			$row = new GowildDestination(NULL);
-			$row->set('gwd_code', $code);
-			$this->store_place($row, $place);
+			foreach ($places as $code => $place) {
+				$row = new GowildDestination(NULL);
+				$row->set('gwd_code', "$home-$code");
+				$this->store_place($row, $place);
+			}
 		}
 		return count(new MultiGowildDestination());
 	}
@@ -311,9 +365,15 @@ class GowildSweep {
 		}
 	}
 
-	/** Days that are over. */
+	/** What came from an airport that is home no longer, and the days that are over at every home. */
 	private function prune(): void {
-		foreach (new MultiGowildCheck(array('before_date' => GowildFrontier::today($this->now))) as $check) {
+		foreach (new MultiGowildDestination() as $destination) {
+			if (!isset($this->homes[$destination->home()])) {
+				$destination->permanent_delete();   // its checks go with it
+			}
+		}
+		$days = array_map(function ($home) { return GowildFrontier::today($this->now, $home['zone']); }, $this->homes);
+		foreach ($days ? new MultiGowildCheck(array('before_date' => min($days))) : array() as $check) {
 			$check->permanent_delete();
 		}
 	}

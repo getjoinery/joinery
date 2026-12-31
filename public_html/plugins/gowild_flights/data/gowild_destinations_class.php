@@ -1,8 +1,10 @@
 <?php
 /**
- * GowildDestination - one airport Frontier sells flights to from Philadelphia,
- * and, for an international one, the days it has no flights.
+ * GowildDestination - one airport Frontier sells flights to from a home
+ * airport, and, for an international one, the days it has no flights. An
+ * airport sold to from both homes has a row for each.
  *
+ * @version 1.2.0 - more than one home airport
  * @version 1.1.0 - asking for the flights back
  * @version 1.0.0
  */
@@ -14,7 +16,8 @@ class GowildDestination extends SystemBase {
 
 	public static $field_specifications = array(
 		'gwd_gowild_destination_id' => array('type'=>'int8', 'is_nullable'=>false, 'serial'=>true, 'is_primary_key'=>true),
-		'gwd_code'             => array('type'=>'varchar(3)', 'is_nullable'=>false, 'required'=>true, 'unique'=>true),
+		// The route: the home airport and the destination, "PHL-ATL".
+		'gwd_code'             => array('type'=>'varchar(7)', 'is_nullable'=>false, 'required'=>true, 'unique'=>true),
 		'gwd_city'             => array('type'=>'varchar(100)', 'is_nullable'=>false, 'required'=>true),
 		// The state for a domestic airport, the country for any other.
 		'gwd_region'           => array('type'=>'varchar(100)', 'is_nullable'=>true),
@@ -29,6 +32,16 @@ class GowildDestination extends SystemBase {
 		'gwd_back_from'        => array('type'=>'date', 'is_nullable'=>true),
 		'gwd_create_time'      => array('type'=>'timestamp(6)', 'default'=>'now()'),
 	);
+
+	/** The home airport's code. */
+	public function home(): string {
+		return substr((string)$this->get('gwd_code'), 0, 3);
+	}
+
+	/** The destination's code. */
+	public function airport(): string {
+		return substr((string)$this->get('gwd_code'), 4);
+	}
 
 	/** False only for a day the schedule says has no flights. */
 	public function flies_on(string $date): bool {

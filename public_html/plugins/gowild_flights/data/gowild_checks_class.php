@@ -26,7 +26,7 @@ class GowildCheck extends SystemBase {
 		// Every flight Frontier sold that day, GoWild or not, and when the last one leaves.
 		'gwc_flights_sold'    => array('type'=>'int4', 'is_nullable'=>false, 'default'=>'0'),
 		'gwc_last_leaves_time' => array('type'=>'timestamp(6)', 'is_nullable'=>true),
-		// Flights back to Philadelphia, the same way; null unless asked for.
+		// Flights back to the home airport, the same way; null unless asked for.
 		'gwc_back_tried_time' => array('type'=>'timestamp(6)', 'is_nullable'=>true),
 		'gwc_back_read_time'  => array('type'=>'timestamp(6)', 'is_nullable'=>true),
 		'gwc_back_flights'    => array('type'=>'jsonb', 'is_nullable'=>true),

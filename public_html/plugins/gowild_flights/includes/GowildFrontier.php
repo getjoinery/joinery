@@ -10,36 +10,49 @@
  *
  * A reader throws GowildUnreadable when the answer is not what it expects.
  *
- * @version 1.1.0 - the flights back to Philadelphia, and when a flight lands
+ * @version 1.2.0 - from any airport, and the airports there are
+ * @version 1.1.0 - the flights back, and when a flight lands
  * @version 1.0.0
  */
 class GowildUnreadable extends RuntimeException {}
 
 class GowildFrontier {
-	const ORIGIN = 'PHL';
-	const TIME_ZONE = 'America/New_York';
 	const SITE = 'https://booking.flyfrontier.com';
 	const FLIGHTS_VARIABLE = 'FlightData';
 
 	/** Sold as domestic, with the domestic booking window: the day before. */
 	const DOMESTIC = array('US', 'PR', 'VI');
 
+	// Frontier names an airport's state and not its time zone. These are the
+	// states that are not on Eastern time, and the airports not on their state's.
+	const EASTERN = 'America/New_York';
+	const ZONES = array(
+		'America/Chicago'     => 'AL AR IA IL KS LA MN MO MS ND NE OK SD TN TX WI PNS VPS ECP',
+		'America/Denver'      => 'CO ID MT NM UT WY ELP RAP',
+		'America/Phoenix'     => 'AZ',
+		'America/Los_Angeles' => 'CA NV OR WA',
+		'America/Anchorage'   => 'AK',
+		'Pacific/Honolulu'    => 'HI',
+		'America/Puerto_Rico' => 'PR VI',
+		self::EASTERN         => 'TYS CHA TRI',
+	);
+
 	public static function places_url(): string {
 		return self::SITE . '/Resource/GetMarkets';
 	}
 
-	public static function schedule_url(string $code): string {
+	public static function schedule_url(string $from, string $to): string {
 		return self::SITE . '/Flight/RetrieveSchedule?' . http_build_query(array(
-			'calendarSelectableDays.Origin' => self::ORIGIN,
-			'calendarSelectableDays.Destination' => $code,
+			'calendarSelectableDays.Origin' => $from,
+			'calendarSelectableDays.Destination' => $to,
 		), '', '&', PHP_QUERY_RFC3986);
 	}
 
-	/** The search page itself, which a person can open to book. $back is the way to Philadelphia. */
-	public static function flights_url(string $code, string $date, bool $back = false): string {
+	/** The search page itself, which a person can open to book. */
+	public static function flights_url(string $from, string $to, string $date): string {
 		return self::SITE . '/Flight/InternalSelect?' . http_build_query(array(
-			'o1' => $back ? $code : self::ORIGIN,
-			'd1' => $back ? self::ORIGIN : $code,
+			'o1' => $from,
+			'd1' => $to,
 			'dd1' => gmdate('M d, Y', (int)strtotime($date . ' UTC')),
 			'ADT' => 1,
 			'mon' => 'true',
@@ -47,9 +60,9 @@ class GowildFrontier {
 		), '', '&', PHP_QUERY_RFC3986);
 	}
 
-	/** Today's date in Philadelphia. */
-	public static function today(int $now): string {
-		return LibraryFunctions::convert_time(gmdate('Y-m-d H:i:s', $now), 'UTC', self::TIME_ZONE, 'Y-m-d');
+	/** Today's date in a time zone. */
+	public static function today(int $now, string $zone): string {
+		return LibraryFunctions::convert_time(gmdate('Y-m-d H:i:s', $now), 'UTC', $zone, 'Y-m-d');
 	}
 
 	/** Whether an answer is Frontier turning the reader away (its bot check, or a refusal). */
@@ -59,21 +72,65 @@ class GowildFrontier {
 	}
 
 	/**
-	 * The airports sold to from Philadelphia.
+	 * The airports that can be a home: the ones flown from where the domestic
+	 * booking window holds, by city.
 	 *
-	 * @return array[] code => {city, region, international}
+	 * @return array[] code => {city, zone}
 	 */
-	public static function places(?string $text): array {
+	public static function airports(?string $text): array {
 		$data = self::json($text);
+		$known = self::details($data);
+		$airports = array();
+		foreach ((array)($data['markets'] ?? array()) as $market) {
+			$code = (string)($market['fromStation'] ?? '');
+			$place = $known[$code] ?? null;
+			if ($place === null || empty($market['toStations']) || !preg_match('/^[A-Z]{3}$/D', $code)
+					|| !in_array($place['countryCode'] ?? '', self::DOMESTIC, true)) {
+				continue;
+			}
+			$airports[$code] = array(
+				'city' => mb_substr((string)($place['stationName'] ?? $code), 0, 100),
+				'zone' => self::zone($code) ?? self::zone((string)(($place['stateCode'] ?? '') ?: $place['countryCode'])) ?? self::EASTERN,
+			);
+		}
+		if (!$airports) {
+			throw new GowildUnreadable('the list of destinations names no airport to fly from');
+		}
+		uasort($airports, function ($a, $b) { return strcasecmp($a['city'], $b['city']); });
+		return $airports;
+	}
+
+	private static function zone(string $code): ?string {
+		foreach (self::ZONES as $zone => $codes) {
+			if (in_array($code, explode(' ', $codes), true)) {
+				return $zone;
+			}
+		}
+		return null;
+	}
+
+	/** What Frontier's list says about each airport, by code. */
+	private static function details(array $data): array {
 		$known = array();
 		foreach ((array)($data['marketDetails'] ?? array()) as $place) {
 			if (is_array($place) && isset($place['stationCode'])) {
 				$known[(string)$place['stationCode']] = $place;
 			}
 		}
+		return $known;
+	}
+
+	/**
+	 * The airports sold to from one airport.
+	 *
+	 * @return array[] code => {city, region, international}
+	 */
+	public static function places(?string $text, string $from): array {
+		$data = self::json($text);
+		$known = self::details($data);
 		$places = array();
 		foreach ((array)($data['markets'] ?? array()) as $market) {
-			if (($market['fromStation'] ?? null) !== self::ORIGIN) {
+			if (($market['fromStation'] ?? null) !== $from) {
 				continue;
 			}
 			foreach ((array)($market['toStations'] ?? array()) as $code) {
@@ -92,7 +149,7 @@ class GowildFrontier {
 			}
 		}
 		if (!$places) {
-			throw new GowildUnreadable('the list of destinations has none from ' . self::ORIGIN);
+			throw new GowildUnreadable("Frontier lists no flights from $from");
 		}
 		return $places;
 	}
@@ -114,7 +171,7 @@ class GowildFrontier {
 	}
 
 	/**
-	 * One day's flights to a destination or, with $back, from it.
+	 * One day's flights from one airport to another.
 	 *
 	 * @param ?string $written FlightData as the page writes it: JSON, HTML-encoded
 	 * @return array {sold: int, last_leaves: ?int, flights: array[]}, where
@@ -122,8 +179,7 @@ class GowildFrontier {
 	 *   times; lands is null when not given), leaves_at, arrives_at, days_later, stops: codes, numbers, price, seats:
 	 *   ?int}; seats is null when Frontier gives no count.
 	 */
-	public static function flights(?string $written, string $code, string $date, bool $back = false): array {
-		list($from, $to) = $back ? array($code, self::ORIGIN) : array(self::ORIGIN, $code);
+	public static function flights(?string $written, string $from, string $to, string $date): array {
 		$data = self::json($written === null ? null : html_entity_decode($written, ENT_QUOTES | ENT_HTML5, 'UTF-8'));
 		$out = array('sold' => 0, 'last_leaves' => null, 'flights' => array());
 		$answered = false;

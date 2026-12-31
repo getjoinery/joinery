@@ -1,11 +1,13 @@
 <?php
 /**
  * GoWild Flights page logic: the stored fares, by destination, and whether the
- * checking is running. With ?to=CODE, one destination: each flight out with the
- * flights back that go with it. Reads stored rows only; the page never asks
+ * checking is running. With ?from=PHL, only the ones from that home airport.
+ * With ?route=PHL-ATL, one destination: each flight out with the flights back
+ * that go with it. Reads stored rows only; the page never asks
  * Frontier, and its buttons only leave a request for the task. Flights over the
  * price chosen at the top (setting gowild_flights_max_price) are left out.
  *
+ * @version 1.3.0 - more than one home airport
  * @version 1.2.0 - flights over a price are left out
  * @version 1.1.0 - the flights back
  * @version 1.0.0
@@ -14,8 +16,13 @@ function admin_gowild_flights_logic(array $input): LogicResult {
 	require_once(PathHelper::getIncludePath('plugins/gowild_flights/tasks/CheckGowildFlights.php'));
 	$session = SessionControl::get_instance();
 	$task = CheckGowildFlights::row();
-	$to = $input['to'] ?? '';
-	$chosen = is_string($to) && $to !== '' ? GowildDestination::GetByColumn('gwd_code', $to) : null;
+	$homes = GowildSweep::homes();
+	$from = is_string($input['from'] ?? null) && isset($homes[$input['from']]) ? $input['from'] : '';
+	$route = $input['route'] ?? '';
+	$chosen = is_string($route) && $route !== '' ? GowildDestination::GetByColumn('gwd_code', $route) : null;
+	if ($chosen !== null && !isset($homes[$chosen->home()])) {
+		$chosen = null;
+	}
 
 	if (LibraryFunctions::isFormSubmission() && ($input['action'] ?? '') === 'start') {
 		if ($task !== null && !$task->get('sct_is_active')) {
@@ -30,7 +37,8 @@ function admin_gowild_flights_logic(array $input): LogicResult {
 			array('gowild_flights_max_price' => $input['gowild_flights_max_price'] ?? ''),
 			array('page' => 'admin_gowild_flights', 'source' => 'gowild_flights')
 		), '~/plugins/gowild_flights/admin/~');
-		return LogicResult::redirect('/plugins/gowild_flights/admin/admin_gowild_flights' . ($chosen === null ? '' : '?to=' . $chosen->get('gwd_code')));
+		return LogicResult::redirect('/plugins/gowild_flights/admin/admin_gowild_flights'
+			. ($chosen !== null ? '?route=' . $chosen->get('gwd_code') : ($from !== '' ? '?from=' . $from : '')));
 	}
 
 	$now = time();
@@ -43,8 +51,8 @@ function admin_gowild_flights_logic(array $input): LogicResult {
 			return LogicResult::redirect('/plugins/gowild_flights/admin/admin_gowild_flights');
 		}
 		$out = gowild_flights_out($sweep, $chosen, $checks[$chosen->key] ?? array(), $now);
-		$sweep->ask_for_way_back($chosen, $out ? $out[0]['date'] : GowildFrontier::today($now));
-		return LogicResult::redirect('/plugins/gowild_flights/admin/admin_gowild_flights?to=' . $chosen->get('gwd_code'));
+		$sweep->ask_for_way_back($chosen, $out ? $out[0]['date'] : $sweep->today($chosen));
+		return LogicResult::redirect('/plugins/gowild_flights/admin/admin_gowild_flights?route=' . $chosen->get('gwd_code'));
 	}
 
 	$soon = array();
@@ -53,12 +61,17 @@ function admin_gowild_flights_logic(array $input): LogicResult {
 	$progress = array('domestic' => array('read' => 0, 'days' => 0), 'international' => array('read' => 0, 'days' => 0));
 	$newest = 0;
 	$hidden = 0;
+	$unlisted = $from === '' ? $homes : array($from => $homes[$from]);
 
 	foreach (new MultiGowildDestination(array(), array('gwd_city' => 'ASC')) as $destination) {
+		if (!isset($homes[$destination->home()]) || ($from !== '' && $destination->home() !== $from)) {
+			continue;
+		}
+		unset($unlisted[$destination->home()]);
 		$international = (bool)$destination->get('gwd_is_international');
 		$back = gowild_flights_way_back($sweep, $destination, $checks[$destination->key] ?? array(), $now, $max);
 		$count = &$progress[$international ? 'international' : 'domestic'];
-		foreach ($sweep->dates($international) as $date) {
+		foreach ($sweep->dates($destination) as $date) {
 			if ($international && !$destination->flies_on($date)) {
 				continue;
 			}
@@ -97,13 +110,18 @@ function admin_gowild_flights_logic(array $input): LogicResult {
 
 	return LogicResult::render(array(
 		'chosen'     => $chosen === null ? null : array(
-			'code' => (string)$chosen->get('gwd_code'),
+			'route' => (string)$chosen->get('gwd_code'),
+			'home' => $chosen->home(),
+			'code' => $chosen->airport(),
 			'city' => (string)$chosen->get('gwd_city'),
 			'international' => (bool)$chosen->get('gwd_is_international'),
 			'out' => $out,
 			'back' => $back,
 		),
 		'session'    => $session,
+		'homes'      => $homes,
+		'from'       => $from,
+		'unlisted'   => $unlisted,   // homes whose destinations are still to be read
 		'max'        => $max,
 		'hidden'     => $hidden,
 		'soon'       => gowild_flights_cheapest_first($soon),
@@ -136,7 +154,7 @@ function gowild_flights_too_dear(array $flight, int $max): bool {
 /** Every flight out to a destination that has not left yet, at any price, soonest first. @param array $checks its rows, by day */
 function gowild_flights_out(GowildSweep $sweep, GowildDestination $destination, array $checks, int $now): array {
 	$flights = array();
-	foreach ($sweep->dates((bool)$destination->get('gwd_is_international')) as $date) {
+	foreach ($sweep->dates($destination) as $date) {
 		array_push($flights, ...gowild_flights_on_day($checks[$date] ?? null, $date, $now));
 	}
 	return $flights;
@@ -208,12 +226,13 @@ function gowild_flights_go_together(array $out, array $back, bool $international
 		&& ($international || $back['leaves'] <= $out['leaves'] + 86400);
 }
 
-/** Put a flight under its destination in one of the page's lists. */
+/** Put a flight under its route in one of the page's lists. */
 function gowild_flights_add(array &$list, GowildDestination $destination, array $flight, ?array $back): void {
-	$code = (string)$destination->get('gwd_code');
-	if (!isset($list[$code])) {
-		$list[$code] = array(
-			'code' => $code,
+	$route = (string)$destination->get('gwd_code');
+	if (!isset($list[$route])) {
+		$list[$route] = array(
+			'home' => $destination->home(),
+			'code' => $destination->airport(),
 			'city' => (string)$destination->get('gwd_city'),
 			'region' => (string)$destination->get('gwd_region'),
 			'from' => $flight['price'],
@@ -222,9 +241,9 @@ function gowild_flights_add(array &$list, GowildDestination $destination, array 
 			'back' => $back,
 		);
 	}
-	$list[$code]['from'] = min($list[$code]['from'], $flight['price']);
-	$list[$code]['read'] = min($list[$code]['read'], $flight['read']);
-	$list[$code]['flights'][] = $flight;
+	$list[$route]['from'] = min($list[$route]['from'], $flight['price']);
+	$list[$route]['read'] = min($list[$route]['read'], $flight['read']);
+	$list[$route]['flights'][] = $flight;
 }
 
 /** Cheapest destination first, then by city. */
