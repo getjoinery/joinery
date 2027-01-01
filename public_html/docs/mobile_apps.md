@@ -350,6 +350,8 @@ every entry is immediately visible on both:
   doesn't own.
   An item whose `status` is `cancelled` is struck through and pale, a
   `tentative` one has a dashed outline, and the row says the word.
+  Items have the color the feed gives them, which for an entry is its
+  calendar's, and the feed leaves out calendars the member has hidden.
 - **Entry editor** (`EntryEditorSheet`) — title, date, all-day or timed,
   block-availability toggle, and the full recurrence surface (frequency,
   interval, weekly day chips, monthly same-day / ordinal-weekday, ends
@@ -375,8 +377,10 @@ level) a native item read with the vault window closed arrives with
 times and empty content. The flag is the contract: the module renders a
 locked agenda row and runs the native unlock before fetching again.
 
-Not in the module (the web calendar remains for them): `.ics` import and
-the quick-entry popover's time-prefix parsing.
+Not in the module (the web calendar remains for them): the list of calendars
+and choosing one for an entry (a new entry goes to the default calendar, an
+edited one stays where it is), `.ics` import, and the quick-entry popover's
+time-prefix parsing.
 
 ## JoineryAIChatKit (native AI chat module)
 
@@ -953,6 +957,8 @@ platforms' test suites but no client code is:
   doesn't own.
   An item whose `status` is `cancelled` is struck through and pale, a
   `tentative` one has a dashed outline, and the row says the word.
+  Items have the color the feed gives them, which for an entry is its
+  calendar's, and the feed leaves out calendars the member has hidden.
 - **Entry editor** (`EntryEditorSheet`) — title, date, all-day or timed
   (platform date/time pickers), availability blocking, and the full
   recurrence surface: frequency, interval stepper, weekly day chips
@@ -964,6 +970,10 @@ platforms' test suites but no client code is:
   (this / future / all) exactly like the web form — a "this occurrence
   only" save omits the recurrence payload so the settings stay on the
   series.
+
+Not in the module (the web calendar remains for them): the list of calendars,
+and choosing one for an entry. A new entry goes to the default calendar, an
+edited one stays where it is.
 
 Compose `testTag` values (`cal_*`) are the stable UI-test addressing:
 `cal_loading`, `cal_error`, `cal_retry`, `cal_grid`, `cal_month_title`,

@@ -51,6 +51,10 @@ class CalendarItem {
     public $entry_id = null;
     public $occurrence_date = null;
 
+    // Which of the owner's calendars a native entry is on (Calendar). With its
+    // color, for the owner only: a stranger learns neither.
+    public $calendar_id = null;
+
     // The zone the entry was written in (IANA id; native entries only). The
     // instants above are UTC regardless; this lets a viewer in another zone
     // see "9:00 AM in Los Angeles" beside their own local rendering.
@@ -67,9 +71,9 @@ class CalendarItem {
     private $color = null;
 
     const TYPE_COLORS = [
-        self::TYPE_EVENT    => '#2563eb',  // blue
-        self::TYPE_BOOKING  => '#059669',  // green
-        self::TYPE_EXTERNAL => '#9333ea',  // purple
+        self::TYPE_EVENT    => '#7e22ce',  // purple
+        self::TYPE_BOOKING  => '#15803d',  // green
+        self::TYPE_EXTERNAL => '#9333ea',  // violet
         self::TYPE_PERSONAL => '#2563eb',  // blue — the calendar's default look
     ];
 
@@ -92,8 +96,8 @@ class CalendarItem {
     }
 
     /**
-     * Return a copy reduced to the given visibility. At `busy` level the title
-     * and url are stripped so nothing leaks to a stranger — enforced here at the
+     * Return a copy reduced to the given visibility. At `busy` level the title,
+     * the url, the calendar and its color are stripped so nothing leaks to a stranger — enforced here at the
      * projection boundary, never by trusting a source to have done it.
      */
     public function atVisibility(string $visibility): CalendarItem {
@@ -106,6 +110,8 @@ class CalendarItem {
             $copy->entry_id = null;
             $copy->occurrence_date = null;
             $copy->timezone = null;
+            $copy->calendar_id = null;
+            $copy->color = null;
             $copy->visibility = self::VIS_BUSY;
             return $copy;
         }
@@ -130,6 +136,7 @@ class CalendarItem {
             'entry_id'            => $this->entry_id,
             'occurrence_date'     => $this->occurrence_date,
             'timezone'            => $this->timezone,
+            'calendar_id'         => $this->calendar_id,
             'locked'              => (bool)$this->locked,
         ];
     }

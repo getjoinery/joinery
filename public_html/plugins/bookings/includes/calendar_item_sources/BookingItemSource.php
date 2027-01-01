@@ -15,6 +15,24 @@ class BookingItemSource implements CalendarItemSource {
 		return 'bookings';
 	}
 
+	/**
+	 * Its checkbox is in the list of calendars of whoever hosts a booking type
+	 * or has a booking: a booking outlives its type.
+	 */
+	public function label(CalendarSubject $subject): ?string {
+		$host_id = $subject->getUserId();
+		if (!$host_id) {
+			return null;
+		}
+		$hosts = (new MultiBookingType(['user_id' => $host_id, 'deleted' => false]))->first()
+			|| (new MultiBooking(['user_id_booked' => $host_id, 'deleted' => false]))->first();
+		return $hosts ? 'Bookings' : null;
+	}
+
+	public static function color(): string {
+		return CalendarItem::TYPE_COLORS[CalendarItem::TYPE_BOOKING];
+	}
+
 	public function getItems(
 		CalendarSubject $subject,
 		string $start_utc,

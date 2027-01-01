@@ -7,9 +7,13 @@
  * { items: [...], timezone: <profile tz> } — the same aggregation the web
  * grid consumes (every registered CalendarItemSource, details visibility,
  * owner-only), with native items carrying entry_id / occurrence_date so a
- * client can open the right editor without parsing urls.
+ * client can open the right editor without parsing urls, and calendar_id and
+ * color for the calendar each is on.
  *
- * @version 1.0.1
+ * What the member has hidden in the list of calendars is left out here, so
+ * every client follows the checkboxes (docs/calendar.md § Several calendars).
+ *
+ * @version 1.1 - calendars and sources the member has hidden are left out
  */
 
 require_once(__DIR__ . '/../includes/PathHelper.php');
@@ -33,7 +37,7 @@ function calendar_feed_logic(array $input): LogicResult {
 	}
 	list($start, $end) = $range;
 
-	$items = CalendarItemSourceRegistry::getItems($subject, $start, $end, CalendarItem::VIS_DETAILS);
+	$items = CalendarList::shown($subject, CalendarItemSourceRegistry::getItems($subject, $start, $end, CalendarItem::VIS_DETAILS));
 	$out = array();
 	foreach ($items as $item) {
 		$out[] = $item->toArray();

@@ -30,4 +30,12 @@ interface CalendarItemSource {
     // descending order, and when two sources produce the same source_key the one
     // asked first is kept. The default is 0; a source that only echoes another
     // system's copy of something the platform owns returns a negative number.
+
+    // Optional: public function label(CalendarSubject $subject): ?string. What
+    // this source is called in the member's list of calendars, where it has a
+    // checkbox; null when it could put nothing on this member's calendar. A
+    // source without it is listed under its key.
+
+    // Optional: public static function color(): string. The one color its items
+    // have ('#rrggbb'), shown beside its checkbox.
 }

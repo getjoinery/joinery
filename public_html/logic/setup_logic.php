@@ -6,6 +6,7 @@
  * step mounts an existing ceremony or panel; this logic owns only the shell:
  * step resolution, dismissal, "not now" decisions, and the welcome save.
  *
+ * @version 2.29 - the calendar import asks which calendar; its upload checks are IcsImporter::importUpload()
  * @version 2.28 - an account that owes a new second factor after a recovery sets it up before the wizard goes on
  * @version 2.27 - leaving Joinery's email or unlinking keeps the subscription that goes on paying, for the step to say
  *                 (setup_services_left); a site already managed names the node that manages it
@@ -347,25 +348,13 @@ function setup_logic(array $input): LogicResult {
 	// action — one ceremony, two mounts).
 	$calendar_import_summary = null;
 	if ($action === 'calendar_import') {
-		require_once(PathHelper::getIncludePath('includes/calendar/IcsImporter.php'));
-		require_once(PathHelper::getIncludePath('includes/calendar/CalendarSubject.php'));
-		$tmp = (string)($_FILES['ics_file']['tmp_name'] ?? '');
-		if (empty($_FILES['ics_file']) || $tmp === '' || !is_uploaded_file($tmp)) {
-			$error = 'Choose an .ics file to import.';
-		} elseif ($_FILES['ics_file']['error'] !== UPLOAD_ERR_OK) {
-			$error = 'The file could not be uploaded. Please try again.';
-		} elseif ($_FILES['ics_file']['size'] > 5 * 1024 * 1024) {
-			$error = 'That file is too large (the limit is 5 MB).';
+		$summary = IcsImporter::importUpload($_FILES['ics_file'] ?? null, $input,
+			CalendarSubject::user((int)$viewer->key), $session->get_timezone());
+		if (isset($summary['error'])) {
+			$error = $summary['error'];
 		} else {
-			$contents = file_get_contents($tmp);
-			if ($contents === false || stripos($contents, 'BEGIN:VCALENDAR') === false) {
-				$error = 'That does not look like a calendar (.ics) file.';
-			} else {
-				$parsed = IcsImporter::parse($contents);
-				$calendar_import_summary = IcsImporter::import($parsed,
-					CalendarSubject::user((int)$viewer->key), $session->get_timezone());
-				_setup_state_changed();
-			}
+			$calendar_import_summary = $summary;
+			_setup_state_changed();
 		}
 	}
 

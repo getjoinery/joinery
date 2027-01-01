@@ -12,7 +12,9 @@
  * days, or past midnight, keeps its length whichever occurrences are edited,
  * and the form's time lists hold the times the entry has; the page of a new
  * entry says which date and person it is for. Deleting a series, or
- * the rest of one, takes the occurrences edited on their own with it.
+ * the rest of one, takes the occurrences edited on their own with it. A series
+ * that moves to another calendar takes them along, but not one that had been put
+ * on a calendar of its own.
  *
  *   php tests/calendar/entry_edit_keeps_test.php
  */
@@ -217,6 +219,35 @@ function form_page(array $get): string {
 	$_GET = array();
 	return (string)ob_get_clean();
 }
+section('Another calendar, for some occurrences or all of them');
+$subject = CalendarSubject::user((int)$user->key);
+$ids = array('main' => (int)Calendar::defaultFor($subject)->key);
+foreach (array('Work', 'Home', 'Trips') as $name) { $ids[$name] = (int)CalendarList::save($subject, 0, array('name' => $name))->key; }
+$on = function ($id) use ($ids) { return array_search((int)(new CalendarEntry((int)$id, true))->get('cal_cln_calendar_id'), $ids, true); };
+/** A Monday series on Work, its occurrence of January 13 edited and left there, that of the 20th edited and put on Home. */
+$series = function () use ($mondays, $ids): array {
+	$s = entry(array('date' => '2031-01-06', 'calendar_id' => $ids['Work'], 'recurrence' => $mondays));
+	$made = array($s);
+	foreach (array('2031-01-13' => null, '2031-01-20' => $ids['Home']) as $date => $calendar) {
+		edit($s, array('date' => $date, 'occurrence_date' => $date, 'scope' => 'this') + ($calendar ? array('calendar_id' => $calendar) : array()));
+		$made[] = newest();
+	}
+	return $made;
+};
+list($s, $with, $apart) = $series();
+check($on($s->key) === 'Work' && $on($with->key) === 'Work' && $on($apart->key) === 'Home', 'one occurrence: on the series\' calendar, or the one picked', json_encode(array($on($s->key), $on($with->key), $on($apart->key))));
+edit($s, array('date' => '2031-01-13', 'occurrence_date' => '2031-01-13', 'scope' => 'future', 'calendar_id' => $ids['Trips'], 'recurrence' => $until));
+$later = newest();
+check($on($s->key) === 'Work' && $on($later->key) === 'Trips' && $on($with->key) === 'Trips' && $on($apart->key) === 'Home',
+	'this and future: the later ones move, with an edited one that was beside them; the earlier and the one put elsewhere stay', json_encode(array($on($s->key), $on($later->key), $on($with->key), $on($apart->key))));
+list($s, $with, $apart) = $series();
+edit($s, array('date' => '2031-01-27', 'occurrence_date' => '2031-01-27', 'scope' => 'all', 'calendar_id' => $ids['Trips'], 'recurrence' => $until));
+check($on($s->key) === 'Trips' && $on($with->key) === 'Trips' && $on($apart->key) === 'Home', 'all: the same for the whole series', json_encode(array($on($s->key), $on($with->key), $on($apart->key))));
+edit($s, array('date' => '2031-01-06', 'calendar_id' => $ids['main'], 'recurrence' => $until));
+check($on($s->key) === 'main' && $on($with->key) === 'main' && $on($apart->key) === 'Home', 'and for an edit of the series itself', json_encode(array($on($s->key), $on($with->key), $on($apart->key))));
+edit($s, array('date' => '2031-01-27', 'occurrence_date' => '2031-01-27', 'scope' => 'future', 'recurrence' => $until));
+check($on(newest()->key) === 'main', 'no calendar sent: the later ones stay on the series\' own', (string)$on(newest()->key));
+
 $quarter = entry(array('date' => '2031-08-04', 'start_time' => '09:15', 'end_time' => '10:45'), '2031-08-05 10:50:00');
 $html = form_page(array('edit_entry' => $quarter->key));
 check(preg_match('~<option value="09:15:00"[^>]*selected~', $html) === 1, 'a start off the half hour is in the list, and chosen');

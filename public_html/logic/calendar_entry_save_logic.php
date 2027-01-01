@@ -21,6 +21,9 @@
  *                    minutes before start
  *   location / link / notes  optional details; each applied only when
  *                    present ('' clears). link must be an http(s) URL.
+ *   calendar_id      optional: which of the member's calendars (calendar_list).
+ *                    Left out, a new entry goes on the default and an old one
+ *                    stays where it is
  *   recurrence       null, or { type: daily|weekly|monthly|yearly,
  *                    interval, days_of_week: [0-6] (weekly) or single 0-6
  *                    (monthly by-weekday), week_of_month: 1-4|-1,
@@ -34,7 +37,8 @@
  * create works with the window closed; editing a sealed entry's content needs
  * the window, and a closed one answers an error carrying `locked: true`.
  *
- * @version 1.4.1
+ * @version 1.5.0
+ * @changelog 1.5.0 - calendar_id
  * @changelog 1.4.1 - the save is checked against the session, not a hand-built identity
  * @changelog 1.4.0 - every check and write is _calendar_save_entry() in logic/calendar_logic.php, shared with the calendar form
  * @changelog 1.3.0 - locked: editing sealed content with the window closed
@@ -71,6 +75,7 @@ function calendar_entry_save_logic(array $input): LogicResult {
 		'timezone'        => $input['timezone'] ?? '',
 		'scope'           => $input['scope'] ?? '',
 		'occurrence_date' => $input['occurrence_date'] ?? '',
+		'calendar_id'     => $input['calendar_id'] ?? '',
 		'details'         => [],
 		'recurrence'      => null,
 	];
@@ -138,6 +143,7 @@ function calendar_entry_save_logic_descriptor(): array {
 			'link'            => ['type' => 'string', 'required' => false, 'max_length' => 2048, 'label' => 'Link to join or open (http/https)'],
 			'notes'           => ['type' => 'string', 'required' => false, 'max_length' => 10000, 'label' => 'Notes (plain text)'],
 			'scope'           => ['type' => 'string', 'required' => false, 'enum' => ['this', 'future', 'all'], 'label' => 'Recurring edit scope'],
+			'calendar_id'     => ['type' => 'int',    'required' => false, 'label' => 'Which of your calendars; left out: the default for a new entry, no change for an old one'],
 			// 'recurrence' is deliberately not declared: it is a single object
 			// ({type, interval, days_of_week, ...}), and the schema's 'array'
 			// type accepts only lists — declaring it rejects every recurring

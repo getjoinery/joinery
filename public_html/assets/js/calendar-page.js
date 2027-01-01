@@ -1,10 +1,12 @@
 /*
- * /profile/calendar: import and download, the entry form dialog, occurrence
- * scope, and a protection change carried on (views/profile/calendar.php).
+ * /profile/calendar: the list of calendars, import and download, the entry form
+ * dialog, occurrence scope, and a protection change carried on
+ * (views/profile/calendar.php).
  *
  * #calendar-page-config: { tz, back_url, occurrence_date, level_remaining,
- * new_entry_date, viewer }.
+ * new_entry_date, viewer, list, colors }; list is what calendar_list answers.
  *
+ * @version 1.2 - the list of calendars, and the calendar an entry is on
  * @version 1.1 - "More options" takes what was typed along to the full form; the view popover says when an entry is cancelled or tentative
  * @version 1.0
  */
@@ -12,14 +14,219 @@
     var CAL = (window.joineryPageData && joineryPageData('calendar-page-config')) || {};
     var USER_TZ = CAL.tz;
 
+    // Something on the page failed; err, when given, may add "Report a problem".
+    var pageErr = document.getElementById('cal-page-error');
+    function showPageError(message, err){
+        pageErr.textContent = message;
+        var link = err ? joineryApi.reportLink(err) : null;
+        if (link) { pageErr.appendChild(document.createTextNode(' ')); pageErr.appendChild(link); }
+        pageErr.hidden = false;
+    }
+
+    // =========================================================================
+    // The list of calendars. drawList() is the one way it gets onto the page:
+    // from the page's data at first, then from what each change answers.
+    //
+    // Changes go out one at a time, each after the reply to the one before, and
+    // the list is drawn when the last has answered. The server takes one
+    // person's requests side by side: two boxes cleared quickly could otherwise
+    // lose one, or the older reply tick a box again.
+    // =========================================================================
+    var list = CAL.list || { calendars: [], sources: [] };
+    var listEl = document.getElementById('cal-list');
+    var rowsEl = document.getElementById('cal-list-rows');
+    var lastChange = Promise.resolve();
+    var changesOut = 0;
+
+    function changeList(action, body){
+        changesOut++;
+        var sent = lastChange.then(function(){ return joineryApi.post(action, body); });
+        var settled = function(d){
+            if (d && d.calendars) { list = d; }
+            if (--changesOut > 0) { return; }
+            drawList();
+            window.dispatchEvent(new CustomEvent('calendarentrychanged'));
+        };
+        lastChange = sent.then(settled, function(){ settled(null); });
+        return sent;
+    }
+    // An entry came, went or moved: the numbers, and a box a save ticked again.
+    function refreshList(){
+        changeList('calendar_list', {}).catch(function(){ /* the list stays as it was */ });
+    }
+    function changeFromRow(action, body){
+        pageErr.hidden = true;
+        changeList(action, body).catch(function(err){ showPageError((err && err.message) || 'That could not be saved. Please try again.', err); });
+    }
+
+    function node(tag, className, text){
+        var n = document.createElement(tag);
+        if (className) { n.className = className; }
+        if (text) { n.textContent = text; }
+        return n;
+    }
+    function listRow(name, hex, hidden, onChange){
+        var row = node('li', 'cal-list-row');
+        var label = node('label', 'cal-list-name');
+        var box = document.createElement('input');
+        box.type = 'checkbox';
+        box.checked = !hidden;
+        box.style.setProperty('--cal-color', hex);
+        box.addEventListener('change', function(){ onChange(!box.checked); });
+        label.appendChild(box);
+        label.appendChild(node('span', '', name));
+        row.appendChild(label);
+        return row;
+    }
+    function calendarRow(c){
+        var row = listRow(c.name, c.hex, c.hidden, function(hidden){ changeFromRow('calendar_save', { calendar_id: c.id, hidden: hidden }); });
+        if (c.is_default) { row.appendChild(node('span', 'cal-list-default', 'Default')); }
+        var menu = node('details', 'jy-actions-dropdown cal-list-menu');
+        var button = node('summary', '', '\u22ef');
+        button.setAttribute('aria-label', 'Actions for ' + c.name);
+        menu.appendChild(button);
+        var items = node('div', 'jy-actions-menu');
+        var item = function(text, act, className){
+            var b = node('button', className, text);
+            b.type = 'button';
+            b.addEventListener('click', act);
+            items.appendChild(b);
+        };
+        item('Edit', function(){ editCalendar(c); });
+        if (!c.is_default) { item('Make default', function(){ changeFromRow('calendar_save', { calendar_id: c.id, is_default: true }); }); }
+        item('Download (.ics)', function(){ downloadCalendar(c.id); });
+        if (!c.is_default) { item('Delete\u2026', function(){ deleteCalendar(c); }, 'jy-action-danger'); }
+        menu.appendChild(items);
+        row.appendChild(menu);
+        return row;
+    }
+    function drawList(){
+        if (!rowsEl) { return; }
+        rowsEl.textContent = '';
+        list.calendars.forEach(function(c){ rowsEl.appendChild(calendarRow(c)); });
+        list.sources.forEach(function(s){
+            rowsEl.appendChild(listRow(s.name, s.hex, s.hidden, function(hidden){ changeFromRow('calendar_source_save', { source: s.key, hidden: hidden }); }));
+        });
+        fillCalendars(importContent && importContent.querySelector('#import_into'));
+    }
+
+    // The member's calendars as the choices of a select. What is not one of them
+    // ("Choose a calendar", "New calendar") stays where it is, and so does a
+    // choice that is still there.
+    function fillCalendars(select, without){
+        if (!select) { return; }
+        var chosen = select.value;
+        var others = [];
+        Array.prototype.slice.call(select.querySelectorAll('option')).forEach(function(o){
+            if (/^\d+$/.test(o.value)) { o.parentNode.removeChild(o); } else { others.push(o); }
+        });
+        var last = others.filter(function(o){ return o.value !== ''; })[0] || null;
+        list.calendars.forEach(function(c){
+            if (c.id === without) { return; }
+            var o = node('option', '', c.name);
+            o.value = String(c.id);
+            select.insertBefore(o, last);
+        });
+        if (Array.prototype.slice.call(select.querySelectorAll('option')).some(function(o){ return o.value === chosen; })) { select.value = chosen; }
+    }
+    function defaultCalendar(){ return list.calendars.filter(function(c){ return c.is_default; })[0] || null; }
+    function calendarById(id){ return list.calendars.filter(function(c){ return String(c.id) === String(id); })[0] || null; }
+
+    // A question about the list, asked in the kit's dialog over a form drawn by
+    // the page. It stays open, and says why, when the answer is refused.
+    function askAboutList(content, label, style, body){
+        var error = content.querySelector('.cal-error');
+        var form = content.querySelector('form');
+        error.hidden = true;
+        content.hidden = false;
+        var busy = false;
+        var opened;
+        var go = function(){
+            if (busy) { return false; }
+            busy = true;
+            error.hidden = true;
+            var sent = body();
+            changeList(sent[0], sent[1]).then(function(){ busy = false; opened.dialog.close(); }, function(err){
+                busy = false;
+                error.textContent = (err && err.message) || 'That could not be saved. Please try again.';
+                error.hidden = false;
+            });
+            return false;
+        };
+        form.onsubmit = function(ev){ ev.preventDefault(); go(); };
+        opened = JoineryModal.open(content, { buttons: [{ label: 'Cancel', style: 'secondary' }, { label: label, style: style, onClick: go }] });
+    }
+
+    // The three forms the page draws for the kit's dialog. That dialog throws out
+    // what it held when anything else opens in it, so from then on a form is in
+    // the document only while it is open: look inside these, never by id.
+    var editContent = document.getElementById('cal-edit-content');
+    var deleteContent = document.getElementById('cal-delete-content');
+    var importContent = document.getElementById('cal-import-content');
+    if (editContent) {
+        editContent.querySelectorAll('[name="cal_color"]').forEach(function(radio){
+            radio.style.setProperty('--cal-color', CAL.colors[radio.value]);
+            radio.title = radio.value.charAt(0).toUpperCase() + radio.value.slice(1);
+        });
+    }
+    // c: the calendar to edit; none for a new one.
+    function editCalendar(c){
+        var name = editContent.querySelector('[name="cal_name"]');
+        var radios = Array.prototype.slice.call(editContent.querySelectorAll('[name="cal_color"]'));
+        var taken = list.calendars.map(function(o){ return o.color; });
+        var color = c ? c.color : (radios.filter(function(r){ return taken.indexOf(r.value) < 0; })[0] || radios[0]).value;
+        editContent.querySelector('#cal-edit-title').textContent = c ? 'Edit calendar' : 'New calendar';
+        name.value = c ? c.name : '';
+        radios.forEach(function(r){ r.checked = r.value === color; });
+        askAboutList(editContent, c ? 'Save' : 'Create', 'primary', function(){
+            var body = { name: name.value, color: (radios.filter(function(r){ return r.checked; })[0] || { value: color }).value };
+            if (c) { body.calendar_id = c.id; }
+            return ['calendar_save', body];
+        });
+        name.focus();
+    }
+    function deleteCalendar(c){
+        var standard = defaultCalendar();
+        if (!c.entries) {
+            JoineryModal.confirm('Delete the calendar ' + c.name + '? It has no entries.', function(){
+                // An entry added elsewhere since the page was drawn is kept: the
+                // member was not asked about it.
+                changeFromRow('calendar_delete', { calendar_id: c.id, entries: 'move', move_to: standard.id });
+            }, { confirmLabel: 'Delete' });
+            return;
+        }
+        var to = deleteContent.querySelector('[name="del_move_to"]');
+        deleteContent.querySelector('#cal-delete-title').textContent = 'Delete ' + c.name + '? It has ' + c.entries + (c.entries === 1 ? ' entry.' : ' entries.');
+        fillCalendars(to, c.id);
+        if (standard) { to.value = String(standard.id); }
+        var choices = Array.prototype.slice.call(deleteContent.querySelectorAll('[name="del_entries"]'));
+        choices.forEach(function(r){ r.checked = r.value === 'move'; });
+        askAboutList(deleteContent, 'Delete calendar', 'danger', function(){
+            var what = choices.filter(function(r){ return r.checked; })[0].value;
+            return ['calendar_delete', what === 'move' ? { calendar_id: c.id, entries: 'move', move_to: to.value } : { calendar_id: c.id, entries: 'delete' }];
+        });
+        // The form's show/hide rule listens for this, and looks its field up by id.
+        choices.filter(function(r){ return r.checked; })[0].dispatchEvent(new Event('change'));
+    }
+
+    if (listEl) {
+        document.getElementById('cal-list-new').addEventListener('click', function(){ editCalendar(null); });
+        // Beside the grid it is always open; above it, on a narrow screen, it
+        // starts closed and opens with a tap.
+        var wide = window.matchMedia ? window.matchMedia('(min-width: 900px)') : { matches: true };
+        var fitList = function(){ listEl.open = wide.matches; };
+        listEl.querySelector('summary').addEventListener('click', function(ev){ if (wide.matches) { ev.preventDefault(); } });
+        if (wide.addEventListener) { wide.addEventListener('change', fitList); }
+        fitList();
+        drawList();
+    }
+
     // =========================================================================
     // Import (.ics) — one form, two triggers: the Actions menu and the
     // first-run prompt. Delegated, so both work without per-trigger wiring.
     // JoineryModal.open() moves the node into the dialog; the reference here
     // keeps it valid across opens.
     // =========================================================================
-    var importContent = document.getElementById('cal-import-content');
-
     document.addEventListener('click', function(ev){
         var trigger = ev.target.closest ? ev.target.closest('[data-cal-import]') : null;
         if (!trigger || !importContent) { return; }
@@ -31,16 +238,16 @@
     });
 
     // =========================================================================
-    // Download (.ics) — the member's own entries as one file. A Private calendar
-    // read with the window closed answers locked: run the unlock, then ask again.
+    // Download (.ics) — the member's own entries as one file, or one calendar
+    // alone. A Private calendar read with the window closed answers locked: run
+    // the unlock, then ask again.
     // =========================================================================
     var exportBtn = document.querySelector('[data-cal-export]');
-    var exportErr = document.getElementById('cal-export-error');
-    function downloadCalendar(){
-        exportBtn.disabled = true;
-        exportErr.hidden = true;
-        joineryApi.post('calendar_export', {}).then(function(d){
-            exportBtn.disabled = false;
+    function downloadCalendar(id){
+        if (exportBtn) { exportBtn.disabled = true; }
+        pageErr.hidden = true;
+        joineryApi.post('calendar_export', id ? { calendar_id: id } : {}).then(function(d){
+            if (exportBtn) { exportBtn.disabled = false; }
             var url = URL.createObjectURL(new Blob([d.content], { type: d.content_type }));
             var a = document.createElement('a');
             a.href = url;
@@ -50,24 +257,18 @@
             a.remove();
             setTimeout(function(){ URL.revokeObjectURL(url); }, 1000);
         }).catch(function(err){
-            exportBtn.disabled = false;
+            if (exportBtn) { exportBtn.disabled = false; }
             var message = (err && err.message) || 'Your calendar could not be downloaded.';
             if (err && err.data && err.data.locked && window.JoineryVaultLock) {
                 JoineryVaultLock.unlock().then(function(ok){
-                    if (ok) { downloadCalendar(); } else { showExportError(message, null); }
+                    if (ok) { downloadCalendar(id); } else { showPageError(message, null); }
                 });
                 return;
             }
-            showExportError(message, err);
+            showPageError(message, err);
         });
     }
-    function showExportError(message, err){
-        exportErr.textContent = message;
-        var link = err ? joineryApi.reportLink(err) : null;
-        if (link) { exportErr.appendChild(document.createTextNode(' ')); exportErr.appendChild(link); }
-        exportErr.hidden = false;
-    }
-    if (exportBtn && exportErr) {
+    if (exportBtn) {
         exportBtn.addEventListener('click', function(){
             var menu = exportBtn.closest('details');
             if (menu) { menu.open = false; }
@@ -185,6 +386,8 @@
         field('entry_blocks').checked = typed.blocks;
         chooseTime(field('entry_start'), typed.start);
         chooseTime(field('entry_end'), typed.end);
+        var calendars = field('entry_calendar');
+        if (calendars && Array.prototype.slice.call(calendars.querySelectorAll('option')).some(function(o){ return o.value === typed.calendar; })) { calendars.value = typed.calendar; }
     })();
 
     // Occurrence edit: the first submit is stopped here and the question asked
@@ -365,6 +568,8 @@
         setLine('cal-popup-status', STATUS_WORDS[it.status]);
         setLine('cal-popup-zone', zoneText(it));
         setLine('cal-popup-repeats', '');
+        var on = list.calendars.length > 1 ? calendarById(it.calendar_id) : null;
+        setLine('cal-popup-calendar', on ? 'Calendar: ' + on.name : '');
         setLine('cal-popup-location', it.location || '');
         setLine('cal-popup-notes', '');
         var linkEl = document.getElementById('cal-popup-link');
@@ -401,6 +606,14 @@
         setField('entry_start', ''); setField('entry_end', '');
         setField('entry_blocks', false);
         setField('entry_location', '');
+        // Which calendar is a question only for a member with more than one.
+        var pick = form.querySelector('[name="entry_calendar"]');
+        if (pick) {
+            fillCalendars(pick);
+            var standard = defaultCalendar();
+            pick.value = standard ? String(standard.id) : '';
+            pick.parentNode.hidden = list.calendars.length < 2;
+        }
         syncAllDay();
         viewEl.hidden = true; form.hidden = false;
         editBtn.hidden = true; deleteBtn.hidden = true;
@@ -472,7 +685,8 @@
             blocks:     !!(blocksEl && blocksEl.checked),
             // Location only: link and notes live under "More options", and
             // the save action touches only the fields it is sent.
-            location:   getField('entry_location')
+            location:   getField('entry_location'),
+            calendar_id: getField('entry_calendar')
         };
         if (allDayEl && allDayEl.checked) { body.all_day = true; }
         if(parsed){
@@ -484,7 +698,7 @@
         joineryApi.post('calendar_entry_save', body)
         .then(function(){
             if(saveBtn){saveBtn.disabled=false;saveBtn.textContent='Save';}
-            closePopup(); window.dispatchEvent(new Event('calendarentrychanged'));
+            closePopup(); refreshList();
         })
         .catch(function(err){
             if(saveBtn){saveBtn.disabled=false;saveBtn.textContent='Save';}
@@ -499,7 +713,7 @@
     deleteBtn.addEventListener('click', function(){
         var it = viewed;
         if(!it || !it.entry_id) return;
-        var done = function(){ closePopup(); window.dispatchEvent(new Event('calendarentrychanged')); };
+        var done = function(){ closePopup(); refreshList(); };
         var fail = function(err){ showError(err.message||'Delete failed.', err); };
         if (it.occurrence_date) {
             var content = scopeChoice('Delete…', it.occurrence_date, true);
@@ -528,7 +742,8 @@
             start:    getField('entry_start'),
             end:      getField('entry_end'),
             location: getField('entry_location'),
-            blocks:   !!getField('entry_blocks')
+            blocks:   !!getField('entry_blocks'),
+            calendar: getField('entry_calendar')
         });
         window.location.href = '/profile/calendar?d=' + encodeURIComponent(getField('entry_date'));
     });

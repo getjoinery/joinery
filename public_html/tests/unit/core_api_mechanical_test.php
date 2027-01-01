@@ -295,6 +295,7 @@ $permitted = array(
 	'data/users_class.php'                                    => 'a password hash upgraded by check_password(), before anyone is signed in: the credential just proved is the authority',
 	'includes/ApiAuthEndpoint.php'                            => 'auth/login and device_link: the issued key and the ceremony\'s state, before anyone is signed in; the proved credential is the authority',
 	'includes/ApiLogicEndpoint.php'                           => 'the idempotency claim and outcome: the API layer\'s own bookkeeping',
+	'data/calendars_class.php' => 'an owner\'s first calendar, with the entries that name none put on it, and a default where a list lost its own: made by whatever asks for a calendar first, the calendar page included',
 	'data/drive_usage_class.php'                              => 'a user\'s Drive total recomputed from the files it counts, whoever\'s request moved them',
 	'includes/ConsentHelper.php'                              => 'a visitor\'s cookie choice recorded as a visitor event, an observation like any other',
 	'ajax/joinery_direct.php'                                 => 'a Direct delivery from another instance: its signature and nonce are the authority',

@@ -24,7 +24,9 @@
  *   - a Private calendar with the window closed is refused as locked, and
  *     downloads in full in the window;
  *   - a file from another calendar whose skipped dates, replaced occurrence and
- *     end are UTC times lands them on the dates they fall on in the series' zone.
+ *     end are UTC times lands them on the dates they fall on in the series' zone;
+ *   - one calendar alone carries its name, and an occurrence whose series is on
+ *     another calendar an id of its own.
  */
 if (php_sapi_name() !== 'cli') { echo "This test must be run from the command line.\n"; exit(1); }
 
@@ -301,5 +303,42 @@ check($s['created'] === 2 && count($rows) === 2, 'the series and its moved occur
 check($skipped === array('2026-11-09', '2026-11-16'), 'the skipped and the replaced dates are the Mondays, not the Tuesdays they are in UTC', json_encode($skipped));
 check(($rows[0]['cal_recurrence_end_date'] ?? '') === '2026-11-30' && ($rows[1]['cal_parent_entry_date'] ?? '') === '2026-11-16',
 	'the series ends on the Monday its last class falls on', json_encode($rows));
+
+// ---------------------------------------------------------------------------
+section('One calendar alone');
+
+$e = make_user('IcsExpE', 0);
+$f = make_user('IcsExpF', 0);
+exp_cleanup(array((int)$e->key, (int)$f->key));
+exp_as($e);
+$subject = CalendarSubject::user((int)$e->key);
+$work = CalendarList::save($subject, 0, array('name' => 'Work; été, 2026'));
+$home = CalendarList::save($subject, 0, array('name' => 'Home'));
+$weekly = exp_save(array('date' => '2026-11-02', 'title' => 'Standup', 'all_day' => '0', 'start_time' => '09:00', 'end_time' => '09:15', 'timezone' => 'UTC', 'calendar_id' => (int)$work->key,
+	'recurrence' => array('type' => 'weekly', 'interval' => 1, 'days_of_week' => array(1), 'ends' => 'never')));
+IcsImporter::import(IcsImporter::parse($utc_file . str_replace(array('utc-series', 'RRULE:FREQ=WEEKLY;BYDAY=MO;UNTIL=20261201T010000Z', 'Evening'), array('odd', 'RRULE:FREQ=MONTHLY;BYDAY=1MO,3MO', 'Odd'), $utc_file)),
+	$subject, 'UTC', $work);
+$db->exec('UPDATE cal_entries SET cal_cln_calendar_id = ' . (int)$home->key . " WHERE cal_title IN ('Evening class (moved)', 'Odd class (moved)') AND cal_subject_id = " . (int)$e->key);
+exp_save(array('date' => '2026-11-04', 'title' => 'Dentist', 'all_day' => '1', 'timezone' => 'UTC', 'calendar_id' => (int)$home->key));
+$alone = function ($calendar) { return harness_call_logic('logic/calendar_export_logic.php', 'calendar_export_logic', array('calendar_id' => (int)$calendar->key)); };
+$titles = function (string $ics): array { preg_match_all('/^SUMMARY:(.*)\r$/m', str_replace("\r\n ", '', $ics), $m); sort($m[1]); return $m[1]; };
+$r = $alone($work);
+$ics = (string)$r->data['content'];
+check($titles($ics) === array('Evening class', 'Odd class', 'Standup') && $r->data['count'] === 3, 'only what is on it', json_encode($titles($ics)));
+check(strpos($ics, "X-WR-CALNAME:Work\\; été\\, 2026\r\n") !== false && preg_match('/^calendar-work-été-2026-\d{4}-\d{2}-\d{2}\.ics$/u', $r->data['filename']) === 1, 'its name is in the file and in the file\'s name', $r->data['filename']);
+check(strpos($ics, 'UID:utc-series@example.test') !== false && preg_match('/EXDATE[^\r]*20261116/', $ics) === 1, 'the series skips the date whose occurrence is on the other calendar', $ics);
+$r2 = $alone($home);
+$uids = array();
+preg_match_all('/^UID:(.*)\r$/m', str_replace("\r\n ", '', (string)$r2->data['content']), $m);
+check($titles((string)$r2->data['content']) === array('Dentist', 'Evening class (moved)', 'Odd class (moved)') && count(array_unique($m[1])) === 3
+	&& array_filter($m[1], function ($u) { return strpos($u, 'cal-') !== 0; }) === array(), 'there each such occurrence has an id of its own, not its series\'', json_encode($m[1]));
+exp_as($f);
+$other = CalendarSubject::user((int)$f->key);
+$s = IcsImporter::importText($ics, array('import_into' => 'new'), $other, 'UTC');
+check($s['created'] === 3 && $s['calendar_name'] === 'Work; été, 2026', 'brought in elsewhere as a new calendar, it has its name', json_encode(array_diff_key($s, array('warnings' => 1))));
+$s = IcsImporter::importText((string)$r2->data['content'], array('import_into' => 'new', 'new_calendar_name' => 'Home'), $other, 'UTC');
+check($s['created'] === 3, 'and the occurrences of the other one are not taken for the series', json_encode(array_diff_key($s, array('warnings' => 1))));
+exp_as($e);
+check(strpos((string)exp_download()->data['content'], 'X-WR-CALNAME') === false && exp_download()->data['count'] === 6, 'everything in one file, as before, has no name');
 
 harness_finish();

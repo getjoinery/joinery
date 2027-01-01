@@ -10,7 +10,8 @@
 #
 # Runs the calendar page's two scripts under Node (calendar_page.mjs): what was
 # typed follows "More options" to the full form once, and a cancelled or
-# tentative entry looks and says so.
+# tentative entry looks and says so; the list of calendars, its changes one at a
+# time; and an older reply from the feed that is not drawn.
 # Shell-gate contract: exit 0 = pass, non-zero = fail.
 
 set -euo pipefail

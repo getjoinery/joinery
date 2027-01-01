@@ -17,6 +17,13 @@
  * Import is one-directional, manual, owner-scoped: each VEVENT becomes a native
  * cal_entries row owned by the given CalendarSubject. See docs/calendar.md.
  *
+ * importUpload() is the door both import forms use (the calendar page and the
+ * setup wizard): the upload's checks, which calendar it goes into, then the three
+ * stages.
+ *
+ * @version 1.7 - an import goes into a calendar the member picks, or a new one, and can move
+ *   the entries already here into it; the file's own name is read; an event id over 255
+ *   characters is recognised when the file comes again
  * @version 1.6 - a time zone by an old name or Outlook's name is read as that zone, not the reader's own
  * @version 1.5
  * @changelog 1.5 - the import's run record (an EventLog row) is the server's own
@@ -49,6 +56,67 @@ class IcsImporter {
 
 	/** Hard cap on events processed from a single file (excess reported, never silent). */
 	const MAX_EVENTS = 5000;
+
+	/** The largest file either import form takes. */
+	const MAX_UPLOAD_BYTES = 5 * 1024 * 1024;
+
+	/** What the "Import into" choice sends for a calendar that is yet to be made. */
+	const NEW_CALENDAR = 'new';
+
+	// =========================================================================
+	// The door for both import forms
+	// =========================================================================
+
+	/**
+	 * Import an uploaded .ics file as either form asks for it.
+	 *
+	 * @param array|null $file  the $_FILES entry
+	 * @param array      $input import_into (a calendar id, or NEW_CALENDAR), new_calendar_name, move_existing
+	 * @return array import()'s summary, or ['error' => words for the member]
+	 */
+	public static function importUpload(?array $file, array $input, CalendarSubject $subject, string $tz): array {
+		$tmp = (string)($file['tmp_name'] ?? '');
+		if (!$file || $tmp === '' || !is_uploaded_file($tmp)) {
+			return ['error' => 'Choose an .ics file to import.'];
+		}
+		if ($file['error'] !== UPLOAD_ERR_OK) {
+			return ['error' => 'The file could not be uploaded. Please try again.'];
+		}
+		if ($file['size'] > self::MAX_UPLOAD_BYTES) {
+			return ['error' => 'That file is too large (the limit is 5 MB).'];
+		}
+		return self::importText((string)file_get_contents($tmp), $input, $subject, $tz);
+	}
+
+	/** importUpload() from the file's text on. */
+	public static function importText(string $contents, array $input, CalendarSubject $subject, string $tz): array {
+		if (stripos($contents, 'BEGIN:VCALENDAR') === false) {
+			return ['error' => 'That does not look like a calendar (.ics) file.'];
+		}
+		$into = $input['import_into'] ?? '';
+		if (!is_scalar($into) || (string)$into === '') {
+			return ['error' => 'Choose which calendar to import into.'];
+		}
+		$parsed = self::parse($contents);
+		$live = Calendar::liveFor($subject);
+		try {
+			if ((string)$into === self::NEW_CALENDAR) {
+				$name = trim((string)($input['new_calendar_name'] ?? ''));
+				if ($name === '') {
+					$name = trim(mb_substr(trim((string)($parsed['calendar']['X-WR-CALNAME'] ?? '')), 0, Calendar::NAME_MAX_LENGTH));
+				}
+				if ($name === '') {
+					return ['error' => 'Give the new calendar a name.'];
+				}
+				$target = CalendarList::freeName($live, $name);
+			} else {
+				$target = CalendarList::one($live, (int)$into);
+			}
+		} catch (CalendarException $e) {
+			return ['error' => $e->getMessage()];
+		}
+		return self::import($parsed, $subject, $tz, $target, !empty($input['move_existing']));
+	}
 
 	/** iCalendar weekday code → native day-of-week digit (0=Sun…6=Sat). */
 	private static $DAY = ['SU'=>0, 'MO'=>1, 'TU'=>2, 'WE'=>3, 'TH'=>4, 'FR'=>5, 'SA'=>6];
@@ -96,6 +164,8 @@ class IcsImporter {
 				$comp = strtoupper($val);
 				if ($cur !== null) {
 					$nested++; // a component inside the event (VALARM)
+				} elseif ($comp === 'VCALENDAR') {
+					// The file itself: its own lines (the calendar's name) are read below.
 				} elseif ($comp === 'VEVENT') {
 					$cur = ['props' => [], 'exdates' => [], 'attendees' => []];
 					$nested = 0;
@@ -111,7 +181,7 @@ class IcsImporter {
 				} elseif ($cur !== null && $comp === 'VEVENT') {
 					$events[] = $cur;
 					$cur = null;
-				} elseif ($cur === null && $skip_depth > 0) {
+				} elseif ($cur === null && $comp !== 'VCALENDAR' && $skip_depth > 0) {
 					$skip_depth--;
 				}
 				continue;
@@ -129,7 +199,7 @@ class IcsImporter {
 					$cur['props'][$name] = ['value' => $value, 'params' => $p['params']];
 				}
 			} elseif ($cur === null && $skip_depth === 0) {
-				$calendar[$name] = $val;
+				$calendar[$name] = $name === 'X-WR-CALNAME' ? self::unescapeText($val) : $val;
 			}
 		}
 
@@ -390,12 +460,19 @@ class IcsImporter {
 	 * Persist parsed events as native entries owned by $subject.
 	 * Best-effort per event: one bad VEVENT is recorded and skipped.
 	 *
-	 * @return array summary: created, skipped_duplicate, imported_as_single,
-	 *               warnings[], failed[], failed_reasons[], read, capped
+	 * @param Calendar|string|null $into the owner's calendar they go onto; a string is the name
+	 *               of one to make, just before the first entry goes onto it, so a file with
+	 *               nothing new in it leaves no empty calendar; null is the default
+	 * @param bool $move an event that is here already, on another calendar, moves to $into
+	 * @return array summary: created, moved, skipped_duplicate, imported_as_single,
+	 *               warnings[], failed[], failed_reasons[], read, capped,
+	 *               calendar_id (null when nothing went onto it), calendar_name
 	 */
-	public static function import(array $parsed, CalendarSubject $subject, string $tz): array {
+	public static function import(array $parsed, CalendarSubject $subject, string $tz, $into = null, bool $move = false): array {
 		$summary = [
 			'created'            => 0,
+			'move'               => $move,
+			'moved'              => 0, // events in the file that were here and changed calendar
 			'skipped_duplicate'  => 0,
 			'imported_as_single' => 0,
 			'warnings'           => [],
@@ -403,7 +480,23 @@ class IcsImporter {
 			'failed_reasons'     => [], // reason => count, for display and the run record
 			'read'               => count($parsed['events'] ?? []), // VEVENTs the parser assembled
 			'capped'             => 0,
+			'calendar_id'        => null,
+			'calendar_name'      => $into instanceof Calendar ? (string)$into->get('cln_name') : (string)$into,
 		];
+		// The calendar's id, asked for only when something is about to go onto it.
+		$target = function () use (&$into, &$summary, $subject): int {
+			if (!$into instanceof Calendar) {
+				try {
+					$into = $into === null ? Calendar::defaultFor($subject) : CalendarList::save($subject, 0, ['name' => $into]);
+				} catch (CalendarException $e) {
+					// The name was free when the import began. Said without the name: this goes in the run's record.
+					throw new CalendarException('The new calendar could not be made. Choose it in "Import into" and try again.');
+				}
+				$summary['calendar_name'] = (string)$into->get('cln_name');
+			}
+			$summary['calendar_id'] = (int)$into->key;
+			return (int)$into->key;
+		};
 
 		if (!empty($parsed['truncated'])) {
 			$summary['read']++; // an event was present in the file, just unreadable
@@ -416,8 +509,12 @@ class IcsImporter {
 			$events = array_slice($events, 0, self::MAX_EVENTS);
 		}
 
-		$existing     = self::_existingUids($subject); // UIDs already imported for this subject
-		$created_uids = [];                            // uid => saved parent (for override matching)
+		if ($into === null && $move) {
+			$into = Calendar::defaultFor($subject);   // a move has to know where from the start
+		}
+		$existing     = self::_existing($subject); // what is on this subject's calendars already
+		$created_uids = [];                        // uid => saved parent (for override matching)
+		$moved_uids   = [];                        // uid => true: here already, and moved by this run
 
 		// Separate modified-occurrence overrides (RECURRENCE-ID) from normal events.
 		$normal = [];
@@ -431,12 +528,22 @@ class IcsImporter {
 		foreach ($normal as $ev) {
 			$uid = isset($ev['props']['UID']) ? $ev['props']['UID']['value'] : null;
 			try {
-				if ($uid !== null && (isset($existing[$uid]) || isset($created_uids[$uid]))) {
+				if ($uid !== null && isset($created_uids[$uid])) {
 					$summary['skipped_duplicate']++;
+					continue;
+				}
+				if ($uid !== null && isset($existing['uids'][self::_storedUid($uid)])) {
+					if ($move && self::_moveEvent($existing, $uid, $subject, $into, $target)) {
+						$summary['moved']++;
+						$moved_uids[$uid] = true;
+					} else {
+						$summary['skipped_duplicate']++;
+					}
 					continue;
 				}
 				$entry = self::_buildEntry($ev, $subject, $tz, $summary, false);
 				if ($entry === null) { continue; }
+				$entry->set('cal_cln_calendar_id', $target());
 				$entry->save();
 				$summary['created']++;
 				if ($uid !== null) { $created_uids[$uid] = $entry; }
@@ -454,9 +561,10 @@ class IcsImporter {
 			try {
 				$parent = ($uid !== null && isset($created_uids[$uid])) ? $created_uids[$uid] : null;
 
-				// Parent already imported in a prior run → skip the override too.
-				if ($parent === null && $uid !== null && isset($existing[$uid])) {
-					$summary['skipped_duplicate']++;
+				// Parent already imported in a prior run → skip the override too. It
+				// went wherever its series went, so it counts as its series did.
+				if ($parent === null && $uid !== null && isset($existing['uids'][self::_storedUid($uid)])) {
+					$summary[isset($moved_uids[$uid]) ? 'moved' : 'skipped_duplicate']++;
 					continue;
 				}
 
@@ -477,6 +585,7 @@ class IcsImporter {
 				} else {
 					$summary['warnings'][] = 'An edited occurrence had no matching series in the file; it was imported as a standalone entry.';
 				}
+				$rep->set('cal_cln_calendar_id', $target());
 				$rep->save();
 				$summary['created']++;
 			} catch (Throwable $e) {
@@ -493,6 +602,11 @@ class IcsImporter {
 		}
 		arsort($summary['failed_reasons']);
 
+		// What just came in is to be seen.
+		if ($summary['created'] + $summary['moved'] > 0) {
+			Calendar::show((int)$summary['calendar_id']);
+		}
+
 		self::_recordRun($subject, $summary);
 
 		return $summary;
@@ -508,7 +622,7 @@ class IcsImporter {
 	private static function _recordRun(CalendarSubject $subject, array $summary): void {
 		$failed_count = count($summary['failed']);
 		$unaccounted  = $summary['read']
-			- $summary['created'] - $summary['skipped_duplicate'] - $failed_count - $summary['capped'];
+			- $summary['created'] - $summary['moved'] - $summary['skipped_duplicate'] - $failed_count - $summary['capped'];
 
 		$parts = [
 			'read ' . $summary['read'],
@@ -516,6 +630,9 @@ class IcsImporter {
 			'duplicates ' . $summary['skipped_duplicate'],
 			'failed ' . $failed_count,
 		];
+		if ($summary['moved'] > 0)              { $parts[] = 'moved ' . $summary['moved']; }
+		// The calendar by its id: its name is the member's own words.
+		if ($summary['calendar_id'] !== null)   { $parts[] = 'into calendar ' . $summary['calendar_id']; }
 		if ($summary['imported_as_single'] > 0) { $parts[] = 'advanced-repeat-as-single ' . $summary['imported_as_single']; }
 		if ($summary['capped'] > 0)             { $parts[] = 'over cap ' . $summary['capped']; }
 		if ($unaccounted != 0)                  { $parts[] = 'unaccounted ' . $unaccounted; }
@@ -620,8 +737,8 @@ class IcsImporter {
 		);
 
 		if (isset($props['UID'])) {
-			$entry->set('cal_uid',             mb_substr($props['UID']['value'], 0, 255));
-			$entry->set('cal_source_event_id', mb_substr($props['UID']['value'], 0, 255));
+			$entry->set('cal_uid',             self::_storedUid($props['UID']['value']));
+			$entry->set('cal_source_event_id', self::_storedUid($props['UID']['value']));
 		}
 		$entry->set('cal_source', 'ical_import');
 
@@ -778,27 +895,115 @@ class IcsImporter {
 		return $out;
 	}
 
+	/** How an import went, in one line for the member. $summary is import()'s. */
+	public static function resultLine(array $summary): string {
+		$line = 'Imported ' . (int)$summary['created'] . ((int)$summary['created'] === 1 ? ' entry' : ' entries')
+			. ($summary['calendar_id'] !== null ? ' into ' . $summary['calendar_name'] : '') . '.';
+		if (!empty($summary['moved']))             { $line .= ' ' . (int)$summary['moved'] . ' moved there.'; }
+		if (!empty($summary['skipped_duplicate'])) { $line .= ' ' . (int)$summary['skipped_duplicate'] . (empty($summary['move']) ? ' already on your calendars.' : ' already there.'); }
+		return $line;
+	}
+
+	/** An event's id as an entry holds it: the column takes 255 characters. */
+	private static function _storedUid(string $uid): string {
+		return mb_substr($uid, 0, 255);
+	}
+
 	/**
-	 * The UIDs already on a subject's calendar (skip-duplicate set): what an import
-	 * stored, and the cal-{id}@{site} an entry of this calendar is downloaded with
-	 * (IcsExporter), so a downloaded file uploaded again adds nothing.
+	 * What is on a subject's calendars already.
+	 *
+	 *   uids       every id an event of the file is recognised by: what an import
+	 *              stored, and the cal-{id}@{site} an entry of this calendar is
+	 *              downloaded with (IcsExporter), so a downloaded file uploaded
+	 *              again adds nothing
+	 *   events     id => the entry that IS that event: the one whose own
+	 *              cal-{id} it is, else the oldest imported entry with that id that
+	 *              is no occurrence of a series (an import saves an event before its
+	 *              edited occurrences)
+	 *   on         entry id => the calendar it names
+	 *   parts      entry id => the occurrences of it that were edited on their own
+	 *   same_uid   uid => the entries with it that are no occurrence of a series
+	 *   uid_of     entry id => its uid, '' for none
+	 *   calendars  the owner's calendars (Calendar::liveFor())
 	 */
-	private static function _existingUids(CalendarSubject $subject) {
-		$set  = [];
-		$rows = new MultiCalendarEntry([
-			'subject_type' => $subject->type,
-			'subject_id'   => $subject->id,
-			'deleted'      => false,
-		]);
-		$rows->load();
-		foreach ($rows as $r) {
-			$set[IcsHelper::uid('cal', $r->key)] = true;
-			if ($r->get('cal_source') === 'ical_import') {
-				$sid = $r->get('cal_source_event_id');
-				if ($sid !== null && $sid !== '') { $set[$sid] = true; }
+	private static function _existing(CalendarSubject $subject): array {
+		$found = ['uids' => [], 'events' => [], 'on' => [], 'parts' => [], 'same_uid' => [], 'uid_of' => [], 'calendars' => Calendar::liveFor($subject)];
+		$q = DbConnector::get_instance()->get_db_link()->prepare(
+			'SELECT cal_entry_id, cal_cln_calendar_id, cal_parent_entry_id, cal_uid, cal_source, cal_source_event_id
+			 FROM cal_entries WHERE cal_subject_type = ? AND cal_subject_id = ? AND cal_delete_time IS NULL ORDER BY cal_entry_id');
+		$q->execute([$subject->type, $subject->id]);
+		$own = [];
+		foreach ($q->fetchAll(PDO::FETCH_ASSOC) as $row) {
+			$id = (int)$row['cal_entry_id'];
+			$parent = (int)$row['cal_parent_entry_id'];
+			$found['on'][$id] = $row['cal_cln_calendar_id'];
+			$found['uid_of'][$id] = (string)$row['cal_uid'];
+			if ($parent) {
+				$found['parts'][$parent][] = $id;
+			} elseif ($found['uid_of'][$id] !== '') {
+				$found['same_uid'][$found['uid_of'][$id]][] = $id;
+			}
+			$own[IcsHelper::uid('cal', $id)] = $id;
+			$imported = (string)$row['cal_source_event_id'];
+			if ($row['cal_source'] === 'ical_import' && $imported !== '') {
+				$found['uids'][$imported] = true;
+				if (!$parent && !isset($found['events'][$imported])) {
+					$found['events'][$imported] = $id;
+				}
 			}
 		}
-		return $set;
+		$found['events'] = $own + $found['events'];
+		$found['uids'] += array_fill_keys(array_keys($own), true);
+		return $found;
+	}
+
+	/**
+	 * Move an event of the file that is here already onto the import's calendar,
+	 * with its occurrences that were edited on their own. One the member had put on
+	 * another calendar than the event's stays there. All in one update: a move that
+	 * stopped half-way would leave occurrences that look put elsewhere, for good.
+	 *
+	 * @return bool false when there is nothing to move: it is on that calendar, or
+	 *              what carries the id is an occurrence of a series split since
+	 */
+	private static function _moveEvent(array &$existing, string $uid, CalendarSubject $subject, $into, callable $target): bool {
+		$id = $existing['events'][self::_storedUid($uid)] ?? null;
+		if ($id === null) {
+			return false;
+		}
+		$on = function (int $entry_id) use (&$existing): int {
+			$calendar = Calendar::onWhich($existing['on'][$entry_id], $existing['calendars']);
+			return $calendar ? (int)$calendar->key : 0;
+		};
+		$from = $on($id);
+		if ($into instanceof Calendar && $from === (int)$into->key) {
+			return false;
+		}
+		// The occurrences of a repeat this calendar cannot express have no parent,
+		// only the event's uid. They go along with the event itself, which is the
+		// first with that uid: one of them, or an edited occurrence of a series, that
+		// is moved on its own takes none. Most entries have no uid, and take none.
+		$same = $existing['same_uid'][$existing['uid_of'][$id]] ?? [];
+		$parts = array_merge($existing['parts'][$id] ?? [], ($same[0] ?? null) === $id ? $same : []);
+		$ids = [$id];
+		foreach (array_unique($parts) as $part) {
+			if ($part !== $id && $on($part) === $from) {
+				$ids[] = $part;
+			}
+		}
+		$to = $target();
+		$q = DbConnector::get_instance()->get_db_link()->prepare(
+			'UPDATE cal_entries SET cal_cln_calendar_id = ?, cal_update_time = now()
+			 WHERE cal_subject_type = ? AND cal_subject_id = ? AND cal_delete_time IS NULL
+			   AND cal_entry_id IN (' . implode(',', array_fill(0, count($ids), '?')) . ')');
+		$q->execute(array_merge([$to, $subject->type, $subject->id], $ids));
+		if (!isset($existing['calendars'][$to])) {
+			$existing['calendars'] = Calendar::liveFor($subject);   // it was made just now
+		}
+		foreach ($ids as $moved) {
+			$existing['on'][$moved] = $to;
+		}
+		return true;
 	}
 
 	/** Create exception rows for a recurring parent's EXDATE values. */

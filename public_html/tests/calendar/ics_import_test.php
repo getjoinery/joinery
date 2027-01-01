@@ -17,7 +17,8 @@
  * reader to IcsHelper's writer so the two stay on the same format contract.
  * nativeToRrule() is translateRecurrence() backwards: every native rule reads
  * back as itself. A UTC UNTIL counts in the series' zone, so a series ends on the
- * day its last occurrence falls on there.
+ * day its last occurrence falls on there. Importing into a chosen calendar, and
+ * moving, need the database: import_into_test.php.
  *
  * @version 1.2
  */
@@ -157,6 +158,11 @@ $ics2 = "BEGIN:VCALENDAR\nBEGIN:VEVENT\nUID:d1\nSUMMARY:Holiday\nDTSTART;VALUE=D
 $p2 = IcsImporter::parse($ics2);
 ok('all-day event parses (bare LF, VALUE=DATE)',
       count($p2['events'])===1 && ($p2['events'][0]['props']['DTSTART']['params']['VALUE'] ?? null)==='DATE');
+
+// The file's own name, as Google and Apple write it, read like any other text.
+$p_name = IcsImporter::parse("BEGIN:VCALENDAR\r\nX-WR-CALNAME:Ann\\, Bob\\; co\r\nVERSION:2.0\r\nBEGIN:VTIMEZONE\r\nTZID:X\r\nX-WR-CALNAME:Not this\r\nEND:VTIMEZONE\r\nEND:VCALENDAR\r\n");
+ok('the calendar\'s own name is read, unescaped', ($p_name['calendar']['X-WR-CALNAME'] ?? null) === 'Ann, Bob; co');
+ok('and its other lines', ($p_name['calendar']['VERSION'] ?? null) === '2.0');
 
 // Truncated file — an event still open at EOF is reported, not silently dropped
 $ics_cut = "BEGIN:VCALENDAR\nBEGIN:VEVENT\nUID:ok1\nDTSTART:20260101T090000Z\nEND:VEVENT\nBEGIN:VEVENT\nUID:cut\nDTSTART:20260102T09";

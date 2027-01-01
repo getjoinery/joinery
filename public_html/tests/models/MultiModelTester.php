@@ -1151,8 +1151,10 @@ class MultiModelTester extends ModelTester {
 
             // An array/array() right-hand side is a bound value; anything else
             // (a string condition, a concatenation, a ternary) interprets it.
+            // So does one bound through a class's own function: MultiPasskeyCeremony
+            // takes a session's id and looks up the fingerprint stored for it.
             $this->equality_filters[$option] = $snippet !== ''
-                && preg_match($assign . '(\[|array\s*\()/', $snippet) === 1;
+                && preg_match($assign . '(\[|array\s*\()(?!\s*\w+::\w+\s*\()/', $snippet) === 1;
         }
 
         return $filters;

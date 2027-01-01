@@ -124,7 +124,7 @@ The parts of each listed contract that are least settled. An author building on 
 |---|---|
 | Run something on a schedule | Retention windows and `run_on_success` in the task file. |
 | Expose API actions | The full set of descriptor keys is not gathered in one place. An action's output shape is declared nowhere but its documentation. There is no supported way to call an action from PHP inside the site: actions serve callers outside it. |
-| Put items on the calendar | The optional `priority()` method is not part of the declared interface. The fields of `CalendarItem` and `CalendarSubject`. A source carries no name, colour or on/off of its own. |
+| Put items on the calendar | The optional methods `priority()`, `label()` and `color()` are not part of the declared interface. The fields of `CalendarItem` and `CalendarSubject`. A member shows or hides a source as a whole, never a part of it. |
 | Add a section to an admin page | Two interfaces do one job: `AdminUserPanel` for a user, `AdminEntityPanel` for the rest. The `$context` keys differ per host page and are not listed. A panel returns HTML it builds with `AdminPage`. |
 | Offer an email audience | `resolve()` returns every person at once. The contract carries no statement of consent: the plugin answers for whether these people may be mailed. |
 | Let members report content | One implementation exists, the forum's. |

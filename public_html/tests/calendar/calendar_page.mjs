@@ -6,10 +6,16 @@
  *   person who typed it, and any other new entry starts empty.
  * - A cancelled or tentative entry looks it in the month and the week, and says
  *   it: to a screen reader in the grid, in words in the view popover.
+ * - The list of calendars: changes go out one at a time and the list is drawn when
+ *   the last has answered; a refused one puts the box back and says why. Which
+ *   calendar is asked, and told, when there is more than one.
+ * - Its forms work whatever else the kit's one dialog held in between, and a
+ *   calendar the page takes for empty is deleted without deleting an entry.
+ * - Of two replies from the feed only the one asked for last is drawn.
  *
  * The pages, the site's answers and the tab's storage are stand-ins.
  *
- * @version 1.0
+ * @version 1.2
  */
 import fs from 'fs';
 import vm from 'vm';
@@ -32,29 +38,44 @@ const storage = (broken) => {
 };
 
 /** The calendar page opened with this config; `form` draws the full form for a new entry. */
-function open(sessionStorage, config, form) {
+function open(sessionStorage, config, form, post) {
 	const { window, document, el, Event } = miniDom('https://site.test/profile/calendar');
 	const make = document.createElement;
 	document.createElement = (tag) => { const n = make(tag); n.style.setProperty = (k, v) => { n.style[k] = v; }; return n; };
 	const box = (type, name, more) => { const n = el('input', { type, name, ...more }); n.type = type; return n; };
 	const div = (id, more) => el('div', { id, ...more });
 	const button = (id) => el('button', { id, type: 'button' });
-	const lines = ['when', 'status', 'zone', 'repeats', 'location', 'link', 'notes'].map((n) => div('cal-popup-' + n));
-	const body = [div('cal-popup', {}), div('cal-popup-title'), div('cal-popup-error'), button('cal-popup-edit'), button('cal-popup-delete'),
+	const lines = ['when', 'status', 'zone', 'repeats', 'calendar', 'location', 'link', 'notes'].map((n) => div('cal-popup-' + n));
+	const picker = (ids) => el('div', { class: 'form-group' }, [el('select', { name: 'entry_calendar' }, ids.map((id) => el('option', { value: id }, ['Calendar ' + id])))]);
+	const body = [div('cal-page-error', { hidden: true }), el('details', { id: 'cal-list' }, [el('summary'), el('ul', { id: 'cal-list-rows' }), button('cal-list-new')]),
+		div('cal-popup', {}), div('cal-popup-title'), div('cal-popup-error'), button('cal-popup-edit'), button('cal-popup-delete'),
 		button('cal-popup-more'), button('cal-popup-close'), el('div', { id: 'cal-popup-view' }, [...lines, div('cal-popup-locked')]),
 		el('form', { id: 'cal-pop-form' }, [box('hidden', 'action'), box('hidden', 'entry_id'), box('text', 'entry_title'), box('date', 'entry_date'),
-			box('checkbox', 'entry_all_day'), div('cal-pop-times'), box('time', 'entry_start'), box('time', 'entry_end'), box('text', 'entry_location'), box('checkbox', 'entry_blocks')])];
+			box('checkbox', 'entry_all_day'), div('cal-pop-times'), box('time', 'entry_start'), box('time', 'entry_end'), box('text', 'entry_location'), box('checkbox', 'entry_blocks'), picker([])])];
 	if (form) {
 		const times = (name) => el('select', { name }, ['', '09:00:00', '09:30:00', '10:30:00', '11:00:00'].map((t) => el('option', { value: t }, [t || '--'])));
 		body.push(el('form', { id: 'form1' }, [box('text', 'entry_title'), box('date', 'entry_date', { value: config.new_entry_date }), box('checkbox', 'entry_all_day'),
-			times('entry_start'), times('entry_end'), box('text', 'entry_location'), box('checkbox', 'entry_blocks')]));
+			times('entry_start'), times('entry_end'), box('text', 'entry_location'), box('checkbox', 'entry_blocks'), picker(['1', '2'])]));
 	}
+	const radio = (name, value, more) => box('radio', name, { value, ...more });
+	const error = () => el('div', { class: 'cal-error', hidden: true });
+	body.push(el('button', { id: 'imp', 'data-cal-import': true }),
+		el('div', { id: 'cal-import-content', hidden: true }, [el('select', { id: 'import_into' }, [['', 'Choose a calendar'], ['new', 'New calendar']].map(([v, t]) => el('option', { value: v }, [t])))]),
+		el('div', { id: 'cal-edit-content', hidden: true }, [el('h3', { id: 'cal-edit-title' }), error(), el('form', {}, [box('text', 'cal_name'), radio('cal_color', 'blue'), radio('cal_color', 'sky')])]),
+		el('div', { id: 'cal-delete-content', hidden: true }, [el('h3', { id: 'cal-delete-title' }), error(),
+			el('form', {}, [radio('del_entries', 'move'), radio('del_entries', 'delete'), el('div', { id: 'del_move_to_container' }, [el('select', { name: 'del_move_to' })])])]));
 	body.forEach((n) => document.body.appendChild(n));
-	window.joineryPageData = () => ({ tz: 'UTC', back_url: '/profile/calendar', occurrence_date: '', level_remaining: 0, new_entry_date: null, ...config });
-	const joineryApi = { post: async () => ({ entry: { notes: '', recurrence_description: '' } }), reportLink: () => null };
-	vm.runInNewContext(pageSrc, { window, document, sessionStorage, joineryApi, joineryPageData: window.joineryPageData, JoineryModal: {}, CustomEvent: Event, Event, Intl, Date, URL, console, setTimeout });
+	// The kit's one dialog: whatever opens next throws out what it held.
+	const held = el('dialog');
+	document.body.appendChild(held);
+	const put = (n) => { held.textContent = ''; if (n) { held.appendChild(n); } };
+	const modal = { held, open: (content, o) => { put(content); modal.buttons = o.buttons; return { dialog: { close() {} }, content: held }; },
+		confirm: (message, yes) => { put(null); modal.message = message; modal.yes = yes; } };
+	window.joineryPageData = () => ({ tz: 'UTC', back_url: '/profile/calendar', colors: { blue: '#2563eb', sky: '#0369a1' }, occurrence_date: '', level_remaining: 0, new_entry_date: null, ...config });
+	const joineryApi = { post: post || (async () => ({ entry: { notes: '', recurrence_description: '' } })), reportLink: () => null };
+	vm.runInNewContext(pageSrc, { window, document, sessionStorage, joineryApi, joineryPageData: window.joineryPageData, JoineryModal: modal, CustomEvent: Event, Event, Intl, Date, URL, console, setTimeout });
 	const field = (formId, name) => document.querySelector('#' + formId + ' [name="' + name + '"]');
-	return { window, document, el, Event, field };
+	return { window, document, el, Event, field, modal };
 }
 const filled = (page) => ['entry_title', 'entry_location', 'entry_start', 'entry_end'].map((n) => page.field('form1', n).value)
 	.concat(page.field('form1', 'entry_all_day').checked, page.field('form1', 'entry_blocks').checked);
@@ -127,6 +148,114 @@ const details = async (i) => { chips()[i].c.click(); await settle(); return stat
 check(await details(1) === 'Cancelled', 'the details of the cancelled one say Cancelled', status.textContent);
 check(await details(2) === 'Tentative', 'those of the tentative one Tentative', status.textContent);
 check(await details(0) === null, 'and those of an ordinary one nothing', status.textContent);
+
+// ---- the list of calendars ----
+const calendars = (...hidden) => ({ calendars: ['Mine', 'Work', 'Home'].map((name, i) => ({ id: i + 1, name, color: 'blue', hex: '#00000' + i, hidden: hidden.includes(i + 1), is_default: i === 0, entries: 0 })),
+	sources: [{ key: 'boards', name: 'Boards', hex: '#0f766e', hidden: false }] });
+/** The site, answering when told to. */
+const site = () => {
+	const asked = [];
+	const post = (action, body) => new Promise((ok, no) => asked.push({ action, body, ok: async (d) => { ok(d); await settle(); }, no: async (message) => { no(new Error(message)); await settle(); } }));
+	return { asked, post };
+};
+let server = site();
+page = open(storage(), { viewer: 7, list: calendars() }, false, server.post);
+const boxes = () => page.document.querySelectorAll('#cal-list-rows input');
+const ticked = () => boxes().map((b) => b.checked);
+const press = async (i) => { const b = boxes()[i]; b.checked = !b.checked; b.dispatchEvent(new page.Event('change')); await settle(); };
+const rows = page.document.querySelectorAll('.cal-list-row').map((r) => r.textContent);
+check(rows.length === 4 && rows[0].startsWith('MineDefault') && rows[3] === 'Boards' && same(ticked(), [true, true, true, true]), 'each calendar and each other source has a row, the default says so', rows);
+check(!/Delete|Make default/.test(rows[0]) && /Delete/.test(rows[1]) && /Make default/.test(rows[1]), 'the default has no Delete, the others do', rows);
+let redrawn = 0;
+page.window.addEventListener('calendarentrychanged', () => { redrawn++; });
+await press(1); await press(2); await press(3);
+check(server.asked.length === 1 && same(server.asked[0].body, { calendar_id: 2, hidden: true }), 'three boxes cleared quickly: one change goes out', server.asked);
+await server.asked[0].ok(calendars(2));
+check(server.asked.length === 2 && same(server.asked[1].body, { calendar_id: 3, hidden: true }), 'the next after its reply');
+check(same(ticked(), [true, false, false, false]) && redrawn === 0, 'whose older list does not tick the others again', ticked());
+await server.asked[1].ok(calendars(2, 3));
+check(server.asked[2] && server.asked[2].action === 'calendar_source_save' && same(server.asked[2].body, { source: 'boards', hidden: true }), 'then the source');
+await server.asked[2].no('Not today.');
+const problem = page.document.getElementById('cal-page-error');
+check(same(ticked(), [true, false, false, true]) && redrawn === 1, 'the last reply draws the list and the grid, once; a refused box comes back', [ticked(), redrawn]);
+check(!problem.hidden && problem.textContent === 'Not today.', 'and the page says why', problem.textContent);
+
+const dayClick = () => page.document.dispatchEvent(new page.Event('calendardayclick', { detail: { date: '2031-08-04', targetRect: { left: 0, top: 0, bottom: 0 } } }));
+dayClick();
+const pick = page.field('cal-pop-form', 'entry_calendar');
+check(!pick.parentNode.hidden && pick.value === '1' && pick.querySelectorAll('option').length === 3, 'a new entry asks which calendar, the default picked', pick.value);
+const only = calendars();
+only.calendars = only.calendars.slice(0, 1);
+tab = storage();
+page = open(tab, { viewer: 7, list: only }, false);
+dayClick();
+check(page.field('cal-pop-form', 'entry_calendar').parentNode.hidden === true, 'not a member with one calendar');
+page = open(tab, { viewer: 7, list: calendars() }, false);
+dayClick();
+page.field('cal-pop-form', 'entry_calendar').value = '2';
+page.document.getElementById('cal-popup-more').click();
+page = open(tab, { viewer: 7, new_entry_date: '2031-08-04', list: calendars() }, true);
+check(page.field('form1', 'entry_calendar').value === '2', '"More options" takes the calendar along', page.field('form1', 'entry_calendar').value);
+const view = (it) => { page.document.dispatchEvent(new page.Event('calendarchipclick', { detail: { item: it, targetRect: { left: 0, top: 0, bottom: 0 } } })); return page.document.getElementById('cal-popup-calendar'); };
+check(view({ ...items[0], calendar_id: 3 }).textContent === 'Calendar: Home', 'the view popover names the calendar');
+page = open(storage(), { viewer: 7, list: only }, false);
+check(view({ ...items[0], calendar_id: 1 }).hidden === true, 'unless there is only one');
+
+// ---- the forms the kit's one dialog holds, in turn ----
+server = site();
+const some = calendars();
+some.calendars[1].entries = 2;
+page = open(storage(), { viewer: 7, list: some }, false, server.post);
+const { held } = page.modal;
+const act = (row, label) => page.document.querySelectorAll('.cal-list-row')[row].querySelectorAll('button').find((b) => b.textContent.startsWith(label)).click();
+const answer = (label) => page.modal.buttons.find((b) => b.label === label).onClick();
+const entriesRadio = (value) => held.querySelectorAll('[name="del_entries"]').find((r) => r.attrs.value === value);
+const other = () => act(2, 'Delete');
+page.document.getElementById('cal-list-new').click();
+check(held.textContent.startsWith('New calendar'), 'New calendar opens its form', held.textContent);
+other();
+check(page.modal.message === 'Delete the calendar Home? It has no entries.' && held.textContent === '', 'an empty calendar is a plain question');
+page.modal.yes();
+await settle();
+check(same(server.asked[0].body, { calendar_id: 3, entries: 'move', move_to: 1 }), 'whose answer moves what the page did not know of to the default, and deletes no entry', server.asked[0].body);
+await server.asked[0].ok(some);
+act(1, 'Edit');
+check(held.textContent.startsWith('Edit calendar') && held.querySelector('[name="cal_name"]').value === 'Work', 'after another dialog Edit opens the form again', held.textContent);
+act(1, 'Delete');
+check(held.textContent.startsWith('Delete Work? It has 2 entries.') && held.querySelectorAll('[name="del_move_to"] option').map((o) => o.textContent).join() === 'Mine,Home', 'and Delete asks where its entries go', held.textContent);
+entriesRadio('move').checked = false;
+entriesRadio('delete').checked = true;
+other();
+let found = null;
+page.document.getElementById('cal-list-new').click();
+page.document.addEventListener('change', (ev) => { if (ev.target.attrs.name === 'del_entries') { found = [ev.target.attrs.value, !!page.document.getElementById('del_move_to_container')]; } });
+act(1, 'Delete');
+check(entriesRadio('move').checked && !entriesRadio('delete').checked && same(found, ['move', true]), 'asked again it starts on "move", and the rule that shows the choice finds its field', found);
+page.document.getElementById('imp').click();
+other();
+page.document.getElementById('cal-list-new').click();
+held.querySelector('[name="cal_name"]').value = 'Trips';
+answer('Create');
+await settle();
+const more = calendars();
+more.calendars.push({ ...more.calendars[1], id: 4, name: 'Trips' });
+await server.asked[1].ok(more);
+page.document.getElementById('imp').click();
+check(held.querySelectorAll('#import_into option').map((o) => o.textContent).join() === 'Choose a calendar,Mine,Work,Home,Trips,New calendar', 'a calendar made meanwhile is a choice of the import', held.textContent);
+
+// ---- two replies from the feed ----
+server = site();
+const fed = page.el('div', { class: 'joinery-calgrid', id: 'fed', 'data-view': 'month', 'data-initial': '2031-08-04', 'data-timezone': 'UTC', 'data-feed': 'calendar_feed' }, [
+	page.el('button', { class: 'calgrid-today' }), page.el('span', { class: 'calgrid-title' }), page.el('div', { class: 'calgrid-body' })]);
+page.document.body.appendChild(fed);
+vm.runInNewContext(gridSrc, { window: page.window, document: page.document, CustomEvent: page.Event, Intl, Date, JSON, console, joineryApi: server });
+page.window.dispatchEvent(new page.Event('calendarentrychanged'));
+const drawn = () => fed.querySelectorAll('.calgrid-chip').map((c) => c.textContent.replace(/^.*(AM|PM)/, ''));
+await server.asked[1].ok({ items: [item('09', 'Newer', 'confirmed')] });
+await server.asked[0].ok({ items: [item('09', 'Older', 'confirmed')] });
+check(same(drawn(), ['Newer']), 'an older reply that comes in late is not drawn', drawn());
+await settle();
+
 const css = read('assets/css/joinery-styles.css');
 check(/\.calgrid-chip\.is-cancelled \{[^}]*text-decoration: line-through/.test(css), 'cancelled is struck through');
 check(/\.calgrid-chip\.is-tentative \{[^}]*border: 1px dashed/.test(css), 'tentative has a dashed outline');

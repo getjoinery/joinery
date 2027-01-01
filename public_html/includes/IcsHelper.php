@@ -4,6 +4,7 @@
  *
  * Generates .ics files for single event downloads and multi-event calendar feeds.
  *
+ * @version 1.7 - wrapInVcalendar() takes the calendar's name, for a download of one calendar
  * @version 1.6 - vtimezone() reads a zone's clock changes no further than 100 years ahead: an entry dated
  *                in the year 150000 made the read run PHP out of memory (CVE-2026-150739)
  * @version 1.5 - generateVevent() takes the event's page address from its caller: core names no plugin's pages
@@ -299,20 +300,22 @@ class IcsHelper {
 	 * Wrap VEVENT(s) in a VCALENDAR envelope.
 	 *
 	 * @param string $vevents_string One or more VEVENT blocks
-	 * @param bool $include_calname Whether to include X-WR-CALNAME (for feeds)
+	 * @param bool|string $calname The calendar's name in the file (X-WR-CALNAME): true for
+	 *   the site's own (for feeds), a string for that name, false for none
 	 * @return string Complete VCALENDAR string
 	 */
-	public static function wrapInVcalendar($vevents_string, $include_calname = false) {
+	public static function wrapInVcalendar($vevents_string, $calname = false) {
 		$lines = [];
 		$lines[] = 'BEGIN:VCALENDAR';
 		$lines[] = 'VERSION:2.0';
 		$lines[] = 'PRODID:-//Joinery//Events//EN';
 		$lines[] = 'CALSCALE:GREGORIAN';
 
-		if ($include_calname) {
-			$settings = Globalvars::get_instance();
-			$site_name = $settings->get_setting('site_name') ?: 'Events';
-			$lines[] = 'X-WR-CALNAME:' . self::escapeText($site_name);
+		if ($calname === true) {
+			$calname = Globalvars::get_instance()->get_setting('site_name') ?: 'Events';
+		}
+		if ((string)$calname !== '') {
+			$lines[] = 'X-WR-CALNAME:' . self::escapeText((string)$calname);
 		}
 
 		$header = implode("\r\n", $lines);

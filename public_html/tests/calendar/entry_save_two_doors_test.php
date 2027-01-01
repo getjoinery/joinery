@@ -187,6 +187,25 @@ check(!$form_saved, 'the form does not save it');
 check($ra->error === 'Entry not found.', 'the action answers as if it did not exist', (string)$ra->error);
 check($check->get('cal_title') === 'Theirs', 'it is unchanged');
 
+section('Which calendar, through each door');
+$work = CalendarList::save($subject, 0, ['name' => 'Work']);
+$home = (int)Calendar::defaultFor($subject)->key;
+foreach (['the form' => function ($id, $more = []) use ($base_form) { return form_save($more + $base_form + ($id === null ? [] : ['entry_calendar' => (string)$id])); },
+          'the action' => function ($id, $more = []) use ($base_api) { return api_save($more + $base_api + ($id === null ? [] : ['calendar_id' => $id])); }] as $door => $save) {
+    $save((int)$work->key);
+    $e = newest($subject);
+    check((int)$e->get('cal_cln_calendar_id') === (int)$work->key, "$door: a new entry goes on the one picked");
+    $save(null, ['entry_id' => (string)$e->key]);
+    check((int)(new CalendarEntry($e->key, true))->get('cal_cln_calendar_id') === (int)$work->key, "$door: not sent, an old one stays where it is");
+    $save($home, ['entry_id' => (string)$e->key]);
+    check((int)(new CalendarEntry($e->key, true))->get('cal_cln_calendar_id') === $home, "$door: and moves when another is picked");
+    $save(null);
+    check((int)newest($subject)->get('cal_cln_calendar_id') === $home, "$door: not sent for a new one, it goes on the default");
+    $n = entry_count($subject);
+    $r = $save(999999999);
+    check(in_array('Calendar not found.', array_merge([$r->error], (array)($r->data['errors'] ?? [])), true) && entry_count($subject) === $n, "$door: a calendar that is not there is refused, nothing saved", json_encode([$r->error, $r->data['errors'] ?? null]));
+}
+
 section('What each door alone decides');
 $r = api_save($base_api + ['location' => 'First']);
 $quick = newest($subject);

@@ -1292,6 +1292,10 @@ body.jy-default .jy-app-bar h1 { font-size: var(--jy-text-xl); font-weight: 600;
   outline: 2px solid var(--jy-color-primary);
   outline-offset: 2px;
 }
+/* A checkbox with help text: the help goes under the label, not beside it. */
+.jy-ui .form-check:not(.jy-radio-card):not(.jy-switch):has(> .form-help) { flex-wrap: wrap; }
+.jy-ui .form-check:not(.jy-radio-card):not(.jy-switch):has(> .form-help) > .form-check-label { flex: 1; min-width: 0; }
+.jy-ui .form-check:not(.jy-radio-card):not(.jy-switch) > .form-help { flex-basis: 100%; margin-top: 0; padding-left: 1.5rem; }
 .jy-ui .form-check.jy-switch { flex-wrap: wrap; }
 .jy-ui .form-check.jy-switch .form-help { flex-basis: 100%; padding-left: 38px; }
 .jy-ui .form-check.jy-switch input[type="checkbox"] {
@@ -2062,7 +2066,7 @@ dialog.jy-ui::backdrop { background: rgba(0, 0, 0, 0.45); }
 .jy-ui .calgrid-toolbar button.is-active { background: var(--cg-accent); color: #fff; border-color: var(--cg-accent); }
 .jy-ui .calgrid-title { font-weight: 600; font-size: 1.2rem; margin: 0 .5rem; }
 .jy-ui .calgrid-views { margin-left: auto; }
-.jy-ui .calgrid-grid { display: grid; grid-template-columns: repeat(7, 1fr); gap: 1px; background: var(--cg-border); border: 1px solid var(--cg-border); border-radius: 8px; overflow: hidden; }
+.jy-ui .calgrid-grid { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 1px; background: var(--cg-border); border: 1px solid var(--cg-border); border-radius: 8px; overflow: hidden; }
 .jy-ui .calgrid-dow { text-align: center; font-size: .6875rem; font-weight: 600; text-transform: uppercase; letter-spacing: .05em; color: var(--jy-color-text-muted); padding: .4rem 0; background: var(--jy-color-surface); }
 .jy-ui .calgrid-cell { min-height: 100px; padding: .3rem; vertical-align: top; background: var(--jy-color-bg); }
 .jy-ui .calgrid-cell.is-other { background: var(--jy-color-surface); }
@@ -2103,11 +2107,46 @@ dialog.jy-ui::backdrop { background: rgba(0, 0, 0, 0.45); }
 .jy-ui .calgrid-empty { color: var(--jy-color-text-subtle); font-size: .875rem; }
 
 /* ─── Personal calendar page (/profile/calendar) ────────────── */
-.jy-ui.cal-wrap { max-width: 980px; margin: 1rem auto; }
+.jy-ui.cal-wrap { max-width: 1200px; margin: 1rem auto; }
+/* The list of calendars: a column left of the grid, and on a narrow screen a
+   line above it that opens with a tap. */
+.jy-ui .cal-list { margin-bottom: .75rem; }
+.jy-ui .cal-list > summary { cursor: pointer; font-weight: 600; padding: .35rem 0; }
+.jy-ui .cal-list > summary::after { content: ' \25BE'; }
+.jy-ui .cal-list[open] > summary::after { content: ' \25B4'; }
+.jy-ui .cal-list-rows { list-style: none; margin: 0 0 .6rem; padding: 0; }
+.jy-ui .cal-list-row { display: flex; align-items: center; gap: .35rem; min-height: 2rem; margin: 0; }
+.jy-ui .cal-list-name { display: flex; align-items: center; gap: .5rem; flex: 1; min-width: 0; margin: 0; cursor: pointer; font-weight: 400; }
+.jy-ui .cal-list-name span { overflow-wrap: anywhere; line-height: 1.25; }
+.jy-ui .cal-list-name input { flex: none; width: 1.05rem; height: 1.05rem; margin: 0; accent-color: var(--cal-color); cursor: pointer; }
+.jy-ui .cal-list-default { flex: none; font-size: .75rem; color: var(--jy-color-text-muted); }
+.jy-ui .cal-list-menu > summary { padding: .1rem .4rem; border-radius: var(--jy-radius-sm); cursor: pointer; line-height: 1.4; color: var(--jy-color-text-muted); }
+.jy-ui .cal-list-menu > summary::after { content: none; }
+.jy-ui .cal-list-menu > summary:hover, .jy-ui .cal-list-menu[open] > summary { background: var(--jy-color-surface-alt); color: var(--jy-color-text); }
+.jy-ui .cal-list-menu .jy-actions-menu { min-width: 10rem; }
+@media (min-width: 900px) {
+  .jy-ui .cal-layout { display: flex; gap: 1.5rem; align-items: flex-start; }
+  .jy-ui .cal-list { flex: 0 0 210px; }
+  .jy-ui .cal-list > summary { cursor: default; }
+  .jy-ui .cal-list > summary::after, .jy-ui .cal-list[open] > summary::after { content: none; }
+  .jy-ui .cal-main { flex: 1; min-width: 0; }
+  .page-content--app .jy-ui .cal-layout { align-items: stretch; }
+}
+/* The color of a calendar, picked from ten: the name is there for a screen
+   reader and as the tooltip. */
+.jy-ui #cal_color_container .form-check { display: inline-flex; margin: 0 .4rem .4rem 0; padding: 0; }
+.jy-ui #cal_color_container > .form-label { display: block; }
+.jy-ui #cal_color_container .form-check-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.jy-ui #cal_color_container input { appearance: none; width: 2rem; height: 2rem; margin: 0; float: none; border: 2px solid var(--jy-color-bg); border-radius: 50%; background: var(--cal-color); box-shadow: 0 0 0 1px var(--jy-color-border); cursor: pointer; }
+.jy-ui #cal_color_container input:checked { box-shadow: 0 0 0 2px var(--jy-color-text); }
+.jy-ui #cal_color_container input:focus-visible { outline: 2px solid var(--jy-color-primary); outline-offset: 3px; }
 /* Inside an app page the calendar goes full width and the month grid
    stretches its week rows to fill the viewport (dow header row stays auto). */
 .page-content--app .jy-ui.cal-wrap { max-width: none; margin: 0; flex: 1; display: flex; flex-direction: column; }
 .page-content--app .jy-ui .joinery-calgrid { flex: 1; display: flex; flex-direction: column; }
+.page-content--app .jy-ui .cal-layout { flex: 1; display: flex; flex-direction: column; }
+.page-content--app .jy-ui .cal-main { flex: 1; display: flex; flex-direction: column; }
+@media (min-width: 900px) { .page-content--app .jy-ui .cal-layout { flex-direction: row; } }
 /* calgrid-body must join the flex chain or the grid's flex: 1 is inert and
    the calendar stops short of the fold. */
 .page-content--app .jy-ui .calgrid-body { flex: 1; display: flex; flex-direction: column; }

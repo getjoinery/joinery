@@ -106,8 +106,9 @@ class CalendarSubject {
     }
 
     /**
-     * Permanently delete everything this subject owns: schedules and native
-     * calendar entries (the latter cascading to their recurrence exceptions).
+     * Permanently delete everything this subject owns: schedules, native
+     * calendar entries (which cascade to their recurrence exceptions), and then
+     * the calendars, which cannot go while an entry names them.
      *
      * The owner column is polymorphic (subject_type + subject_id), so it can't be
      * a real FK and the generic deletion cascade can't express it — a blind delete
@@ -131,6 +132,10 @@ class CalendarSubject {
         $entries->load();
         foreach ($entries as $entry) {
             $entry->permanent_delete();
+        }
+
+        foreach (new MultiCalendar(['cln_subject_type' => $this->type, 'cln_subject_id' => $this->id]) as $calendar) {
+            $calendar->permanent_delete();
         }
     }
 }

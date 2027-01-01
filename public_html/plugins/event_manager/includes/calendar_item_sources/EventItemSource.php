@@ -10,6 +10,7 @@ require_once(PathHelper::getIncludePath('plugins/event_manager/data/event_regist
  * up too. Every event commitment blocks availability; a cancelled event or
  * occurrence is no commitment.
  *
+ * @version 1.4 - label() and color(): its checkbox in the member's list of calendars
  * @version 1.3 - an occurrence under way for more than a day is found too
  * @version 1.2 - cancelled events and occurrences are left out; an evening occurrence is found
  *                after midnight UTC
@@ -19,6 +20,21 @@ class EventItemSource implements CalendarItemSource {
 
     public static function getKey(): string {
         return 'events';
+    }
+
+    /** Its checkbox is in the list of calendars of whoever leads an event or is registered for one. */
+    public function label(CalendarSubject $subject): ?string {
+        $user_id = $subject->getUserId();
+        if (!$user_id) {
+            return null;
+        }
+        $has = (new MultiEvent(['user_id_leader' => $user_id, 'deleted' => false]))->first()
+            || (new MultiEventRegistrant(['user_id' => $user_id, 'deleted' => false, 'expired' => false]))->first();
+        return $has ? 'Events' : null;
+    }
+
+    public static function color(): string {
+        return CalendarItem::TYPE_COLORS[CalendarItem::TYPE_EVENT];
     }
 
     public function getItems(

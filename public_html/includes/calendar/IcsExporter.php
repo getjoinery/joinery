@@ -2,7 +2,8 @@
 /**
  * IcsExporter — a member's own calendar as one .ics file, the write-side mirror of
  * IcsImporter. It is what "Download my calendar" on /profile/calendar hands over
- * (the calendar_export action): a one-time file, not a feed.
+ * (the calendar_export action), and "Download" on one of the member's calendars,
+ * which gives that one alone with its name in the file: a one-time file, not a feed.
  *
  * Every live native entry the subject owns goes in as it stands: title, notes,
  * location and link; its times in its own zone (an all-day entry as dates); busy or
@@ -16,24 +17,52 @@
  * A Private calendar's content is read in the owner's window. With it closed the
  * file is refused as locked, never written with placeholders in it.
  *
+ * @version 1.1 - one calendar alone; an occurrence written without its series has an id of its own
  * @version 1.0
  */
 
 class IcsExporter {
 
 	/**
-	 * The subject's calendar as an .ics file.
+	 * The subject's entries as an .ics file: all of them, or those on one calendar.
+	 * Only an entry that goes into the file is opened.
 	 *
 	 * @return array{ics: string, count: int, locked: bool} count is the entries written;
 	 *   locked is true (and ics empty) when a sealed entry could not be read
 	 */
-	public static function build(CalendarSubject $subject): array {
-		$entries = array();
+	public static function build(CalendarSubject $subject, ?Calendar $calendar = null): array {
+		$all = array();
 		foreach (new MultiCalendarEntry(array('subject_type' => $subject->type, 'subject_id' => $subject->id, 'deleted' => false)) as $e) {
-			$entries[(int)$e->key] = $e;
+			$all[(int)$e->key] = $e;
 		}
 		// Oldest first: a series claims its UID before a copy of it imported later can.
-		ksort($entries);
+		ksort($all);
+
+		// UIDs, given out over every entry whichever calendar is asked for, so an entry has
+		// the same one in each file. An entry keeps the UID it was imported with, so the
+		// calendar it came from still recognises it; any other entry, or a second one with
+		// the same UID, is cal-{id}@{site}, which IcsImporter takes as already present on a
+		// re-import. So is an occurrence of a series edited on its own: it was imported with
+		// its series' UID, and in a file without that series it would be taken for it.
+		$uids = array();
+		$taken = array();
+		foreach ($all as $id => $e) {
+			$uid = (int)$e->get('cal_parent_entry_id') ? '' : (string)$e->get('cal_uid');
+			if ($uid === '' || isset($taken[$uid])) {
+				$uid = IcsHelper::uid('cal', $id);
+			}
+			$uids[$id] = $uid;
+			$taken[$uid] = true;
+		}
+
+		$entries = $all;
+		if ($calendar !== null) {
+			$live = Calendar::liveFor($subject);
+			$entries = array_filter($all, function ($e) use ($calendar, $live) {
+				$on = Calendar::onWhich($e->get('cal_cln_calendar_id'), $live);
+				return $on && (int)$on->key === (int)$calendar->key;
+			});
+		}
 
 		$content = array();
 		foreach ($entries as $id => $e) {
@@ -65,23 +94,6 @@ class IcsExporter {
 			}
 			$overrides[$id] = array($pid, $date);
 			$replaced[$pid][$date] = true;
-		}
-
-		// UIDs. An entry keeps the UID it was imported with, so the calendar it came from
-		// still recognises it; any other entry, or a second one with the same UID, is
-		// cal-{id}@{site}, which IcsImporter takes as already present on a re-import.
-		$uids = array();
-		$taken = array();
-		foreach ($entries as $id => $e) {
-			if (isset($overrides[$id])) {
-				continue;
-			}
-			$uid = (string)$e->get('cal_uid');
-			if ($uid === '' || isset($taken[$uid])) {
-				$uid = IcsHelper::uid('cal', $id);
-			}
-			$uids[$id] = $uid;
-			$taken[$uid] = true;
 		}
 
 		$vevents = array();
@@ -148,7 +160,8 @@ class IcsExporter {
 		foreach ($zones as $tz => $span) {
 			$parts[] = IcsHelper::vtimezone($tz, $span[0], $span[1]);
 		}
-		$ics = IcsHelper::foldLines(IcsHelper::wrapInVcalendar(implode("\r\n", array_merge($parts, $vevents)))) . "\r\n";
+		$ics = IcsHelper::foldLines(IcsHelper::wrapInVcalendar(implode("\r\n", array_merge($parts, $vevents)),
+			$calendar !== null ? (string)$calendar->get('cln_name') : false)) . "\r\n";
 		return array('ics' => $ics, 'count' => count($entries), 'locked' => false);
 	}
 

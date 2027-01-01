@@ -8,7 +8,7 @@ A calendar belongs to a **schedulable subject**, not directly to a user. `Calend
 
 `user` is the only implemented type. `resource`, `team`, and `venue` are reserved (the schema and interfaces already key on `(subject_type, subject_id)`).
 
-Owner identity is stored as `subject_type` + `subject_id` columns on the only two owner-bearing tables — `sch_schedules` and `cal_entries` — and resolved live. A polymorphic owner can't be a database foreign key to `usr_users`, so those two tables give up DB-level referential integrity on the owner column; owner cleanup on user deletion is handled by a declarative `$foreign_key_actions` cascade.
+Owner identity is stored as `subject_type` + `subject_id` columns on the three owner-bearing tables — `sch_schedules`, `cal_entries` and `cln_calendars` — and resolved live. A polymorphic owner can't be a database foreign key to `usr_users`, so those tables give up DB-level referential integrity on the owner column; owner cleanup on user deletion is handled by a declarative `$foreign_key_actions` cascade.
 
 ## Ownership model — system of record vs. projection
 
@@ -21,13 +21,42 @@ Consequences: `CalendarItemSource` is a read-only contract (no write methods); t
 
 ## The calendar item
 
-`CalendarItem` (`includes/calendar/CalendarItem.php`) is the unit on the timeline — a value object, not necessarily a stored row. Fields: `start_utc`/`end_utc` (UTC instants), `all_day`, `type` (`event`/`booking`/`external`/`personal`), `title` (owner-visible only), `url` (owner-visible only), `blocks_availability`, `visibility` (`details`/`busy`), `source`, `source_key` (stable id `{source}:{record-id}` for redraw/diff, ICS UID, click-to-edit), and — on native entries only — the edit coordinates `entry_id` (the `cal_entries` row; the parent for a recurring occurrence) and `occurrence_date` (set only on virtual occurrences), so a consumer opens the right editor without parsing the `url`. At `busy` visibility the projection boundary strips `title`, `url`, and both edit coordinates.
+`CalendarItem` (`includes/calendar/CalendarItem.php`) is the unit on the timeline — a value object, not necessarily a stored row. Fields: `start_utc`/`end_utc` (UTC instants), `all_day`, `type` (`event`/`booking`/`external`/`personal`), `title` (owner-visible only), `url` (owner-visible only), `blocks_availability`, `visibility` (`details`/`busy`), `source`, `source_key` (stable id `{source}:{record-id}` for redraw/diff, ICS UID, click-to-edit), and — on native entries only — the edit coordinates `entry_id` (the `cal_entries` row; the parent for a recurring occurrence) and `occurrence_date` (set only on virtual occurrences), so a consumer opens the right editor without parsing the `url`. A native item also has `calendar_id`, the calendar it is on, and that calendar's color; any other item has the color of its `type`. At `busy` visibility the projection boundary strips `title`, `url`, both edit coordinates, `calendar_id` and the calendar's color, so a stranger learns nothing about a member's calendars.
 
 > **Note:** the stored native-entry model is `CalendarEntry` (`data/entries_class.php`, table `cal_entries`), which is distinct from the `CalendarItem` value object. `NativeCalendarItemSource` reads `CalendarEntry` rows and emits `CalendarItem` value objects.
 
 ### Visibility — enforced at the projection boundary
 
 A personal calendar shows the owner "Dentist, 2pm"; a stranger loading the owner's public booking page must see only *busy*, never the title. Enforcement is in the registry, not in callers: the public availability path requests items at `busy` and the registry strips `title`/`url` before they leave the aggregation. Owner-facing requests get `details`.
+
+## Several calendars
+
+A member has one or more calendars, each with a name, a color and a checkbox that shows or hides it on the page. One is the **default**: everything the system or the AI adds goes there, and so does a new entry unless the member picks another. An import always asks which calendar to use.
+
+`Calendar` (`data/calendars_class.php`, table `cln_calendars`) is owned by a subject, like an entry. `cal_cln_calendar_id` on `cal_entries` names an entry's calendar.
+
+| Column | Holds |
+|---|---|
+| `cln_name` | up to 100 characters; two live calendars of one owner never have the same name, whatever the letter case |
+| `cln_color` | one of ten color names; `Calendar::COLORS` has the hex values, all readable under white text |
+| `cln_is_hidden` | the checkbox |
+| `cln_is_default` | at most one per owner, held by a unique index |
+
+**Writing.** `CalendarEntry::save()` is the one place the default is applied. An entry with no calendar, or one whose calendar has been deleted, gets the owner's default; a calendar of another owner is refused. Code that saves an entry names a calendar only when the member chose one.
+
+**Reading.** An entry whose calendar is empty, deleted or not its owner's **counts as on the default**, for its color, checkbox, count, download and delete. `Calendar::onWhich()` is that rule for an entry in hand, and the `on_calendar` option of `MultiCalendarEntry` (a `Calendar`) is the same rule as a query. Never compare `cal_cln_calendar_id` by itself.
+
+**The first calendar.** `Calendar::defaultFor($subject)` returns the default. For an owner with no calendar it makes "My Calendar" and puts their entries on it, in one statement; for an owner whose live calendars have no default, the oldest becomes it. Reading items for the grid never makes a calendar.
+
+**Changing the list.** Every change goes through `CalendarList` (`includes/calendar/CalendarList.php`), in one transaction that locks the owner's calendars and then reads them afresh, so two changes at once cannot leave two defaults, none, or two calendars with one name. The plain REST create, update and delete are closed for the same reason. The default cannot be deleted; another is made the default first. Making another calendar the default moves no entries.
+
+**Hidden means hidden on the page, nothing else.** `calendar_feed` leaves out what is on a hidden calendar. The item registry does not: a hidden calendar still takes up booking time, sends reminders and is in the summary emails. Saving an entry by hand on a hidden calendar, or importing into one, shows it again; an entry the AI adds does not.
+
+**Other sources.** Events, bookings and boards are in the same list with a checkbox and a fixed color. The sources a member has hidden are in `cpr_hidden_sources` on their preferences row (`CalendarPreference::hidden_sources()`).
+
+**Deleting a calendar** either moves its entries to another calendar or deletes them too, as the member chooses. Only what is on the calendar goes: an occurrence edited on its own that the member had put on another calendar stays, as an entry of its own. Neither choice reads an entry's content, so both work on a Private calendar while it is locked.
+
+Tests: `tests/calendar/calendars_test.php`, `tests/calendar/calendar_page_gate.sh`.
 
 ## Item sources and the registry
 
@@ -42,9 +71,12 @@ interface CalendarItemSource {
 
 `CalendarItemSourceRegistry` auto-discovers sources (EmailSender-style) from core `includes/calendar/item_sources/` and active plugins' `includes/calendar_item_sources/`. Shipped sources:
 
-- **EventItemSource** (core) — events the subject leads plus their active registrations; recurring events expand via `Event::get_instances_for_range()`.
+- **EventItemSource** (event_manager plugin) — events the subject leads plus their active registrations; recurring events expand via `Event::get_instances_for_range()`.
 - **NativeCalendarItemSource** (core) — native `cal_entries` entries.
 - **BookingItemSource** (bookings plugin) — confirmed bookings and active paid holds where the subject is host.
+- **BoardsCalendarItemSource** (boards plugin) — due dates on the member's own cards, at `details` visibility only.
+
+**In the member's list.** Two optional methods give a source its row in the list of calendars. `label(CalendarSubject $subject): ?string` is its name there, or null when it could put nothing on this member's calendar; a source without it is listed under its key. `static color(): string` (`#rrggbb`) is the one color its items have, shown beside its checkbox. `CalendarItemSourceRegistry::labels()` collects both. The registry writes the source's key on every item (`$item->source`), which is what the checkbox goes by.
 
 **One meeting, one item.** When two sources produce an item with the same `source_key` (a booking and its copy on an external calendar), the registry keeps the first and drops the rest; an item with no key is never merged. Sources are asked in descending order of an optional `priority()` (default 0, discovery order among equals), so a source that only echoes another system's copy returns a negative number and the native record wins. Visibility is reduced before the key is looked at, so a `busy` request never leaks a title through it, and availability is unaffected because busy blocks are merged by time range.
 
@@ -78,18 +110,19 @@ Where they appear: the full entry form edits all three; the quick-create popover
 
 `/profile/calendar` renders the `calendar_grid` component against the owner's aggregated item feed (`/api/v1/action/calendar_feed`, `details` visibility). Native entries are created, viewed and edited there:
 
-- **Click a day** → the quick-create popover (title, date, all-day/times, location; "More options" opens the full form with what was typed so far, handed over once through the tab's own storage; the address carries only the date, because a title is private). A new entry starts all-day and **not** blocking availability. Typing a time at the front of the title (`1pm dentist`, `14:30 standup`) moves it into Start/End as you type, turns All day off, and leaves just the words as the title; the end defaults to an hour later.
+- **The list of calendars** stands left of the grid; on a narrow screen it is a closed "Calendars" line above it. Each row has the checkbox and a menu: Edit, Make default, Download, Delete. **New calendar** is below. Every action answers with the whole list and the page redraws from that; changes are sent one after another, so an older answer never undoes a newer checkbox. An entry has the color of its calendar.
+- **Click a day** → the quick-create popover (title, date, all-day/times, location, and the calendar when the member has more than one; "More options" opens the full form with what was typed so far, handed over once through the tab's own storage; the address carries only the date, because a title is private). A new entry starts all-day and **not** blocking availability. Typing a time at the front of the title (`1pm dentist`, `14:30 standup`) moves it into Start/End as you type, turns All day off, and leaves just the words as the title; the end defaults to an hour later.
 - **Click a native chip** → a read-only view popover: title, when, location, link, and — fetched from `calendar_entry` for that one entry — the repeat rule and notes. Its header carries an edit (pencil) icon and a delete (trash) icon; nothing is edited by the click itself.
 - **The full form is a modal.** The pencil (and "More options") reloads the page with the entry in the URL (`?edit_entry=ID`, `?d=DATE`, or `/profile/calendar/entry/{id}/occurrence/{date}`) and the form opens in a page-owned `<dialog>` over the grid. Cancel, a save and a delete all return to the grid on the entry's month (`?m=Y-m-d`). A save that comes back with an error reopens the dialog with what was typed.
 - **Recurring scope is asked at the moment of the action, in a dialog on top of the form**: saving an occurrence edit asks *this occurrence / this and future / all*; deleting a recurring entry asks the same (from the form's "Delete…" or the popover's trash). The form dialog is deliberately not the kit's `JoineryModal` — that dialog is a singleton whose content is replaced on every open, and it is what these stacked questions use.
 
 A "blocking" entry removes its time from booking availability via the busy projection.
 
-**Time zones.** Every entry carries the zone it was written in (`cal_timezone`) beside its UTC instants; the full form's "Time zone" picker (hidden for all-day entries) defaults to the owner's profile zone and accepts any IANA zone, so a 9 AM call in Los Angeles is entered as 9 AM Los Angeles and appears on a New York calendar at noon. An entry is edited in its own zone. The grid renders every item in the **calendar's** zone (the profile zone the feed reply names), never the browser's, so the calendar reads the same from any device. The view popover adds a line — `9:00 AM – 10:00 AM in Los Angeles (PDT)` — when an entry's zone differs from the viewer's. The quick-create popover has no picker and uses the profile zone; the `calendar_entry_save` action's `timezone` parameter is the same path.
+**Time zones.** Every entry carries the zone it was written in (`cal_timezone`) beside its UTC instants; the full form's "Time zone" picker (hidden for all-day entries) defaults to the owner's profile zone and accepts any IANA zone, so a 9 AM call in Los Angeles is entered as 9 AM Los Angeles and appears on a New York calendar at noon. An entry is edited in its own zone. The grid renders every item in the **calendar's** zone (the profile zone the feed reply names), never the browser's, so the calendar reads the same from any device. The view popover adds a line — `9:00 AM – 10:00 AM in Los Angeles (PDT)` — when an entry's zone differs from the viewer's. The quick-create popover has no time zone picker and uses the profile zone; the `calendar_entry_save` action's `timezone` parameter is the same path.
 
 ## API surface (native apps and page JS)
 
-Four core actions expose the personal calendar over `/api/v1` (session
+These core actions expose the personal calendar over `/api/v1` (session
 credential; ownership enforced server-side — a foreign or missing entry is
 always "Entry not found", no existence oracle). A save is one function,
 `_calendar_save_entry()` in `logic/calendar_logic.php`: the web form and the
@@ -100,12 +133,20 @@ the same entry through both and compares what is stored.
 
 | Action | Purpose |
 |---|---|
-| `calendar_feed` | Aggregated items over a UTC range (`start`, `end`; defaults −7d…+45d) at `details` visibility: `{items: [CalendarItem::toArray()...], timezone}`. Each item's `status` is `confirmed`, `tentative` or `cancelled`. A native item on a Private calendar read with the window closed carries `locked: true` (see Protection level). |
-| `calendar_entry` | One native entry shaped for an editor (`entry_id`): wall-clock `date`/`start_time`/`end_time` + `timezone`, flags, `location`/`link`/`notes`, `is_recurring_parent`, `recurrence_description`, and the stored `recurrence` fields. A sealed entry read with the window closed answers `locked: true` with the times and empty content. |
+| `calendar_feed` | Aggregated items over a UTC range (`start`, `end`; defaults −7d…+45d) at `details` visibility, without those on a hidden calendar or from a hidden source: `{items: [CalendarItem::toArray()...], timezone}`. A native item has the `calendar_id` it is on. Each item's `status` is `confirmed`, `tentative` or `cancelled`. A native item on a Private calendar read with the window closed carries `locked: true` (see Protection level). |
+| `calendar_entry` | One native entry shaped for an editor (`entry_id`): wall-clock `date`/`start_time`/`end_time` + `timezone`, flags, `location`/`link`/`notes`, `calendar_id`, `is_recurring_parent`, `recurrence_description`, and the stored `recurrence` fields. A sealed entry read with the window closed answers `locked: true` with the times and empty content. |
 | `calendar_level_change` / `calendar_level_batch` | The calendar's protection level (see Protection level): change it (`{level}`), then converge the entries one bounded batch at a time. |
-| `calendar_entry_save` | Create/update: `date`, `title`, `all_day`, `blocks`, `start_time`/`end_time` (`HH:MM[:SS]`), optional `timezone` (IANA; defaults to the profile zone), optional `location`/`link`/`notes` (each applied only when present; `''` clears; a `link` that is not http(s) is an error), optional `recurrence` object (`type`, `interval`, `days_of_week`, `week_of_month`, `ends: never\|date\|count` with `end_date`/`count`). With `entry_id` + `occurrence_date` it is a scope-aware recurring edit (`scope: this\|future\|all`, defaulting to the safe `this`). |
+| `calendar_entry_save` | Create/update: `date`, `title`, `all_day`, `blocks`, `start_time`/`end_time` (`HH:MM[:SS]`), optional `timezone` (IANA; defaults to the profile zone), optional `calendar_id` (not sent: the default for a new entry, no change for an old one), optional `location`/`link`/`notes` (each applied only when present; `''` clears; a `link` that is not http(s) is an error), optional `recurrence` object (`type`, `interval`, `days_of_week`, `week_of_month`, `ends: never\|date\|count` with `end_date`/`count`). With `entry_id` + `occurrence_date` it is a scope-aware recurring edit (`scope: this\|future\|all`, defaulting to the safe `this`). |
 | `calendar_entry_delete` | Delete: standalone entries soft-delete; recurring parents take `scope` (`all` default; `this`/`future` require `occurrence_date`). |
-| `calendar_export` | The owner's own entries as one `.ics` (see Downloading the calendar): `{filename, content_type, content, count}`. A Private calendar with the window closed answers an error carrying `locked: true`. |
+| `calendar_list` | The member's calendars and other sources: `{calendars: [{id, name, color, hex, hidden, is_default, entries}], sources: [{key, name, hex, hidden}]}`. |
+| `calendar_save` | Make a calendar, or with `calendar_id` change what is sent: `name`, `color`, `hidden`, `is_default` (true only). |
+| `calendar_delete` | Delete a calendar: `calendar_id`, `entries` (`move` or `delete`), `move_to`. |
+| `calendar_source_save` | Show or hide another source: `source`, `hidden`. |
+| `calendar_export` | The owner's own entries, or with `calendar_id` those on one calendar, as one `.ics` (see Downloading the calendar): `{filename, content_type, content, count}`. A Private calendar with the window closed answers an error carrying `locked: true`. |
+
+The three that change the list answer with the new list, and the AI can call none
+of them. A calendar that is not the member's, or is deleted, is "Calendar not
+found." in every action that takes an id.
 
 The wall-clock → UTC conversion happens server-side in the declared
 `timezone`, so clients never do timezone math; "ends after N occurrences" is
@@ -134,7 +175,9 @@ A native entry can repeat on a schedule ("every Tuesday 9–10am"). A recurring 
 | This and future | Set the parent's `cal_recurrence_end_date` to the day before the occurrence; on edit, start a new recurring parent from that date, carrying forward the exceptions and the replacement entries for dates on or after it; on delete, those replacement entries are deleted too. A replacement counts by the date it stands in for, not the date it was moved to. |
 | All occurrences | Update the parent in place; the series keeps the day it started and its exceptions. Delete = soft-delete the parent and its replacement entries. |
 
-When the last two are saved with the occurrence's date moved, the series moves by the same number of days: its start (for all occurrences), its weekdays and end date where the save leaves them as stored, and its exceptions. A moved date the resulting repeat does not fall on (an entry on "the second Tuesday" moved to a Wednesday) is refused with a message.
+**The calendar of a series.** A replacement for one occurrence, and the new series of "this and future", take the calendar chosen in the form, else the series' own. When "this and future" or "all occurrences" puts the series on another calendar, the replacement entries that were on its old one go with it; one the member had put elsewhere stays there.
+
+When the last two scopes are saved with the occurrence's date moved, the series moves by the same number of days: its start (for all occurrences), its weekdays and end date where the save leaves them as stored, and its exceptions. A moved date the resulting repeat does not fall on (an entry on "the second Tuesday" moved to a Wednesday) is refused with a message.
 
 The form and the save action carry one date, so an edit keeps the entry's length in days from the stored row: a three-day trip stays three days, and a night shift ends the next morning.
 
@@ -152,7 +195,9 @@ A user can populate their calendar by uploading an iCalendar (`.ics`) file expor
 
 **Where the control lives.** The permanent home is the Actions menu on `/profile/calendar` — the kit's `.jy-actions-dropdown` (`assets/css/joinery-styles.css`), the same affordance the security and conversation pages use. Until the subject holds an entry of its own, a first-run prompt above the grid offers the same action a second time; `calendar_logic()` sets `has_own_entries` from a `MultiCalendarEntry::count_all()` over the subject's undeleted rows, counted account-wide so paging to an empty month does not bring the prompt back. The prompt retires permanently on the first entry from any source — authored or imported — and needs no dismissal state. Both triggers carry `data-cal-import` and open one `JoineryModal`-hosted copy of the upload form.
 
-`IcsImporter` (`includes/calendar/IcsImporter.php`) is the reader — the mirror of the `IcsHelper` writer. It has three pure-ish stages exposed as static methods: `parse()` (text → structured events), `translateRecurrence()` (an `RRULE` → native recurrence fields, or `null`), and `import()` (events → saved rows + a summary). The upload is handled by the `import_entries` branch in `calendar_logic()`; the file is parsed in memory and discarded (never stored on disk).
+`IcsImporter` (`includes/calendar/IcsImporter.php`) is the reader — the mirror of the `IcsHelper` writer. It has three pure-ish stages exposed as static methods: `parse()` (text → structured events), `translateRecurrence()` (an `RRULE` → native recurrence fields, or `null`), and `import()` (events → saved rows + a summary). Both upload forms, the calendar page's and the setup wizard's, draw their fields with `CalendarImportFields` and call `IcsImporter::importUpload()`, which does every check on the upload; the file is parsed in memory and discarded (never stored on disk).
+
+**Which calendar.** "Import into" is required and starts empty, even for a member with one calendar. "New calendar" takes the name typed, else the file's own (`X-WR-CALNAME`), cut to 100 characters. The name is checked before anything is imported, and the calendar is made just before the first entry goes onto it, so a file that brings nothing new leaves no empty calendar.
 
 **Field mapping** (`VEVENT` → `cal_entries`):
 
@@ -177,17 +222,21 @@ Imported entries are `cal_type = personal`, `cal_visibility = details`, and `cal
 
 **Recurrence subset.** The native recurrence model is a subset of `RRULE`. Common rules map to the `cal_recurrence_*` columns and then display, expand, and edit like any native recurring entry: `FREQ` daily/weekly/monthly/yearly, `INTERVAL`, weekly `BYDAY` lists, a single monthly ordinal weekday (`BYDAY=2TU`, `-1FR` → `cal_recurrence_week_of_month`), monthly/yearly by the start date's day, and `UNTIL`/`COUNT` (the latter converted to an end date via `CalendarEntry::nth_occurrence_date()`). `UNTIL` is the last instant an occurrence may start: a UTC value is read in the series' zone, and when it falls earlier in the day than the series starts the series ends the day before. Anything outside that subset — multiple ordinal `BYDAY`, `BYSETPOS`, `BYWEEKNO`, `BYMONTH`, sub-day granularity — is **not** expanded: the event is imported as a single entry at its `DTSTART` with the original rule preserved verbatim in `cal_rrule_raw`. The import summary reports how many events were handled this way (there is no generic `RRULE` expansion engine, so a preserved raw rule is retained but inert).
 
-**Re-import.** Duplicates are matched within the subject by `cal_source = ical_import` and `cal_source_event_id` (the `UID`), and by `cal-{id}@{site}`, the UID an entry of this calendar is downloaded with. An event whose `UID` is already on the calendar is skipped, never updated or duplicated — so re-uploading a file does not overwrite edits made after a prior import, and uploading a downloaded calendar back adds nothing. New `UID`s are inserted.
+**Re-import.** Duplicates are matched within the subject by `cal_source = ical_import` and `cal_source_event_id` (the `UID`), and by `cal-{id}@{site}`, the UID an entry of this calendar is downloaded with. An event whose `UID` is already on the calendar is skipped, never updated or duplicated — so re-uploading a file does not overwrite edits made after a prior import, and uploading a downloaded calendar back adds nothing. New `UID`s are inserted. All the member's calendars are looked at, not only the chosen one. A `UID` is stored and looked up cut to 255 characters.
 
-**Summary.** `import()` returns counts surfaced as a banner on the calendar page: `read` (VEVENTs the parser assembled), created, already-imported (skipped), imported-as-single (advanced recurrence), warnings, failed (per-event, best-effort — one bad `VEVENT` never aborts the rest), and capped (events beyond the per-file limit, reported rather than silently dropped). Failures are also rolled up by reason into `failed_reasons` (reason → count), which is what the banner lists — one malformed pattern repeated across forty events reads as one line, not forty. A `VEVENT` still open when the file ends sets `truncated` on the parse result and counts as a failure, so a partial download cannot leave an invisible gap.
+**Moving what is already there.** With "Move entries I already have into this calendar" ticked, an event that is on another calendar moves to the chosen one. Nothing else about it changes, so edits are kept. Its edited occurrences move with it, in the same update, when they were on the same calendar; one the member had put elsewhere stays. An edited occurrence that is in the file without its series moves alone. The later half of a series split by "this and future" has no id from the file and is not moved.
 
-**Run record.** Every import writes an `EventLog` row (`evl_event = calendar_ics_import`, `evl_usr_user_id` = the subject when it is a user, `evl_was_success` false when anything failed, was capped, or is unaccounted for) whose note carries the full tally and the per-reason failure rollup. The same line goes to the error log, followed by one line per failed event naming its `UID` and reason, bounded at 100 events. The banner is a one-shot session flash; the log row is the durable record, queryable per user long after the page is gone. Losing the log row never fails an import that otherwise succeeded.
+**Summary.** `import()` returns counts surfaced as a banner on the calendar page, worded by `resultLine()` with the calendar's name ("Imported 12 entries into Work. 214 moved there. 3 already there."): `read` (VEVENTs the parser assembled), created, already-imported (skipped), moved, imported-as-single (advanced recurrence), warnings, failed (per-event, best-effort — one bad `VEVENT` never aborts the rest), and capped (events beyond the per-file limit, reported rather than silently dropped). Failures are also rolled up by reason into `failed_reasons` (reason → count), which is what the banner lists — one malformed pattern repeated across forty events reads as one line, not forty. A `VEVENT` still open when the file ends sets `truncated` on the parse result and counts as a failure, so a partial download cannot leave an invisible gap.
+
+**Run record.** Every import writes an `EventLog` row (`evl_event = calendar_ics_import`, `evl_usr_user_id` = the subject when it is a user, `evl_was_success` false when anything failed, was capped, or is unaccounted for) whose note carries the full tally, the calendar's id (never its name) and the per-reason failure rollup. The same line goes to the error log, followed by one line per failed event naming its `UID` and reason, bounded at 100 events. The banner is a one-shot session flash; the log row is the durable record, queryable per user long after the page is gone. Losing the log row never fails an import that otherwise succeeded.
 
 ## Downloading the calendar
 
 A member downloads their own calendar from the Actions menu on `/profile/calendar` (**Download my calendar (.ics)**), beside the import. It is a one-time file, not a feed: a feed that kept updating would leak a Private calendar's content to whoever held its URL. Only the member's native entries go in; events and bookings have their own `.ics`.
 
-`IcsExporter::build()` (`includes/calendar/IcsExporter.php`, the mirror of `IcsImporter`) writes every live entry of the subject through `IcsHelper::buildVevent()`, and the `calendar_export` action returns the file in the response, which the page saves as a download, so nothing is written on the server. Each entry carries what the import table above reads back:
+**Download** in the menu of one calendar gives that calendar alone, with its name in the file (`X-WR-CALNAME`). `UID`s are given out over all the member's entries before the calendar's are picked, and an edited occurrence whose series is on another calendar is written as an entry of its own with its own `UID`, so no other calendar takes it for the series.
+
+`IcsExporter::build()` (`includes/calendar/IcsExporter.php`, the mirror of `IcsImporter`) writes every live entry of the subject, or of one `Calendar`, through `IcsHelper::buildVevent()`, and the `calendar_export` action returns the file in the response, which the page saves as a download, so nothing is written on the server. Each entry carries what the import table above reads back:
 
 - title, notes, location and link; busy or free (`TRANSP`); `STATUS`;
 - a timed entry in its own zone (`TZID` and a `VTIMEZONE`), an all-day entry as dates with the exclusive end. The UTC instant is the truth for a timed entry: a row with no wall clock has its instant read in its zone, and a row with no zone, or one PHP does not know, is written in UTC;
@@ -201,13 +250,13 @@ A member downloads their own calendar from the Actions menu on `/profile/calenda
 
 **Private calendars.** Content is read with `CalendarEntry::content()`. With the owner's window closed any sealed entry reads as locked, and the download is refused (`locked: true`) rather than written with placeholder titles; the page runs the unlock and asks again.
 
-Tests: `tests/calendar/ics_export_test.php` (db tier: the round trip through an empty calendar and back to the same file, re-import, a Private calendar), `tests/calendar/ics_import_test.php` (the inverse rule), `tests/unit/ics_vevent_test.php` (the writer, and `vtimezone()` against PHP's offsets).
+Tests: `tests/calendar/ics_export_test.php` (db tier: the round trip through an empty calendar and back to the same file, re-import, a Private calendar), `tests/calendar/ics_import_test.php` (the inverse rule, and reading a file), `tests/calendar/import_into_test.php` (db tier: the chosen and the new calendar, moving, a second import), `tests/unit/ics_vevent_test.php` (the writer, and `vtimezone()` against PHP's offsets).
 
 ## Protection level
 
 A member's personal calendar is **Standard** or **Private**, chosen with the platform's shared picker ([Protection Levels](protection_levels.md)) on `/profile/calendar_settings` and, when the member already holds a vault, on the setup wizard's Calendar step above the `.ics` import so imported entries land under the chosen level. The calendar page header shows the level as a chip linking to the settings. The level lives on the member's `cpr_calendar_preferences` row (`cpr_protection_level`; no row means Standard; `CalendarPreference::protection_level()`). There are no add-ons (the calendar has no door of its own to guard) and no Fortress card (client custody would black out the AI scheduling the calendar exists to feed). Only `user` subjects have a level; reserved subject types stay Standard.
 
-**What Private seals.** `CalendarEntry` declares `$sealed_fields = [cal_title, cal_location, cal_link, cal_notes]` plus the four Sealed Vault convention columns (`cal_content_sealed`, `cal_sealed_key`, `cal_sealed_owner_user_id`, `cal_key_generation`; [Sealed Vault](sealed_vault.md)). `cal_title` and `cal_location` are `text` columns because a sealed value outgrows any varchar cap; the plaintext caps live in the setters. Everything else stays plaintext on purpose: start and end, zone, all-day, busy/free, firmness, reminder lead, recurrence, parent and exception links, `cal_source` and `cal_source_event_id`. Times describe the schedule, not its content (the busy projection and the booking pages read them with no window), and the source id is the opaque dedup key an upsert must find in plaintext.
+**What Private seals.** `CalendarEntry` declares `$sealed_fields = [cal_title, cal_location, cal_link, cal_notes]` plus the four Sealed Vault convention columns (`cal_content_sealed`, `cal_sealed_key`, `cal_sealed_owner_user_id`, `cal_key_generation`; [Sealed Vault](sealed_vault.md)). `cal_title` and `cal_location` are `text` columns because a sealed value outgrows any varchar cap; the plaintext caps live in the setters. Everything else stays plaintext on purpose: start and end, zone, all-day, busy/free, firmness, reminder lead, recurrence, parent and exception links, the entry's calendar, `cal_source` and `cal_source_event_id`. The level is one choice for all the member's calendars, and the calendars' names stay readable, which the Private card says: the list, the checkboxes and "Import into" work without unlocking. Times describe the schedule, not its content (the busy projection and the booking pages read them with no window), and the source id is the opaque dedup key an upsert must find in plaintext.
 
 **Per-row policy, decided at write time.** `CalendarEntry::shouldSeal()` is true when the subject is a member whose calendar is Private and who holds a vault (`CalendarLevel::sealsFor()`, memoized per request); `sealedOwnerUserIdFor()` is the user subject. Creating a sealed entry needs only the owner's public key, so the `.ics` importer, the quick-create popover, `calendar_entry_save` and an approved AI proposal all work with the window closed. Editing a sealed entry's content, or splitting a recurring series (the replacement row and the split-off parent carry the parent's title, location, link and notes), needs the owner's window; deleting, adding an exception and changing only times or flags do not. `calendar_entry_save` answers a closed window with an error carrying `locked: true`; the web form reports it as a form error. An entry still sealed on a calendar lowered to Standard is opened by `CalendarLevel::settleBeforeEdit()` (inside `_calendar_set_fields`) before the edit lands, so the new content is stored as plaintext.
 
@@ -241,4 +290,4 @@ The calendar emails members two things, both opt-in and both off by default: a *
 
 ## Deletion
 
-The owner column is polymorphic (`subject_type` + `subject_id`), so it can't be a real FK and the generic delete-cascade can't express it — a blind delete by id would also hit other subject types sharing the number. Owner cleanup is therefore subject-aware: `CalendarSubject::purge()` permanently deletes a subject's schedules and native entries (the latter cascading to their `cal_entry_exceptions`), and the owner's deletion path calls it — `User::permanent_delete()` purges the user subject. Soft-deleting a user changes nothing here (the owner still exists); only a permanent delete purges. Native entries have no external side effects.
+The owner column is polymorphic (`subject_type` + `subject_id`), so it can't be a real FK and the generic delete-cascade can't express it — a blind delete by id would also hit other subject types sharing the number. Owner cleanup is therefore subject-aware: `CalendarSubject::purge()` permanently deletes a subject's schedules, native entries (these cascading to their `cal_entry_exceptions`) and then calendars, and the owner's deletion path calls it — `User::permanent_delete()` purges the user subject. Soft-deleting a user changes nothing here (the owner still exists); only a permanent delete purges. Native entries have no external side effects.

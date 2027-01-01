@@ -7,6 +7,7 @@
  * preferences forwarded to the calendar_settings action. Included by
  * views/setup.php with $page, $page_vars, $viewer, $next_key in scope.
  *
+ * @version 1.4 - the import asks which calendar, and says which one it went into
  * @version 1.3 - headings read Import an existing calendar and Calendar reminders and summaries; the sending note and the closing note are gone
  * @version 1.2 - the reminders note names the Email step by its title
  * @version 1.1 - the protection level, first, when the viewer holds a vault
@@ -57,10 +58,8 @@ $setup_cal_level_form->end_form();
 	<div class="jy-callout jy-callout-info">
 		<div class="jy-callout-title">Import finished</div>
 		<p>
-			<?php echo (int)($setup_cal_summary['created'] ?? 0); ?> event<?php echo (int)($setup_cal_summary['created'] ?? 0) === 1 ? '' : 's'; ?> imported<?php
-			if (!empty($setup_cal_summary['skipped_duplicate'])) { echo ', ' . (int)$setup_cal_summary['skipped_duplicate'] . ' duplicates skipped'; }
-			if (!empty($setup_cal_summary['failed'])) { echo ', ' . count($setup_cal_summary['failed']) . ' failed'; }
-			?>.
+			<?php echo htmlspecialchars(IcsImporter::resultLine($setup_cal_summary)); ?>
+			<?php if (!empty($setup_cal_summary['failed'])) { echo count($setup_cal_summary['failed']) . ' could not be read.'; } ?>
 		</p>
 	</div>
 <?php } ?>
@@ -77,7 +76,7 @@ $setup_cal_form = $page->getFormWriter('setup-cal-import', array(
 $setup_cal_form->begin_form();
 $setup_cal_form->hiddeninput('action', '', array('value' => 'calendar_import'));
 $setup_cal_form->hiddeninput('step', '', array('value' => 'calendar'));
-echo $setup_cal_form->fileinput('ics_file', 'Calendar file (.ics)', array('accept' => '.ics,text/calendar'));
+CalendarImportFields::render($setup_cal_form, CalendarList::options(CalendarSubject::user((int)$viewer->key)));
 echo $setup_cal_form->submitbutton('btn_cal_import', 'Import', array('class' => 'btn btn-secondary'));
 $setup_cal_form->end_form();
 ?>

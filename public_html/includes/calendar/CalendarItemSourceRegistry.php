@@ -63,6 +63,29 @@ class CalendarItemSourceRegistry {
     }
 
     /**
+     * The sources other than the member's own calendars that could put
+     * something on this member's calendar: key => what it is called and its color.
+     *
+     * @return array<string, array{label: string, hex: string}>
+     */
+    public static function labels(CalendarSubject $subject): array {
+        $labels = [];
+        foreach (self::discover() as $key => $source) {
+            if ($key === 'native') {
+                continue;
+            }
+            $label = method_exists($source, 'label') ? $source->label($subject) : (string)$key;
+            if ($label !== null) {
+                $labels[$key] = [
+                    'label' => $label,
+                    'hex'   => method_exists($source, 'color') ? $source::color() : CalendarItem::TYPE_COLORS[CalendarItem::TYPE_PERSONAL],
+                ];
+            }
+        }
+        return $labels;
+    }
+
+    /**
      * Aggregate items across all sources for the subject and window.
      *
      * Visibility is enforced HERE, at the projection boundary: when the caller
@@ -86,6 +109,8 @@ class CalendarItemSourceRegistry {
                     continue;
                 }
                 $item = $item->atVisibility($visibility);
+                // Which checkbox in the list of calendars it is under.
+                $item->source = $source::getKey();
                 // Visibility has been reduced before the key is looked at, so a
                 // 'busy' request never leaks a title through it. An item with no
                 // key is never merged with anything.

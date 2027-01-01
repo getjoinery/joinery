@@ -26,6 +26,7 @@ class CalendarEntryException extends SystemBaseException {}
  * quick-create popover, the API save and an approved AI proposal all work
  * with the window closed. Editing sealed content needs the window.
  *
+ * @version 1.7 - every entry is saved onto one of its owner's calendars, the default when none is named
  * @version 1.6 - a time zone nobody knows is refused
  * @version 1.5 - an entry's own words are marked for the AI as somebody else's
  * @version 1.4 - an occurrence that began before the window and runs into it is found: past midnight, or over several days
@@ -106,6 +107,13 @@ class CalendarEntry extends SystemBase {
 		'cal_update_time' => array('type'=>'timestamp(6)'),
 		'cal_delete_time' => array('type'=>'timestamp(6)', 'is_nullable'=>true),
 
+		// Which of the owner's calendars it is on (Calendar; docs/calendar.md
+		// § Several calendars). Empty, or a calendar that is gone, counts as on
+		// the default: ask Calendar::onWhich() or the on_calendar option. No
+		// 'foreign_key' here: a key in the database would make a change to the
+		// list of calendars and a plain save of an entry wait for each other.
+		'cal_cln_calendar_id'         => array('type' => 'int8',         'is_nullable' => true, 'index' => true),
+
 		// Recurrence (null = non-recurring; non-null = this is a recurring parent)
 		'cal_recurrence_type'         => array('type' => 'varchar(20)',  'is_nullable' => true),
 		// Values: 'daily' | 'weekly' | 'monthly' | 'yearly'
@@ -131,7 +139,9 @@ class CalendarEntry extends SystemBase {
 	// FK auto-detection convention and no generic cascade can be built for it.
 	// Owner cleanup is handled subject-aware in CalendarSubject::purge() — see
 	// docs/calendar.md and docs/deletion_system.md.
-	protected static $foreign_key_actions = array();
+	protected static $foreign_key_actions = array(
+		'cal_cln_calendar_id' => array('action' => 'prevent', 'message' => 'entries are still on this calendar'),
+	);
 
 	// Cleanup when permanent_delete() runs on a row of this model — docs/deletion_system.md
 
@@ -153,6 +163,40 @@ class CalendarEntry extends SystemBase {
 	/** The CalendarSubject this entry belongs to. */
 	function subject() {
 		return new CalendarSubject($this->get('cal_subject_type'), $this->get('cal_subject_id'));
+	}
+
+	/**
+	 * Every entry in use is on one of its owner's calendars. This is the one
+	 * place the default is filled in, and every way of writing an entry comes
+	 * through it: the form, the API, the phones, an import, the AI.
+	 *
+	 * Not in prepare(): CalendarEntryImporter calls that on its own before it
+	 * saves, where an entry whose calendar was deleted would be refused.
+	 */
+	function save($debug=false) {
+		$this->settle_calendar();
+		return parent::save($debug);
+	}
+
+	private function settle_calendar(): void {
+		// A row in the trash, or going there, is left as it is: a delete is
+		// never refused and never makes a calendar. In a sandboxed plugin's
+		// process the save is an ask to core, which settles it there.
+		if (self::$remote_store !== null || $this->get('cal_delete_time')
+				|| !$this->get('cal_subject_type') || !$this->get('cal_subject_id')) {
+			return;
+		}
+		$calendar_id = (int)$this->get('cal_cln_calendar_id');
+		if ($calendar_id) {
+			$calendar = new Calendar($calendar_id, true);
+			if ($calendar->key && !$calendar->subject()->equals($this->subject())) {
+				throw new CalendarEntryException('Calendar not found.');
+			}
+			if ($calendar->key && !$calendar->get('cln_delete_time')) {
+				return;
+			}
+		}
+		$this->set('cal_cln_calendar_id', (int)Calendar::defaultFor($this->subject())->key);
 	}
 
 	/**
@@ -363,9 +407,12 @@ class CalendarEntry extends SystemBase {
 	 *                                Pass to avoid a per-parent query when a caller
 	 *                                expands many parents (see NativeCalendarItemSource).
 	 *                                When null, this method loads its own exceptions.
+	 * @param Calendar[]|null $calendars  The owner's calendars (Calendar::liveFor()), for the
+	 *                                color and calendar_id of each item. Null: neither, and no
+	 *                                query for them (the reminder pass expands every series).
 	 * @return CalendarItem[]
 	 */
-	public function get_instances_for_range(string $start_utc, string $end_utc, string $visibility, ?array $exceptions = null): array {
+	public function get_instances_for_range(string $start_utc, string $end_utc, string $visibility, ?array $exceptions = null, ?array $calendars = null): array {
 		if (!$this->is_recurring_parent()) {
 			return [];
 		}
@@ -421,6 +468,7 @@ class CalendarEntry extends SystemBase {
 		$details = ($visibility === CalendarItem::VIS_DETAILS);
 		$content = $details ? $this->content()
 			: array('title' => null, 'location' => null, 'link' => null, 'notes' => null, 'locked' => false);
+		$calendar = ($details && $calendars) ? Calendar::onWhich($this->get('cal_cln_calendar_id'), $calendars) : null;
 
 		foreach ($dates as $date) {
 			if (isset($exceptions[$date])) {
@@ -474,6 +522,8 @@ class CalendarEntry extends SystemBase {
 				'entry_id'            => (int)$parent_id,
 				'occurrence_date'     => $date,
 				'timezone'            => $this->get('cal_timezone') ?: null,
+				'calendar_id'         => $calendar ? (int)$calendar->key : null,
+				'color'               => $calendar ? $calendar->hex() : null,
 			]);
 		}
 
@@ -557,6 +607,23 @@ class MultiCalendarEntry extends SystemMultiBase {
 		if (isset($this->options['source']) && isset($this->options['source_ref'])) {
 			$filters['cal_source'] = [$this->options['source'], PDO::PARAM_STR];
 			$filters['cal_source_event_id'] = [$this->options['source_ref'], PDO::PARAM_STR];
+		}
+		// The entries on one calendar (a Calendar), its owner's only. An entry
+		// that names no calendar, or none of the owner's live ones, is on the
+		// default (Calendar::onWhich() for an entry in hand), so the default's
+		// are all those on none of the others; with no others, all of them.
+		if (isset($this->options['on_calendar'])) {
+			$calendar = $this->options['on_calendar'];
+			$filters['cal_subject_type'] = [$calendar->get('cln_subject_type'), PDO::PARAM_STR];
+			$filters['cal_subject_id'] = [$calendar->get('cln_subject_id'), PDO::PARAM_INT];
+			if (!$calendar->get('cln_is_default')) {
+				$filters['cal_cln_calendar_id'] = [(int)$calendar->key, PDO::PARAM_INT];
+			} else {
+				$others = array_values(array_diff(array_keys(Calendar::liveFor($calendar->subject())), [(int)$calendar->key]));
+				if ($others) {
+					$filters['(cal_cln_calendar_id'] = SqlCondition::bind('IS NULL OR cal_cln_calendar_id NOT IN (?))', $others);
+				}
+			}
 		}
 		if (!empty($this->options['recurring_only'])) {
 			$filters['cal_recurrence_type'] = "IS NOT NULL";

@@ -12,7 +12,8 @@
  * `locked: true` with its times and no content; the editor runs the unlock
  * and asks again.
  *
- * @version 1.2.0
+ * @version 1.3.0
+ * @changelog 1.3.0 - calendar_id: the calendar the entry is on
  * @changelog 1.2.0 - locked: a sealed entry read with the window closed
  * @changelog 1.1.0 - location, link, notes in the payload
  */
@@ -62,6 +63,7 @@ function calendar_entry_logic(array $input): LogicResult {
 
 	$is_recurring = $entry->is_recurring_parent();
 	$content = $entry->content();
+	$calendar = Calendar::onWhich($entry->get('cal_cln_calendar_id'), Calendar::liveFor($entry->subject()));
 
 	return LogicResult::render(array(
 		'locked' => $content['locked'],
@@ -73,6 +75,7 @@ function calendar_entry_logic(array $input): LogicResult {
 			'start_time'             => $start_t,
 			'end_time'               => $end_t,
 			'timezone'               => $tz,
+			'calendar_id'            => $calendar ? (int)$calendar->key : null,
 			'all_day'                => (bool)$entry->get('cal_all_day'),
 			'blocks_availability'    => (bool)$entry->get('cal_blocks_availability'),
 			'location'               => (string)($content['location'] ?: ''),

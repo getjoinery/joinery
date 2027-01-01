@@ -46,6 +46,7 @@
  * Plugins register from their serve.php (loaded every request while active),
  * so registration must stay cheap: closures only, no queries at register time.
  *
+ * @version 1.49 - the calendar step renders when done, so the result of an import shows
  * @version 1.48 - the pages that set a password are left alone by the login interrupt
  * @version 1.47 - on a managed site Backups comes right after sign-in security (11), not before it: saving the
  *                recovery key needs an administrator with a second factor (getjoinery T6, 2026-12-15)
@@ -1185,6 +1186,10 @@ class SetupSteps {
 			'render_file' => 'includes/setup_steps/calendar.php',
 			'home_url' => '/profile/calendar_settings',
 			'dismiss_line' => 'Calendar reminders are not decided.',
+			// The step is done at the first entry or the first saved choice, and
+			// its parts are used one after another: a level, then an import,
+			// whose result is shown here.
+			'render_when_done' => true,
 			'status' => function (?User $viewer): string {
 				if (!$viewer) {
 					return SetupSteps::STATUS_NONE;

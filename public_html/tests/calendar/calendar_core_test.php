@@ -36,6 +36,8 @@ $item = new CalendarItem([
 ]);
 ok('item carries title at details level', $item->title === 'Dentist');
 ok('event type maps to a colour', $item->getColor() === CalendarItem::TYPE_COLORS[CalendarItem::TYPE_EVENT]);
+ok('events, bookings and the member\'s own entries each have a colour of their own', CalendarItem::TYPE_COLORS[CalendarItem::TYPE_EVENT] === '#7e22ce'
+    && CalendarItem::TYPE_COLORS[CalendarItem::TYPE_BOOKING] === '#15803d' && CalendarItem::TYPE_COLORS[CalendarItem::TYPE_PERSONAL] === '#2563eb');
 $arr = $item->toArray();
 ok('toArray exposes start/end/color/source_key', $arr['start'] === '2026-07-01 14:00:00' && $arr['source_key'] === 'events:evt-9');
 ok('an item is confirmed unless its source says otherwise, and the feed says which', ($arr['status'] ?? null) === 'confirmed'

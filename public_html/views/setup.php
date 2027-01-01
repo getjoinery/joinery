@@ -147,7 +147,7 @@
 .setup-field > span { display: block; font-weight: 600; margin-bottom: 4px; }
 .setup-field > input { width: 100%; max-width: 360px; }
 .setup-nav .setup-skip { color: var(--jy-muted, #667085); }
-.setup-done-row { display: flex; align-items: center; gap: 10px; padding: 14px; border: 1px solid var(--jy-border, #e4e7ec); border-radius: 8px; background: #f6fef9; }
+.setup-done-row { display: flex; align-items: center; gap: 10px; padding: 14px; border: 1px solid var(--jy-border, #e4e7ec); border-radius: 8px; background: #f6fef9; margin-bottom: 16px; }
 .setup-checklist { list-style: none; margin: 0; padding: 0; }
 .setup-checklist li { display: flex; align-items: center; gap: 10px; padding: 10px 4px; border-bottom: 1px solid var(--jy-border, #eef1f5); }
 .setup-checklist li:last-child { border-bottom: none; }

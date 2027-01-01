@@ -28,10 +28,10 @@ require_once(PathHelper::getIncludePath('includes/calendar/CalendarItemSourceReg
 require_once(PathHelper::getIncludePath('includes/calendar/item_sources/NativeCalendarItemSource.php'));
 require_once(PathHelper::getIncludePath('data/entries_class.php'));
 
+// A member of its own: a save puts the member's entries on a calendar, and a
+// real member's calendar is never this test's to make or clean up.
 $dblink = DbConnector::get_instance()->get_db_link();
-$row = $dblink->query("SELECT usr_user_id FROM usr_users WHERE usr_delete_time IS NULL ORDER BY usr_user_id LIMIT 1")->fetch(PDO::FETCH_ASSOC);
-if (!$row) { harness_skip('no users'); harness_finish(); }
-$subject = CalendarSubject::user($row['usr_user_id']);
+$subject = CalendarSubject::user(make_user('nativeentry')->key);
 
 $start = gmdate('Y-m-d H:i:s', strtotime('+2 days 14:00'));
 $end   = gmdate('Y-m-d H:i:s', strtotime('+2 days 16:00'));

@@ -49,6 +49,7 @@
  * The picker echoes its markup, so it belongs in a direct-output form (not one
  * built with FormWriter's deferred_output).
  *
+ * @version 1.6.2 - the calendar's Private card says the names of calendars stay readable
  * @version 1.6.1 - levels() declares its nullable parameter (PHP 8.4 deprecation on every call)
  * @version 1.6.0 - the calendar flavour (SERVICE_CALENDAR, two cards); service notes: a line
  *   the catalog itself adds under one service's card wherever that card is shown (mail's
@@ -150,7 +151,7 @@ class ProtectionLevelPicker {
 					'Nothing to set up.',
 				),
 				ProtectionLevel::PRIVATE_ => array(
-					'Titles, places, links and notes are encrypted at rest; times stay readable so your availability still works.',
+					'Titles, places, links and notes are encrypted at rest; times and the names of your calendars stay readable so your availability still works.',
 					'Best for a calendar that says where you go and who you see.',
 					'Reminder emails stop naming the entry, and you unlock to see what is on your calendar.',
 				),

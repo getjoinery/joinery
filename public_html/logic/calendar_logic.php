@@ -56,30 +56,8 @@ function calendar_logic(array $input): LogicResult {
     // IMPORT (.ics upload)
     // -------------------------------------------------------------------------
     if (isset($_POST['import_entries'])) {
-        require_once(PathHelper::getIncludePath('includes/calendar/IcsImporter.php'));
-
-        $error = null;
-        $tmp   = isset($_FILES['ics_file']['tmp_name']) ? $_FILES['ics_file']['tmp_name'] : '';
-
-        if (empty($_FILES['ics_file']) || $tmp === '' || !is_uploaded_file($tmp)) {
-            $error = 'Choose an .ics file to import.';
-        } elseif ($_FILES['ics_file']['error'] !== UPLOAD_ERR_OK) {
-            $error = 'The file could not be uploaded. Please try again.';
-        } elseif ($_FILES['ics_file']['size'] > 5 * 1024 * 1024) {
-            $error = 'That file is too large (the limit is 5 MB).';
-        } else {
-            $contents = file_get_contents($tmp);
-            if ($contents === false || stripos($contents, 'BEGIN:VCALENDAR') === false) {
-                $error = 'That does not look like a calendar (.ics) file.';
-            } else {
-                $parsed  = IcsImporter::parse($contents);
-                $summary = IcsImporter::import($parsed, $subject, $tz);
-                $session->save_session_item('calendar_import_summary', $summary);
-                return LogicResult::redirect('/profile/calendar?imported=1');
-            }
-        }
-
-        $session->save_session_item('calendar_import_summary', ['error' => $error]);
+        $session->save_session_item('calendar_import_summary',
+            IcsImporter::importUpload($_FILES['ics_file'] ?? null, $input, $subject, $tz));
         return LogicResult::redirect('/profile/calendar?imported=1');
     }
 
@@ -126,6 +104,7 @@ function calendar_logic(array $input): LogicResult {
                 'link'     => (string)LibraryFunctions::fetch_variable_local($input, 'entry_link',     '', '', '', 'safemode', NULL),
                 'notes'    => (string)($input['entry_notes'] ?? ''),
             ],
+            'calendar_id'     => LibraryFunctions::fetch_variable_local($input, 'entry_calendar', '', '', '', 'safemode', NULL),
             'recurrence'      => $recurrence,
         ]);
 
@@ -182,6 +161,14 @@ function calendar_logic(array $input): LogicResult {
             $page_vars['entry'] = $entry;
         }
     }
+
+    // The list of calendars beside the grid, and the choices the entry form
+    // offers: its owner's. A page view may be what makes the first calendar.
+    $page_vars['calendar_list'] = CalendarList::forSubject($subject);
+    $entry_owner = $page_vars['entry']->key ? $page_vars['entry']->subject() : $subject;
+    $page_vars['entry_calendars'] = CalendarList::options($entry_owner);
+    $entry_calendar = Calendar::onWhich($page_vars['entry']->get('cal_cln_calendar_id'), Calendar::liveFor($entry_owner));
+    $page_vars['entry_calendar'] = $entry_calendar ? (int)$entry_calendar->key : null;
 
     $page_vars['saved']   = !empty($input['saved']);
     $page_vars['deleted'] = !empty($input['deleted']);
@@ -251,6 +238,8 @@ function _calendar_month_param($date): string {
  *   occurrence_date  Y-m-d — set when editing one occurrence (entry_id is the parent)
  *   reminder         false = leave as stored; null = use my default; int = minutes
  *   details          any of location, link, notes — only the keys present are written
+ *   calendar_id      which of the owner's calendars; '' or absent = the default
+ *                    for a new entry, no change for an old one
  *   recurrence       null, or type (daily|weekly|monthly|yearly), interval,
  *                    days (weekly: list of 0-6), week_of_month + weekday
  *                    (monthly by weekday; week_of_month null = by day of month),
@@ -318,6 +307,21 @@ function _calendar_save_entry(CalendarSubject $subject, $session, string $defaul
     } catch (SystemAuthenticationError $e) {
         $out['errors'][] = 'Entry not found.';
         return $out;
+    }
+
+    // The calendar picked for it, one of the entry's owner. Refused here,
+    // before anything is written: an edit of some occurrences has long changed
+    // the series by the time the entry itself is saved.
+    $owner       = $eid ? $entry->subject() : $subject;
+    $calendars   = Calendar::liveFor($owner);
+    $picked      = $in['calendar_id'] ?? '';
+    $calendar_id = null;
+    if ($picked !== '') {
+        $calendar_id = is_scalar($picked) ? (int)$picked : 0;
+        if (!isset($calendars[$calendar_id])) {
+            $out['errors'][] = 'Calendar not found.';
+            return $out;
+        }
     }
 
     // An occurrence edit is identified by the occurrence_date, not by the
@@ -431,13 +435,14 @@ function _calendar_save_entry(CalendarSubject $subject, $session, string $defaul
 
     try {
         if ($is_occurrence) {
-            _calendar_save_recurring_scope(
+            $saved = _calendar_save_recurring_scope(
                 $entry, $scope, $odate, $moved, $title, $all_day, $blocks,
                 $start_local, $end_local, $start_utc, $end_utc, $tz,
                 $rec_type, $rec_interval, $rec_days, $rec_week, $rec_end_date,
-                $subject, $reminder, $details
+                $owner, $calendar_id, $calendars, $reminder, $details
             );
             $out['entry_id'] = (int)$entry->key;
+            Calendar::show((int)$saved->get('cal_cln_calendar_id'));
             return $out;
         }
 
@@ -453,8 +458,14 @@ function _calendar_save_entry(CalendarSubject $subject, $session, string $defaul
             $entry->set('cal_reminder_minutes', $reminder);
         }
         _calendar_apply_details($entry, $details);
+        $was = Calendar::onWhich($entry->get('cal_cln_calendar_id'), $calendars);
+        if ($calendar_id !== null) {
+            $entry->set('cal_cln_calendar_id', $calendar_id);
+        }
         $entry->save();
         $out['entry_id'] = (int)$entry->key;
+        _calendar_replacements_follow($entry, $was, $calendars);
+        Calendar::show((int)$entry->get('cal_cln_calendar_id'));
     } catch (SystemAuthenticationError $e) {
         $out['errors'][] = 'Entry not found.';
     } catch (VaultLockedException $e) {
@@ -663,6 +674,25 @@ function _calendar_replacements(CalendarEntry $series, string $from = ''): array
 }
 
 /**
+ * A series that went to another calendar takes along the occurrences edited on
+ * their own. One that was not on the calendar the series came from ($was) had
+ * been put elsewhere by the member, and stays there.
+ */
+function _calendar_replacements_follow(CalendarEntry $series, ?Calendar $was, array $calendars): void {
+    $now = Calendar::onWhich($series->get('cal_cln_calendar_id'), $calendars);
+    if (!$was || !$now || (int)$was->key === (int)$now->key) {
+        return;
+    }
+    foreach (_calendar_replacements($series) as $replacement) {
+        $on = Calendar::onWhich($replacement->get('cal_cln_calendar_id'), $calendars);
+        if ($on && (int)$on->key === (int)$was->key) {
+            $replacement->set('cal_cln_calendar_id', (int)$now->key);
+            $replacement->save();
+        }
+    }
+}
+
+/**
  * Delete one occurrence of a series, it and the ones after it, or all of them.
  * The occurrences edited on their own go with the dates they stand in for.
  */
@@ -703,6 +733,10 @@ function _calendar_delete_recurring(CalendarEntry $entry, string $scope, string 
     }
 }
 
+/**
+ * Save an edit made on one occurrence of a series, for the occurrences $scope
+ * names. Returns the entry that now holds them.
+ */
 function _calendar_save_recurring_scope(
     CalendarEntry $parent,
     string $scope,
@@ -721,10 +755,13 @@ function _calendar_save_recurring_scope(
     ?string $rec_days,
     ?int $rec_week,
     ?string $rec_end_date,
-    $subject,
+    CalendarSubject $owner,
+    ?int $calendar_id,
+    array $calendars,
     $reminder = false,
     array $details = []
-): void {
+): CalendarEntry {
+    // $calendar_id: the calendar picked, null = not submitted (the series' own).
     // $moved: the days the occurrence's date was moved by, which the skipped
     // dates of a series move by too.
     // $reminder: false = not submitted (keep/copy what the row has),
@@ -738,6 +775,8 @@ function _calendar_save_recurring_scope(
         $target->set('cal_notes',    $parent->get('cal_notes'));
         _calendar_apply_details($target, $details);
     };
+    $was = Calendar::onWhich($parent->get('cal_cln_calendar_id'), $calendars);
+    $goes_on = $calendar_id ?? $parent->get('cal_cln_calendar_id');
     switch ($scope) {
         case 'this':
             // Add exception for the original date.
@@ -748,8 +787,9 @@ function _calendar_save_recurring_scope(
 
             // Create a standalone replacement entry.
             $rep = new CalendarEntry(NULL);
-            $rep->set('cal_subject_type', $subject->type);
-            $rep->set('cal_subject_id',   $subject->id);
+            $rep->set('cal_subject_type', $owner->type);
+            $rep->set('cal_subject_id',   $owner->id);
+            $rep->set('cal_cln_calendar_id', $goes_on);
             $rep->set('cal_type',         $parent->get('cal_type') ?: 'personal');
             $rep->set('cal_parent_entry_id',   $parent->key);
             $rep->set('cal_parent_entry_date', $odate);
@@ -757,7 +797,7 @@ function _calendar_save_recurring_scope(
             $rep->set('cal_reminder_minutes', ($reminder === false) ? $parent->get('cal_reminder_minutes') : $reminder);
             $copy_details($rep);
             $rep->save();
-            break;
+            return $rep;
 
         case 'future':
             // Truncate original series one day before the split date.
@@ -778,8 +818,9 @@ function _calendar_save_recurring_scope(
 
             // Create new recurring parent starting from the split date.
             $new_parent = new CalendarEntry(NULL);
-            $new_parent->set('cal_subject_type', $subject->type);
-            $new_parent->set('cal_subject_id',   $subject->id);
+            $new_parent->set('cal_subject_type', $owner->type);
+            $new_parent->set('cal_subject_id',   $owner->id);
+            $new_parent->set('cal_cln_calendar_id', $goes_on);
             $new_parent->set('cal_type',         $parent->get('cal_type') ?: 'personal');
             _calendar_set_fields($new_parent, $title, $all_day, $blocks, $start_local, $end_local, $start_utc, $end_utc, $tz);
             _calendar_set_recurrence($new_parent, $rec_type, $rec_interval, $rec_days, $rec_week, $rec_end_date);
@@ -801,7 +842,8 @@ function _calendar_save_recurring_scope(
                     _calendar_add_days(substr($replacement->get('cal_parent_entry_date'), 0, 10), $moved));
                 $replacement->save();
             }
-            break;
+            _calendar_replacements_follow($new_parent, $was, $calendars);
+            return $new_parent;
 
         case 'all':
         default:
@@ -812,10 +854,12 @@ function _calendar_save_recurring_scope(
                 $parent->set('cal_reminder_minutes', $reminder);
             }
             _calendar_apply_details($parent, $details);
+            $parent->set('cal_cln_calendar_id', $goes_on);
             $parent->save();
             if ($moved) {
                 _calendar_move_exceptions($parent, $moved);
             }
-            break;
+            _calendar_replacements_follow($parent, $was, $calendars);
+            return $parent;
     }
 }

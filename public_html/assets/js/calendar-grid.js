@@ -3,6 +3,7 @@
  * .joinery-calgrid on the page, each reading its items and settings from its
  * own markup.
  *
+ * @version 1.2 - of two replies from the feed only the one asked for last is drawn
  * @version 1.1 - a cancelled item is struck through and pale, a tentative one has a dashed outline, and both say so in words
  * @version 1.0
  */
@@ -92,13 +93,16 @@
             // to 14 hours outside the same date in UTC.
             var lo = new Date(r[0]); lo.setDate(lo.getDate() - 1);
             var hi = new Date(r[1]); hi.setDate(hi.getDate() + 1);
+            // Replies may come back in another order than they were asked for.
+            var asked = this.asked = (this.asked || 0) + 1;
             joineryApi.post(this.feed, { start: ymd(lo) + ' 00:00:00', end: ymd(hi) + ' 00:00:00' })
                 .then(function(data){
+                    if (asked !== self.asked) { return; }
                     self.items = (data && data.items) ? data.items : [];
                     if (data && data.timezone) { TZ = data.timezone; }
                     self.render();
                 })
-                .catch(function(){ self.render(); });
+                .catch(function(){ if (asked === self.asked) { self.render(); } });
         } else {
             this.render();
         }

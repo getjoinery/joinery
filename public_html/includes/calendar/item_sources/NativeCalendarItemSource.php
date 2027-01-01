@@ -36,6 +36,8 @@ class NativeCalendarItemSource implements CalendarItemSource {
         // never opens a sealed row), and a closed window makes the item
         // locked rather than failing the feed (CalendarEntry::content()).
         $details = ($visibility === CalendarItem::VIS_DETAILS);
+        // The owner's calendars, once, for each item's color; never at busy.
+        $calendars = $details ? Calendar::liveFor($subject) : null;
 
         foreach ($non_recurring as $entry) {
             $s = $entry->get('cal_start_utc');
@@ -51,6 +53,7 @@ class NativeCalendarItemSource implements CalendarItemSource {
             }
             $content = $details ? $entry->content()
                 : ['title' => null, 'location' => null, 'link' => null, 'notes' => null, 'locked' => false];
+            $calendar = $calendars ? Calendar::onWhich($entry->get('cal_cln_calendar_id'), $calendars) : null;
             $items[] = new CalendarItem([
                 'start_utc'           => $s,
                 'end_utc'             => $e,
@@ -68,6 +71,8 @@ class NativeCalendarItemSource implements CalendarItemSource {
                 'entry_id'            => (int)$entry->key,
                 'timezone'            => $entry->get('cal_timezone') ?: null,
                 'locked'              => $content['locked'],
+                'calendar_id'         => $calendar ? (int)$calendar->key : null,
+                'color'               => $calendar ? $calendar->hex() : null,
             ]);
         }
 
@@ -104,7 +109,7 @@ class NativeCalendarItemSource implements CalendarItemSource {
 
         foreach ($parents as $parent) {
             $parent_exc = $exc_by_parent[(int)$parent->key] ?? [];
-            $instance_items = $parent->get_instances_for_range($start_utc, $end_utc, $visibility, $parent_exc);
+            $instance_items = $parent->get_instances_for_range($start_utc, $end_utc, $visibility, $parent_exc, $calendars);
             foreach ($instance_items as $item) {
                 $items[] = $item;
             }

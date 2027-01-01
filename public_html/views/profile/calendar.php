@@ -22,6 +22,12 @@
  * defines JoineryModal, so nothing here may call JoineryModal at load — only
  * from event handlers.
  *
+ * The member's calendars stand left of the grid, each with a checkbox in its
+ * color and a menu; on a narrow screen they are a closed "Calendars" line above
+ * it. The server puts the list in the page's data and the page's script draws it,
+ * from there and from what each change to it answers (docs/calendar.md § Several
+ * calendars).
+ *
  * Importing an .ics lives in the Actions menu, and is additionally offered as a
  * first-run prompt until the calendar holds an entry of its own. The menu's other
  * item downloads the member's own entries as one .ics (calendar_export): the file
@@ -139,7 +145,7 @@ $hoptions['header_action'] = $level_chip . '<details class="jy-ui jy-actions-dro
 echo PublicPage::BeginPage('My Calendar', $hoptions);
 ?>
 <div class="jy-ui cal-wrap">
-<div class="cal-error" id="cal-export-error" hidden></div>
+<div class="cal-error" id="cal-page-error" role="alert" hidden></div>
 <?php if (!empty($saved)):  ?><div class="cal-note">Entry saved.</div><?php endif; ?>
 <?php if (!empty($deleted)): ?><div class="cal-note">Entry deleted.</div><?php endif; ?>
 <?php if (!empty($errors) && !$show_full_form):  ?><div class="cal-error"><?php foreach ($errors as $e) { echo htmlspecialchars($e) . '<br>'; } ?></div><?php endif; ?>
@@ -149,9 +155,8 @@ echo PublicPage::BeginPage('My Calendar', $hoptions);
         <div class="cal-error"><?php echo htmlspecialchars($import_summary['error']); ?></div>
     <?php else: $s = $import_summary; ?>
         <div class="cal-note">
-            Imported <?php echo (int)$s['created']; ?> <?php echo ((int)$s['created'] === 1 ? 'entry' : 'entries'); ?>.
+            <?php echo htmlspecialchars(IcsImporter::resultLine($s)); ?>
             <?php if (!empty($s['imported_as_single'])) { echo ' ' . (int)$s['imported_as_single'] . ' event(s) with advanced repeat rules were added as single events.'; } ?>
-            <?php if (!empty($s['skipped_duplicate'])) { echo ' ' . (int)$s['skipped_duplicate'] . ' already imported.'; } ?>
             <?php if (!empty($s['capped'])) { echo ' ' . (int)$s['capped'] . ' not processed (file too large).'; } ?>
             <?php if (!empty($s['failed'])) { echo ' ' . count($s['failed']) . ' could not be read.'; } ?>
             <?php if (!empty($s['failed_reasons'])): ?>
@@ -183,12 +188,49 @@ echo PublicPage::BeginPage('My Calendar', $hoptions);
 $impform = $page->getFormWriter('cal-import-form', ['action' => '/profile/calendar', 'enctype' => 'multipart/form-data']);
 $impform->begin_form();
 $impform->hiddeninput('import_entries', '', ['value' => '1']);
-$impform->fileinput('ics_file', 'Calendar file', ['accept' => '.ics,text/calendar', 'required' => true]);
+CalendarImportFields::render($impform, CalendarList::options(CalendarSubject::user($session->get_user_id())));
 $impform->submitbutton('btn_import', 'Import');
 $impform->end_form();
 ?>
 </div>
 
+<!-- New calendar, and Edit: opened in JoineryModal, which has the buttons. -->
+<div id="cal-edit-content" hidden>
+    <h3 class="cal-scope-heading" id="cal-edit-title">New calendar</h3>
+    <div class="cal-error" role="alert" hidden></div>
+<?php
+$editform = $page->getFormWriter('cal-edit-form', ['action' => '/profile/calendar']);
+$editform->begin_form();
+$editform->textinput('cal_name', 'Name', ['maxlength' => Calendar::NAME_MAX_LENGTH, 'placeholder' => 'e.g. Work, Family, Trips']);
+$editform->radioinput('cal_color', 'Color', ['options' => array_map('ucfirst', array_combine(array_keys(Calendar::COLORS), array_keys(Calendar::COLORS)))]);
+$editform->end_form();
+?>
+</div>
+
+<!-- Delete a calendar that has entries: what happens to them. -->
+<div id="cal-delete-content" hidden>
+    <h3 class="cal-scope-heading" id="cal-delete-title">Delete calendar</h3>
+    <div class="cal-error" role="alert" hidden></div>
+<?php
+$delcalform = $page->getFormWriter('cal-delete-form', ['action' => '/profile/calendar']);
+$delcalform->begin_form();
+$delcalform->radioinput('del_entries', 'What happens to its entries?', [
+    'options' => ['move' => 'Move them to another calendar', 'delete' => 'Delete them too'],
+    'value'   => 'move',
+    'visibility_rules' => ['move' => ['show' => ['del_move_to']], 'delete' => ['hide' => ['del_move_to']]],
+]);
+$delcalform->dropinput('del_move_to', 'Move them to', ['options' => $entry_calendars, 'value' => '']);
+$delcalform->end_form();
+?>
+</div>
+
+<div class="cal-layout">
+<details class="cal-list" id="cal-list">
+    <summary>Calendars</summary>
+    <ul class="cal-list-rows" id="cal-list-rows"></ul>
+    <button type="button" class="btn btn-secondary btn-sm" id="cal-list-new">New calendar</button>
+</details>
+<div class="cal-main">
 <?php
 echo ComponentRenderer::render(null, 'calendar_grid', [
     'view'         => 'month',
@@ -197,6 +239,8 @@ echo ComponentRenderer::render(null, 'calendar_grid', [
     'timezone'     => $tz,
 ]);
 ?>
+</div>
+</div><!-- .cal-layout -->
 
 <?php if ($show_full_form): ?>
     <dialog id="cal-form-dialog" class="jy-ui cal-form-dialog" aria-labelledby="cal-form-title">
@@ -239,6 +283,10 @@ if ($is_occurrence) {
     $formwriter->hiddeninput('scope', '', ['value' => 'all']);
 }
 $formwriter->textinput('entry_title', 'Title', ['value' => $posted ? (string)($_POST['entry_title'] ?? '') : ($is_edit ? $display_entry->get('cal_title') : ''), 'placeholder' => 'e.g. Dentist, Focus time']);
+$formwriter->dropinput('entry_calendar', 'Calendar', [
+    'options' => $entry_calendars,
+    'value'   => $posted ? (string)($_POST['entry_calendar'] ?? '') : (string)$entry_calendar,
+]);
 $formwriter->dateinput('entry_date', 'Date', ['value' => $e_date, 'helptext' => $date_help]);
 $formwriter->checkboxinput('entry_all_day', 'All day', [
     'value' => $posted ? !empty($_POST['entry_all_day']) : ($is_edit ? (bool)$display_entry->get('cal_all_day') : false),
@@ -472,6 +520,7 @@ $is_recurring_delete = $is_edit && ($display_entry->is_recurring_parent() || $is
         <div class="cal-popup-line" id="cal-popup-status" hidden></div>
         <div class="cal-popup-line" id="cal-popup-zone" hidden></div>
         <div class="cal-popup-line" id="cal-popup-repeats" hidden></div>
+        <div class="cal-popup-line" id="cal-popup-calendar" hidden></div>
         <div class="cal-popup-line" id="cal-popup-location" hidden></div>
         <div class="cal-popup-line" id="cal-popup-link" hidden></div>
         <div class="cal-popup-notes" id="cal-popup-notes" hidden></div>
@@ -511,6 +560,8 @@ $popwriter->checkboxinput('entry_all_day', 'All day', ['value' => true, 'id' => 
             </div>
         </div>
 <?php
+// Filled, and shown when there is more than one, by the page's script.
+$popwriter->dropinput('entry_calendar', 'Calendar', ['options' => $entry_calendars, 'id' => 'pop_entry_calendar']);
 $popwriter->textinput('entry_location', 'Location', ['placeholder' => 'Add location', 'maxlength' => 255, 'id' => 'pop_entry_location']);
 $popwriter->checkboxinput('entry_blocks', 'Block this time (removes from booking availability)', ['value' => false, 'id' => 'pop_entry_blocks']);
 ?>
@@ -534,6 +585,8 @@ $popwriter->checkboxinput('entry_blocks', 'Block this time (removes from booking
     // the person who typed it.
     'new_entry_date'  => ($show_full_form && !$is_edit && !$posted) ? $e_date : null,
     'viewer'          => (int)$session->get_user_id(),
+    'list'            => $calendar_list,
+    'colors'          => Calendar::COLORS,
 )), PageScript::src('assets/js/calendar-page.js'); ?>
 <?php
 echo PublicPage::EndPage();

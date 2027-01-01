@@ -39,6 +39,7 @@ const WRITTEN_HERE = [
 	// Ciphertext and ids the site makes.
 	'File' => ['fil_access_provider', 'fil_source', 'fil_install_id', 'fil_fortress_readers', 'fil_anchor_seal',
 		'fil_encrypted_metadata'],
+	'Calendar' => ['cln_subject_type'],
 	'CalendarEntry' => ['cal_subject_type', 'cal_timezone', 'cal_source'],
 	'Notification' => ['ntf_type', 'ntf_link'],
 	'QuestionOption' => ['qop_question_option_label', 'qop_question_option_value'],

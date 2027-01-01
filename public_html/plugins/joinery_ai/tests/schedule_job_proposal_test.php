@@ -51,12 +51,9 @@ require_once(PathHelper::getIncludePath('data/entries_class.php'));
 require_once(PathHelper::getIncludePath('includes/calendar/CalendarSubject.php'));
 
 $db = DbConnector::get_instance()->get_db_link();
-$owner_uid = (int)$db->query("SELECT usr_user_id FROM usr_users WHERE usr_permission >= 10 AND usr_delete_time IS NULL ORDER BY usr_user_id LIMIT 1")->fetchColumn();
-if ($owner_uid <= 0) {
-	harness_skip('needs an active permission-10 admin to own the test recipe');
-	harness_finish();
-	return;
-}
+// An admin of its own: approving writes to the owner's calendar, and a real
+// member's calendar is never this test's to make or clean up.
+$owner_uid = (int)make_user('schedproposal', 10)->key;
 
 $suffix = gmdate('His') . '-' . mt_rand(1000, 9999);
 $domain = new InboundEmailDomain(NULL);

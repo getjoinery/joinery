@@ -8,6 +8,7 @@
  * factory defaults (Standard, everything off). Edited on
  * /profile/calendar_settings; consumed by CalendarEmailEngine and CalendarLevel.
  *
+ * @version 1.3 - cpr_hidden_sources: the calendar sources whose checkbox is clear
  * @version 1.2 - a filter that carries a value binds it (SqlCondition); no value is joined into a condition
  * @version 1.1 - cpr_protection_level: the member's calendar is Standard or Private
  *   (docs/calendar.md § Protection level); CalendarLevel reads and flips it
@@ -48,6 +49,10 @@ class CalendarPreference extends SystemBase {
 		'cpr_summary_hour'             => array('type' => 'int4', 'default' => 7),
 		// Default lead applied to entries with cal_reminder_minutes NULL. 0 = off.
 		'cpr_reminder_default_minutes' => array('type' => 'int4', 'default' => 0),
+		// The sources other than the member's own calendars (events, bookings,
+		// boards) whose checkbox is clear, as a list of source keys. Read and
+		// written through hidden_sources() and set_source_hidden() only.
+		'cpr_hidden_sources'           => array('type' => 'jsonb'),
 		'cpr_create_time'              => array('type' => 'timestamp(6)', 'default' => 'now()'),
 		'cpr_update_time'              => array('type' => 'timestamp(6)'),
 	);
@@ -70,6 +75,31 @@ class CalendarPreference extends SystemBase {
 		$pref->set('cpr_summary_hour', 7);
 		$pref->set('cpr_reminder_default_minutes', 0);
 		return $pref;
+	}
+
+	/**
+	 * The keys of the sources the member has hidden. Whatever is stored, a list
+	 * of short words comes back: this row can be written over REST.
+	 *
+	 * @return string[]
+	 */
+	public function hidden_sources(): array {
+		$stored = $this->get_json_decoded('cpr_hidden_sources');
+		if (!is_array($stored)) {
+			return array();
+		}
+		return array_values(array_unique(array_filter($stored, function ($key) {
+			return is_string($key) && preg_match('/^[a-z0-9_]{1,40}$/', $key);
+		})));
+	}
+
+	/** Hide a source, or show it again. The caller saves. */
+	public function set_source_hidden(string $key, bool $hidden): void {
+		$keys = array_diff($this->hidden_sources(), array($key));
+		if ($hidden) {
+			$keys[] = $key;
+		}
+		$this->set('cpr_hidden_sources', array_values($keys));
 	}
 
 	/** This calendar's protection level — the one read of cpr_protection_level. */

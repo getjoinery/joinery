@@ -21,6 +21,15 @@ class BoardsCalendarItemSource implements CalendarItemSource {
 		return 'boards';
 	}
 
+	/** Its checkbox is in the member's list of calendars while boards are on. */
+	public function label(CalendarSubject $subject): ?string {
+		return $subject->getUserId() && Globalvars::get_instance()->get_setting('boards_active', true, true) ? 'Boards' : null;
+	}
+
+	public static function color(): string {
+		return '#0f766e';   // teal
+	}
+
 	public function getItems(
 		CalendarSubject $subject,
 		string $start_utc,
@@ -129,7 +138,7 @@ class BoardsCalendarItemSource implements CalendarItemSource {
 			'source'              => self::getKey(),
 			'source_key'          => $source_key,
 			'timezone'            => $timezone,
-			'color'               => '#0d9488',
+			'color'               => self::color(),
 		]);
 	}
 }
