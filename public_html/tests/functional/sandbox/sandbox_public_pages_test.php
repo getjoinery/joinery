@@ -471,13 +471,13 @@ try {
 	$verdict = function (string $slug, array $query, bool $drawn = true, bool $form = false) use ($name, $page, $dir) {
 		StaticPageCache::setCacheDirForTests($dir);
 		$ok = SandboxPublicPages::mayCache($name, $page($slug), $query, $drawn, $form);
-		$ignored = StaticPageCache::shouldIgnore('/' . $name . '/' . $slug, $query);
-		return array($ok, $ignored);
+		$skipped = !StaticPageCache::shouldCache('/' . $name . '/' . $slug, $query, '<html></html>');
+		return array($ok, $skipped);
 	};
 	$_SERVER['HTTP_USER_AGENT'] = 'Mozilla/5.0 (harness)';
 	check($verdict('about', array()) === array(true, false), 'The bare address is cached');
 	check($verdict('about', array('id' => '4')) === array(true, false), 'and a query name the page lists');
-	check($verdict('about', array('id' => '4', 'x' => '1')) === array(false, true), 'but not with a name it does not list: skipped, no index entry');
+	check($verdict('about', array('id' => '4', 'x' => '1')) === array(false, true), 'but not with a name it does not list: skipped');
 	check($verdict('index', array('q' => '1')) === array(false, true), 'A page listing none is cached at its bare address only');
 	check($verdict('about', array('plugin' => '1')) === array(false, true) && $verdict('about', array('website_url' => '1')) === array(false, true),
 		'A name core drops from the plugin\'s query still counts against the cache (R3)');

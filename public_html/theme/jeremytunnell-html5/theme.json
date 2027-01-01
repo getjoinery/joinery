@@ -1,7 +1,10 @@
 {
     "name": "jeremytunnell-html5",
     "display_name": "Jeremy Tunnell HTML5",
-    "version": "1.0.5",
+    "version": "1.0.6",
+    "security_fixes": {
+        "1.0.6": "A blog tag's page lists that tag's posts, and a tag with none is not found, so made-up tags are not kept as pages."
+    },
     "requires_plugins": [
         "joinery_blog"
     ],

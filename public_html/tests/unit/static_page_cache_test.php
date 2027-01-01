@@ -68,22 +68,9 @@ check(
     "a plugin's admin page at /{plugin}/admin/{page} is excluded, in any spelling"
 );
 
-section('and it is not written down as uncacheable either');
-
-// The half that actually leaks. Refusing to cache still records a verdict
-// against the exact URL unless the URL is ignored, and a URL nothing requests
-// twice leaves an entry nothing reads twice.
 check(
-    StaticPageCache::shouldIgnore('/uploads/shot-004.psd', $signed),
-    'a signed upload URL is ignored, so no index entry is minted for it'
-);
-check(
-    StaticPageCache::shouldIgnore('/some/page', ['sig' => 'abc']),
-    'a signature anywhere means ignore, not just under uploads'
-);
-check(
-    StaticPageCache::shouldIgnore('/admin/dashboard', []),
-    'an excluded path is ignored rather than recorded'
+    StaticPageCache::shouldCache('/some/page', ['sig' => 'abc'], '<!DOCTYPE html><html><body>hi</body></html>') === false,
+    'nor is a signed address anywhere else'
 );
 
 section('an ordinary page is still cacheable');
@@ -91,12 +78,8 @@ section('an ordinary page is still cacheable');
 // The guard has to stay narrow: if this fails the cache has been turned off
 // rather than corrected.
 check(
-    StaticPageCache::shouldIgnore('/about', []) === false,
-    'a plain public page is not ignored'
-);
-check(
     StaticPageCache::shouldCache('/about', [], '<!DOCTYPE html><html><body>hi</body></html>') === true,
-    'and it still caches'
+    'a plain public page still caches'
 );
 
 section('the URL extension is not taken as proof of the body');
@@ -131,7 +114,7 @@ check(StaticPageCache::createCache('/list', ['a' => ['1']], $html) === false,
     'createCache refuses ?a[]=1');
 check(glob($dir . '/list*') === array() || glob($dir . '/list*') === false, 'and writes no file');
 check(StaticPageCache::markAsNostatic('/list', ['a' => ['1']]) === false,
-    'markAsNostatic refuses it too, so no verdict is written down');
+    'nor can it be marked');
 check(StaticPageCache::createCache('/list', ['a' => '1'], $html) !== false,
     'the same page with a scalar parameter caches');
 check(is_string(StaticPageCache::checkCache('/list', ['a' => '1'])), 'and is served');
@@ -148,8 +131,7 @@ section('the steps of a sign-in or a password reset are never cached or served')
 // that proves itself with an authenticator app was offered no way to finish.
 foreach (array('/verify-totp', '/profile/verify-stepup', '/password-reset-1', '/password-reset-2', '/password-reset-2fa',
         '/password-reset-totp', '/password-set', '/recovery-verify') as $step) {
-    check(StaticPageCache::shouldCache($step, [], $html) === false && StaticPageCache::shouldIgnore($step, []),
-        "{$step} is not cached, and no verdict is written down for it");
+    check(StaticPageCache::shouldCache($step, [], $html) === false, "{$step} is not cached");
 }
 check(StaticPageCache::createCache('/verify-totp', [], $html) !== false, 'an entry made before the path was excluded');
 check(StaticPageCache::checkCache('/verify-totp', []) === 'nostatic', 'is never served');
@@ -160,8 +142,7 @@ section('a copy\'s key page is never cached or served');
 // It shows the request this machine's agent has staged. Cached a moment before
 // the agent asked, it said "not waiting" to every later visit, and a copy from
 // backups waited an hour for a key nobody could give it (site copy C11, C11b).
-check(StaticPageCache::shouldCache('/copy-key', [], $html) === false && StaticPageCache::shouldIgnore('/copy-key', []),
-    '/copy-key is not cached, and no verdict is written down for it');
+check(StaticPageCache::shouldCache('/copy-key', [], $html) === false, '/copy-key is not cached');
 check(StaticPageCache::createCache('/copy-key', [], $html) !== false, 'an entry made before the path was excluded');
 check(StaticPageCache::checkCache('/copy-key', []) === 'nostatic', 'is never served');
 check(StaticPageCache::getCacheMetadata('/copy-key', []) === null, 'and is dropped from the index');
@@ -170,7 +151,7 @@ section('/_config cannot reach the config entry');
 
 check(StaticPageCache::CONFIG_KEY !== '_config' && strpos(StaticPageCache::CONFIG_KEY, '.') !== false,
     'the config lives under a key with a "." in it, which no URL can produce');
-check(StaticPageCache::markAsNostatic('/_config', []) === true, 'a request for /_config records its verdict');
+check(StaticPageCache::markAsNostatic('/_config', []) === true, 'the page /_config can be marked');
 check(StaticPageCache::getCacheStats()['enabled'] === true, 'and the cache is still on');
 check(StaticPageCache::createCache('/about', [], $html) !== false && is_string(StaticPageCache::checkCache('/about', [])),
     'pages still cache and serve afterwards');
@@ -198,7 +179,7 @@ check($config_page_key !== StaticPageCache::LEGACY_CONFIG_KEY && $config_page_ke
     'the page /_config has a key of its own, not the config\'s old one', $config_page_key);
 file_put_contents($dir . '/index.json', json_encode(array(
     StaticPageCache::CONFIG_KEY => array('enabled' => true),
-    $config_page_key => array('status' => 'nostatic', 'url' => '/_config', 'time' => 1),
+    $config_page_key => array('status' => 'nostatic', 'url' => '/_config', 'time' => 1, 'set_by' => 'admin'),
 )));
 StaticPageCache::setCacheDirForTests($dir);
 check(StaticPageCache::getCacheStats()['enabled'] === true && StaticPageCache::checkCache('/_config', []) === 'nostatic',
@@ -216,7 +197,7 @@ if (function_exists('posix_getuid') && posix_getuid() === 0) {
     set_error_handler(function ($no, $str) use (&$warnings) { $warnings[] = $str; return true; });
     check(StaticPageCache::checkCache('/about', []) === 'nostatic', 'nothing is served');
     check(StaticPageCache::createCache('/about', [], $html) === false, 'nothing is cached');
-    check(StaticPageCache::markAsNostatic('/about', []) === false, 'no verdict is recorded');
+    check(StaticPageCache::markAsNostatic('/about', []) === false, 'nothing is marked');
     restore_error_handler();
     check($warnings === array(), 'and no warning is raised', implode('; ', $warnings));
     chmod($dir . '/index.json', 0664);
@@ -429,8 +410,6 @@ check(StaticPageCache::createCache('/features', array('fbclid' => 'IwAR0zzz'), $
 	'a page built for a click-id request is not saved as the page\'s copy');
 check(StaticPageCache::checkCache('/features', array()) === false,
 	'so the next plain request builds /features from its own address');
-check(StaticPageCache::shouldIgnore('/features', array('fbclid' => 'IwAR0zzz')) === true,
-	'and the click-id request is ignored, not written down');
 for ($i = 0; $i < 25; $i++) {
 	StaticPageCache::markAsNostatic('/landing', array('fbclid' => 'click' . $i));
 }
@@ -451,9 +430,8 @@ check(!StaticPageCache::carriesCampaign(array()) && !StaticPageCache::carriesCam
 check(StaticPageCache::checkCache('/pricing', $ck_campaign) === 'nostatic',
 	'/pricing?utm_source=... is not served the copy of /pricing');
 check(StaticPageCache::createCache('/pricing', $ck_campaign, $hs_html, $hs_transport) === false
-	&& StaticPageCache::markAsNostatic('/pricing', $ck_campaign) === false
-	&& StaticPageCache::shouldIgnore('/pricing', $ck_campaign) === true,
-	'it is not saved, not written down as uncacheable, and ignored');
+	&& StaticPageCache::markAsNostatic('/pricing', $ck_campaign) === false,
+	'it is not saved, and cannot be marked');
 check(StaticPageCache::countPath('/pricing') === 1 && StaticPageCache::checkCache('/pricing', array()) === $ck_file,
 	'and the copy of /pricing is still the one copy, still served');
 
@@ -511,7 +489,6 @@ for ($i = 0; $i < StaticPageCache::MAX_QUERY_COPIES; $i++) {
 }
 check(StaticPageCache::countPath('/flood') === StaticPageCache::MAX_QUERY_COPIES, 'the path fills to its cap', (string)StaticPageCache::countPath('/flood'));
 check(StaticPageCache::createCache('/flood', ['x' => 'one-more'], $html) === false, 'a new query past the cap adds no copy');
-check(StaticPageCache::markAsNostatic('/flood', ['x' => 'two-more']) === false, 'nor a never-cache mark');
 check(StaticPageCache::countPath('/flood') === StaticPageCache::MAX_QUERY_COPIES, 'the index holds no more entries for it');
 check(StaticPageCache::createCache('/flood', ['x' => '3'], $html) !== false, 'a query already held is saved again');
 check(StaticPageCache::createCache('/flood', [], $html) !== false, 'the page itself, with no query, is always saved');
@@ -521,11 +498,10 @@ $kept_uri = $_SERVER['REQUEST_URI'] ?? null;
 foreach (array('/kept/', '/kept%2F', '/%6bept', '/other') as $typed) {
 	$_SERVER['REQUEST_URI'] = $typed . '?q=1';
 	check(StaticPageCache::createCache('/kept', array(), $html) === false
-		&& StaticPageCache::shouldIgnore('/kept', array()) && StaticPageCache::checkCache('/kept', array()) === false,
-		"asked for as $typed, /kept is neither saved nor marked");
+		&& StaticPageCache::checkCache('/kept', array()) === false, "asked for as $typed, /kept is not saved");
 }
 $_SERVER['REQUEST_URI'] = '/kept?q=1';
-check(StaticPageCache::createCache('/kept', array(), $html) !== false && !StaticPageCache::shouldIgnore('/kept', array()), 'asked for as /kept it is saved');
+check(StaticPageCache::createCache('/kept', array(), $html) !== false, 'asked for as /kept it is saved');
 $_SERVER['REQUEST_URI'] = '/kept/';
 check(is_string(StaticPageCache::checkCache('/kept', array())) && StaticPageCache::checkCache('/kept', array()) !== 'nostatic', 'and /kept/ is served that copy');
 $_SERVER['REQUEST_URI'] = '/';
@@ -548,18 +524,16 @@ StaticPageCache::setCacheDirForTests($dir . '/marks');
 unset($_SERVER['REQUEST_URI']);
 StaticPageCache::createCache('/mine', array(), $html);
 check(file_exists($dir . '/marks/mine.html'), 'a page is saved');
-check(StaticPageCache::markAsNostatic('/mine', array(), true) === true && $mark_status('/mine') === 'nostatic by admin'
+check(StaticPageCache::markAsNostatic('/mine', array()) === true && $mark_status('/mine') === 'nostatic by admin'
 	&& !file_exists($dir . '/marks/mine.html'), 'marking it takes the saved copy away', $mark_status('/mine'));
 StaticPageCache::invalidateUrl('/mine', array());
-check($mark_status('/mine') === 'nostatic by admin', 'the refresh and the second look leave the mark', $mark_status('/mine'));
+check($mark_status('/mine') === 'nostatic by admin', 'the refresh leaves the mark', $mark_status('/mine'));
 check(StaticPageCache::checkCache('/mine', array()) === 'nostatic', 'so the page is still not served from the cache');
 StaticPageCache::createCache('/mine/child', array(), $html);
 check(StaticPageCache::invalidatePath('/mine', true) === 1 && $mark_status('/mine') === 'nostatic by admin' && $mark_status('/mine/child') === 'none',
 	'a change to the page and those under it leaves the mark and drops the copies', $mark_status('/mine'));
 check(StaticPageCache::createCache('/mine', array(), $html) === false && $mark_status('/mine') === 'nostatic by admin'
 	&& !file_exists($dir . '/marks/mine.html'), 'a page that was being built when the mark was set is not saved', $mark_status('/mine'));
-StaticPageCache::markAsNostatic('/mine', array());
-check($mark_status('/mine') === 'nostatic by admin', "the site's own verdict does not replace it", $mark_status('/mine'));
 StaticPageCache::deleteEntry('/mine', array());
 check($mark_status('/mine') === 'none' && StaticPageCache::checkCache('/mine', array()) === false, 'deleting it lets the page be saved again', $mark_status('/mine'));
 StaticPageCache::createCache('/race', array(), $html);
@@ -581,22 +555,20 @@ StaticPageCache::createCache('/gone', array(), $html);
 StaticPageCache::createCache('/gone.xml', array(), '<?xml version="1.0"?><a/>');
 StaticPageCache::invalidatePaths(array('/gone', '/gone.xml'), array());
 check($gone_files() === 0, 'and so does invalidatePaths()', (string)$gone_files());
-StaticPageCache::markAsNostatic('/its-own', array());
-StaticPageCache::invalidateUrl('/its-own', array());
-check($mark_status('/its-own') === 'none', "the site's own mark still goes at the second look", $mark_status('/its-own'));
 
-StaticPageCache::markAsNostatic('/login', array(), true);
+StaticPageCache::markAsNostatic('/login', array());
 check(StaticPageCache::isExcludedPath('/login') && StaticPageCache::checkCache('/login', array()) === 'nostatic' && $mark_status('/login') === 'nostatic by admin', 'a mark on a path that is never cached is left alone too');
 StaticPageCache::skipThisRequest();
-check(StaticPageCache::markAsNostatic('/skipped', array()) === false && StaticPageCache::markAsNostatic('/skipped', array(), true) === true,
+check(StaticPageCache::markAsNostatic('/skipped', array()) === true,
 	'a person can set one from a page that is itself never cached');
 StaticPageCache::setCacheDirForTests($dir . '/marks');
-for ($i = 0; $i < StaticPageCache::MAX_QUERY_COPIES; $i++) $flood['q' . $i] = array('status' => 'nostatic', 'url' => '/full?x=' . $i, 'time' => time() + 1000 + $i);
+for ($i = 0; $i < StaticPageCache::MAX_QUERY_COPIES; $i++) $flood['q' . $i] = array('status' => 'cached', 'url' => '/full?x=' . $i, 'time' => time() + 1000 + $i);
+foreach (array_keys($flood) as $key) touch($dir . '/marks/' . $key . '.html');
 file_put_contents($dir . '/marks/index.json', json_encode($flood + (array)json_decode((string)file_get_contents($dir . '/marks/index.json'), true)));
 StaticPageCache::setCacheDirForTests($dir . '/marks');
-check(StaticPageCache::markAsNostatic('/full', array('x' => 'new')) === false && StaticPageCache::markAsNostatic('/full', array('x' => 'new'), true) === true,
+check(StaticPageCache::createCache('/full', array('x' => 'new'), $html) === false && StaticPageCache::markAsNostatic('/full', array('x' => 'new')) === true,
 	"and on a path whose made-up queries have used up its entries");
-check(StaticPageCache::markAsNostatic('/full', array('utm_source' => 'x'), true) === false, 'a campaign link is refused, and says so');
+check(StaticPageCache::markAsNostatic('/full', array('utm_source' => 'x')) === false, 'a campaign link is refused, and says so');
 $listed = StaticPageCache::listEntries();
 check(array_unique(array_column(array_slice($listed, 0, 3), 'by_admin')) === array(true) && $listed[3]['by_admin'] === false
 	&& $listed[3]['modified'] >= $listed[4]['modified'], "the list puts a person's marks first, then the newest");
@@ -604,6 +576,55 @@ array_map('unlink', array_filter(glob($dir . '/marks/{,.}*', GLOB_BRACE) ?: arra
 @rmdir($dir . '/marks');
 StaticPageCache::setCacheDirForTests($dir);
 if ($mark_uri !== null) $_SERVER['REQUEST_URI'] = $mark_uri;
+
+section('the index holds kept pages and a person\'s marks, and only so many pages of one area');
+$bound_dir = $dir . '/bounds';
+StaticPageCache::setCacheDirForTests($bound_dir);
+$bound_uri = $_SERVER['REQUEST_URI'] ?? null;
+unset($_SERVER['REQUEST_URI']);
+$bound_now = time();
+$bound_index = array(StaticPageCache::CONFIG_KEY => array('enabled' => true));
+$bound_page = function (string $key, string $url, int $age) use (&$bound_index, $bound_dir, $bound_now) {
+	$bound_index[$key] = array('status' => 'cached', 'url' => $url, 'time' => $bound_now - $age, 'extension' => '.html');
+	touch($bound_dir . '/' . $key . '.html');
+};
+foreach (array('about', 'pricing', 'forum') as $name) $bound_page($name, '/' . $name, 9000000);   // the oldest of all
+for ($i = 0; $i < 90; $i++) $bound_page('documentation_d' . $i, '/documentation/d' . $i, 8000000);
+// One area full: made-up dates in several spellings of its name, newest first, and ten of its pages asked for with a query just now.
+for ($i = 0; $i < StaticPageCache::MAX_PER_AREA - 10; $i++) {
+	$bound_page('event_' . $i, array('/event/', '/Event/', '/%65vent/')[$i % 3] . 'x/' . $i, 1000 + $i);
+}
+for ($i = 0; $i < 10; $i++) $bound_page('event_q' . $i, '/event/x?page=' . $i, 1);
+// What an index of an earlier release holds: a line for a page that was not kept.
+for ($i = 0; $i < 3000; $i++) $bound_index['made-up-' . $i] = array('status' => 'nostatic', 'url' => '/documentation/made-up-' . $i, 'time' => $bound_now);
+$bound_index['older'] = 'nostatic';
+$bound_index['event_marked'] = array('status' => 'nostatic', 'url' => '/event/marked', 'time' => 1, 'set_by' => 'admin');
+file_put_contents($bound_dir . '/index.json', json_encode($bound_index));
+StaticPageCache::setCacheDirForTests($bound_dir);
+check(StaticPageCache::checkCache('/documentation/made-up-1') === false, 'an old line for a page that was not kept holds nothing back');
+$bound_held = function () use ($bound_dir): array {
+	$held = array('lines' => 0);
+	foreach ((array)json_decode((string)file_get_contents($bound_dir . '/index.json'), true) as $key => $entry) {
+		if ($key[0] === '.') continue;
+		$held['lines']++;
+		$area = is_array($entry) ? strtolower(rawurldecode(explode('/', (string)$entry['url'])[1])) : 'old';
+		$held[$area] = ($held[$area] ?? 0) + 1;
+	}
+	return $held;
+};
+StaticPageCache::tidyIndex();
+check($bound_held() === array('lines' => 1094, 'about' => 1, 'pricing' => 1, 'forum' => 1, 'documentation' => 90, 'event' => 1001),
+	'brought within its bounds, every such line goes and every kept page stays', json_encode($bound_held()));
+StaticPageCache::createCache('/event/x/one-more', array(), $html);
+check($bound_held() === array('lines' => 994, 'about' => 1, 'pricing' => 1, 'forum' => 1, 'documentation' => 90, 'event' => StaticPageCache::KEPT_PER_AREA + 1),
+	'one page past an area\'s most brings that area down, and no other', json_encode($bound_held()));
+check(StaticPageCache::checkCache('/event/marked') === 'nostatic', 'a person\'s mark in the full area stays');
+check(is_string(StaticPageCache::checkCache('/event/x/one-more')) && file_exists($bound_dir . '/event_0.html') && !file_exists($bound_dir . '/event_' . (StaticPageCache::MAX_PER_AREA - 11) . '.html')
+	&& !glob($bound_dir . '/event_q*'), 'its copies with a query go first, then its oldest, each with its file');
+foreach (glob($bound_dir . '/{,.}*', GLOB_BRACE) as $made) if (is_file($made)) unlink($made);
+@rmdir($bound_dir);
+StaticPageCache::setCacheDirForTests($dir);
+if ($bound_uri !== null) $_SERVER['REQUEST_URI'] = $bound_uri;
 
 section('an address is read as it was written');
 foreach (array('/about' => array('/about', ''), 'https://example.com/about?b=2&a=1' => array('/about', 'b=2&a=1'), 'https://example.com' => array('/', ''), '' => array('/', ''),

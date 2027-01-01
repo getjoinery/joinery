@@ -214,6 +214,7 @@ harness_defer(function () {
 // ============================================================================
 section('Resolving the public booking page');
 
+require_once(__DIR__ . '/../../../tests/lib/page.php');
 $host = bk_host('Host', 'UTC');
 $sched = bk_schedule($host, 'UTC');
 list($day, $dow) = bk_future_day(10);
@@ -235,6 +236,15 @@ check(isset($res->data['is_valid_page']) && $res->data['is_valid_page'] === fals
 $res = harness_call_logic('plugins/bookings/logic/book_logic.php', 'book_logic', array(), 'GET');
 check(isset($res->data['is_valid_page']) && $res->data['is_valid_page'] === false,
 	'No slug at all is not a valid page');
+
+// Answered as found, every made-up name would be a page of its own to keep.
+$bk_answers = array();
+foreach (array((string)$type->get('bty_slug'), 'no-such-slug-' . $RUN) as $slug) {
+	list(, $bk_answers[]) = harness_page_in_child('', array('uri' => '/book/' . $slug,
+		'code' => '$params = ' . var_export(array('slug' => $slug), true) . '; $is_valid_page = true;'
+			. 'require PathHelper::getIncludePath("plugins/bookings/views/book.php");'));
+}
+check($bk_answers === array(200, 404), 'Its page answers, and the page of an unknown slug says not found', implode(' ', $bk_answers));
 
 // A type an admin has switched off must stop taking bookings, not just stop
 // being linked to — the URL stays valid and guessable after deactivation.

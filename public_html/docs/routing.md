@@ -351,9 +351,13 @@ The cache is managed by `includes/StaticPageCache.php` and checked inside `Route
   The request starts its session and reads no setting, so it opens no database connection.
 - On 1% of cache hits the saved copy is thrown away, and the page built for that visitor is saved in
   its place, so pages stay fresh without a TTL.
-- Pages that cannot be cached (login-required, POST responses, error pages) are marked `nostatic`
-  in the index and skipped on future checks. On 1% of those requests the mark is dropped and the page
-  is judged afresh; while the cache is switched off, nothing is saved.
+- A page that cannot be cached (an error page, one whose form carries a token) is built for every
+  visitor and leaves nothing behind: no file, and no line in the index.
+- One first part of the address (`/forum`, `/event`) keeps at most 1,000 pages
+  (`StaticPageCache::MAX_PER_AREA`). When it has more, its own copies go down to 900: those a query
+  string made first, then the oldest. Other areas and an admin's marks are not touched.
+- A page whose address names a record that does not exist answers not found (404), never a friendly
+  page with 200: each made-up address would be one more page to keep.
 - A page an admin marks as non-cacheable (Admin → Static Cache) stays marked through every refresh,
   invalidation and flush, until the mark is deleted on that page. Its entry carries `set_by`.
 - Some paths are never cached nor served from the cache, whatever the index holds
@@ -398,7 +402,7 @@ invalidation covers the common cases (see below), so manual clearing should rare
   under its area (its page, the lists, the feeds, whatever the query string) and `/`. The model names the area
   in `kept_page_roots()`, and a record shown on another's page (a comment) names that page's
 - An upgrade (`utils/upgrade.php`) or a restore (`reconcile_site.sh`) → every saved page deleted;
-  `index.json`, which holds whether the cache is on and which URLs are `nostatic`, is kept, and an
+  `index.json`, which holds whether the cache is on and the marks an admin set, is kept, and an
   entry whose page is gone is dropped the next time it is asked for
 - A forum change → that topic's pages, its category, `/forum` and `/sitemap` (see the forum plugin's docs)
 

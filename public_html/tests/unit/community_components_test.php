@@ -164,9 +164,8 @@ SettingsDeclarations::clearPagesFor(array('no_such_setting'));
 check(StaticPageCache::checkCache('/about', array()) !== false, 'a setting that declares nothing clears nothing');
 
 StaticPageCache::skipThisRequest();
-check(StaticPageCache::createCache('/forum/search', array('q' => 'x'), '<html><head></head><body>s</body></html>') === false
-	&& StaticPageCache::markAsNostatic('/forum/search', array('q' => 'y')) === false,
-	'a request marked never-cached writes no page and no index entry, whoever asks');
+check(StaticPageCache::createCache('/forum/search', array('q' => 'x'), '<html><head></head><body>s</body></html>') === false,
+	'a request marked never-cached writes no page, whoever asks');
 StaticPageCache::setCacheDirForTests(null);
 
 harness_finish();

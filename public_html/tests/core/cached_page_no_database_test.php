@@ -30,6 +30,7 @@
  *
  * Run: php tests/run.php --only=tests/core/cached_page_no_database_test.php
  *
+ * @version 1.10 - an address that names nothing leaves no file and no line in the index
  * @version 1.9 - a mark a person set outlives the second look and a flush from the web
  * @version 1.8 - the one request in a hundred that rebuilds a page saves what it built, and never while the cache is off
  * @version 1.7 - a __route of the request's own chooses nothing, and an oddly spelled address keeps its own copy
@@ -349,6 +350,20 @@ check($r['status'] === 404 && $r['title'] !== $login['title'], 'a form field nam
 $r = $get('/login?__route=zz-none');
 check($r['status'] === 200 && $r['title'] === $login['title'], '/login?__route=zz-none is still /login', $r['status'] . ' ' . $r['title']);
 
+section('An address that names nothing leaves nothing behind');
+// A line in the index for each would be one more that every page view reads,
+// for as long as the index lives, and the addresses are a stranger's to make up.
+$made_up = 'zz-nobody-made-' . bin2hex(random_bytes(3));
+$index_now = function () use ($dir): string { return (string)@file_get_contents($dir . '/cache/index.json'); };
+$files_now = function () use ($dir): int { return count(glob($dir . '/cache/*') ?: array()); };
+foreach (array('/documentation/' . $made_up, '/book/' . $made_up, '/drive/zip/' . $made_up, '/blog/tag/' . $made_up, '/' . $made_up) as $asked) {
+	$lines_before = $index_now();
+	$files_before = $files_now();
+	$r = $get($asked);
+	check(in_array($r['status'], array(302, 404), true) && strpos($index_now(), $made_up) === false && $index_now() === $lines_before && $files_now() === $files_before,
+		"$asked keeps no page and writes no line", $r['status'] . ', ' . $files_before . ' files then ' . $files_now());
+}
+
 if ($served !== null) {
 	section('The one request in a hundred that rebuilds a page saves what it built');
 	$seed_for = function (bool $one): string {
@@ -379,14 +394,8 @@ if ($served !== null) {
 
 	StaticPageCache::setCacheDirForTests($dir . '/cache');
 	StaticPageCache::markAsNostatic($page, array());
-	check(empty($get($page, $usual)['log']['hit']) && $state() === 'nostatic', 'a page marked as never cached is built each time');
 	$get($page, $refresh);
-	check($state() === 'cached' && !empty($get($page, $usual)['log']['hit']), 'until the second look finds it can be, and saves it', $state());
-
-	StaticPageCache::setCacheDirForTests($dir . '/cache');
-	StaticPageCache::markAsNostatic($page, array(), true);
-	$get($page, $refresh);
-	check($state() === 'nostatic' && empty($get($page, $usual)['log']['hit']), 'a mark a person set outlives the second look', $state());
+	check($state() === 'nostatic' && empty($get($page, $usual)['log']['hit']), 'a page a person marked is built each time, the refresh too', $state());
 	$get($page, array($usual[0], 'X-Cpt-Flush: 1'));
 	check($state() === 'nostatic' && $saved_pages() === 0, 'and a flush of the whole cache, which drops every saved page', $state() . ', ' . $saved_pages());
 	StaticPageCache::setCacheDirForTests($dir . '/cache');

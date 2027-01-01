@@ -11,7 +11,7 @@
  * fallback-routed page reaches the registered error handler; it is never
  * answered with the 404 page. The live behavior was proven over HTTPS on dev
  * (2026-08-20: Displayable → 500 with its message, generic Exception → 500
- * error page, missing view → 404, no cache entry or nostatic mark for the
+ * error page, missing view → 404, no cache entry for the
  * erroring URLs). These pin the shape of the code so the mask cannot quietly
  * return.
  */
@@ -52,15 +52,11 @@ check($catch_pos !== false && $rethrow_pos !== false,
 $catch_body = substr($block, (int)$catch_pos, (int)$rethrow_pos - (int)$catch_pos);
 check(strpos($catch_body, 'ob_end_clean') !== false,
 	'the cache output buffer is discarded before the re-throw',
-	'partial page output must not be cached or shape a nostatic verdict');
-check(strpos($catch_body, 'createCache') === false
-		&& strpos($catch_body, 'markAsNostatic') === false,
-	'no cache write and no nostatic mark on the error path');
+	'partial page output must not be cached');
+check(strpos($catch_body, 'keepBuiltPage') === false, 'no cache write on the error path');
 
 section('The success path still saves the cache');
 $after_catch = substr($block, (int)$rethrow_pos);
-check(strpos($after_catch, 'createCache') !== false
-		&& strpos($after_catch, 'markAsNostatic') !== false,
-	'cache save and nostatic evaluation run after the render succeeds');
+check(strpos($after_catch, 'keepBuiltPage') !== false, 'the page is kept after the render succeeds');
 
 harness_finish();

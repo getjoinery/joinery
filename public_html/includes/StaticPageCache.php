@@ -6,6 +6,8 @@
  * It works in conjunction with RouteHelper to cache and serve static HTML versions
  * of public pages, dramatically improving performance for anonymous users.
  *
+ * @version 2.13 - a page that is not kept leaves nothing behind: the index holds kept pages and the marks a person
+ *                set, no verdict of the site's own; at most MAX_PER_AREA pages for one first part of the address
  * @version 2.12 - serve() sends a header the router has already sent once, not twice
  * @version 2.11 - a mark a person set (markAsNostatic() with $by_admin) stays until deleteEntry(); listEntries();
  *                splitAddress() reads every address, /schedule/10:30 too; serve() builds a page whose copy has just gone
@@ -210,6 +212,56 @@ class StaticPageCache {
     }
 
     /**
+     * The most pages kept for one first part of the address (/forum, /event),
+     * and how many stay when it is passed. An address is a stranger's to make
+     * up, and some areas answer any number of them (each date of a repeating
+     * event), while every page view reads the index whole.
+     */
+    const MAX_PER_AREA = 1000;
+    const KEPT_PER_AREA = 900;
+
+    /**
+     * The index as it may be written: kept pages and the marks a person set,
+     * nothing else, and no area past MAX_PER_AREA. An area that is full loses
+     * its own copies and no other area's: those a query string made first, then
+     * the oldest. A lost copy costs one build of its page. Marks are not
+     * counted and never go.
+     */
+    private static function withinBounds(array $index): array {
+        $areas = array();
+        foreach ($index as $key => $entry) {
+            if ($key === self::CONFIG_KEY || $key === self::HEADERS_KEY || self::isAdminMark($entry)) {
+                continue;
+            }
+            if (!is_array($entry) || ($entry['status'] ?? '') !== 'cached') {
+                unset($index[$key]);
+                continue;
+            }
+            list($path, $query) = self::splitAddress((string)($entry['url'] ?? ''));
+            $area = strtolower(rawurldecode(explode('/', ltrim($path, '/'), 2)[0]));
+            $areas[$area][$key] = array($query === '', (int)($entry['time'] ?? 0));
+        }
+        foreach ($areas as $pages) {
+            if (count($pages) <= self::MAX_PER_AREA) {
+                continue;
+            }
+            asort($pages);
+            foreach (array_slice(array_keys($pages), 0, count($pages) - self::KEPT_PER_AREA) as $key) {
+                self::deleteSavedPage((string)$key, $index[$key]);
+                unset($index[$key]);
+            }
+        }
+        return $index;
+    }
+
+    /** Bring the index within its bounds now (withinBounds()), not at the next page that is saved. */
+    public static function tidyIndex(): void {
+        self::changeIndex(function (array $index) {
+            return $index;
+        });
+    }
+
+    /**
      * Change the index: $change is handed the index as it is on disk now and
      * returns it changed, or null to leave it alone. The read, the change and
      * the write happen under one lock, so a request never writes back a copy
@@ -241,7 +293,7 @@ class StaticPageCache {
             self::$index = null;
             $changed = $change(self::loadIndex());
             if (is_array($changed)) {
-                self::$index = self::compactIndex($changed);
+                self::$index = self::compactIndex(self::withinBounds($changed));
                 self::saveIndex();
             }
         } finally {
@@ -397,7 +449,7 @@ class StaticPageCache {
      * would share one file. A page asked for that way is a filter or a search,
      * and a miss is the safe answer.
      */
-    /** The most index entries (copies or never-cache marks) query strings may make for one path. */
+    /** The most copies query strings may make for one path. */
     const MAX_QUERY_COPIES = 200;
 
     /**
@@ -635,7 +687,8 @@ class StaticPageCache {
 
     /**
      * Check if a URL is cached and return the file path if it exists
-     * @return string|false Returns file path if cached, 'nostatic' if marked non-cacheable, or false if not cached
+     * @return string|false the file of the kept copy; 'nostatic' when the page is never kept (a person's mark, a
+     *                      path or a query the cache leaves alone, the cache switched off); false when it has no copy
      */
     public static function checkCache($url, $params = []) {
         self::init();
@@ -673,12 +726,11 @@ class StaticPageCache {
         // Check index status
         if (isset($index[$hash]) && is_array($index[$hash])) {
             $entry = $index[$hash];
-            $status = $entry['status'] ?? '';
 
-            if ($status === 'nostatic') {
+            if (self::isAdminMark($entry)) {
                 return 'nostatic';
             }
-            if ($status === 'cached') {
+            if (($entry['status'] ?? '') === 'cached') {
                 // Determine file extension from index or guess from URL
                 $extension = isset($entry['extension']) ? $entry['extension'] : '.html';
                 $cache_file = self::$cache_dir . $hash . $extension;
@@ -919,111 +971,16 @@ class StaticPageCache {
         return true;
     }
 
-    /**
-     * Check if URL should be completely ignored (spam/malicious)
-     * Returns true for URLs that should not be cached OR tracked
-     */
-    /** Set by skipThisRequest(): this response is neither cached nor recorded. */
+    /** Set by skipThisRequest(): this response is not cached. */
     private static $skip_request = false;
 
     /**
-     * This response must not be cached, and must not leave an index entry
-     * either — for pages whose every query string is a different page (search).
+     * This response must not be cached — for pages whose every query string is
+     * a different page (search), or that are made for one visitor.
      * Routes ask for it with 'static_cache' => false; a view may call it itself.
      */
     public static function skipThisRequest(): void {
         self::$skip_request = true;
-    }
-
-    public static function shouldIgnore($request_path = '', $params = []) {
-        if (self::$skip_request) {
-            return true;
-        }
-        // Permanently uncacheable by its nature: an excluded path, or a link
-        // signed for one recipient. Ignoring means not even writing down the
-        // decision, and that distinction is the whole point here.
-        //
-        // `markAsNostatic` records a verdict against the exact URL, so a URL
-        // that is never requested twice leaves an entry nothing will ever read.
-        // Signed download links are all unique, and the index is rewritten in
-        // full on every save -- so each download made the next one slower until
-        // `json_encode` needed 27 MB, blew PHP's memory limit, and every file
-        // request started answering 500. Sixty thousand entries, and not one of
-        // them could ever have been useful.
-        if (self::isExcludedPath($request_path)) {
-            return true;
-        }
-        // A campaign-tagged request is always built (carriesCampaign()), and
-        // one carrying a click id never makes the copy (carriesClickId()): no
-        // verdict about either is worth keeping. Nor one about another spelling
-        // of the address (askedByAnotherAddress()).
-        if (self::carriesCampaign($params) || self::carriesClickId($params) || self::askedByAnotherAddress($request_path)) {
-            return true;
-        }
-        if (isset($params['sig']) || isset($params['signature'])
-            || isset($params['expires']) || isset($params['token'])) {
-            return true;
-        }
-
-        // Check User-Agent for obvious spam/bots
-        $user_agent = $_SERVER['HTTP_USER_AGENT'] ?? '';
-        if (empty($user_agent)) {
-            return true; // No User-Agent = likely automated spam
-        }
-
-        $blocked_user_agents = [
-            'phpstorm', 'xdebug', 'postman', 'insomnia',
-            'nmap', 'nikto', 'sqlmap', 'dirb', 'gobuster', 'wfuzz',
-            'bot', 'crawler', 'spider', 'scraper',
-            'curl', 'wget', 'python-requests', 'libwww-perl'
-        ];
-
-        $user_agent_lower = strtolower($user_agent);
-        foreach ($blocked_user_agents as $blocked) {
-            if (strpos($user_agent_lower, $blocked) !== false) {
-                return true;
-            }
-        }
-
-        // Check for sensitive keywords in path
-        $sensitive_keywords = ['phpinfo', 'phpmyadmin', 'adminer', 'wp-admin', 'wp-includes'];
-        foreach ($sensitive_keywords as $keyword) {
-            if (strpos(strtolower($request_path), $keyword) !== false) {
-                return true;
-            }
-        }
-
-        // Check for spam/malicious query parameters
-        if (!empty($params)) {
-            $spam_params = [
-                'xdebug_session_start', 'xdebug_session_stop', 'xdebug_profile',
-                'phpinfo', 'phpmyadmin', 'adminer', 'wp-admin', 'wp-includes',
-                'union', 'select', 'insert', 'delete', 'drop', 'exec',
-                'test', 'debug', 'admin', 'login', 'pass', 'passwd', 'password',
-                'bot', 'crawler', 'spider', 'scan',
-                '%3c', '%3e', '%22', '%27', 'script', 'alert', 'onload'
-            ];
-
-            foreach ($params as $key => $value) {
-                $key_lower = strtolower($key);
-                $value_lower = strtolower(is_array($value) ? implode(',', $value) : (string)$value);
-
-                foreach ($spam_params as $spam) {
-                    if (strpos($key_lower, $spam) !== false || strpos($value_lower, $spam) !== false) {
-                        return true;
-                    }
-                }
-
-                // Check for suspicious values
-                if (strlen($value) > 100 ||
-                    preg_match('/[<>"\']/', $value) ||
-                    preg_match('/%[0-9a-f]{2}/i', $value)) {
-                    return true;
-                }
-            }
-        }
-
-        return false; // Not spam - process normally
     }
 
     /**
@@ -1382,10 +1339,9 @@ class StaticPageCache {
     }
 
     /**
-     * Whether an index entry is a mark a person set on the Static Cache page.
-     * The site's own marks are a verdict on one response, and are dropped and
-     * judged again; a person's is an instruction, and stays through every
-     * refresh and flush until they delete it (deleteEntry()).
+     * Whether an index entry is a mark a person set on the Static Cache page:
+     * an instruction, which stays through every refresh and flush until they
+     * delete it (deleteEntry()). The site writes no mark of its own.
      */
     private static function isAdminMark($entry): bool {
         return is_array($entry) && ($entry['status'] ?? '') === 'nostatic' && ($entry['set_by'] ?? '') === 'admin';
@@ -1400,16 +1356,14 @@ class StaticPageCache {
     }
 
     /**
-     * Mark a URL as non-cacheable
+     * A person's mark that a URL is never kept (the Static Cache page). It
+     * stays until deleteEntry(), and the page's saved copy goes now. A page
+     * that must never be kept says so itself, with skipThisRequest() or its
+     * route's 'static_cache' => false.
      *
-     * @param bool $by_admin a person asked for it: the mark stays until
-     *                       deleteEntry(), and the page's saved copy goes now
      * @return bool false when it was not marked
      */
-    public static function markAsNostatic($url, $params = [], bool $by_admin = false) {
-        if (self::$skip_request && !$by_admin) {
-            return false;   // a never-cached page leaves no index entry
-        }
+    public static function markAsNostatic($url, $params = []) {
         self::init();
 
         // If cache directory couldn't be initialized, skip operation
@@ -1418,7 +1372,7 @@ class StaticPageCache {
         }
 
         if (self::hasArrayParam($params) || self::carriesCampaign($params) || self::carriesClickId($params)
-                || self::indexUnavailable() || (!$by_admin && self::queryCopiesFull($url, $params))) {
+                || self::indexUnavailable()) {
             return false;
         }
 
@@ -1430,21 +1384,14 @@ class StaticPageCache {
             $url_with_params .= '?' . http_build_query($params);
         }
 
-        $entry = [
-            'status' => 'nostatic',
-            'url' => $url_with_params,
-            'time' => time()
-        ];
-        if ($by_admin) {
-            $entry['set_by'] = 'admin';
-        }
-        self::changeIndex(function (array $index) use ($hash, $entry, $by_admin) {
-            if ($by_admin) {
-                self::deleteSavedPage($hash, $index[$hash] ?? null);
-            } elseif (self::isAdminMark($index[$hash] ?? null)) {
-                return null;
-            }
-            $index[$hash] = $entry;
+        self::changeIndex(function (array $index) use ($hash, $url_with_params) {
+            self::deleteSavedPage($hash, $index[$hash] ?? null);
+            $index[$hash] = [
+                'status' => 'nostatic',
+                'url' => $url_with_params,
+                'time' => time(),
+                'set_by' => 'admin',
+            ];
             return $index;
         });
         return true;
@@ -1683,7 +1630,7 @@ class StaticPageCache {
                 continue;
             }
             $size = 0;
-            if ($entry['status'] === 'cached') {
+            if (!self::isAdminMark($entry)) {
                 $file = self::$cache_dir . $hash . ($entry['extension'] ?? '.html');
                 if (!file_exists($file)) {
                     continue;
@@ -1735,9 +1682,8 @@ class StaticPageCache {
 
         foreach ($index as $key => $value) {
             if ($key === self::CONFIG_KEY || $key === self::HEADERS_KEY) continue;
-            $status = is_array($value) ? ($value['status'] ?? '') : $value;
-            if ($status === 'nostatic') $nostatic_count++;
-            if ($status === 'cached') $cached_count++;
+            if (self::isAdminMark($value)) $nostatic_count++;
+            if (is_array($value) && ($value['status'] ?? '') === 'cached') $cached_count++;
         }
 
         return [
@@ -1777,7 +1723,7 @@ class StaticPageCache {
                 $result['reasons'][] = '✅ URL is already cached';
                 $result['is_cacheable'] = true;
                 return $result;
-            } elseif (($entry['status'] ?? '') === 'nostatic') {
+            } elseif (self::isAdminMark($entry)) {
                 $result['status'] = 'marked_nostatic';
                 $result['reasons'][] = '❌ URL is marked as non-cacheable (nostatic)';
                 return $result;

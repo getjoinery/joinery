@@ -27,6 +27,7 @@
  *
  * Run: php tests/run.php db --filter=blog_lists
  *
+ * @version 1.1 - a tag's page in each theme that has its own
  * @version 1.0
  */
 if (php_sapi_name() !== 'cli') { echo "This test must be run from the command line.\n"; exit(1); }
@@ -64,6 +65,7 @@ $withdrawn = $post('withdrawn', array($tag['shown'], $tag['withdrawn']), array('
 $unlisted = $post('unlisted', array($tag['shown'], $tag['unlisted']), array('pst_is_on_homepage' => false, 'pst_is_pinned' => true));
 $deleted = $post('deleted', array($tag['shown'], $tag['deleted']), array('pst_is_pinned' => true));
 $deleted->soft_delete();
+$untagged = $post('untagged', array());
 
 $child = PathHelper::getIncludePath('tests/integration/fixtures/route_in_child.php');
 $get = function (string $path, string $theme = 'default') use ($child): array {
@@ -84,6 +86,20 @@ foreach (array('withdrawn' => 'an unpublished', 'unlisted' => 'an unlisted', 'de
 }
 list($status) = $get(Post::tagUrl('harnesstest nobody made ' . $run));
 check($status === 404, 'nor is a tag nobody made', (string)$status);
+
+foreach (array('galactictribune-html5', 'phillyzouk-html5', 'jeremytunnell-html5') as $theme) {
+	if (!is_dir(PathHelper::getIncludePath('theme/' . $theme))) {
+		harness_skip($theme, 'theme not on this deployment');
+		continue;
+	}
+	list($status, $page) = $get(Post::tagUrl($tag['shown']), $theme);
+	// What the page lists: a theme's side column may name other posts below it.
+	$list = (string)preg_replace('/<h3>Latest Posts.*/s', '', $page);
+	check($status === 200 && strpos($list, $shown->get('pst_title')) !== false && strpos($list, $untagged->get('pst_title')) === false,
+		"$theme: a tag's page lists its posts and no other", (string)$status);
+	list($status) = $get(Post::tagUrl('harnesstest nobody made ' . $run), $theme);
+	check($status === 404, "$theme: a tag nobody made is not found", (string)$status);
+}
 
 section('and only a tag with a page is linked');
 foreach (array('default', 'galactictribune-html5') as $theme) {

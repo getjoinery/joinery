@@ -1,41 +1,26 @@
 <?php
 	require_once(PathHelper::getThemeFilePath('PublicPage.php', 'includes'));
+	require_once(PathHelper::getThemeFilePath('blog_logic.php', 'logic', 'system', null, 'joinery_blog', false));
 
-	$session = SessionControl::get_instance();
-	$session->set_return();
-
-	$numperpage = 10;
-	$offset = LibraryFunctions::fetch_variable('offset', 0, 0, '');
-	$sort = LibraryFunctions::fetch_variable('sort', 'post_id', 0, '');
-	$direction = LibraryFunctions::fetch_variable('direction', 'DESC', 0, '');
-
-	$search_criteria = Post::public_list_options();
-
-	$posts = new MultiPost(
-		$search_criteria,
-		array($sort=>$direction),
-		$numperpage,
-		$offset);
-	$numrecords = $posts->count_all();
-	$posts->load();
-
-	$pager = new Pager(array('numrecords'=>$numrecords, 'numperpage'=> $numperpage));
+	$page_vars = process_logic(blog_logic(array_merge($_GET, $_POST, $params ?? [])));
+	$pager = $page_vars['pager'];
+	$tag = (string)($params['tag'] ?? '');
 
 	$page = new PublicPage();
 	$hoptions = array(
 		'is_valid_page' => $is_valid_page ?? true,
-		'title' => 'Jeremy Tunnell Blog',
+		'title' => $tag !== '' ? $page_vars['title'] : 'Jeremy Tunnell Blog',
 		'description' => 'Jeremy Tunnell blog.',
 	);
 	$page->public_header($hoptions);
 ?>
 
-	<h3 class="section-title">Latest Stories</h3>
+	<h3 class="section-title"><?php echo $tag !== '' ? htmlspecialchars($page_vars['title']) : 'Latest Stories'; ?></h3>
 	<div class="section-divider"></div>
 
 	<ul class="post-list">
 
-		<?php foreach ($posts as $post) {
+		<?php foreach ($page_vars['posts'] as $post) {
 			$author = new User($post->get('pst_usr_user_id'), TRUE);
 			$first_letter = mb_substr($post->get('pst_title'), 0, 1);
 		?>
@@ -73,7 +58,7 @@
 	<nav class="pagination">
 		<?php
 		if($pager->is_valid_page('+1')){
-			echo '<a href="' . $pager->get_url('+1', '') . '">Next Page &rarr;</a>';
+			echo '<a href="' . htmlspecialchars($pager->get_url('+1', '')) . '">Next Page &rarr;</a>';
 		}
 		?>
 	</nav>

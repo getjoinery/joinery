@@ -51,7 +51,7 @@ try {
 	$_SERVER['HTTP_USER_AGENT'] = 'Mozilla/5.0 (X11; Linux x86_64) Chrome/130.0';
 	StaticPageCache::setCacheDirForTests(harness_scratch_dir('credential_pages'));
 	$plain = cia_render(array('is_valid_page' => true));
-	check(!StaticPageCache::shouldIgnore('/zz-ordinary', array()), 'fixture: the page cache may keep an ordinary page');
+	check(StaticPageCache::shouldCache('/zz-ordinary', array(), '<html></html>'), 'fixture: the page cache may keep an ordinary page');
 	$guarded = cia_render(array('is_valid_page' => true, 'credential_in_address' => true));
 	check(strpos($plain, 'CIA-TEST-TRACKER') !== false, 'fixture: an ordinary page carries the site\'s analytics snippet');
 	check(strpos($guarded, 'CIA-TEST-TRACKER') === false, 'a page that declares a credential in its address does not');
@@ -59,7 +59,7 @@ try {
 	check(strpos($guarded, 'content="noindex') !== false,
 		'the declaring page asks not to be indexed (it is no valid page, so no page-view row records it either)');
 
-	check(StaticPageCache::shouldIgnore('/zz-ordinary', array())
+	check(!StaticPageCache::shouldCache('/zz-ordinary', array(), '<html></html>')
 		&& StaticPageCache::createCache('/zz-ordinary', array(), '<html></html>', array('headers' => array(), 'https_redirect' => false)) === false,
 		'and the page cache keeps no copy of it, whatever its address');
 

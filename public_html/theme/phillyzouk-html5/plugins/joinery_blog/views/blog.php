@@ -2,7 +2,7 @@
 require_once(PathHelper::getThemeFilePath('PublicPage.php', 'includes'));
 require_once(PathHelper::getThemeFilePath('blog_logic.php', 'logic', 'system', null, 'joinery_blog', false));
 
-$page_vars = process_logic(blog_logic(array_merge($_GET, $_POST)));
+$page_vars = process_logic(blog_logic(array_merge($_GET, $_POST, $params ?? [])));
 $page = new PublicPage();
 $hoptions = array(
     'is_valid_page' => $is_valid_page ?? false,
@@ -91,7 +91,7 @@ $page->public_header($hoptions);
                     <ul class="pagination">
                         <?php if($page_vars['pager']->is_valid_page('-1')): ?>
                             <li class="page-item">
-                                <a class="page-link" href="<?php echo $page_vars['pager']->get_url('-1'); ?>"><i class='bx bx-chevrons-left'></i></a>
+                                <a class="page-link" href="<?php echo htmlspecialchars($page_vars['pager']->get_url('-1')); ?>"><i class='bx bx-chevrons-left'></i></a>
                             </li>
                         <?php endif; ?>
 
@@ -103,13 +103,13 @@ $page->public_header($hoptions);
                             $active = ($i == $current_page) ? 'active' : '';
                             ?>
                             <li class="page-item <?php echo $active; ?>">
-                                <a class="page-link" href="<?php echo $page_vars['pager']->get_url($i); ?>"><?php echo $i; ?></a>
+                                <a class="page-link" href="<?php echo htmlspecialchars($page_vars['pager']->get_url($i)); ?>"><?php echo $i; ?></a>
                             </li>
                         <?php endfor; ?>
 
                         <?php if($page_vars['pager']->is_valid_page('+1')): ?>
                             <li class="page-item">
-                                <a class="page-link" href="<?php echo $page_vars['pager']->get_url('+1'); ?>"><i class='bx bx-chevrons-right'></i></a>
+                                <a class="page-link" href="<?php echo htmlspecialchars($page_vars['pager']->get_url('+1')); ?>"><i class='bx bx-chevrons-right'></i></a>
                             </li>
                         <?php endif; ?>
                     </ul>

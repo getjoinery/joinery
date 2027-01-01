@@ -1988,3 +1988,12 @@
 	$migration['migration_file'] = 'linked_computer_keys_reach_drive.php';
 	$migration['migration_sql'] = NULL;
 	$migrations[] = $migration;
+
+	// The page cache's index holds kept pages and an admin's marks, and only so
+	// many pages of one area. Brought to that here. Idempotent.
+	$migration = array();
+	$migration['database_version'] = '274';
+	$migration['test'] = NULL;
+	$migration['migration_file'] = 'page_cache_index_within_bounds.php';
+	$migration['migration_sql'] = NULL;
+	$migrations[] = $migration;

@@ -1351,6 +1351,18 @@ class RouteHelper {
     }
 
     /**
+     * Keep the page this request built for the next visitor, where the page
+     * cache takes it. One it does not take leaves nothing behind: it is built
+     * again when it is asked for again, and an address is a stranger's to make up.
+     */
+    private static function keepBuiltPage($request_path, $cache_params): void {
+        $content = ob_get_contents();
+        if (StaticPageCache::shouldCache($request_path, $cache_params, $content)) {
+            StaticPageCache::createCache($request_path, $cache_params, $content);
+        }
+    }
+
+    /**
      * Process all routes and handle the request
      * 
      * This is the main routing method that processes routes in the correct order:
@@ -1571,23 +1583,8 @@ class RouteHelper {
             $cache_result = StaticPageCache::checkCache($request_path, $cache_params);
 
             if ($cache_result === 'nostatic') {
-                // This URL is marked as non-cacheable
-                // Re-evaluate occasionally (1% chance) to see if it has become cacheable
-                // This handles cases where a page was temporarily uncacheable (e.g., error state)
-                // (never for a campaign-tagged request: it is uncacheable by rule, not by verdict)
-                if (rand(1, 100) === 1 && !StaticPageCache::carriesCampaign($cache_params)) {
-                    // Clear the nostatic marking and ask again: 'not cached' now
-                    // means the marking was all that held the page back, so it is
-                    // built and judged like any other. Still nostatic means a rule
-                    // does (the cache is switched off, say), and nothing is saved.
-                    StaticPageCache::invalidateUrl($request_path, $cache_params);
-                    $cache_result = StaticPageCache::checkCache($request_path, $cache_params);
-                    if ($cache_result === false) {
-                        ob_start();
-                        $cache_buffer_started = true;
-                    }
-                }
-                // Otherwise continue normal processing without caching
+                // Never kept: a person's mark, an address the cache leaves alone, or the
+                // cache is switched off. The page is built, and no copy is made.
             } elseif ($cache_result !== false) {
                 // Random invalidation to keep all pages fresh
                 // 1% chance = ~100 page views average before refresh
@@ -1851,14 +1848,7 @@ class RouteHelper {
                         self::debugLog('handler_execution', "Handler succeeded, exiting");
                         // Save cache before exiting
                         if ($cache_buffer_started && $cache_result === false) {
-                            $content = ob_get_contents();
-                            if (StaticPageCache::shouldCache($request_path, $cache_params, $content)) {
-                                StaticPageCache::createCache($request_path, $cache_params, $content);
-                            } else if (!StaticPageCache::shouldIgnore($request_path, $cache_params)) {
-                                // Only mark as nostatic if it's not spam/malicious
-                                StaticPageCache::markAsNostatic($request_path, $cache_params);
-                            }
-                            // If shouldIgnore() returns true, do nothing (ignore completely)
+                            self::keepBuiltPage($request_path, $cache_params);
                         }
                         exit();
                     } else {
@@ -1891,14 +1881,7 @@ class RouteHelper {
             if (self::handleDynamicRoute($route, $params, $template_directory)) {
                 // Save cache before exiting
                 if ($cache_buffer_started && $cache_result === false) {
-                    $content = ob_get_contents();
-                    if (StaticPageCache::shouldCache($request_path, $cache_params, $content)) {
-                        StaticPageCache::createCache($request_path, $cache_params, $content);
-                    } else if (!StaticPageCache::shouldIgnore($request_path, $cache_params)) {
-                        // Only mark as nostatic if it's not spam/malicious
-                        StaticPageCache::markAsNostatic($request_path, $cache_params);
-                    }
-                    // If shouldIgnore() returns true, do nothing (ignore completely)
+                    self::keepBuiltPage($request_path, $cache_params);
                 }
                 exit();
             }
@@ -2035,8 +2018,7 @@ class RouteHelper {
             } catch (\Throwable $e) {
                 // A throw mid-render leaves partial page output in the
                 // static-cache buffer. Discard it — an error response must
-                // never be cached, and the URL must not be marked nostatic
-                // for having errored once.
+                // never be cached.
                 if ($cache_buffer_started) {
                     ob_end_clean();
                 }
@@ -2048,14 +2030,7 @@ class RouteHelper {
             }
             // Save cache before exiting — success path only
             if ($cache_buffer_started && $cache_result === false) {
-                $content = ob_get_contents();
-                if (StaticPageCache::shouldCache($request_path, $cache_params, $content)) {
-                    StaticPageCache::createCache($request_path, $cache_params, $content);
-                } else if (!StaticPageCache::shouldIgnore($request_path, $cache_params)) {
-                    // Only mark as nostatic if it's not spam/malicious
-                    StaticPageCache::markAsNostatic($request_path, $cache_params);
-                }
-                // If shouldIgnore() returns true, do nothing (ignore completely)
+                self::keepBuiltPage($request_path, $cache_params);
             }
             exit();
         }

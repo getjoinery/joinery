@@ -1,7 +1,10 @@
 {
     "name": "phillyzouk-html5",
     "display_name": "Phillyzouk HTML5",
-    "version": "1.0.6",
+    "version": "1.0.7",
+    "security_fixes": {
+        "1.0.7": "A blog tag's page lists that tag's posts, and a tag with none is not found, so made-up tags are not kept as pages."
+    },
     "status": "stable",
     "audience": [
         "phillyzouk.org"

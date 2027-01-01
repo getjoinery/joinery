@@ -249,10 +249,10 @@ if (PluginHelper::isPluginActive('store')) {
 section('A page with the offer on it is not kept as a copy');
 require_once(PathHelper::getIncludePath('includes/tier_gate_prompt.php'));
 $_SERVER['HTTP_USER_AGENT'] = 'Mozilla/5.0 (X11; Linux x86_64)';   // a browser: no copy is kept for anything else
-$before = StaticPageCache::shouldIgnore('/harnesstest-tier', array());
+$before = StaticPageCache::shouldCache('/harnesstest-tier', array(), '<html></html>');
 ob_start();
 render_tier_gate_prompt(array('allowed' => false, 'reason' => 'not_logged_in', 'required_level' => 987, 'user_level' => null, 'required_tier' => null));
 ob_end_clean();
-check($before === false && StaticPageCache::shouldIgnore('/harnesstest-tier', array()) === true, 'drawing it leaves the response out of the page cache');
+check($before === true && StaticPageCache::shouldCache('/harnesstest-tier', array(), '<html></html>') === false, 'drawing it leaves the response out of the page cache');
 
 harness_finish();

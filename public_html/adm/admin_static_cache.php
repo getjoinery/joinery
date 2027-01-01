@@ -238,7 +238,7 @@ if ($action) {
                 if ($url) {
                     list($path, $query) = StaticPageCache::splitAddress(trim($url));
                     parse_str($query, $params);
-                    $marked = StaticPageCache::markAsNostatic($path, $params, true);
+                    $marked = StaticPageCache::markAsNostatic($path, $params);
                     $message = new DisplayMessage(
                         $marked ? "Marked as non-cacheable: {$url}"
                             : "Not marked: {$url}. A link with campaign tags or a click id is never saved; mark the page's own address. For any other address, check that the cache directory is writable.",
@@ -632,7 +632,7 @@ $page->begin_box(array('altlinks' => $altlinks));
             if ($item['status'] === 'cached') {
                 $status_badge = Markup::of('<span class="badge bg-success text-white">Cached</span>');
             } elseif ($item['status'] === 'nostatic') {
-                $status_badge = Markup::format('<span class="badge bg-warning text-dark">%s</span>', $item['by_admin'] ? 'Not Cacheable (set by an admin)' : 'Not Cacheable');
+                $status_badge = Markup::of('<span class="badge bg-warning text-dark">Not Cacheable (set by an admin)</span>');
             } else {
                 $status_badge = Markup::format('<span class="badge bg-secondary text-white">%s</span>', $item['status']);
             }

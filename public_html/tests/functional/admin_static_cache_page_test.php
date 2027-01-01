@@ -69,7 +69,7 @@ check($entry('/schedule/10:30') === 'nostatic by admin' && $entry('/pricing') ==
 
 section('Delete');
 StaticPageCache::setCacheDirForTests($dir);
-StaticPageCache::markAsNostatic('/', array(), true);
+StaticPageCache::markAsNostatic('/', array());
 $open(array('action' => 'delete_from_index', 'url' => '/schedule/10:30'));
 check($entry('/schedule/10:30') === 'none' && $entry('/') === 'nostatic by admin', 'takes away the mark it is beside, and no other', $entry('/schedule/10:30') . ', ' . $entry('/'));
 $open(array('action' => 'delete_from_index', 'url' => '/mine'));

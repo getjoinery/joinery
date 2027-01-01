@@ -8,6 +8,7 @@
  * unread post (ForumPages::landing). The page itself writes nothing: once it
  * is shown, forum.js tells the server how far the member has read.
  *
+ * @version 1.0.2 - the topic's number written any other way goes to its address too
  * @version 1.0.1 - the opening post reaches the description as untrusted HTML
  * @version 1.0.0
  */
@@ -28,8 +29,9 @@ if ($topic->get('ftp_delete_time') || !Forum::mayReadTopic($topic, $viewer_id)) 
 }
 $category = $topic->category();
 
-// One address per topic: a stale or missing slug goes to the current one.
-if ((string)($params['slug'] ?? '') !== (string)$topic->get('ftp_slug')) {
+// One address per topic: a number written another way (007, 7a) or a stale or
+// missing slug goes to the current one.
+if ((string)$params['id'] !== (string)$topic_id || (string)($params['slug'] ?? '') !== (string)$topic->get('ftp_slug')) {
 	// Keep what the link asked for (a page, a post), and nothing else.
 	$keep = array_intersect_key($_GET, array('page' => true, 'post' => true));
 	$keep = array_map('intval', $keep);

@@ -21,6 +21,7 @@
 require_once(__DIR__ . '/../../../tests/lib/harness.php');
 harness_boot();
 harness_test_mode();
+require_once(__DIR__ . '/../../../tests/lib/page.php');
 require_once(__DIR__ . '/forum_test_support.php');
 require_once(PathHelper::getIncludePath('plugins/forum/tasks/ForumMaintenance.php'));
 forum_relax_limits();
@@ -260,6 +261,19 @@ $listed = (new MultiForumPost(array('fpo_is_approved' => false, 'deleted' => fal
 ForumPosting::deleteTopic($gone_topic['topic'], $cat, $moderator);
 $after = (new MultiForumPost(array('fpo_is_approved' => false, 'deleted' => false, 'in_live_topic' => true)))->count_all();
 check($after === $listed - 1, 'a held reply in a removed topic leaves the queue and its count together');
+
+// =====================================================================
+section('a topic has one address');
+// Each address a page answers at is a kept page of its own, and these are a stranger's to make up.
+$open = forum_topic($w['public'], $author, 'Open to all ' . $suffix)['topic'];
+$at = function (string $id) use ($open): int {
+	return harness_page_in_child('', array('uri' => '/forum/t/' . $id . '/' . $open->get('ftp_slug'),
+		'settings' => array('forum_active' => '1'),
+		'code' => '$params = ' . var_export(array('id' => $id, 'slug' => (string)$open->get('ftp_slug')), true) . ';'
+			. '$is_valid_page = true; require PathHelper::getIncludePath("plugins/forum/views/topic.php");'))[1];
+};
+$answers = array_map($at, array((string)$open->key, $open->key . 'a', '0' . $open->key, $open->key . '.0', '+' . $open->key, 'x'));
+check($answers === array(200, 301, 301, 301, 301, 404), 'its number written any other way goes to it, and no number is not found', implode(' ', $answers));
 
 // =====================================================================
 section('posts are rendered again when the renderer changes');

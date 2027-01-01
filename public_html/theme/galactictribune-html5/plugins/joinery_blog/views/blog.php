@@ -4,7 +4,7 @@
 	require_once(PathHelper::getThemeFilePath('PublicPage.php', 'includes'));
 	require_once(PathHelper::getThemeFilePath('blog_logic.php', 'logic', 'system', null, 'joinery_blog', false));
 
-	$page_vars = process_logic(blog_logic(array_merge($_GET, $_POST)));
+	$page_vars = process_logic(blog_logic(array_merge($_GET, $_POST, $params ?? [])));
 	$page = new PublicPage();
 	$page->public_header(array(
 		'is_valid_page' => $is_valid_page ?? true,
@@ -102,10 +102,10 @@
 		</p>
 		<div class="gt-blog-pager-links">
 			<?php if ($page_vars['pager']->is_valid_page('-1')): ?>
-			<a href="<?php echo $page_vars['pager']->get_url('-1', ''); ?>">Previous</a>
+			<a href="<?php echo htmlspecialchars($page_vars['pager']->get_url('-1', '')); ?>">Previous</a>
 			<?php endif; ?>
 			<?php if ($page_vars['pager']->is_valid_page('+1')): ?>
-			<a href="<?php echo $page_vars['pager']->get_url('+1', ''); ?>">Next</a>
+			<a href="<?php echo htmlspecialchars($page_vars['pager']->get_url('+1', '')); ?>">Next</a>
 			<?php endif; ?>
 		</div>
 	</nav>
