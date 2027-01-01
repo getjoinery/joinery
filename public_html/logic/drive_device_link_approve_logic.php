@@ -28,6 +28,7 @@
  * on the SyncDevice row for that key — created here on the first handover,
  * reused after — and only the bound user may approve it.
  *
+ * @version 1.7 - a linked computer's key opens Drive alone (ApiKey::CreateDriveKey), and the person gets a mail either way
  * @version 1.6 - a key for a vault the device does not use is refused: the Drive app on a computer takes Drive's
  *   alone, and with Drive off a computer's own link is refused
  * @version 1.5 - refused to an administrator who is in the account through Log in as user
@@ -159,9 +160,11 @@ function drive_device_link_approve_logic(array $input): LogicResult {
 			$enable_vault ? $sealed_vault_key : '', $sealed_vault_keys);
 	}
 
-	// Mint the credential, then the identity that owns it. The key is labelled
-	// with the device name so it is recognizable on the API Keys page too.
-	$minted = ApiKey::CreateSessionKey($user_id, $device_name);
+	// Mint the credential, then the identity that owns it. Whoever asked for
+	// this link never signed in, so the key opens Drive and nothing else. It is
+	// labelled with the device name so it is recognizable on the API Keys page
+	// too.
+	$minted = ApiKey::CreateDriveKey($user_id, $device_name);
 	$api_key = $minted['api_key'];
 
 	$device = new SyncDevice(NULL);
@@ -189,6 +192,13 @@ function drive_device_link_approve_logic(array $input): LogicResult {
 	// actionable_by() proved the code is this member's to answer; this save
 	// is what binds the link to them.
 	SystemBase::rule_checked_write(function () use ($link) { $link->save(); });
+
+	// The name is whatever the asking computer called itself, so the mail says
+	// the kind alone.
+	SecurityAlert::changed(new User($user_id, TRUE), 'A computer (' . SyncDevice::platform_label((string)$link->get('dlk_platform'))
+		. ') was just linked to your account. It can open, change and delete every file in your Drive'
+		. ($enable_vault && $sealed_vault_key !== '' ? ', encrypted folders included,' : '')
+		. ' until you unlink it on your Security page.');
 
 	return LogicResult::render(array(
 		'ok'          => true,
@@ -245,6 +255,10 @@ function _device_link_approve_bound(DeviceLink $link, int $user_id, string $devi
 	}
 	SystemBase::rule_checked_write(function () use ($link) { $link->save(); });   // actionable_by(), as above
 
+	SecurityAlert::changed(new User($user_id, TRUE), 'An app signed in to your account ('
+		. SyncDevice::platform_label((string)$link->get('dlk_platform')) . ') was just given the key to: '
+		. implode(', ', array_map(array('VaultScopes', 'labelFor'), $handed_scopes)) . '. You can unlink it on your Security page.');
+
 	return LogicResult::render(array(
 		'ok'           => true,
 		'approved'     => true,
@@ -257,7 +271,7 @@ function _device_link_approve_bound(DeviceLink $link, int $user_id, string $devi
 
 function drive_device_link_approve_logic_descriptor(): array {
 	return array(
-		'description'      => 'Approve a pending device-link ceremony: mints the device\'s session credential (none for a ceremony a signed-in app opened, which keeps its own), creates or updates its SyncDevice identity, and (optionally) stores browser-sealed vault keys for the device to collect: the drive key in `sealed_vault_key`, any other client-custody vault in `sealed_vault_keys` ({scope: blob}). Requires a signed-in browser session and a recent step-up. Every sealed key is opaque ciphertext produced in the browser — the server cannot open it.',
+		'description'      => 'Approve a pending device-link ceremony: mints the device\'s session credential, which opens Drive alone (none for a ceremony a signed-in app opened, which keeps its own), creates or updates its SyncDevice identity, and (optionally) stores browser-sealed vault keys for the device to collect: the drive key in `sealed_vault_key`, any other client-custody vault in `sealed_vault_keys` ({scope: blob}). Requires a signed-in browser session and a recent step-up. Every sealed key is opaque ciphertext produced in the browser — the server cannot open it.',
 		'requires_session' => true,
 		'mutates'          => true,
 		'auth'             => array('min_user_permission' => 0, 'requires_browser_session' => true),

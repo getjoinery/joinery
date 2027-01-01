@@ -110,6 +110,7 @@ class DisplayMessage {
 }
 
 /**
+ * @version 1.54 - a bridged session ends once its key no longer opens website sessions (ApiKey::opens_web_session)
  * @version 1.53 - form_stepup(): what a page tells its forms about the confirmation they need; a remembered sign-in waits
  *   through Login2fa::leavePending(); a confirmation is kept by the session's fingerprint, never its id
  * @version 1.52 - signing in closes the vault window of whoever was signed in here before
@@ -1472,8 +1473,10 @@ class SessionControl{
 	 * Lifetime coupling for bridged sessions: an app-context web session is
 	 * valid only while its originating API key is. Revoking the key — app
 	 * logout, the App Sessions page, or a password change — ends this session
-	 * at its next check. Checked at most once per request, throttled to
-	 * app_bridge_key_check_seconds (default 60) between database loads.
+	 * at its next check, and so does a key that no longer opens website
+	 * sessions (ApiKey::opens_web_session()). Checked at most once per
+	 * request, throttled to app_bridge_key_check_seconds (default 60) between
+	 * database loads.
 	 */
 	private function validate_app_context() {
 		$this->_app_context_checked = true;
@@ -1491,7 +1494,8 @@ class SessionControl{
 		try {
 			require_once(PathHelper::getIncludePath('data/api_keys_class.php'));
 			$api_key = new ApiKey($_SESSION['app_context']['api_key_id'], TRUE);
-			$alive = !$api_key->get('apk_delete_time')
+			$alive = $api_key->opens_web_session()
+				&& !$api_key->get('apk_delete_time')
 				&& $api_key->get('apk_is_active')
 				&& (!$api_key->get('apk_expires_time')
 					|| gmdate('Y-m-d H:i:s') <= $api_key->get('apk_expires_time'));

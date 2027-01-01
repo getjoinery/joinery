@@ -85,9 +85,10 @@ that key — the user never sees a web login page.
 **Minting:** `POST /api/v1/auth/web_session` with the session key. Body:
 `{"target": "/profile/calendar"}` — a same-origin relative path (absolute
 URLs, protocol-relative `//host` forms, backslashes, and raw whitespace are
-rejected 400; omitted defaults to `/`). Session keys only: browser sessions
-already are a web session (403), and machine keys are integration
-credentials, not devices (403). Returns:
+rejected 400; omitted defaults to `/`). An app's own session key only: browser
+sessions already are a web session (403), machine keys are integration
+credentials, not devices (403), and a linked computer's key opens Drive alone
+([API § A linked computer's key](api.md#a-linked-computers-key), 403). Returns:
 
 ```json
 { "data": { "bridge_url": "/app_bridge?token=…64 hex…", "expires_in": 60 } }
@@ -115,7 +116,8 @@ The plaintext exists only in the mint response and is never logged.
 **Lifetime coupling:** an app-context web session is valid only while its
 originating API key is. `SessionControl` re-verifies the key (throttled to
 `app_bridge_key_check_seconds`, default 60; `0` = every request) and ends the
-session when the key is revoked, expired, or gone. Revoking the key — app
+session when the key is revoked, expired, or gone, or opens no website session
+(`ApiKey::opens_web_session()`). Revoking the key — app
 logout, the App Sessions page at `/profile/security`, or a password change —
 therefore kills both the app's API access and its webview session in one
 gesture.

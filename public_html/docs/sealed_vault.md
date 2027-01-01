@@ -2644,6 +2644,10 @@ device opened itself, with no purpose, is the Drive app on a computer, and it
 uses Drive's key alone; an app already signed in (below) can take any content
 vault. `DeviceLink::vault_scopes_it_takes()` is the list, `drive_device_link_info`
 returns it as `vault_scopes`, and approval refuses a key for any vault not on it.
+The computer's API key opens Drive alone too
+([API § A linked computer's key](api.md#a-linked-computers-key)), so it cannot
+start a second link for another vault. The person gets a mail when a computer is
+linked and when an app is handed a vault's key.
 Each chosen vault is
 unlocked and its secret sealed to the device's public key in the browser
 (`session.sealSecretKeyTo()`), one unlock per vault. The device collects both

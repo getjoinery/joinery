@@ -17,6 +17,7 @@
  * the code says what is asking, and only for a vault that device uses
  * (vault_scopes): the Drive app on a computer is offered Drive's alone.
  *
+ * @version 1.10 - the page says what linking gives the device that asks (showMeaningOf)
  * @version 1.9 - a vault box shows only for a vault the device uses, and none before the code resolves; approval
  *   looks the code up before it reads the boxes, and a failed lookup hides them without taking a tick away; only
  *   the newest lookup's answer counts, and the approval checks, seals to and names its own lookup's answer alone;
@@ -84,6 +85,14 @@
 
 	// ---- showing what is asking ---------------------------------------------
 
+	// What saying yes means: a computer being linked, or an app already signed
+	// in. Neither while no code says which.
+	function showMeaningOf(info) {
+		[['dlkMeansComputer', !!info && !info.bound], ['dlkMeansApp', !!info && !!info.bound]].forEach(function (p) {
+			if ($(p[0])) { $(p[0]).hidden = !p[1]; }
+		});
+	}
+
 	// The answer for the code in the field, or null. An answer that comes back
 	// after a newer lookup started is not this page's any more: it changes
 	// nothing, so a slow one cannot redraw the details or the boxes, or hand
@@ -94,6 +103,7 @@
 		var code = field ? (field.value || '').trim() : '';
 		asked = code;
 		$('dlkDetails').hidden = true;
+		showMeaningOf(null);
 		if (code.length < 8) { showBoxesFor(null); return null; }
 
 		try {
@@ -103,6 +113,7 @@
 			$('dlkPlatform').textContent = info.platform_label || info.platform || '';
 			$('dlkIp').textContent = info.request_ip || 'unknown address';
 			$('dlkDetails').hidden = false;
+			showMeaningOf(info);
 			alertBox('');
 			showBoxesFor(info);
 			return info;

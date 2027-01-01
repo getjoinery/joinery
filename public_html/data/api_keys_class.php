@@ -51,6 +51,23 @@ class ApiKey extends SystemBase {	public static $prefix = 'apk';
 	/** What every session key's public half starts with. */
 	const SESSION_KEY_PREFIX = 'sess_';
 
+	/**
+	 * How far a session key reaches (apk_reach). None recorded: whatever its
+	 * person reaches, which is what an app they signed in to needs.
+	 * REACH_DRIVE: the Drive app on a linked computer. It calls DRIVE_ACTIONS,
+	 * moves the bytes of uploads, reads who it is and signs itself out, and
+	 * becomes no website session. Set as the key is made, never widened.
+	 */
+	const REACH_DRIVE = 'drive';
+
+	/**
+	 * Every action the Drive app calls. One the program gains is added here:
+	 * tests/unit/linked_computer_reach_test.php reads them out of its source.
+	 */
+	const DRIVE_ACTIONS = array('drive_changes', 'drive_index', 'drive_stat', 'drive_list',
+		'drive_folder_create', 'drive_move', 'drive_rename', 'drive_trash', 'drive_public_keys',
+		'drive_upload_init', 'drive_upload_complete', 'vault_client_probe');
+
 		/**
 	 * Field specifications define database column properties and validation rules
 	 *
@@ -92,6 +109,9 @@ class ApiKey extends SystemBase {	public static $prefix = 'apk';
 	    // keys. A credential with a purpose reaches only the actions declaring
 	    // that purpose (ApiAuth::authorize()).
 	    'apk_purpose' => array('type'=>'varchar(32)', 'is_nullable'=>true),
+	    // How far a session key reaches: null is all its person reaches,
+	    // REACH_DRIVE is Drive alone (reaches()).
+	    'apk_reach' => array('type'=>'varchar(16)', 'is_nullable'=>true),
 	    'apk_is_active' => array('type'=>'bool'),
 	    'apk_create_time' => array('type'=>'timestamp(6)', 'default'=>'now()'),
 	    'apk_delete_time' => array('type'=>'timestamp(6)'),
@@ -119,12 +139,28 @@ public static function GenerateKey($key) {
 	 * Mint a session key for a user who has just proven their identity
 	 * (POST /api/v1/auth/login). Returns the saved ApiKey and the secret
 	 * plaintext — the only time the plaintext ever exists outside the client.
+	 * It reaches what its person reaches and opens website sessions, so it is
+	 * for a person's own sign-in alone: a linked computer gets
+	 * CreateDriveKey().
 	 *
 	 * @param int $user_id Owner of the session
 	 * @param string|null $device_label Stored in apk_name (e.g. "Jeremy's iPhone")
 	 * @return array ['api_key' => ApiKey, 'secret_key' => string plaintext]
 	 */
 	public static function CreateSessionKey($user_id, $device_label = NULL) {
+		return self::mintSessionKey($user_id, $device_label, NULL);
+	}
+
+	/**
+	 * Mint the key of a computer linked by its code. Whoever asked for the link
+	 * never signed in, so the key opens Drive and nothing else of the account
+	 * (REACH_DRIVE). Same return as CreateSessionKey().
+	 */
+	public static function CreateDriveKey($user_id, $device_label = NULL) {
+		return self::mintSessionKey($user_id, $device_label, self::REACH_DRIVE);
+	}
+
+	private static function mintSessionKey($user_id, $device_label, ?string $reach): array {
 		$settings = Globalvars::get_instance();
 		$lifetime_days = (int)($settings->get_setting('api_session_key_lifetime_days') ?: 365);
 
@@ -138,6 +174,7 @@ public static function GenerateKey($key) {
 		$api_key->set('apk_public_key', $public_key);
 		$api_key->set('apk_secret_key', hash('sha256', $secret_plaintext));
 		$api_key->set('apk_type', self::TYPE_SESSION);
+		$api_key->set('apk_reach', $reach);
 		$api_key->set('apk_permission', 4);
 		$api_key->set('apk_is_active', TRUE);
 		$api_key->set('apk_expires_time', LibraryFunctions::time_shift(
@@ -150,6 +187,42 @@ public static function GenerateKey($key) {
 
 	function is_session() {
 		return $this->get('apk_type') === self::TYPE_SESSION;
+	}
+
+	/**
+	 * Whether this key may make a request at all, by its path ($segments as
+	 * apiv1.php splits it: api, v1, family, name). What it may do there is
+	 * ApiAuth::authorize()'s to say. A reach nobody knows opens nothing.
+	 */
+	function reaches(array $segments): bool {
+		$reach = (string)$this->get('apk_reach');
+		if ($reach === '') {
+			return true;
+		}
+		if ($reach !== self::REACH_DRIVE) {
+			return false;
+		}
+		$name = (string)($segments[3] ?? '');
+		switch (strtolower((string)($segments[2] ?? ''))) {
+			case 'action':
+				return !isset($segments[4]) && in_array($name, self::DRIVE_ACTIONS, true);
+			case 'auth':
+				return in_array($name, array('session', 'logout'), true);
+			case 'drive_upload':
+				return true;
+		}
+		return false;
+	}
+
+	/** Whether this key may ask about a browser-held vault: a linked computer's, Drive's alone. */
+	function reaches_vault(string $scope): bool {
+		$reach = (string)$this->get('apk_reach');
+		return $reach === '' || ($reach === self::REACH_DRIVE && $scope === 'drive');
+	}
+
+	/** Whether this key may become a website session: only one that reaches all its person reaches. */
+	function opens_web_session(): bool {
+		return $this->is_session() && (string)$this->get('apk_reach') === '';
 	}
 
 	/**
@@ -436,11 +509,22 @@ public static function GenerateKey($key) {
 	 * Only a machine key may be scoped: a session key is the user's own device
 	 * credential and carries the user's whole reach by design. Every entry
 	 * must be one ApiAuth can match, so a typo is refused here rather than
-	 * stored as a key that silently reaches nothing.
+	 * stored as a key that silently reaches nothing. And only a session key has
+	 * a reach, set once: a key given to a linked computer never grows.
 	 */
 	function save($debug = false) {
 		// An unsaved key with no type takes the column default, machine.
 		$type = $this->get('apk_type') ?: self::TYPE_MACHINE;
+		$reach = (string)$this->get('apk_reach');
+		$stored_reach = (string)$this->stored('apk_reach');
+		if ($reach !== $stored_reach) {
+			if ($stored_reach !== '') {
+				throw new ApiKeyException('How far a key reaches does not change once it is made.');
+			}
+			if ($reach !== self::REACH_DRIVE || $type !== self::TYPE_SESSION) {
+				throw new ApiKeyException('Only a session key has a reach, and the one it can have is "' . self::REACH_DRIVE . '".');
+			}
+		}
 		if ($this->is_scoped() && $type !== self::TYPE_MACHINE) {
 			throw new ApiKeyException('Only a machine key may be scoped.');
 		}
@@ -469,13 +553,18 @@ public static function GenerateKey($key) {
 
 	/** Whether apk_scope differs from what is stored, or the key is new. */
 	private function scope_is_new_or_changed(): bool {
+		return !$this->key || (string)$this->stored('apk_scope') !== (string)$this->get('apk_scope');
+	}
+
+	/** A column of this key as the table holds it, or null for a key not saved yet. */
+	private function stored(string $column) {
 		if (!$this->key) {
-			return true;
+			return null;
 		}
-		$q = DbConnector::get_instance()->get_db_link()->prepare('SELECT apk_scope FROM apk_api_keys WHERE apk_api_key_id = ?');
+		$q = DbConnector::get_instance()->get_db_link()->prepare('SELECT * FROM apk_api_keys WHERE apk_api_key_id = ?');
 		$q->execute(array((int)$this->key));
-		$stored = $q->fetchColumn();
-		return $stored === false || (string)$stored !== (string)$this->get('apk_scope');
+		$row = $q->fetch(PDO::FETCH_ASSOC);
+		return $row[$column] ?? null;
 	}
 
 	/**

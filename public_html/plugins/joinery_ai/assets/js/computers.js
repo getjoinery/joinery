@@ -10,15 +10,17 @@
  * (joinery_ai/ai_host_link_approve). An approval asks for a fresh confirmation
  * that it is the admin; the server says so (requires_stepup) and the page goes
  * through the shared confirmation and back here with the code kept, where the
- * pairing the admin already pressed for goes ahead. What says so is a note in
- * this tab's sessionStorage, never the address: a link cannot ask this page to
- * approve a code.
+ * pairing the admin already pressed for goes ahead. What says so, and the name
+ * typed so far, is a note in this tab's sessionStorage, never the address: a
+ * link cannot ask this page to approve a code, nor say what to call the
+ * computer.
  *
  * Adding one that uses AI makes the address a program on that computer is given: an app
  * password (app_password_create) in the site's address for it. It is shown in
  * the popup once and kept nowhere. The confirmation goes as above, the name
  * kept in the note.
  *
+ * @version 1.1.2 - a name typed so far is kept in the tab, never in the address
  * @version 1.1.1 - the buttons are links in the table headers; a person reads add, never pair
  * @version 1.1.0 - Add a computer
  * @version 1.0.3 - the form is a popup (JoineryModal) behind Pair a computer; arriving with a code opens it
@@ -32,8 +34,9 @@
 	var CFG = (window.joineryPageData && joineryPageData('ai-computers-config')) || {};
 	var api = window.joineryApi;
 	var $ = function (id) { return document.getElementById(id); };
-	/** sessionStorage: the code whose pairing waits on the confirmation step. */
+	/** sessionStorage: the code whose pairing waits on the confirmation step, and the name typed for it. */
 	var PENDING = 'aih-pairing-after-confirm';
+	var PENDING_NAME = 'aih-pairing-name';
 	/** sessionStorage: the name of the computer whose adding waits on it. */
 	var ADDING = 'aih-adding-after-confirm';
 
@@ -86,14 +89,13 @@
 			});
 			lockForm();
 			// On to the list, which now has the computer in it.
-			window.location = '/admin/joinery_ai/computers?added=' + encodeURIComponent(res.name || '');
+			window.location = '/admin/joinery_ai/computers?added=' + encodeURIComponent(res.host_id);
 		} catch (e) {
 			if (e && e.data && e.data.requires_stepup) {
-				// The name typed so far comes back with the code, and the
-				// pairing goes ahead on return.
+				// The pairing goes ahead on return, with the name typed so far.
 				note(PENDING, code());
-				var back = '/admin/joinery_ai/computers?code=' + encodeURIComponent(code())
-					+ (name && name.value ? '&name=' + encodeURIComponent(name.value.trim()) : '');
+				note(PENDING_NAME, name ? name.value.trim() : '');
+				var back = '/admin/joinery_ai/computers?code=' + encodeURIComponent(code());
 				window.location = '/profile/verify-stepup?return=' + encodeURIComponent(back);
 				return;
 			}
@@ -223,7 +225,7 @@
 		note(ADDING, name);
 		try {
 			var made = window.JoineryPasskeys
-				? await window.JoineryPasskeys.withStepUp(call, '/admin/joinery_ai/computers?add=' + encodeURIComponent(name))
+				? await window.JoineryPasskeys.withStepUp(call, '/admin/joinery_ai/computers?add')
 				: await call();
 			showAddress(made.device_name, made.password);
 		} catch (e) {
@@ -241,7 +243,7 @@
 		interceptSubmit(f.closest('form'), add);
 		var pending = takeNote(ADDING);
 		if (CFG.add) { openAdd(); }
-		if (CFG.add && pending && pending === f.value.trim()) { add(); }
+		if (CFG.add && pending) { f.value = pending; add(); }
 	}
 
 	function init() {
@@ -255,8 +257,11 @@
 		if ($('aihDeny')) { $('aihDeny').onclick = deny; }
 		// Back from confirming a pairing this tab asked for: finish it. The
 		// code is used up by that, so it is not also looked up.
-		var pending = takeNote(PENDING);
-		if (pending && pending === code()) { approve(); }
+		var pending = takeNote(PENDING), named = takeNote(PENDING_NAME);
+		if (pending && pending === code()) {
+			if (named && field('name')) { field('name').value = named; }
+			approve();
+		}
 		else if (CFG.code) { resolve(); }
 	}
 

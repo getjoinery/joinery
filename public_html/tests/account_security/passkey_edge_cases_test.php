@@ -210,7 +210,7 @@ if (class_exists('DnsResolverAccess')) {
 // Every file that makes a key, and why a visit cannot get one there. A new one
 // is added here once it calls ApiKey::visitorRefusal(), or with the reason it need not.
 $makers = array(
-	'data/api_keys_class.php' => 'CreateAppPassword() refuses; CreateSessionKey() is for its callers to guard',
+	'data/api_keys_class.php' => 'CreateAppPassword() refuses; CreateSessionKey() and CreateDriveKey() are for their callers to guard',
 	'includes/ApiAuth.php' => 'after the account\'s own password or passkey',
 	'includes/SandboxCredentials.php' => 'a sandboxed plugin\'s own',
 	'logic/app_password_create_logic.php' => 'refuses',
@@ -232,7 +232,7 @@ foreach (array('adm', 'ajax', 'api', 'data', 'includes', 'logic', 'plugins', 'ut
 		return $f->isDir() ? !in_array($f->getFilename(), array('tests', 'node_modules', 'vendor', 'assets'), true) : $f->getExtension() === 'php';
 	});
 	foreach ($walk as $file) {
-		if (preg_match('/new ApiKey\(\s*NULL\s*\)|ApiKey::Create(SessionKey|AppPassword)\((\(int\)\s*)?\$/i', (string)file_get_contents($file->getPathname()))) {
+		if (preg_match('/new ApiKey\(\s*NULL\s*\)|ApiKey::Create(SessionKey|DriveKey|AppPassword)\((\(int\)\s*)?\$/i', (string)file_get_contents($file->getPathname()))) {
 			$found[] = substr($file->getPathname(), strlen($root) + 1);
 		}
 	}

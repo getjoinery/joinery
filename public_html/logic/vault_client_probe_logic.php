@@ -27,6 +27,7 @@
  * false again once the device was unlinked, so a device that knows it was
  * handed a key reads false as "unlinked".
  *
+ * @version 1.4 - a linked computer's key asks about Drive's vault alone (ApiKey::reaches_vault)
  * @version 1.3 - the vault's seal is checked before its keys are handed out (FortressAnchor)
  * @version 1.2 - device_linked
  * @version 1.1 - pending_public_key and held_by_this_device (specs/fortress_mobile_apps.md § R2)
@@ -44,6 +45,10 @@ function vault_client_probe_logic(array $input): LogicResult {
 	}
 
 	$scope = isset($input['scope']) && $input['scope'] !== '' ? (string)$input['scope'] : 'drive';
+	$api_key_id = (int)$session->get_api_key_id();
+	if ($api_key_id && !(new ApiKey($api_key_id, TRUE))->reaches_vault($scope)) {
+		return LogicResult::error('A linked computer may ask about Drive\'s encrypted folders alone.');
+	}
 
 	try {
 		// Refuses an unregistered scope and a server-custody one: the server
@@ -57,7 +62,6 @@ function vault_client_probe_logic(array $input): LogicResult {
 	// The calling device's own row, when the caller is a key that has one. A
 	// browser session has no device and holds nothing on one.
 	$held = false;
-	$api_key_id = (int)$session->get_api_key_id();
 	$device = $api_key_id ? SyncDevice::for_api_key($api_key_id) : null;
 	if ($device) {
 		$held = in_array($scope, $device->vault_scopes(), true);

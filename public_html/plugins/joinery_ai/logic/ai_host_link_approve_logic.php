@@ -14,6 +14,7 @@
  * (DeviceLink::load_open_by_code with the purpose); the Drive page cannot see
  * it, nor this page a Drive one.
  *
+ * @version 1.0.2 - the admin gets a mail when a computer is added
  * @version 1.0.1 - asks for the level that may change keys (keys:write)
  * @version 1.0.0
  */
@@ -61,6 +62,9 @@ function ai_host_link_approve_logic(array $input): LogicResult {
 	// The code proved this ceremony is the one the admin was shown; this save
 	// binds it to them and parks the credential for the app to collect once.
 	SystemBase::rule_checked_write(function () use ($link) { $link->save(); });
+
+	SecurityAlert::changed(new User($user_id, TRUE), 'A computer was just added to run this site\'s AI. It is sent what people here '
+		. 'ask the AI and what the AI reads for them. You can remove it under Joinery AI, Your Computers.');
 
 	return LogicResult::render(array(
 		'approved' => true,

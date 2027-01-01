@@ -13,11 +13,13 @@
  *    own actions and the row ask for the level that may change keys; the page
  *    opens at 8 and changes that list only for them
  *  - a computer paired by an admin who no longer has it is refused
+ *  - no name is taken from the page's address
  *  - a model name another endpoint declares stays that endpoint's, whatever a
  *    computer reports, and is not made the site's default by a check-in
  *
  * Run: php tests/run.php db --filter=paired_host_rights
  *
+ * @version 1.2 - what the page's address may say
  * @version 1.1 - reads its own computer's row, whatever other computers the site has
  */
 require_once(__DIR__ . '/../../../tests/lib/harness.php');
@@ -106,6 +108,24 @@ foreach ($seen as $level => $page) {
 	check(substr_count($page['body'], 'Too small to check mail for phishing.') >= 1 && strpos($page['body'], 'rights-own') !== false,
 		"level $level: the row of a computer with the smallest model names it and says what it is too small for");
 }
+
+section('What the address of the page may say');
+// The app opens the page with a code. Anybody can write such a link, so a name
+// in it is not shown, and what was added is read from its row.
+$jar = harness_jar_new('aihraddress');
+harness_web_login($jar, $boss->get('usr_email'), 'TestPassword_aihrboss');
+$made_up = 'Made up ' . $run_id;
+$shown = array();
+foreach (array('code=ABCD-EFGH&name=', 'add=', 'added=') as $query) {
+	$r = harness_request('GET', $pages . '?' . $query . rawurlencode($made_up), array('jar' => $jar));
+	if ($r['status'] !== 200 || strpos($r['body'], 'id="aihPairBox"') === false) $shown[] = $query . ' did not open: ' . $r['status'];
+	if (strpos($r['body'], $made_up) !== false || strpos($r['body'], ' was added. ') !== false) $shown[] = $query;
+}
+check($shown === array(), 'no name in the address is shown, nor a computer said to be added', implode(', ', $shown));
+$r = harness_request('GET', $pages . '?added=' . (int)$host->key, array('jar' => $jar));
+check(strpos($r['body'], $name . ' was added. ') !== false, 'a computer that was added is named by its row');
+$r = harness_request('GET', $pages . '?code=ABCD-EFGH', array('jar' => $jar));
+check(strpos($r['body'], 'mail and files included') !== false, 'and the popup says what an added computer is sent');
 
 section('An update an admin asked for');
 $calling = new ReflectionProperty('ApiAuth', 'current_api_key');

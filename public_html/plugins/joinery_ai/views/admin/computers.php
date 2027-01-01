@@ -31,6 +31,7 @@
  * Under the second list a line says whether programs can search the web through
  * this site (WebSearch::offered()).
  *
+ * @version 1.5.1 - no name is taken from the address; says what an added computer is sent
  * @version 1.5.0 - lists the address each computer's app shows, and says that it is there to copy
  * @version 1.4.0 - says whether programs can search the web, with a link to the setting
  * @version 1.3.0 - what a computer could update, with Update for its Ollama
@@ -45,7 +46,7 @@
  * @version 1.0.3 - a Windows PC beside a Mac: the requirements for both, the graphics card in its row
  * @version 1.0.3 - a computer whose model cannot do everything says what
  * @version 1.0.2 - the download button (AiHostProfiles::downloadHtml)
- * @version 1.0.1 - a name typed before the confirmation step is kept (?name=)
+ * @version 1.0.1 - a name typed before the confirmation step is kept
  * @version 1.0.0
  */
 require_once(PathHelper::getIncludePath('includes/AdminPage.php'));
@@ -107,7 +108,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && ($_POST['action'] ?? '') === 'remov
 }
 
 $enabled = (string)$settings->get_setting('joinery_ai_paired_hosts_enabled') === '1';
-$code = substr(preg_replace('/[^A-Za-z0-9\-]/', '', (string)($_GET['code'] ?? '')), 0, 16);
+$code = substr(preg_replace('/[^A-Za-z0-9\-]/', '', is_string($_GET['code'] ?? null) ? $_GET['code'] : ''), 0, 16);
 $stale_minutes = (int)$settings->get_setting('joinery_ai_paired_host_stale_minutes') ?: 10;
 
 $page = new AdminPage();
@@ -130,10 +131,12 @@ if (!$enabled) {
 		. '<em>Allow computers running Joinery Local AI</em> in <a href="/admin/admin_settings_plugins?plugin=joinery_ai">Joinery AI settings</a>.</div>';
 }
 
-if ($enabled && $code === '' && isset($_GET['added'])) {
-	$added = mb_substr(trim((string)$_GET['added']), 0, 64);
+// The address names the row alone: what is said of it comes from the row.
+$added = $enabled && $code === '' && is_string($_GET['added'] ?? null) && ctype_digit($_GET['added'])
+	? (new MultiAiHost(array('aih_ai_host_id' => (int)$_GET['added'], 'deleted' => false)))->first() : null;
+if ($added) {
 	echo Markup::format('<div class="jy-alert jy-alert-success" role="status">%s was added. The app picks this up in a few seconds, then downloads its model if it does not have it yet.</div>',
-		$added !== '' ? $added : 'The computer');
+		(string)$added->get('aih_name'));
 }
 
 // The code form lives in a popup: Add a computer opens it, and so does arriving
@@ -144,6 +147,8 @@ if ($enabled && $may_add) {
 	echo '<div id="aihPairBox" hidden>';
 	echo '<h3>Add a computer</h3>';
 	if ($code === '') echo '<p class="jy-muted">' . $in_app . ' It then shows a code.</p>';
+	echo '<p><strong>Add only a computer of your own, with the app open in front of you.</strong> It is sent what people here ask the AI '
+		. 'and what the AI reads for them, email and files included. If an email, a message or a call brought you here, press <em>Not mine, refuse</em>.</p>';
 	echo '<div id="aihAlert" class="jy-alert" role="status" hidden></div>';
 	echo '<dl id="aihDetails" hidden><dt>Computer</dt><dd id="aihName"></dd><dt>Asked from</dt><dd id="aihIp"></dd></dl>';
 	$formwriter = $page->getFormWriter('aih_pair', array('action' => '/admin/joinery_ai/computers'));
@@ -151,7 +156,6 @@ if ($enabled && $may_add) {
 	$formwriter->textinput('code', 'Code the app shows', array('required' => true, 'value' => $code,
 		'helptext' => 'Check that it matches the code in the Joinery Local AI window.'));
 	$formwriter->textinput('name', 'Name for this computer', array('maxlength' => 64,
-		'value' => mb_substr(trim((string)($_GET['name'] ?? '')), 0, 64),
 		'helptext' => 'Shown in this list. Leave it empty to keep the name the computer gave.'));
 	$formwriter->submitbutton('btn_pair', 'Add this computer');
 	echo ' <button type="button" id="aihDeny" class="btn btn-secondary">Not mine, refuse</button>';
@@ -274,7 +278,7 @@ if ($enabled) {
 	$formwriter = $page->getFormWriter('aih_add', array('action' => '/admin/joinery_ai/computers'));
 	$formwriter->begin_form();
 	$formwriter->textinput('user_name', 'Name of the computer', array('required' => true, 'maxlength' => 32,
-		'value' => mb_substr(trim((string)($_GET['add'] ?? '')), 0, 32), 'placeholder' => 'Windows PC',
+		'placeholder' => 'Windows PC',
 		'helptext' => 'Shown in this list, so you know which one to remove.'));
 	$formwriter->submitbutton('btn_add', 'Add this computer');
 	$formwriter->end_form();

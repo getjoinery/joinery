@@ -170,7 +170,7 @@ There is one auth story with **four credentials**: three key types, distinguishe
 | | Machine keys (`machine`) | Session keys (`session`) | App credentials (`app_password`) | Browser session |
 |---|---|---|---|---|
 | Sent as | Key headers | Key headers | The app-access headers (`X-Joinery-App-Secret`, `X-Joinery-App-Username`), relayed by the program's gateway | Web session cookie + `X-Joinery-Csrf` header |
-| Provisioned by | An administrator via **Admin > API Keys** | The user, via `POST /api/v1/auth/login` | The person, through `app_password_create` (browser session + step-up), for one declared purpose and one named device | Logging in on the website; the page emits the CSRF token as a `<meta name="joinery-api-csrf">` tag |
+| Provisioned by | An administrator via **Admin > API Keys** | The user, via `POST /api/v1/auth/login` or by approving a computer's link code ([less reach](#a-linked-computers-key)) | The person, through `app_password_create` (browser session + step-up), for one declared purpose and one named device | Logging in on the website; the page emits the CSRF token as a `<meta name="joinery-api-csrf">` tag |
 | Identity | The user account the admin attached | The user who logged in | The person who made it | The web session's user, exactly as pages see it (login-as included) |
 | Secret hashing | Slow hash (phpass) — appropriate for admin-chosen secrets | SHA-256 — the secret is a random 256-bit value, so a slow KDF buys nothing and would cost on every request | SHA-256, as session keys | n/a — the token is compared constant-time against the session's stored value |
 | Permission | Chosen by the admin (1–4) | Always 4; per-record authorization (the owner, else the model's class level — see [Per-record authorization](#per-record-authorization)) is the effective gate | Its purpose: only actions declaring that `app_purpose` | Same as a session key: full capability (4); the user's role and per-record authorization are the effective gates |
@@ -235,6 +235,7 @@ Mechanics worth knowing: the API *reads* the session and releases the session lo
 | `last_used_time` | Updated by the auth path at most once per hour, or when the address changes |
 | `last_used_ip` | The address the key was last used from (`inet`, IPv4 or IPv6), stamped beside `last_used_time` |
 | `purpose` | An app credential's purpose (see [App credentials](#app-credentials)); null for machine and session keys |
+| `reach` | How far a session key reaches: null is all its person reaches, `drive` is Drive alone (see [A linked computer's key](#a-linked-computers-key)). Set when the key is made; a save that changes it is refused |
 | `ip_restriction` | Comma-separated allowed callers (optional, machine keys): addresses in any spelling, prefixes of either family (`198.51.100.0/24`, `2001:db8:abcd:1::/64`) or IPv4 wildcards (`104.23.*`), compared as addresses. An IPv6 caller moves inside its /64, so give it its /64; a dual-stack caller needs both families listed. The admin page refuses a malformed entry |
 | `permission` | Access level (see Permission Levels below) |
 | `scope` | Comma-separated entries (machine keys only; empty = unscoped): action names, and `Model:verb` record entries. A scoped key can do only what they name — see [Scoped machine keys](#scoped-machine-keys) |
@@ -242,6 +243,19 @@ Mechanics worth knowing: the API *reads* the session and releases the session lo
 A key also stops working while its owner's account is deleted or disabled. A disabled account's keys get 401 for as long as it stays disabled and work again if it is re-enabled; they are not revoked. The browser-session credential of a disabled or deleted account is refused 403 with the reason, since it names a known person rather than a missing session.
 
 A machine account (`usr_is_machine`, see [Account Security](account_security.md#machine-accounts)) accepts only machine keys: a session key or app password it owns gets 401.
+
+### A linked computer's key
+
+A computer linked by its code ([Drive § Device linking](drive.md#device-linking)) never signed in: a person approved it on the website. Its key is a session key made by `ApiKey::CreateDriveKey()`, with `apk_reach` = `drive`, and opens Drive and nothing else of the account:
+
+- the actions the Drive app calls, `ApiKey::DRIVE_ACTIONS`;
+- `drive_upload/{token}`;
+- `auth/session` and `auth/logout`;
+- `vault_client_probe` for Drive's vault alone.
+
+`ApiAuth::refuseOutsideReach()` asks `ApiKey::reaches()` once in `apiv1.php`, before any route family runs, and answers 403 for the rest: records, forms, `app/*`, the web-session bridge, `device_key_enroll` and every other action. A reach no code knows opens nothing.
+
+An action the Drive app gains is added to `DRIVE_ACTIONS`. `tests/unit/linked_computer_reach_test.php` reads the names out of the app's source (`sync/`) and fails while the two differ. `ApiKey::CreateSessionKey()`, whose key has no such limit, is for a person's own sign-in alone.
 
 ### Scoped machine keys
 
@@ -337,7 +351,7 @@ Revokes the presented key (soft delete) and nothing else. Machine keys get 403 h
 
 ### `POST /api/v1/auth/web_session` — session-key-authenticated
 
-The web-session bridge for native app webviews: derives a web session from the presented session key so the app never shows a web login page. Body: `{"target": "/profile/calendar"}` — a same-origin relative path (default `/`). Returns a single-use bridge URL with a 60-second TTL:
+The web-session bridge for native app webviews: derives a web session from the presented session key so the app never shows a web login page. Only a key that reaches all its person reaches has one (`ApiKey::opens_web_session()`): a [linked computer's](#a-linked-computers-key) gets 403. Body: `{"target": "/profile/calendar"}` — a same-origin relative path (default `/`). Returns a single-use bridge URL with a 60-second TTL:
 
 ```json
 { "data": { "bridge_url": "/app_bridge?token=…", "expires_in": 60 } }
@@ -460,7 +474,7 @@ Resolution order for each field: explicit `auth` value → router default → `A
 
 `requires_machine_key` and `requires_browser_session` are mutually exclusive opposites: the first admits only machine keys, the second refuses every API key so the action is reachable only through the browser-session credential (session cookie + CSRF; native apps ride the same bridge). Session-bound operations whose state is keyed to the session id — Sealed Vault and passkey management — set `requires_browser_session` so the boundary is declared, not left to incidental session-plumbing behavior.
 
-`requires_person_credential` sits between them: it admits the two credentials a person holds in their own hands — the browser session and an app's session key (`apk_type = 'session'`, minted by `auth/login`) — and refuses a machine key. Key-holding device work uses it: a phone that holds a Fortress mail key opens rows, pages the sealed search text, parses relay-sealed mail and runs AI and mail rules on its own, and none of that needs a PHP session. Anything that unlocks, sets up, rotates or changes custody stays `requires_browser_session`.
+`requires_person_credential` sits between them: it admits the two credentials a person holds in their own hands — the browser session and an app's session key (`apk_type = 'session'`, minted by `auth/login`) — and refuses a machine key. A [linked computer's key](#a-linked-computers-key) never gets as far. Key-holding device work uses it: a phone that holds a Fortress mail key opens rows, pages the sealed search text, parses relay-sealed mail and runs AI and mail rules on its own, and none of that needs a PHP session. Anything that unlocks, sets up, rotates or changes custody stays `requires_browser_session`.
 
 `allow_guest` admits the anonymous browser principal (see [Browser sessions](#browser-sessions-page-javascript)); without it, `ApiAuth::authorize()` denies anonymous callers 401 before any other check, so contracts that never think about guests stay guest-free. Guest-reachable actions whose state lives in the web session (the cart) pair it with `requires_browser_session` — an API key has no session to act on — and with `session_write` when they mutate that state, since the browser credential otherwise releases the session lock after reading identity and later `$_SESSION` writes would not persist.
 

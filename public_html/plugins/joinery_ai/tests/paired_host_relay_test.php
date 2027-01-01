@@ -88,8 +88,12 @@ $typed = app_password_create_logic(array('purpose' => 'ai_host', 'device_name' =
 check($typed->error !== null, 'an ai_host password cannot be made by typing it');
 
 $devices_before = (int)$db->query("SELECT COUNT(*) FROM sde_sync_devices WHERE sde_usr_user_id = $uid")->fetchColumn();
+$mails = array();
+EmailSender::$capture = function ($template, $to, $vars, $message) use (&$mails) { $mails[] = $message->getTextBody() . $message->getHtmlBody(); return true; };
 $approved = ai_host_link_approve_logic(array('code' => $begin['link_code'], 'name' => 'Studio'));
+EmailSender::$capture = null;
 $session->clear_api_user();
+check(count($mails) === 1 && strpos($mails[0], 'A computer was just added to run this site') !== false, 'the admin gets a mail about it', json_encode($mails));
 check(!$approved->error && !empty($approved->data['host_id']), 'the admin approves it', (string)$approved->error);
 $host_id = (int)($approved->data['host_id'] ?? 0);
 harness_defer(function () use ($host_id) {

@@ -673,20 +673,21 @@ class ApiAuthEndpoint {
 	 * app's webview can start a web session derived from this session key.
 	 * The webview loads the returned URL; /app_bridge validates the token,
 	 * starts an app-context web session for the key's user, and 302s to the
-	 * target. Session keys only: browser sessions already ARE a web session,
-	 * and machine keys are integration credentials, not devices. Always exits.
+	 * target. An app's own session key only: browser sessions already ARE a web
+	 * session, machine keys are integration credentials, not devices, and a
+	 * linked computer's key opens Drive alone. Always exits.
 	 */
 	protected static function handle_web_session($api_entry, $api_user) {
 		if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
 			api_error('Web session endpoint must use POST method', 'ActionError', 405);
 		}
 
-		if ($api_entry === null || !$api_entry->is_session()) {
+		if ($api_entry === null || !$api_entry->opens_web_session()) {
 			RequestLogger::log('api_auth', 'auth/web_session', false, [
 				'user_id' => $api_user->key,
 				'status_code' => 403,
 				'error_type' => 'AuthenticationError',
-				'note' => $api_entry === null ? 'Browser session on web_session' : 'Machine key on web_session'
+				'note' => $api_entry === null ? 'Browser session on web_session' : 'A key that opens no website session on web_session'
 			]);
 			api_error('The web-session bridge serves app session keys only', 'AuthenticationError', 403);
 		}

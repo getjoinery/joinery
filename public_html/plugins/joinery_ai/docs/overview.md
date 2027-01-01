@@ -1116,7 +1116,10 @@ The admin approves the code on **Joinery AI > Your Computers**
 (`views/admin/computers.php`, `assets/js/computers.js`; the app opens it with the code,
 and *Add a computer* in the header of **Computers that run AI** asks for one) after a
 step-up: `ai_host_link_approve` mints an `ai_host` app password for the admin and records
-the computer as an `AiHost` (`aih_ai_hosts`). The credential acts as that admin
+the computer as an `AiHost` (`aih_ai_hosts`). Anybody can write a link to the page, so
+it takes only the code from its address, never a name: the popup shows what the site
+knows of the computer, says what an added one is sent, and the admin gets a mail when one
+is added. The credential acts as that admin
 and reaches only the computer actions below. Pairing, choosing its models and
 the computer's own actions all require `keys:write` (level 10): a paired
 computer is sent what people ask the AI, as the AI's own address and key are.

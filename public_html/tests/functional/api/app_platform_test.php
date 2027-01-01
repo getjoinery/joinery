@@ -285,6 +285,31 @@ try {
 	check(strpos($res['body'], 'jy-app-mode') === false,
 		'bridged session dead after password change', 'status ' . $res['status']);
 
+	// A key that opens Drive alone (a linked computer's) is no website session:
+	// one opened with it before it was narrowed ends, and no link made for it opens.
+	$narrowed = ApiKey::CreateSessionKey($admin->key, 'Narrowed key')['api_key'];
+	harness_register_row('apk_api_keys', 'apk_api_key_id', (int)$narrowed->key);
+	$jar3 = harness_jar_new('app3');
+	$mint = AppBridgeToken::Mint($narrowed, '/profile', 'apptest');
+	$late = AppBridgeToken::Mint($narrowed, '/profile', 'apptest');
+	foreach (array($mint, $late) as $m) harness_register_row('abt_app_bridge_tokens', 'abt_app_bridge_token_id', $m['bridge_token']->key);
+	$opened = web_request('/app_bridge?token=' . $mint['token'], $jar3);
+	$res = web_request('/profile', $jar3, true);
+	check($opened['status'] === 302 && strpos($res['body'], 'jy-app-mode') !== false, 'a third bridged session loads /profile', $opened['status'] . ' ' . $res['status']);
+	// As the one-time step of migration 273 narrows one.
+	$db->prepare("UPDATE apk_api_keys SET apk_reach = 'drive' WHERE apk_api_key_id = ?")->execute(array((int)$narrowed->key));
+	$jar3_kept = harness_jar_new('app3kept');
+	copy($jar3, $jar3_kept);
+	$res = web_request('/profile', $jar3, true);
+	check(strpos($res['body'], 'jy-app-mode') === false, 'bridged session dead once its key opens Drive alone', 'status ' . $res['status']);
+	// Ended on the server: with the key check throttled, its kept cookie is anonymous too.
+	set_setting_raw('app_bridge_key_check_seconds', '3600');
+	$res = web_request('/profile', $jar3_kept, true);
+	check(strpos($res['body'], 'jy-app-mode') === false, 'and ended on the server, whoever kept its cookie', 'status ' . $res['status']);
+	set_setting_raw('app_bridge_key_check_seconds', '0');
+	$res = web_request('/app_bridge?token=' . $late['token']);
+	check($res['status'] === 410, 'and a link made for it before opens nothing', 'status ' . $res['status']);
+
 } finally {
 	if ($old_app_navigation !== null) set_setting_raw('app_navigation', $old_app_navigation);
 	if ($old_check_seconds !== null) set_setting_raw('app_bridge_key_check_seconds', $old_check_seconds);

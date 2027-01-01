@@ -17,6 +17,7 @@
  * site, gets the failure page and the token is left unspent
  * (app_bridge_opened_elsewhere()).
  *
+ * @version 1.2.0 - only a key that reaches all its person reaches becomes a website session
  * @version 1.1.0 - an ordinary browser and a click from another site are turned away before the token is claimed
  * @version 1.0.0
  */
@@ -59,6 +60,7 @@ function app_bridge_logic($params) {
 	}
 	$now_utc = gmdate('Y-m-d H:i:s');
 	if ($api_key->get('apk_delete_time')
+		|| !$api_key->opens_web_session()
 		|| !$api_key->get('apk_is_active')
 		|| ($api_key->get('apk_expires_time') && $api_key->get('apk_expires_time') < $now_utc)) {
 		return LogicResult::render($failure);

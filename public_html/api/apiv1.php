@@ -2,6 +2,7 @@
 /**
  * API v1 Endpoint
  *
+ * @version 2.58 - a linked computer's key is refused outside Drive (ApiAuth::refuseOutsideReach)
  * @version 2.57 - a model with no owner column is listed at its read level only, whatever read rule its rows have
  * @version 2.56 - the borrowed session is given back by SessionControl::set_api_user() itself
  * @version 2.55 - a collection's page must be a whole number from 0, or the answer is a 400
@@ -919,6 +920,9 @@ if ($api_user !== null && ($api_entry === null || $api_entry->is_app_credential(
 if ($api_user === null && strtolower($url_segments[2] ?? '') !== 'action') {
 	api_error('Authentication required', 'AuthenticationError', 401);
 }
+
+// A linked computer's key reaches Drive and nothing else, whatever the family.
+ApiAuth::refuseOutsideReach($api_entry, $url_segments);
 
 // A scoped machine key reaches only what its scope names. Action dispatch
 // and the record endpoints check the name in ApiAuth::authorize(); every

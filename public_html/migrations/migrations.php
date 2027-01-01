@@ -1979,3 +1979,12 @@
 	$migration['migration_file'] = 'unproven_passkey_rp_id.php';
 	$migration['migration_sql'] = NULL;
 	$migrations[] = $migration;
+
+	// The key of a computer linked before keys had a reach opens Drive alone
+	// from here on, as one linked today does. Idempotent.
+	$migration = array();
+	$migration['database_version'] = '273';
+	$migration['test'] = NULL;
+	$migration['migration_file'] = 'linked_computer_keys_reach_drive.php';
+	$migration['migration_sql'] = NULL;
+	$migrations[] = $migration;

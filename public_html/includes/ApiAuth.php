@@ -22,6 +22,8 @@
  *   refuseScopedKeyOutsideItsScope() — keep a scoped key off every route
  *                         family its scope cannot name; apiv1.php calls it
  *                         before any family but action dispatch runs.
+ *   refuseOutsideReach() — keep a linked computer's key to Drive: asked once
+ *                         in apiv1.php, before any family runs.
  *   attemptLogin()      — verify an email/password and mint a session key.
  *   revokeSessionKey()  — revoke a presented session key (logout).
  *
@@ -966,6 +968,20 @@ class ApiAuth {
 				. ', and an admin approves the version that asks.';
 		}
 		api_error($message, 'AuthenticationError', 403);
+	}
+
+	/**
+	 * Refuse a request outside what a session key reaches (ApiKey::reaches()):
+	 * the Drive app on a linked computer gets Drive and nothing else. Asked for
+	 * every route family, action dispatch too.
+	 *
+	 * @param ApiKey|null $api_entry The authenticated key (null for a browser session).
+	 * @param string[]    $segments  The request path as apiv1.php splits it.
+	 */
+	public static function refuseOutsideReach($api_entry, array $segments): void {
+		if ($api_entry && !$api_entry->reaches($segments)) {
+			api_error('This key belongs to the Drive app on a linked computer. It opens Drive and nothing else.', 'AuthenticationError', 403);
+		}
 	}
 
 	/**

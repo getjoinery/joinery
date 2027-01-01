@@ -44,6 +44,13 @@
                     <dt>Requested from</dt><dd id="dlkIp"></dd>
                 </dl>
 
+                <p><strong>Go on only if you have just started this yourself, on a device in front of you that shows this code.</strong>
+                    If an email, a message or a call brought you here, press <em>Not me — refuse</em>.</p>
+                <!-- What saying yes means, one of the two, by what is asking. -->
+                <p id="dlkMeansComputer" hidden>Once linked, that computer can open, change and delete every file in your Drive, until you
+                    unlink it on your <a href="/profile/security">Security page</a>. It cannot open the rest of your account.</p>
+                <p id="dlkMeansApp" hidden>The app on that device is already signed in to your account. Linking gives it the keys of the vaults you tick below.</p>
+
                 <?php
                 $formwriter = $page->getFormWriter('form1', [
                     'action' => '/profile/devices/link',

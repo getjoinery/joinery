@@ -2,6 +2,8 @@
  * The approval page offers a vault only to a device that uses it, and keeps
  * what the person ticked (assets/js/device-link.js showBoxesFor, approve).
  *
+ *  - What linking gives the device is said for a computer or for a signed-in
+ *    app, by what the code says is asking.
  *  - A computer's code (the Drive app: vault_scopes ['drive']) shows the
  *    encrypted-folders box and hides the mail vault's.
  *  - A lookup that fails once at Approve hides the boxes but keeps the tick:
@@ -17,6 +19,7 @@
  *
  * Exit 0 = pass. Run by device_link_boxes_gate.sh.
  *
+ * @version 1.1 - what the page says linking gives
  * @version 1.0
  */
 
@@ -43,6 +46,7 @@ async function page() {
 	const mail = el({ name: 'vault_scope_mail', type: 'checkbox', checked: false, disabled: false });
 	const driveWrap = el({}), mailWrap = el({});
 	const byId = { dlkAlert: el({}), dlkDetails: el({}), dlkName: el({}), dlkPlatform: el({}), dlkIp: el({}), dlkDeny: el({}),
+		dlkMeansComputer: el({ hidden: true }), dlkMeansApp: el({ hidden: true }),
 		enable_vault_container: driveWrap, vault_scope_mail_container: mailWrap };
 	const doc = {
 		readyState: 'complete', addEventListener() {}, getElementById: (i) => byId[i] || null,
@@ -88,6 +92,21 @@ async function page() {
 	await p.type(p.computer);
 	check(p.shown(p.driveWrap) && !p.drive.disabled, 'a computer\'s code shows the encrypted-folders box');
 	check(!p.shown(p.mailWrap) && !p.mail.checked, 'and hides the mail vault\'s, unticked');
+}
+
+{
+	const p = await page();
+	const said = () => [p.byId.dlkMeansComputer.hidden ? '' : 'computer', p.byId.dlkMeansApp.hidden ? '' : 'app'].join('');
+	const before = said();
+	await p.type(p.computer);
+	const pc = said();
+	await p.type(p.phone);
+	const app = said();
+	p.state.failNext = true;
+	await p.type(p.computer);
+	check(before === '' && pc === 'computer' && app === 'app' && said() === '',
+		'the page says what linking gives the device that asks, and nothing while no code says which',
+		JSON.stringify([before, pc, app, said()]));
 }
 
 {
