@@ -791,25 +791,40 @@ check(is_file($history_dir . '/default_virtualhost-2.13.conf'), 'vhost_history c
 check(is_file($history_dir . '/default_virtualhost-2.14.conf'), 'vhost_history carries 2.14');
 check(is_file($history_dir . '/default_virtualhost-2.15.conf'), 'vhost_history carries 2.15');
 check(is_file($history_dir . '/default_virtualhost-2.16.conf'), 'vhost_history carries 2.16');
-$oe = (string)file_get_contents(PathHelper::getIncludePath('plugins/office_editor/provisioning/install_office_editor.sh'));
+$oe = (string)file_get_contents(getenv('OFFICE_EDITOR_INSTALLER') ?: PathHelper::getIncludePath('plugins/office_editor/provisioning/install_office_editor.sh'));
 check(strpos($oe, "ProxyPass http://127.0.0.1:9980/cool upgrade=websocket retry=0 disablereuse=On nocanon\n") !== false,
     'the office editor proxies /cool with nocanon');
 // /cool admits only what the editor's page sends, on the request line as
 // sent: nocanon hands the editor that line, so a deny list matched against
 // Apache's tidied path was passed by /cool/getMetrics/../x and by a 0x
 // hex-encoded first segment (reviewer2 B1, B2).
-check(strpos($oe, '<If "%{THE_REQUEST} !~ m#^(GET|POST) /cool/(ws|clipboard|http%3A%2F%2F127\\.0\\.0\\.1%3A9981%2Foffice_editor%2Fwopi%2Ffiles%2F[0-9]+/(insertfile|download/[A-Za-z0-9_-][A-Za-z0-9._~-]*))(\\?[^ /]*(/ws|&MimeType=text/html,text/plain;charset=utf-8)?)? HTTP/#">') !== false,
-    '/cool admits only the websocket, clipboard, insertfile and download forms, on the request line as sent');
+// A refusal leaves no "client denied" line: fail2ban counts those in the error
+// log, and a page asking for a form not listed would lock its member out.
 check(strpos($oe, 'getMetrics|adminws') === false && strpos($oe, 'getmetrics|adminws') === false,
     'no deny list of editor endpoints is left beside the allow list');
 $cool = preg_match('#<Location /cool>(.*?)</Location>#s', $oe, $m) ? $m[1] : '';
-check(strpos($cool, "Require all denied") !== false && strpos($cool, '<If "%{THE_REQUEST}') !== false,
-    'the allow list sits inside the /cool proxy block');
+$cool_rule = preg_match('~^    <If "%\{THE_REQUEST\} \!\~ m#(.*)#">\n        Redirect 403 "/"\n    </If>$~m', $cool, $rm) ? $rm[1] : '';
+check($cool_rule !== '', 'the allow list sits inside the /cool proxy block, as an <If> that refuses with Redirect');
+check(preg_match('/^\s*(Require|Deny) /m', $cool) === 0, 'and nothing in that block refuses with a "client denied" line in the error log');
+check(preg_match('/^\s*Rewrite/m', $cool) === 0, 'nor with a rewrite rule, which a later section with its own rewrite rules would drop');
 // The rule itself, run against request lines the editor's page really sends
 // and ones it must refuse. Apache's ap_expr regex is PCRE, as preg is.
-$cool_rule = preg_match('/<If "%\{THE_REQUEST\} !~ m#(.*?)#">/', $cool, $rm) ? '#' . $rm[1] . '#' : '';
-check($cool_rule !== '', 'the /cool allow-list pattern can be read from the installer');
+// A slide's video or sound is let through only from editor 26.04.6.3 on: asked
+// of the installer's own function, for versions on both sides of it.
+preg_match('/^media_form\(\) \{.*?^\}$/ms', $oe, $media_fn);
+$media_form = function ($version) use ($media_fn) {
+    exec('bash -c ' . escapeshellarg('set -euo pipefail; ' . ($media_fn[0] ?? 'false') . "\n" . 'echo "[$(media_form "$1")]"') . ' x ' . escapeshellarg($version) . ' 2>&1', $said, $rc);
+    return $rc === 0 ? trim(implode('', $said), '[]') : 'exit ' . $rc . ': ' . implode(' ', $said);
+};
+foreach (array('' => '', '26.04.5.2-1' => '', '26.04.5.3-1' => '', '26.04.6.2-1' => '', '26.04.6.3-1' => '|media', '26.04.7.1-1' => '|media', '26.10.1.1-1' => '|media') as $version => $want) {
+    $got = $media_form((string)$version);
+    check($got === $want, 'editor ' . ($version === '' ? 'of no known version' : $version) . ($want === '' ? ': media stays closed' : ': media is let through'), $got);
+}
+check(substr_count($cool_rule, '${MEDIA_FORM}') === 1 && strpos($oe, 'MEDIA_FORM="$(media_form "$(dpkg-query -W -f=\'${Version}\' coolwsd 2>/dev/null)")"') > strpos($oe, "\n    take_newer_version\n"),
+    'the rule takes its media form from the version installed, read after the update');
 if ($cool_rule !== '') {
+    $cool_rule_old = '#' . str_replace('${MEDIA_FORM}', '', $cool_rule) . '#';
+    $cool_rule = '#' . str_replace('${MEDIA_FORM}', '|media', $cool_rule) . '#';
     $doc = 'http%3A%2F%2F127.0.0.1%3A9981%2Foffice_editor%2Fwopi%2Ffiles%2F42';
     $clip = 'WOPISrc=' . $doc . '&ServerId=abc123&ViewId=1&Tag=deadbeef';
     $admit = array(
@@ -818,6 +833,8 @@ if ($cool_rule !== '') {
         'GET /cool/clipboard?' . $clip . ' HTTP/1.1',
         // a paste reading back what was copied (Clipboard.js getMetaURL() + MimeType)
         'GET /cool/clipboard?' . $clip . '&MimeType=text/html,text/plain;charset=utf-8 HTTP/1.1',
+        // a video or sound in a slide
+        'GET /cool/media?' . $clip . '&MediaKey=8C638FF5959AA7AA75E461FF704A570E HTTP/1.1',
         'POST /cool/' . $doc . '/insertfile?WOPISrc=' . $doc . ' HTTP/1.1',
         'GET /cool/' . $doc . '/download/abc_1.pdf?WOPISrc=' . $doc . ' HTTP/1.1',
     );
@@ -827,11 +844,18 @@ if ($cool_rule !== '') {
         'GET /cool/clipboard?' . $clip . '&MimeType=text/html/getMetrics HTTP/1.1',
         'GET /cool/clipboard?a=1/getMetrics&MimeType=text/html,text/plain;charset=utf-8 HTTP/1.1',
         'POST /cool/ws?/convert-to/pdf HTTP/1.1',
+        'GET /cool/media?/getMetrics HTTP/1.1',
+        'GET /cool/media/../getMetrics HTTP/1.1',
+        'GET /cool/mediax?' . $clip . ' HTTP/1.1',
+        // captions: the page asks for mediavtt, the editor answers only mediaVTT
+        'GET /cool/mediavtt?' . $clip . '&MediaKey=8C638FF5959AA7AA75E461FF704A570E HTTP/1.1',
         'GET /cool/getMetrics/../x HTTP/1.1',
         'GET /cool/0x6765744d657472696373/ HTTP/1.1',
     );
     foreach ($admit as $line) {
         check(preg_match($cool_rule, $line) === 1, '/cool admits: ' . substr($line, 0, 90));
+        $clip_line = strpos($line, '/cool/media?') !== false;
+        check(preg_match($cool_rule_old, $line) === ($clip_line ? 0 : 1), 'before 26.04.6.3 it ' . ($clip_line ? 'refuses: ' : 'admits: ') . substr($line, 0, 90));
     }
     foreach ($refuse as $line) {
         check(preg_match($cool_rule, $line) === 0, '/cool refuses: ' . $line);

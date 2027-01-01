@@ -1,5 +1,8 @@
 #!/usr/bin/env bash
 # install_office_editor.sh - host installer for the office_editor plugin.
+# Version: 0.3.1 - /cool also admits media, a video or sound in a slide, where the editor is 26.04.6.3 or newer: the
+#                page was refused it (403) and said the document holds unsupported media. What /cool refuses is no
+#                longer written to the error log, where five in ten minutes had fail2ban lock the member out of the site
 # Version: 0.3.0 - a newer version of the editor is taken once a day, while it is stopped, if its packaged
 #                configuration is one this installer understands; it was never updated after its first install
 # Version: 0.2.3 - the errors of the site's own address for the editor are written by a process that is the web user,
@@ -432,6 +435,17 @@ if [[ -n "${LOG_WRITER}" && -n "${LOG_FORMAT}" ]]; then
     ErrorLog \"|\${JOINERY_SITE_LOG} ${SITE_ROOT}/logs/error.log\"
 "
 fi
+# A video or sound in a slide is fetched from /cool/media. From 26.04.6.3 on
+# the editor hands it out only for the key it gave that session, only from that
+# document's own files, and marked so that the browser runs nothing in it. An
+# earlier version lacks at least one of the three, so there the form stays
+# closed. Asked after the update above: it opens once the editor is new enough.
+media_form() {  # EDITOR_VERSION
+    if [[ -n "$1" ]] && dpkg --compare-versions "$1" ge 26.04.6.3; then
+        echo "|media"
+    fi
+}
+MEDIA_FORM="$(media_form "$(dpkg-query -W -f='${Version}' coolwsd 2>/dev/null)")"
 cat > "${CANDIDATE}" <<APACHE
 # Written by ${SCRIPT_DIR}/install_office_editor.sh - do not edit.
 #
@@ -460,6 +474,9 @@ cat > "${CANDIDATE}" <<APACHE
     # Apache tidies for its own matching:
     #   /cool/ws?...                          the document's websocket
     #   /cool/clipboard?...                   copy and paste
+    #   /cool/media?...                       a video or sound in a slide, only
+    #                                         where the editor is 26.04.6.3 or
+    #                                         newer
     #   /cool/<document>/insertfile?...       an inserted picture
     #   /cool/<document>/download/<id>?...    save a copy, print
     # <document> is this site's WOPI address for the file, encoded. The
@@ -470,8 +487,13 @@ cat > "${CANDIDATE}" <<APACHE
     # and the &MimeType=text/html,text/plain;charset=utf-8 the clipboard's
     # GET ends with when a paste reads back what was copied (every other
     # value in it is URL-encoded).
-    <If "%{THE_REQUEST} !~ m#^(GET|POST) /cool/(ws|clipboard|http%3A%2F%2F127\.0\.0\.1%3A9981%2Foffice_editor%2Fwopi%2Ffiles%2F[0-9]+/(insertfile|download/[A-Za-z0-9_-][A-Za-z0-9._~-]*))(\?[^ /]*(/ws|&MimeType=text/html,text/plain;charset=utf-8)?)? HTTP/#">
-        Require all denied
+    # Refused with Redirect, and both other ways are wrong here. "Require all
+    # denied" writes "client denied" to the error log, which fail2ban reads, and
+    # a page asking for a form not listed here would get its member locked out
+    # of the site. A RewriteRule is dropped without a word as soon as a section
+    # read later covers this address with rewrite rules of its own.
+    <If "%{THE_REQUEST} !~ m#^(GET|POST) /cool/(ws|clipboard${MEDIA_FORM}|http%3A%2F%2F127\.0\.0\.1%3A9981%2Foffice_editor%2Fwopi%2Ffiles%2F[0-9]+/(insertfile|download/[A-Za-z0-9_-][A-Za-z0-9._~-]*))(\?[^ /]*(/ws|&MimeType=text/html,text/plain;charset=utf-8)?)? HTTP/#">
+        Redirect 403 "/"
     </If>
 </Location>
 # nocanon: the document's own address rides, encoded, in the path

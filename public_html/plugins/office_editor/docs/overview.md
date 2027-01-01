@@ -12,8 +12,8 @@ site, so a file never leaves it.
   (`OfficeEditor::EXTENSIONS`). A file saves back in its own format. The
   editor's own list of what it edits (its discovery) has the last word: a type
   it does not list is refused when opened. Plain text and CSV are left out:
-  Drive previews and edits those itself. New blank documents (`.docx`) and
-  spreadsheets (`.xlsx`) from Drive's New menu.
+  Drive previews and edits those itself. New blank documents (`.docx`),
+  spreadsheets (`.xlsx`) and presentations (`.pptx`) from Drive's New menu.
 - **Only Standard files.** A Private or Fortress file would put its plaintext in
   the editor's memory and temp files, outside what those levels promise. Their
   menu shows the opener greyed: "Private and Fortress files can't be opened on
@@ -29,8 +29,8 @@ site, so a file never leaves it.
   may edit. The Plugins page's second check, **Members can use the editor**,
   is unmet when the tiers leave no member able to (every live member is on a
   tier with it off).
-- **When it can't make a file,** Drive's New menu still lists Document and
-  Spreadsheet, greyed with the reason: "The document editor isn't set up on
+- **When it can't make a file,** Drive's New menu still lists Document,
+  Spreadsheet and Presentation, greyed with the reason: "The document editor isn't set up on
   this site yet." until the installer finishes, "Making documents in Drive
   isn't part of your plan." for a member whose tier has it off, and the folder
   reasons (not Standard, view-only). They are left out only where the editor
@@ -84,6 +84,19 @@ Joining a document someone already has open counts only as a connection.
 If the editor is stopped for being idle while a tab is still open (a laptop
 that slept through it), that tab's connection is gone and nothing on the page
 restarts the editor: reloading the page does.
+
+**Presentations** have the slide show (full screen or in a window), presenter
+view with the notes and the next slide, pictures, video and sound in a slide
+(from editor version 26.04.6.3 on), and a PDF from the editor's Download menu. Presenter view opens a second window,
+so the browser has to allow pop-ups for the site.
+
+The blank presentation (`templates/blank.pptx`) is widescreen and opens on a
+title slide. That slide stands on the Title and Content layout, with its two
+boxes placed on the slide itself: the editor gives each new slide the boxes of
+the layout the current one is on, so on Title Slide every slide after the first
+would be a title slide. The layout's type is `tx` and the second box is a
+`subTitle`, which the editor reads as text to type in, not as an object to
+insert.
 
 ## How it fits together
 
@@ -212,14 +225,24 @@ root by the host converger once the plugin is active):
    `nocanon`: the document's own address rides encoded in its paths
    (`/cool/<address>/insertfile` for an inserted picture,
    `/cool/<address>/download/<id>`) and reaches the editor as sent. `/cool`
-   admits only the four forms the editor's page sends (those two,
-   `/cool/ws?...` and `/cool/clipboard?...`), checked on the request line as
+   admits only the forms the editor's page sends (those two, `/cool/ws?...`,
+   `/cool/clipboard?...`, and `/cool/media?...` for a video or sound in a
+   slide), checked on the request line as
    sent (`THE_REQUEST`), since that is what the editor reads. The editor splits
    a query on `/` as well, so a query carries no `/` except the websocket's
    trailing `/ws` and the clipboard read's closing
    `&MimeType=text/html,text/plain;charset=utf-8` (a paste fetching what was
    copied); everything else
-   under it, the conversion endpoints and metrics included, is refused. The site's vhost keeps `%2F` in a path (`AllowEncodedSlashes
+   under it, the conversion endpoints and metrics included, is refused.
+   `/cool/media` is admitted only where the installed editor is 26.04.6.3 or
+   newer: from that version on it hands a clip out only for the key it gave the
+   session, only from that document's own files, and marked so that the browser
+   runs nothing in it. On an earlier one a slide says its media is not
+   supported, until the editor has updated itself. The refusal is an
+   `<If>` with `Redirect 403`. `Require all denied` would write "client denied"
+   to the error log, where fail2ban counts five in ten minutes and locks the
+   member out of the site, and a rewrite rule is dropped when a section read
+   later covers `/cool` with rewrite rules of its own. The site's vhost keeps `%2F` in a path (`AllowEncodedSlashes
    NoDecode`, `default_virtualhost.conf`); without it Apache answers 404 to
    those paths. The listener checks the
    request line as sent (`THE_REQUEST`): the site's rewrite hands a request on
@@ -295,12 +318,14 @@ feature name.
 
 - `plugins/office_editor/tests/office_editor_wopi_test.php` (`db`): token,
   listener, proof, permissions and level asked per request, quota, conflicts,
-  one version per span (two people, exit save, a sync upload inside a span).
+  one version per span (two people, exit save, a sync upload inside a span),
+  and a blank document, spreadsheet and presentation made through
+  `office_editor_create`.
 - `plugins/office_editor/tests/office_editor_live_test.php` (`live`, on a
   server where the installer ran; skips elsewhere): a three-page document
   loaded through the real signed WOPI path, edited and saved over the editor's
   websocket protocol — new version, the word in the file, page count unchanged
-  — and the capacity limit (an 11th document refused as busy, joining one
+  — a blank presentation given a second slide and saved, and the capacity limit (an 11th document refused as busy, joining one
   already open allowed).
 - `tests/functional/drive/openers_test.php` (`db`): the Drive hook itself.
 - `tests/unit/drive_opener_offers_test.php` (`safe`): the opener offers a

@@ -14,6 +14,8 @@
  *     the real WOPI path (signed requests, the loopback listener), a word is
  *     typed and saved; a new version exists, the text is in the saved file, and
  *     the PDF page count is unchanged.
+ *   - Presentation: the blank one from Drive's New menu is loaded, given a
+ *     second slide and saved; the saved file has two.
  *   - Capacity: ten documents held open, the eleventh is refused as busy by
  *     office_editor_open, and joining one already open is not.
  *
@@ -216,6 +218,27 @@ $z = $work . '/after.docx';
 file_put_contents($z, $fresh->read_bytes());
 exec('unzip -p ' . escapeshellarg($z) . ' word/document.xml', $xml_lines);
 check(strpos(implode('', $xml_lines), 'Edited') !== false, 'the typed word is in the saved file');
+
+// ---------------------------------------------------------------------------
+section('Presentation');
+
+$tmp = $work . '/deck.pptx';
+copy(PathHelper::getIncludePath('plugins/office_editor/templates/blank.pptx'), $tmp);
+$deck = oe_live_file($tmp, 'Live deck.pptx', $user->key);
+$ws = new OeLiveSocket($deck->key, OfficeEditorToken::mint($user->key, $deck->key, true, $origin)['token']);
+$status = $ws->waitFor('status:', 45);
+check($status !== null && strpos($status, 'presentation') !== false, 'the blank presentation opens as one (' . substr((string)$status, 0, 120) . ')');
+$ws->send('uno .uno:InsertPage');
+$ws->pump(2);
+$ws->send('save dontTerminateEdit=1 dontSaveIfUnmodified=0');
+$saved = $ws->waitFor('.uno:Save', 45);
+check($saved !== null && strpos($saved, '"success":true') !== false, 'a slide is added and the save reports success');
+$ws->close();
+$z = $work . '/deck-after.pptx';
+file_put_contents($z, DriveHelper::load_file($deck->key)->read_bytes());
+$names = array();
+exec('unzip -Z1 ' . escapeshellarg($z), $names);
+check(count(preg_grep('#^ppt/slides/slide\d+\.xml$#', $names)) === 2, 'the saved file has two slides');
 
 // ---------------------------------------------------------------------------
 section('Capacity');

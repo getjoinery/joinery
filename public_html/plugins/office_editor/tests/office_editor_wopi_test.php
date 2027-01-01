@@ -15,7 +15,8 @@
  * permission revoked and level changed mid-session, quota, the timestamp
  * conflict, and one version per editing span — including two saves in one
  * span with the first answer's time fed back, a sync upload landing inside a
- * span, and two people sharing one span.
+ * span, and two people sharing one span. And the blank files Drive's New menu
+ * makes (office_editor_create), one of each kind.
  *
  * The plugin need not be active: its files are loaded here directly. Its
  * table must exist (installed).
@@ -23,6 +24,7 @@
 if (php_sapi_name() !== 'cli') { echo "This test must be run from the command line.\n"; exit(1); }
 
 require_once(__DIR__ . '/../../../tests/lib/harness.php');
+require_once(__DIR__ . '/../../../tests/lib/logic.php');
 harness_boot();
 
 foreach (array('OfficeEditor', 'OfficeEditorToken', 'OfficeEditorWopi', 'WopiProof', 'OfficeEditorHealth') as $c) {
@@ -118,6 +120,20 @@ $members_ok = true;
 try { OfficeEditorHealth::checkMembersMay(); } catch (ProvisioningCheckFailed $e) { $members_ok = $e->getMessage(); }
 check($members_ok === true, 'members-may-use check passes while a member with no tier exists');
 
+/** The parts of an Office file, by name. */
+function oe_parts($bytes) {
+	$tmp = tempnam(sys_get_temp_dir(), 'oe_parts_');
+	file_put_contents($tmp, $bytes);
+	$zip = new ZipArchive();
+	$parts = array();
+	if ($zip->open($tmp) === true) {
+		for ($i = 0; $i < $zip->numFiles; $i++) { $parts[$zip->getNameIndex($i)] = $zip->getFromIndex($i); }
+		$zip->close();
+	}
+	unlink($tmp);
+	return $parts;
+}
+
 function oe_file($owner_id, $title = 'Paper.docx', $bytes = null) {
 	global $made_files;
 	$f = File::createFromBytes($bytes !== null ? $bytes : 'docx-bytes-' . bin2hex(random_bytes(12)), $title,
@@ -126,6 +142,69 @@ function oe_file($owner_id, $title = 'Paper.docx', $bytes = null) {
 	$made_files[] = $f->key;
 	return DriveHelper::load_file($f->key);
 }
+
+// ---------------------------------------------------------------------------
+section('Blank files from Drive\'s New menu');
+
+$creators = array();
+foreach (json_decode(file_get_contents(PathHelper::getIncludePath('plugins/office_editor/plugin.json')), true)['contracts']['drive_creator'] as $c) {
+	$creators[$c['params']['kind']] = $c['label'];
+}
+check($creators === array('document' => 'Document', 'spreadsheet' => 'Spreadsheet', 'presentation' => 'Presentation'),
+	'New offers a document, a spreadsheet and a presentation', json_encode($creators));
+if (!OfficeEditor::installed()) {
+	harness_skip('making blank files', 'the editor is not installed on this server');
+} else {
+	$session = SessionControl::get_instance();
+	$session->set_api_user($owner->key);
+	$main_part = array('docx' => 'word/document.xml', 'xlsx' => 'xl/workbook.xml', 'pptx' => 'ppt/presentation.xml');
+	foreach (array('document' => 'docx', 'spreadsheet' => 'xlsx', 'presentation' => 'pptx') as $kind => $ext) {
+		$r = harness_call_logic('plugins/office_editor/logic/office_editor_create_logic.php', 'office_editor_create_logic',
+			array('kind' => $kind, 'name' => 'New ' . $kind));
+		$id = (int)preg_replace('/^.*file=/', '', (string)($r->data['url'] ?? ''));
+		if ($id) { $made_files[] = $id; }
+		$made = $id ? DriveHelper::load_file($id) : null;
+		check($r->error === null && $made && $made->get('fil_title') === 'New ' . $kind . '.' . $ext,
+			"a blank $kind is made, named .$ext", json_encode($r->error));
+		if (!$made) { continue; }
+		$bytes = $made->read_bytes();
+		$parts = oe_parts($bytes);
+		check($bytes === file_get_contents(PathHelper::getIncludePath('plugins/office_editor/templates/blank.' . $ext)) && isset($parts[$main_part[$ext]]),
+			"and holds the blank $ext");
+		check(OfficeEditor::opensExtension($made->get('fil_title')) && OfficeEditor::isStandard($made), "which the editor opens");
+	}
+	$r = harness_call_logic('plugins/office_editor/logic/office_editor_create_logic.php', 'office_editor_create_logic',
+		array('kind' => 'drawing', 'name' => 'New drawing'));
+	check($r->error !== null && ($r->data['reason'] ?? '') === 'invalid_request', 'a kind it has no blank for is refused');
+	$session->clear_api_user();
+}
+
+// The blank presentation: every part is named and every link leads to a part
+// (PowerPoint refuses a file where one does not), and the first slide stands
+// on a layout that gives the next slide a title and text to type in.
+$deck = oe_parts(file_get_contents(PathHelper::getIncludePath('plugins/office_editor/templates/blank.pptx')));
+$broken = array();
+foreach ($deck as $name => $xml) {
+	if (@simplexml_load_string($xml) === false) { $broken[] = $name . ' is not XML'; }
+	if (substr($name, -5) !== '.rels') {
+		if ($name !== '[Content_Types].xml' && strpos($deck['[Content_Types].xml'], 'PartName="/' . $name . '"') === false) { $broken[] = $name . ' has no content type'; }
+		continue;
+	}
+	$from = dirname(dirname($name));
+	preg_match_all('/ Target="([^"]+)"/', $xml, $targets);
+	foreach ($targets[1] as $target) {
+		$path = array();
+		foreach (explode('/', ($from === '.' ? '' : $from . '/') . $target) as $step) {
+			if ($step === '..') { array_pop($path); } else { $path[] = $step; }
+		}
+		if (!isset($deck[implode('/', $path)])) { $broken[] = $name . ' leads to no ' . $target; }
+	}
+}
+check($broken === array(), 'the blank presentation is whole', implode('; ', $broken));
+preg_match('#slideLayouts/(slideLayout\d+\.xml)#', $deck['ppt/slides/_rels/slide1.xml.rels'], $lm);
+$layout = $deck['ppt/slideLayouts/' . ($lm[1] ?? '')] ?? '';
+check(strpos($layout, 'name="Title and Content"') !== false && strpos($layout, ' type="tx"') !== false,
+	'its first slide stands on Title and Content, so the next one is not a title slide');
 
 // The editor's proof key, made here.
 $rsa = openssl_pkey_new(array('private_key_bits' => 2048, 'private_key_type' => OPENSSL_KEYTYPE_RSA));

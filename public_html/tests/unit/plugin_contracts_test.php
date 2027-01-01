@@ -346,9 +346,9 @@ if (PluginHelper::isPluginActive('office_editor')) {
 		json_encode(array_merge(array_diff($block['drive_opener'][0]['extensions'], OfficeEditor::EXTENSIONS), array_diff(OfficeEditor::EXTENSIONS, $block['drive_opener'][0]['extensions']))));
 	$creator_keys = array();
 	foreach (PluginContracts::entries('drive_creator') as $entry) $creator_keys[] = $entry['key'] . ':' . json_encode($entry['params'] ?? null);
-	check($creator_keys === array('office_document:{"kind":"document"}', 'office_spreadsheet:{"kind":"spreadsheet"}')
+	check($creator_keys === array('office_document:{"kind":"document"}', 'office_spreadsheet:{"kind":"spreadsheet"}', 'office_presentation:{"kind":"presentation"}')
 		&& PluginContracts::callableOf(PluginContracts::entries('drive_opener')[0], 'url') === array('OfficeEditor', 'openerUrl'),
-		'Drive reads the editor\'s opener and its two creators', json_encode($creator_keys));
+		'Drive reads the editor\'s opener and its three creators', json_encode($creator_keys));
 }
 if (PluginHelper::isPluginActive('server_manager')) {
 	$sources = IncidentSources::all();

@@ -1,7 +1,7 @@
 {
     "name": "Office Editor",
-    "version": "0.8.12",
-    "description": "Open Word and Excel files from Drive in the browser, edit them and save them back, alone or together. The editor runs on this server, so the files never leave it. Standard-level files only.",
+    "version": "0.8.13",
+    "description": "Open Word, Excel and PowerPoint files from Drive in the browser, edit them and save them back, alone or together. The editor runs on this server, so the files never leave it. Standard-level files only.",
     "author": "Joinery",
     "license": "PolyForm-Noncommercial-1.0.0",
     "status": "experimental",
@@ -25,7 +25,9 @@
             { "key": "office_document", "label": "Document", "action": "office_editor/office_editor_create",
               "params": { "kind": "document" }, "class": "OfficeEditor", "available": "creatorAvailable" },
             { "key": "office_spreadsheet", "label": "Spreadsheet", "action": "office_editor/office_editor_create",
-              "params": { "kind": "spreadsheet" }, "class": "OfficeEditor", "available": "creatorAvailable" }
+              "params": { "kind": "spreadsheet" }, "class": "OfficeEditor", "available": "creatorAvailable" },
+            { "key": "office_presentation", "label": "Presentation", "action": "office_editor/office_editor_create",
+              "params": { "kind": "presentation" }, "class": "OfficeEditor", "available": "creatorAvailable" }
         ]
     },
     "host_installer": "provisioning/install_office_editor.sh",
@@ -33,7 +35,8 @@
     "tags": [
         "drive",
         "documents",
-        "spreadsheets"
+        "spreadsheets",
+        "presentations"
     ],
     "settings": [
         {

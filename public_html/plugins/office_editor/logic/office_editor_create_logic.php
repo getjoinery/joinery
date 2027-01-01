@@ -1,13 +1,14 @@
 <?php
 /**
- * office_editor/office_editor_create — a blank document or spreadsheet in a
- * Drive folder, opened in the editor next. Drive's New menu calls it (the
+ * office_editor/office_editor_create — a blank document, spreadsheet or
+ * presentation in a Drive folder, opened in the editor next. Drive's New menu calls it (the
  * creators declared in plugin.json, contracts).
  *
  * The blank comes from the plugin's templates/ and lands the way an upload
  * does: owned by the folder's owner, at the folder's level (Standard only),
  * under the owner's quota and write locks, with a `created` change.
  *
+ * @version 0.2.0 - a blank presentation (.pptx)
  * @version 0.1.0
  */
 
@@ -32,10 +33,12 @@ function office_editor_create_logic(array $input): LogicResult {
 			'mime' => 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'),
 		'spreadsheet' => array('ext' => 'xlsx', 'template' => 'blank.xlsx',
 			'mime' => 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'),
+		'presentation' => array('ext' => 'pptx', 'template' => 'blank.pptx',
+			'mime' => 'application/vnd.openxmlformats-officedocument.presentationml.presentation'),
 	);
 	$kind = (string)($input['kind'] ?? '');
 	if (!isset($kinds[$kind])) {
-		return LogicResult::error('Choose a document or a spreadsheet.', array('reason' => 'invalid_request', 'standing' => true));
+		return LogicResult::error('Choose a document, a spreadsheet or a presentation.', array('reason' => 'invalid_request', 'standing' => true));
 	}
 	$k = $kinds[$kind];
 
@@ -134,12 +137,12 @@ function office_editor_create_logic(array $input): LogicResult {
 function office_editor_create_logic_descriptor(): array {
 	return array(
 		'auth' => array('min_user_permission' => 0),
-		'description'      => 'Make a blank document (.docx) or spreadsheet (.xlsx) in a Drive folder and return the page that opens it in the document editor.',
+		'description'      => 'Make a blank document (.docx), spreadsheet (.xlsx) or presentation (.pptx) in a Drive folder and return the page that opens it in the document editor.',
 		'requires_session' => true,
 		'requires_setting' => 'drive_active',
 		'mutates'          => true,
 		'input'            => array(
-			'kind'      => array('type' => 'string', 'required' => true, 'max_length' => 16, 'label' => 'document or spreadsheet'),
+			'kind'      => array('type' => 'string', 'required' => true, 'max_length' => 16, 'label' => 'document, spreadsheet or presentation'),
 			'name'      => array('type' => 'string', 'required' => true, 'max_length' => 255, 'label' => 'File name (the extension is added when missing)'),
 			'folder_id' => array('type' => 'int', 'required' => false, 'label' => 'Drive folder (omit for the top of My Drive)'),
 		),
