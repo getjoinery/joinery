@@ -24,6 +24,7 @@
  * @version 1.5 - a new version refuses a file whose level or key changed since it was read (level_changing, 409); a
  *                sealed version's plaintext size is written with its head, its thumbnail only under the same key (B670)
  * @version 1.6 - base_sha256 guards a new version of a Private file too, and its date is the new content's
+ * @version 1.7 - a linked computer's key finishes Drive's uploads alone
  */
 
 function drive_upload_complete_logic(array $input): LogicResult {
@@ -67,6 +68,9 @@ function drive_upload_complete_logic(array $input): LogicResult {
 	// another to borrow the other's policy.
 	$purpose  = (string)$up->get('fup_purpose');
 	$is_drive = UploadPurposeRegistry::isDrive($purpose);
+	if (!$is_drive && !ApiKey::caller_reaches_beyond_drive()) {
+		return LogicResult::error('A linked computer may upload to Drive alone.', array('reason' => 'forbidden', 'standing' => true));
+	}
 
 	if ($is_drive && !$settings->get_setting('drive_active')) {
 		return LogicResult::error('Drive is not enabled.', array('reason' => 'drive_disabled'));

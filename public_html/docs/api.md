@@ -253,9 +253,11 @@ A computer linked by its code ([Drive § Device linking](drive.md#device-linking
 - `auth/session` and `auth/logout`;
 - `vault_client_probe` for Drive's vault alone.
 
+Inside those actions it has Drive's own files and nothing else: `drive_list` refuses it `view=source` and answers with no `other_sources` and no `site_storage`, and `drive_upload_init` and `drive_upload_complete` refuse it every [upload purpose](#uploading-something-that-is-not-a-drive-file) but Drive's. The bytes of a file the person has elsewhere on the site do not count as already stored for its uploads: it sends them.
+
 `ApiAuth::refuseOutsideReach()` asks `ApiKey::reaches()` once in `apiv1.php`, before any route family runs, and answers 403 for the rest: records, forms, `app/*`, the web-session bridge, `device_key_enroll` and every other action. A reach no code knows opens nothing.
 
-An action the Drive app gains is added to `DRIVE_ACTIONS`. `tests/unit/linked_computer_reach_test.php` reads the names out of the app's source (`sync/`) and fails while the two differ. `ApiKey::CreateSessionKey()`, whose key has no such limit, is for a person's own sign-in alone.
+An action the Drive app gains is added to `DRIVE_ACTIONS`; where it can also give or take what is not Drive's, it asks `ApiKey::caller_reaches_beyond_drive()`, since `reaches()` sees the path alone. `tests/unit/linked_computer_reach_test.php` reads the names out of the app's source (`sync/`) and fails while the two differ. `ApiKey::CreateSessionKey()`, whose key has no such limit, is for a person's own sign-in alone.
 
 ### Scoped machine keys
 

@@ -17,6 +17,7 @@
  * For a Private file the base is the content_sha256 of its listing entry, the
  * hash of the sealed container.
  *
+ * @version 1.8 - a linked computer's key uploads to Drive alone
  * @version 1.7 - base_sha256 guards a new version of a Private file too
  * @version 1.6 - a new version made from stored bytes refuses a file whose level changed since it was read
  *                (level_changing, 409, from FileVersion::save_new_content) (B670)
@@ -54,6 +55,9 @@ function drive_upload_init_logic(array $input): LogicResult {
 	// not worth restructuring to make it an instance of something simpler.
 	$purpose = trim((string)($input['purpose'] ?? UploadPurposeRegistry::PURPOSE_DRIVE));
 	if (!UploadPurposeRegistry::isDrive($purpose)) {
+		if (!ApiKey::caller_reaches_beyond_drive()) {
+			return LogicResult::error('A linked computer may upload to Drive alone.', array('reason' => 'forbidden', 'standing' => true));
+		}
 		return drive_upload_init_for_purpose($purpose, $user_id, $input);
 	}
 
@@ -210,7 +214,9 @@ function drive_upload_init_logic(array $input): LogicResult {
 
 	// Dedup short-circuit: identical private bytes the ACTOR already possesses
 	// (their own files/versions only — a client-claimed hash is not proof of
-	// possession, so a foreign hash+size must never match; see find_dedup).
+	// possession, so a foreign hash+size must never match; see find_dedup). For a
+	// linked computer's key, their Drive files only: a match would hand it the
+	// bytes of a mail attachment whose hash it knows.
 	// Encrypted uploads are excluded: their ciphertext is unique per file (random
 	// file key + IVs, so it never matches), and the short-circuit path does not
 	// carry the encrypted metadata / key-grant a vault file needs.
@@ -221,7 +227,8 @@ function drive_upload_init_logic(array $input): LogicResult {
 	// quietly place unsealed bytes inside a Private folder — the promise on the
 	// card broken by an optimization. The upload runs, and the bytes are sealed.
 	if ($sha256 !== '' && !$encrypted && !$sealed) {
-		$cand = FileBlob::find_dedup($sha256, $size_bytes, true, $user_id);
+		$cand = FileBlob::find_dedup($sha256, $size_bytes, true, $user_id,
+			ApiKey::caller_reaches_beyond_drive() ? null : File::SOURCE_DRIVE);
 		if ($cand) {
 			// Held against a trash of the owner's tree from the write to its
 			// change row (DriveHelper::owner_write_lock).

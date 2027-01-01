@@ -28,6 +28,7 @@ class FileBlobException extends SystemBaseException {}
  * pointing at a blob is in the same visibility class. Dedup scoping and the
  * flip / copy-on-write split in File::move_to_correct_directory() maintain it.
  *
+ * @version 1.6.11 - find_dedup() can ask for the files of one source alone
  * @version 1.6.10 - a type not asked because the limit of questions was reached is no failure to log
  * @version 1.6.9 - whether a made file was taken back is asked of the database: its name may be another file's by then (B599)
  * @version 1.6.8 - a file made in a transaction that is taken back takes its bytes with it (B588)
@@ -470,10 +471,11 @@ class FileBlob extends SystemBase {
 	 * $possessed_by_user_id is given the match is restricted to blobs that user
 	 * already references through their own files or file versions — a foreign
 	 * hash+size matches nothing (no content disclosure, no existence oracle).
-	 * Only a caller that hashed the bytes itself may pass 0.
+	 * Only a caller that hashed the bytes itself may pass 0. With $source as
+	 * well, only that user's files of this source (fil_source) count.
 	 */
-	public static function find_dedup($sha, $size, $is_private, $possessed_by_user_id = 0) {
-		return self::_find_dedup($sha, $size, $is_private ? true : false, (int)$possessed_by_user_id);
+	public static function find_dedup($sha, $size, $is_private, $possessed_by_user_id = 0, ?string $source = null) {
+		return self::_find_dedup($sha, $size, $is_private ? true : false, (int)$possessed_by_user_id, $source);
 	}
 
 	/**
@@ -481,20 +483,21 @@ class FileBlob extends SystemBase {
 	 * visibility. Only non-null hashes ever match — a cloud-backfilled row with
 	 * a null hash simply never dedups, the safe default.
 	 */
-	private static function _find_dedup($sha, $size, $is_private, $possessed_by_user_id = 0) {
+	private static function _find_dedup($sha, $size, $is_private, $possessed_by_user_id = 0, ?string $source = null) {
 		if ($sha === null || $sha === false || $sha === '' || $size === false) {
 			return null;
 		}
 		$possession = '';
 		if ($possessed_by_user_id > 0) {
+			$of_source = $source !== null ? ' AND %s.fil_source = :source' : '';
 			$possession =
 				" AND (EXISTS (SELECT 1 FROM fil_files pf
 			                    WHERE pf.fil_fbb_file_blob_id = fbb_file_blob_id
-			                      AND pf.fil_usr_user_id = :possessor)
+			                      AND pf.fil_usr_user_id = :possessor" . sprintf($of_source, 'pf') . ")
 			       OR EXISTS (SELECT 1 FROM fvr_file_versions pv
 			                    JOIN fil_files pvf ON pvf.fil_file_id = pv.fvr_fil_file_id
 			                   WHERE pv.fvr_fbb_file_blob_id = fbb_file_blob_id
-			                     AND pvf.fil_usr_user_id = :possessor))";
+			                     AND pvf.fil_usr_user_id = :possessor" . sprintf($of_source, 'pvf') . "))";
 		}
 		$dblink = DbConnector::get_instance()->get_db_link();
 		$q = $dblink->prepare(
@@ -507,6 +510,9 @@ class FileBlob extends SystemBase {
 		$q->bindValue(':priv', $is_private, PDO::PARAM_BOOL);
 		if ($possessed_by_user_id > 0) {
 			$q->bindValue(':possessor', $possessed_by_user_id, PDO::PARAM_INT);
+			if ($source !== null) {
+				$q->bindValue(':source', $source, PDO::PARAM_STR);
+			}
 		}
 		$q->execute();
 		$id = $q->fetchColumn();

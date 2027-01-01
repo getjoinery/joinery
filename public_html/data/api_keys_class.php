@@ -220,6 +220,21 @@ public static function GenerateKey($key) {
 		return $reach === '' || ($reach === self::REACH_DRIVE && $scope === 'drive');
 	}
 
+	/**
+	 * Whether the key this request was made with reaches more than Drive. An
+	 * action on DRIVE_ACTIONS that can also give or take what is not Drive's asks
+	 * here, since reaches() sees the path and never what the request says. True
+	 * without a key: a browser, and the site's own work.
+	 */
+	static function caller_reaches_beyond_drive(): bool {
+		$key_id = (int)SessionControl::get_instance()->get_api_key_id();
+		if (!$key_id) {
+			return true;
+		}
+		$key = new ApiKey($key_id, TRUE);
+		return $key->key && (string)$key->get('apk_reach') === '';
+	}
+
 	/** Whether this key may become a website session: only one that reaches all its person reaches. */
 	function opens_web_session(): bool {
 		return $this->is_session() && (string)$this->get('apk_reach') === '';

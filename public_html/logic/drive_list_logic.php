@@ -13,6 +13,11 @@
  * folders by name, then files by name), so a caller that must enumerate a
  * folder completely — the encrypted key-grant sync — pages with
  * offset += returned count while 'truncated' stays true.
+ *
+ * A linked computer's key (ApiKey::REACH_DRIVE) lists Drive alone: it is refused
+ * the "source" view, and gets neither the other sources nor the site's storage.
+ *
+ * @version 1.1 - a linked computer's key lists Drive alone
  */
 
 if (!defined('DRIVE_LIST_CAP')) {
@@ -45,6 +50,7 @@ function drive_list_logic(array $input): LogicResult {
 	$search    = trim((string)($input['search'] ?? ''));
 	$offset    = max(0, (int)($input['offset'] ?? 0));
 	$source    = (string)($input['source'] ?? '');
+	$beyond_drive = ApiKey::caller_reaches_beyond_drive();
 
 	$folders = array();
 	$files   = array();
@@ -61,6 +67,9 @@ function drive_list_logic(array $input): LogicResult {
 	}
 
 	if ($view === 'source') {
+		if (!$beyond_drive) {
+			return LogicResult::error('A linked computer may list Drive alone.', array('reason' => 'forbidden', 'standing' => true));
+		}
 		// Files another subsystem stored for this member. Ownership is the
 		// whole access rule (no folders, no grants), a search stays inside the
 		// source, and nothing here is Drive's to rename, move or trash — the
@@ -215,7 +224,7 @@ function drive_list_logic(array $input): LogicResult {
 	// so "available" is what can actually still be stored. Null when the host
 	// hides disk_free_space — an unknown is reported as unknown, not as 0.
 	$site_storage = null;
-	if (Access::permits(Access::staffLevel(), $session)) {
+	if ($beyond_drive && Access::permits(Access::staffLevel(), $session)) {
 		require_once(PathHelper::getIncludePath('includes/DiskSpace.php'));
 		$totals = DriveUsage::site_totals();
 		$upload_dir = (string)$settings->get_setting('upload_dir');
@@ -259,7 +268,7 @@ function drive_list_logic(array $input): LogicResult {
 		'site_storage' => $site_storage,
 		// The rail's "Also in your account" entries, recounted on every load
 		// so a newly arrived attachment shows up without a page reload.
-		'other_sources' => DriveHelper::other_sources_for_user($user_id),
+		'other_sources' => $beyond_drive ? DriveHelper::other_sources_for_user($user_id) : array(),
 		// What the New menu can make here besides a folder: the creators
 		// plugins registered. Only in a folder of the member's own tree, which
 		// is the only place the New menu shows.
