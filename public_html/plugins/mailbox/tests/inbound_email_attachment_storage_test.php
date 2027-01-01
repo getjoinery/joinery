@@ -18,6 +18,7 @@
  *
  * Run: php plugins/mailbox/tests/inbound_email_attachment_storage_test.php  (schema synced).
  *
+ * @version 1.3 - a statement the database refuses in the attachments: the message is kept, or the store says it was not
  * @version 1.2 - AtomicAbortRouter follows persistRawAndManifest()'s signature (the body HTML)
  * @version 1.1 - AtomicAbortRouter follows persistRawAndManifest()'s signature (Fortress flag, manifest return)
  * @version 1.0
@@ -51,6 +52,24 @@ class AtomicAbortRouter extends InboundEmailRouter {
 	}
 }
 
+/** Router on which the database refuses a statement while the attachments are split. */
+class RefusedPartRouter extends InboundEmailRouter {
+	public function attachmentOwnerId($alias): int {
+		$db = DbConnector::get_instance()->get_db_link();
+		if ($db->inTransaction()) { $db->query('SELECT 1/0'); }
+		return parent::attachmentOwnerId($alias);
+	}
+}
+
+/** Router on which the database takes the message row and no write after it. */
+class RefusedWritesRouter extends InboundEmailRouter {
+	protected function persistRawAndManifest(int $message_id, string $raw_email, string $html, $alias = null,
+			?string $dek = null, bool $for_browser = false): array {
+		DbConnector::get_instance()->get_db_link()->exec('SET LOCAL transaction_read_only = on');
+		return parent::persistRawAndManifest($message_id, $raw_email, $html, $alias, $dek, $for_browser);
+	}
+}
+
 class InboundAttachmentStorageTest {
 	private $db;
 	private $suffix;
@@ -78,6 +97,7 @@ class InboundAttachmentStorageTest {
 			$this->testSharedMailboxOwnedBySystem();
 			$this->testForwardReEmbedsInline();
 			$this->testAtomicStoreRollback();
+			$this->testRefusedStatements();
 		} catch (\Throwable $e) {
 			check(false, 'EXCEPTION', $e->getMessage() . ' @ ' . $e->getFile() . ':' . $e->getLine());
 		} finally {
@@ -296,6 +316,42 @@ class InboundAttachmentStorageTest {
 		$manifest->load();
 		$this->ok(count($manifest) === 1 && intval($manifest->get(0)->get('ima_fil_file_id')) > 0,
 			're-delivered message is fully stored with its file-backed attachment');
+	}
+
+	/**
+	 * A statement the database refuses breaks the whole transaction, and the
+	 * commit of a broken one answers yes and keeps nothing. So what the store
+	 * answers has to be what is there afterwards.
+	 */
+	private function testRefusedStatements() {
+		$alias = $this->makeAlias('refused' . $this->suffix);
+		$auth = array('dkim' => 'unverified', 'spf' => 'unverified', 'dmarc' => 'unverified', 'source' => 'none');
+		$store = function (InboundEmailRouter $router, string $token) use ($alias, $auth) {
+			$raw = $this->buildRaw($alias, $token);
+			try {
+				$result = $router->storeMessage($raw, $router->parseEmail($raw), $alias,
+					new InboundEmailDomain($this->domain_id, TRUE), $this->recipientFor($alias), $auth);
+			} catch (\Throwable $e) {
+				return null;
+			}
+			$this->created_message_ids[] = intval($result['message']->key);
+			return $result['message'];
+		};
+
+		$token = 'refusedpart-' . $this->suffix;
+		$msg = $store(new RefusedPartRouter(), $token);
+		$this->ok($msg !== null && $this->countRowsForMessageId('<' . $token . '@example.com>') === 1,
+			'the database refuses a statement of the attachments: the message said to be stored is stored');
+		$kept = $msg !== null ? (string)(new InboundEmailMessage(intval($msg->key), TRUE))->getRawMessage() : '';
+		$this->ok(strpos($kept, base64_encode(substr($this->pdf_bytes, 0, 9))) !== false
+				&& count(new MultiInboundMessageAttachment(array('message_id' => intval($msg->key ?? 0)))) === 1,
+			'with its whole original, and the attachment on its list');
+
+		$token = 'refusedall-' . $this->suffix;
+		$msg = $store(new RefusedWritesRouter(), $token);
+		$this->ok($msg === null && $this->countRowsForMessageId('<' . $token . '@example.com>') === 0,
+			'it takes neither the attachments nor the original: the store says so, and the sender comes again');
+		$this->ok($store($this->router, $token) !== null, 'and then the message is stored');
 	}
 
 	private function countRowsForMessageId($msgid) {

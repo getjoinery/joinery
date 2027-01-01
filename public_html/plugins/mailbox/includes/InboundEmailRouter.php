@@ -83,6 +83,8 @@
  * dedup return adopts from the raw in hand, storeDirectMessage's from the
  * delivered parts. See AttachmentByteCustody.
  *
+ * @version 1.74 - a message is reported as stored only when it is: each step of keeping its attachments and its original
+ *                is behind a savepoint, and the last of them throws
  * @version 1.73 - a mailbox that may not forward hands its mail to the one mailbox here it names that keeps it as safe
  * @version 1.72 - a forward or catch-all to a mailbox on this site is delivered here, as mail sent to it (deliverHere())
  * @version 1.71 - an SRS bounce notice is sent only for a delivery report, in fixed words, and only while SRS has its secret
@@ -2061,8 +2063,14 @@ class InboundEmailRouter {
 	 *    to today's raw storage — RawMessageStore::write() the raw with a
 	 *    section-pointer manifest, and if that fails too, an inline write.
 	 *
-	 * Ingest never aborts; a message always lands in whichever shape succeeded.
+	 * A message lands in whichever shape succeeded; when none did (the database
+	 * takes neither), this throws and the caller's transaction takes the row with
+	 * it, so the sender is asked to come again and is never told it was stored.
 	 * The fallback is logged (a distinct marker) so an operator sees disk pressure.
+	 *
+	 * Each shape is tried behind a savepoint: a statement the database refused
+	 * leaves the caller's whole transaction broken, and the commit of a broken
+	 * transaction answers yes and keeps nothing.
 	 *
 	 * $dek: the message's per-item DEK (raw bytes), non-null only when
 	 * sealMessageContent() sealed the message body — attachments seal under
@@ -2083,9 +2091,11 @@ class InboundEmailRouter {
 			?string $dek = null, bool $for_browser = false): array {
 		try {
 			// lean record: Files written, manifest linked, no raw retained
-			return $this->extractAttachmentsToFiles($message_id, $raw_email, $html, $alias, $dek, $for_browser);
+			return DbConnector::savepoint('mail_parts', function () use ($message_id, $raw_email, $html, $alias, $dek, $for_browser) {
+				return $this->extractAttachmentsToFiles($message_id, $raw_email, $html, $alias, $dek, $for_browser);
+			});
 		} catch (\Throwable $e) {
-			// extractAttachmentsToFiles() rolled back its own Files + manifest rows.
+			// extractAttachmentsToFiles() rolled back its own Files + manifest rows, and the savepoint what it could not.
 			if ($for_browser) {
 				error_log('INBOUND_FORTRESS_ATTACHMENT_EXTRACTION_FAILED message_id=' . $message_id
 					. ' (deferring: a Fortress message keeps no raw): ' . $e->getMessage());
@@ -2114,22 +2124,14 @@ class InboundEmailRouter {
 			DbConnector::get_instance()->get_db_link()
 				->prepare('UPDATE iem_inbound_email_messages SET iem_raw_sealed = true WHERE iem_inbound_email_message_id = ?')
 				->execute([$message_id]);
-			try {
-				$this->writeManifestFromRaw($message_id, $raw_email, $html);
-			} catch (\Throwable $e) {
-				error_log('InboundEmailRouter: attachment manifest write failed for message ' . $message_id . ': ' . $e->getMessage());
-			}
+			$this->writeManifestBeside($message_id, $raw_email, $html);
 			return array();
 		}
 
 		// Fallback: persist the whole raw and write a section-pointer manifest —
 		// the pre-lean storage shape, still fully supported by download/forward.
 		$this->persistRawFallback($message_id, $raw_email);
-		try {
-			$this->writeManifestFromRaw($message_id, $raw_email, $html);
-		} catch (\Throwable $e) {
-			error_log('InboundEmailRouter: attachment manifest write failed for message ' . $message_id . ': ' . $e->getMessage());
-		}
+		$this->writeManifestBeside($message_id, $raw_email, $html);
 		return array();
 	}
 
@@ -2569,23 +2571,44 @@ class InboundEmailRouter {
 	}
 
 	/**
+	 * The attachment list of a message that keeps its raw copy. It is worth
+	 * less than the message: when it cannot be written, the message stands
+	 * without one.
+	 */
+	private function writeManifestBeside(int $message_id, string $raw_email, string $html): void {
+		try {
+			DbConnector::savepoint('mail_part_list', function () use ($message_id, $raw_email, $html) {
+				$this->writeManifestFromRaw($message_id, $raw_email, $html);
+			});
+		} catch (\Throwable $e) {
+			error_log('InboundEmailRouter: attachment manifest write failed for message ' . $message_id . ': ' . $e->getMessage());
+		}
+	}
+
+	/**
 	 * Persist the whole raw off-row (the fallback when attachment extraction
 	 * fails): RawMessageStore::write() → LOCAL file + descriptor (driver='local',
 	 * key); the shared engine offloads to the private store later. A local-write
 	 * failure keeps the raw inline (iem_raw_message) so nothing is lost — the one
-	 * place a new 'inline' write still happens.
+	 * place a new 'inline' write still happens. Throws when that is refused too:
+	 * nothing holds the message then.
 	 */
 	private function persistRawFallback(int $message_id, string $raw_email) {
 		$db = DbConnector::get_instance()->get_db_link();
 
 		try {
-			RawMessageStore::holding($message_id, function () use ($db, $message_id, $raw_email) {
-				$descriptor = RawMessageStore::write($message_id, $raw_email);
-				$upd = $db->prepare(
-					"UPDATE iem_inbound_email_messages
-					 SET iem_raw_storage_driver = ?, iem_raw_storage_key = ?
-					 WHERE iem_inbound_email_message_id = ?");
-				$upd->execute([$descriptor['driver'], $descriptor['key'], $message_id]);
+			DbConnector::savepoint('mail_raw_hold', function () use ($db, $message_id, $raw_email) {
+				RawMessageStore::holding($message_id, function () use ($db, $message_id, $raw_email) {
+					$descriptor = RawMessageStore::write($message_id, $raw_email);
+					// A savepoint of its own: letting go of the message's lock is a statement too.
+					DbConnector::savepoint('mail_raw_row', function () use ($db, $message_id, $descriptor) {
+						$upd = $db->prepare(
+							"UPDATE iem_inbound_email_messages
+							 SET iem_raw_storage_driver = ?, iem_raw_storage_key = ?
+							 WHERE iem_inbound_email_message_id = ?");
+						$upd->execute([$descriptor['driver'], $descriptor['key'], $message_id]);
+					});
+				});
 			});
 		} catch (\Throwable $e) {
 			// Disk full / perms: keep the raw inline so nothing is lost.
@@ -2598,6 +2621,7 @@ class InboundEmailRouter {
 				$fallback->execute([$raw_email, $message_id]);
 			} catch (\Throwable $e2) {
 				error_log('INBOUND_RAW_INLINE_FALLBACK_FAILED message_id=' . $message_id . ': ' . $e2->getMessage());
+				throw $e2;
 			}
 		}
 	}

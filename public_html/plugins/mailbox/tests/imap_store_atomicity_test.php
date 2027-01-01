@@ -26,6 +26,8 @@
  *  - A database-raised collision surfaces as InboundStoreCollisionException
  *    rather than a reported dedup, because a caller inside a transaction cannot
  *    carry on after one — Postgres has aborted it.
+ *  - A picture the database refuses leaves the message standing: what the store
+ *    reports as done is there after the commit (S1481).
  *  - The seed proof records the boundary a day-windowed feed started reading at,
  *    including the case where the probe budget runs out.
  *
@@ -39,6 +41,7 @@
  *
  * Run: php tests/run.php db --filter=imap_store_atomicity
  *
+ * @version 1.1 - a picture the database refuses
  * @version 1.0
  */
 
@@ -73,6 +76,15 @@ class ExplodingPart {
 	public function getPrimaryType() { return 'application'; }
 }
 
+/** Router on which the database refuses a statement while pictures are taken over: once before them, or for each. */
+class RefusedPictureRouter extends InboundEmailRouter {
+	public $before = false;
+	public function attachmentOwnerId($alias): int {
+		if ($this->before) { DbConnector::get_instance()->get_db_link()->query('SELECT 1/0'); }
+		return 99999999999;   // no integer column takes it
+	}
+}
+
 class ImapStoreAtomicityTest {
 
 	private $db;
@@ -89,6 +101,8 @@ class ImapStoreAtomicityTest {
 		$this->testOrdinaryStoreIsComplete();
 		$this->testFailedManifestRollsTheMessageBack();
 		$this->testRetryStoresBoth();
+		$this->testRefusedPicture(false);
+		$this->testRefusedPicture(true);
 
 		section('A collision inside a transaction');
 		$this->testCollisionThrows();
@@ -255,6 +269,33 @@ class ImapStoreAtomicityTest {
 		check($id !== null && AttachmentByteCustody::manifestRowCount((int)$id) === 1,
 			'and this time the manifest lands with it — the defect is closed',
 			$id === null ? 'no message' : 'rows: ' . AttachmentByteCustody::manifestRowCount((int)$id));
+	}
+
+	/**
+	 * The commit of a transaction in which a refused statement was passed over
+	 * answers yes and keeps nothing, and the folder's cursor moves past the message.
+	 */
+	private function testRefusedPicture(bool $before) {
+		$mid = '<picture-' . (int)$before . '-' . $this->suffix . '@example.org>';
+		$adopt = new ReflectionMethod('ImapIngestor', 'adoptInlineParts');
+		$ingestor = (new ReflectionClass('ImapIngestor'))->newInstanceWithoutConstructor();
+		$router = new RefusedPictureRouter();
+		$router->before = $before;
+
+		$this->db->beginTransaction();
+		$result = $this->router->storeExtracted($this->msg($mid), $this->alias, $this->domain(), $this->recipient(),
+			array('dkim' => 'unverified', 'spf' => 'unverified', 'dmarc' => 'unverified', 'source' => 'none'));
+		$id = intval($result['message']->key);
+		InboundMessageAttachment::CreateEntry(array('ima_iem_inbound_email_message_id' => $id, 'ima_filename' => 'logo.png',
+			'ima_content_type' => 'image/png', 'ima_size_bytes' => 8, 'ima_mime_part' => '2', 'ima_encoding' => 'base64',
+			'ima_content_id' => 'logo', 'ima_is_inline' => true, 'ima_inline_by_body' => true));
+		$adopt->invoke($ingestor, $id, array('2' => "\x89PNG\r\n\x1a\n"), $router);
+		$this->db->commit();
+
+		check($this->findMessage($mid) === $id && AttachmentByteCustody::manifestRowCount($id) === 1,
+			$before ? 'the database refuses the question whose picture it is: the message is stored, with its list'
+				: 'the database refuses a picture: the message is stored, with its list',
+			json_encode($this->findMessage($mid)));
 	}
 
 	private function testCollisionThrows() {

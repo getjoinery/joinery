@@ -53,6 +53,7 @@
  * interactive fetch (the reader's Refresh, the admin's Fetch now) stays inside
  * the time a browser, and the proxy in front of it, will wait.
  *
+ * @version 1.30 - a picture the database refuses never takes the message it belongs to with it (savepoints)
  * @version 1.29 - what the source answered (its folders and capabilities, where a message is now, a fresh token) is
  *                 written as the server's own, on a page view too
  * @version 1.28 - a message that left its place while a folder could not be searched forgets that place, so the next sight
@@ -2214,52 +2215,64 @@ class ImapIngestor {
 	 * Turn a freshly-manifested message's inline image rows into file-backed
 	 * rows from the bytes the network half fetched. Stored half — runs inside
 	 * the ingest transaction, right after writeManifest(). Failures log and
-	 * leave the row reference-backed; the message itself is never at stake.
+	 * leave the row reference-backed. The message itself is never at stake: the
+	 * step, and each image in it, is behind a savepoint, since a statement the
+	 * database refused would leave the message's own transaction broken, and
+	 * its commit would say yes and keep nothing.
 	 */
 	private function adoptInlineParts(int $messageId, array $inlineBytes, InboundEmailRouter $router): void {
 		if ($messageId <= 0 || !count($inlineBytes)) {
 			return;
 		}
 		try {
-			// Fresh from the row: storeExtracted sealed the message AFTER the
-			// insert, so an in-hand model instance may predate the seal columns.
-			$msg = new InboundEmailMessage($messageId, TRUE);
-			if (!$msg->key) {
-				return;
-			}
-			// Seal iff the MESSAGE is sealed, to the owner the message records —
-			// the same rule the custody sweep applies (AttachmentByteCustody).
-			$sealed = (bool)$msg->get('iem_content_sealed');
-			if ($sealed) {
-				$owner_id = InboundEmailMessage::sealedOwnerFor($msg);
-				if ($owner_id === null || $owner_id <= 0) {
-					error_log('ImapIngestor: message ' . $messageId . ' is sealed but names no owner; '
-						. 'its inline images stay reference-backed rather than being stored in the clear.');
-					return;
-				}
-			} else {
-				$alias_id = $msg->get('iem_iea_inbound_email_alias_id');
-				$alias = $alias_id ? new InboundEmailAlias(intval($alias_id), TRUE) : null;
-				$owner_id = $router->attachmentOwnerId($alias);
-			}
-
-			$rows = new MultiInboundMessageAttachment(
-				array('message_id' => $messageId, 'file_backed' => false));
-			foreach ($rows as $att) {
-				$mimeId = (string)$att->get('ima_mime_part');
-				if (!isset($inlineBytes[$mimeId]) || !$att->get('ima_is_inline')) {
-					continue;
-				}
-				try {
-					AttachmentByteCustody::adoptBytes($att, $inlineBytes[$mimeId], $sealed, intval($owner_id));
-				} catch (Throwable $e) {
-					error_log('ImapIngestor: could not adopt inline image part ' . $mimeId
-						. ' on message ' . $messageId . ': ' . $e->getMessage());
-				}
-			}
+			DbConnector::savepoint('mail_inline', function () use ($messageId, $inlineBytes, $router) {
+				$this->adoptInlinePartsNow($messageId, $inlineBytes, $router);
+			});
 		} catch (Throwable $e) {
 			error_log('ImapIngestor: inline image adoption failed for message ' . $messageId
 				. ': ' . $e->getMessage());
+		}
+	}
+
+	/** adoptInlineParts() inside its savepoint. */
+	private function adoptInlinePartsNow(int $messageId, array $inlineBytes, InboundEmailRouter $router): void {
+		// Fresh from the row: storeExtracted sealed the message AFTER the
+		// insert, so an in-hand model instance may predate the seal columns.
+		$msg = new InboundEmailMessage($messageId, TRUE);
+		if (!$msg->key) {
+			return;
+		}
+		// Seal iff the MESSAGE is sealed, to the owner the message records —
+		// the same rule the custody sweep applies (AttachmentByteCustody).
+		$sealed = (bool)$msg->get('iem_content_sealed');
+		if ($sealed) {
+			$owner_id = InboundEmailMessage::sealedOwnerFor($msg);
+			if ($owner_id === null || $owner_id <= 0) {
+				error_log('ImapIngestor: message ' . $messageId . ' is sealed but names no owner; '
+					. 'its inline images stay reference-backed rather than being stored in the clear.');
+				return;
+			}
+		} else {
+			$alias_id = $msg->get('iem_iea_inbound_email_alias_id');
+			$alias = $alias_id ? new InboundEmailAlias(intval($alias_id), TRUE) : null;
+			$owner_id = $router->attachmentOwnerId($alias);
+		}
+
+		$rows = new MultiInboundMessageAttachment(
+			array('message_id' => $messageId, 'file_backed' => false));
+		foreach ($rows as $att) {
+			$mimeId = (string)$att->get('ima_mime_part');
+			if (!isset($inlineBytes[$mimeId]) || !$att->get('ima_is_inline')) {
+				continue;
+			}
+			try {
+				DbConnector::savepoint('mail_inline_part', function () use ($att, $inlineBytes, $mimeId, $sealed, $owner_id) {
+					AttachmentByteCustody::adoptBytes($att, $inlineBytes[$mimeId], $sealed, intval($owner_id));
+				});
+			} catch (Throwable $e) {
+				error_log('ImapIngestor: could not adopt inline image part ' . $mimeId
+					. ' on message ' . $messageId . ': ' . $e->getMessage());
+			}
 		}
 	}
 

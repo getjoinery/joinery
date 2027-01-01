@@ -1665,8 +1665,13 @@ original.
 today. If any `File` write fails (disk full — the pressure this design relieves), the
 message's Files are rolled back and it **falls back** to persisting the whole raw with a
 section-pointer manifest — the raw-storage shape below. The degradation chain is **lean
-record → raw-to-disk → inline-in-DB**; ingest never aborts, and the fallback logs a
-distinct `INBOUND_ATTACHMENT_EXTRACTION_FAILED` marker so an operator sees disk pressure.
+record → raw-to-disk → inline-in-DB**, and the fallback logs a distinct
+`INBOUND_ATTACHMENT_EXTRACTION_FAILED` marker so an operator sees disk pressure. Each step
+runs behind a savepoint (`DbConnector::savepoint()`): a statement PostgreSQL refuses breaks
+the whole transaction it is in, and the commit of a broken transaction answers yes and keeps
+nothing. Where none of the three can be written the store throws, nothing of the message
+stays, and the sender is asked to come again. The pictures an IMAP fetch takes over
+(`ImapIngestor::adoptInlineParts()`) keep the same rule.
 
 **Download** streams the bytes by where they live (see the table): a file-backed row
 reads its `File`; `remote` fetches the one part from IMAP; a legacy/fallback row
