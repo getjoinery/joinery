@@ -3,6 +3,7 @@
  * InboundEmailLog - Records all inbound email transactions.
  * Also used for rate limiting by counting recent entries.
  *
+ * @version 2.3 - STATUS_KEPT: a message that was to be forwarded and is stored instead; iel_told_time
  * @version 2.2 - clearSealedContent(): a mailbox that seals keeps no subject or sender's name on lines from before
  * @version 2.1 - every text column is cut between characters and made UTF-8 (DocumentText::clip, B66)
  * @version 2.0 - STATUS_HANDLER: the outcome of handing a stored message to a plugin handler
@@ -59,6 +60,9 @@ class InboundEmailLog extends SystemBase {
 	// A forward was not sent to a destination whose owner has not confirmed it
 	// (specs/relay_receive_only_forwarding.md, rule 4). iel_destinations names them.
 	const STATUS_UNCONFIRMED = 'unconfirmed';
+	// A message that was to be forwarded, could not be, and is stored in the
+	// mailbox it came for instead. iel_error_message says why (KeptForwards).
+	const STATUS_KEPT = 'kept';
 	// What became of a stored message at a handler alias: handed to the plugin's
 	// handler (handled / not mine), or not (no handler, it threw, or the message
 	// was withheld). iel_destinations names the handler key and the outcome.
@@ -88,6 +92,8 @@ class InboundEmailLog extends SystemBase {
 		// The relay spool entry this line routed (RelaySpoolConsumer). A re-pull
 		// of an entry whose ack was lost finds it here and is not routed twice.
 		'iel_relay_spool_id'   => array('type'=>'varchar(255)', 'index'=>true),
+		// When the mailbox's people were told of a `kept` line; NULL until then.
+		'iel_told_time'        => array('type'=>'timestamp(6)'),
 		'iel_create_time'      => array('type'=>'timestamp(6)', 'default'=>'now()'),
 		'iel_delete_time'      => array('type'=>'timestamp(6)'),
 	);
@@ -103,6 +109,8 @@ class InboundEmailLog extends SystemBase {
 		// Recent lines by time: the forwarding rate limits and the spam filter's
 		// `burst` meta token both read the last few minutes only.
 		array('columns' => array('iel_create_time')),
+		// The few lines of mail kept instead of forwarded, asked for every minute.
+		array('columns' => array('iel_iea_inbound_email_alias_id', 'iel_create_time'), 'where' => "iel_status = 'kept'"),
 	);
 
 	/**

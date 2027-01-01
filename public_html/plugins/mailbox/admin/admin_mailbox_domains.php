@@ -13,6 +13,7 @@
  * in place and resolves into the completed facts. A lowering lands on its
  * mirror (specs/mailbox_lowering_unseal.md), which unseals them back.
  *
+ * @version 4.18 - says what the catch-all kept because it could not be forwarded
  * @version 4.17 - the catch-all help text says a mailbox on this site is delivered here, unasked
  * @version 4.16 - the Fortress receipt lists the messages that could not move, each with a button to keep it as it is
  * @version 4.15 - the AI switch starts on for a new domain and shows on Fortress
@@ -435,6 +436,7 @@ if ($show_form) {
 		echo mailbox_forward_confirmation_panel(intval($form_domain->key), null,
 			array((string)$form_domain->get('ied_catch_all_address')), '/plugins/mailbox/admin/admin_mailbox_domains',
 			array('ied_inbound_email_domain_id' => intval($form_domain->key)));
+		echo mailbox_kept_forwards_note(intval($form_domain->key), null);
 	}
 
 	$page->end_box();

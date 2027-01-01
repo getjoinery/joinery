@@ -681,7 +681,8 @@ class InboundEmailDomain extends SystemBase {
 	 *                       may not forward to (forwarding_offered() is false)
 	 *   forward             sent on to the catch-all address, which has confirmed
 	 *                       or is a mailbox on this site (delivered here)
-	 *   forward_unconfirmed accepted and sent nowhere: the address has not confirmed
+	 *   forward_unconfirmed kept in the domain's Unmatched box until the catch-all
+	 *                       address confirms, and not forwarded
 	 *   refuse              no catch-all address, Reject Unmatched on
 	 *   drop                no catch-all address, Reject Unmatched off
 	 *

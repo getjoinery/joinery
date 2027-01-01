@@ -6,6 +6,7 @@
  * (specs/relay_receive_only_forwarding.md, rule 4). Rendered OUTSIDE the
  * editor's form, since each Resend is a form of its own.
  *
+ * @version 1.2 - mailbox_kept_forwards_note(): what the address kept because it could not be forwarded
  * @version 1.1 - a destination that is a mailbox on this site reads On this site
  * @version 1.0
  */
@@ -26,7 +27,7 @@ function mailbox_forward_confirmation_panel(int $domain_id, ?int $alias_id, arra
 	}
 	$html = '<div class="jy-ui" style="margin-top: 1rem;"><h3>Forwarding destinations</h3>'
 		. '<p>Nothing is forwarded to an address until the person at it confirms. Each new address is sent '
-		. 'one message asking them to.</p><table class="table"><tbody>';
+		. 'one message asking them to. Mail that cannot be forwarded is kept on this site.</p><table class="table"><tbody>';
 	foreach ($destinations as $dest) {
 		$status = ForwardConfirmation::status($domain_id, $alias_id, $dest);
 		if (InboundEmailAlias::is_here($dest)) {
@@ -49,6 +50,25 @@ function mailbox_forward_confirmation_panel(int $domain_id, ?int $alias_id, arra
 		$html .= '<tr><td>' . htmlspecialchars($dest) . '</td><td>' . htmlspecialchars($label) . '</td><td>' . $action . '</td></tr>';
 	}
 	return $html . '</tbody></table></div>';
+}
+
+/**
+ * What this address kept lately because it could not be forwarded, for the
+ * editor it is set up in: '' when nothing.
+ *
+ * @param int|null $alias_id null = the domain's catch-all
+ */
+function mailbox_kept_forwards_note(int $domain_id, ?int $alias_id): string {
+	$kept = KeptForwards::recent($alias_id, $domain_id);
+	if ($kept === null) {
+		return '';
+	}
+	$time = LibraryFunctions::convert_time($kept['last'], 'UTC', SessionControl::get_instance()->get_timezone(), 'M j, Y g:i a');
+	return '<div class="jy-ui" style="margin-top: 1rem;"><h3>Kept, not forwarded</h3><p>'
+		. ($kept['count'] === 1 ? '1 message' : intval($kept['count']) . ' messages') . ' in the last ' . KeptForwards::SHOWN_DAYS
+		. ' days could not be forwarded and ' . ($kept['count'] === 1 ? 'is' : 'are') . ' in the mailbox here. The latest, '
+		. htmlspecialchars($time) . ': ' . htmlspecialchars($kept['why']) . '. <a href="/profile/mailbox/mailbox'
+		. '?mailbox=' . ($alias_id ?? 'unmatched:' . $domain_id) . '">Read mail</a></p></div>';
 }
 
 /**

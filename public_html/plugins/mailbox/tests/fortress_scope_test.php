@@ -21,6 +21,7 @@
  *
  * Run: php tests/run.php test-db --filter=fortress_scope
  *
+ * @version 1.6 - a mailbox that only forwards, and holds mail it could not forward, needs its one owner too
  * @version 1.5 - post-quantum sealing: keys from generateKeypair() (X-Wing), v2 seal prefixes
  * @version 1.4 - Seal at the relay with Fortress is not refused (WP7, B38)
  * @version 1.3 - Seal at the relay is refused with Fortress (WP5, until WP7)
@@ -229,9 +230,18 @@ try {
 	$ok_domain = fsc_domain(InboundEmailDomain::LEVEL_PRIVATE, $owner_id);
 	$ok_box = fsc_alias($ok_domain, 'okbox');
 	fsc_grant_raw(intval($ok_box->key), array($owner_id));
-	fsc_alias($ok_domain, 'fwd', null, InboundEmailAlias::MODE_FORWARD);   // forwards store nothing
+	$fwd_box = fsc_alias($ok_domain, 'fwd', null, InboundEmailAlias::MODE_FORWARD);   // holds nothing
 	check($refusal($ok_domain, $owner_id) === null,
 		'the single owner of every mailbox, holding a mail vault, is not refused');
+	$kept = $db->prepare('INSERT INTO iem_inbound_email_messages (iem_iea_inbound_email_alias_id, iem_ied_inbound_email_domain_id, iem_recipient, iem_message_id_header)
+		VALUES (?, ?, ?, ?) RETURNING iem_inbound_email_message_id');
+	$kept->execute(array(intval($fwd_box->key), intval($ok_domain->key), $fwd_box->get_full_address(), '<fsc-kept-' . uniqid() . '@example.com>'));
+	$kept_id = intval($kept->fetchColumn());
+	$r = $refusal($ok_domain, $owner_id);
+	check($r !== null && strpos($r, $fwd_box->get_full_address()) !== false && stripos($r, 'no owner') !== false,
+		'a mailbox that only forwards, and holds a message it could not forward, needs an owner first', (string)$r);
+	(new InboundEmailMessage($kept_id, TRUE))->permanent_delete();
+	check($refusal($ok_domain, $owner_id) === null, 'and is not in the way once the message is gone');
 	$r = admin_mailbox_domains_fortress_refusal(new InboundEmailDomain(intval($ok_domain->key), TRUE), $owner_id, true);
 	// Refused only in front of a relay too old to seal for browsers (B38; both
 	// relay cases are fortress_relay_pull's). With no relay the add-on waits for

@@ -83,6 +83,8 @@
  * dedup return adopts from the raw in hand, storeDirectMessage's from the
  * delivered parts. See AttachmentByteCustody.
  *
+ * @version 1.77 - a message that cannot be forwarded is stored in the mailbox it came for, logged `kept` with why;
+ *   the domain's limit holds the catch-all's forwards too, and a limit of 0 is no limit
  * @version 1.76 - a message that cannot be taken apart at a bounded cost is stored with its text and itself as its one
  *   attachment (partsToStore()); what is read of a header block, a plain split and the types of files is bounded
  * @version 1.75 - an answer of 75 says why (whyLater()); a message whose text the database refuses is stored with cut
@@ -615,17 +617,16 @@ class InboundEmailRouter {
 						if ($here_code !== 0) {
 							return 75;
 						}
-						if ($delivered) {
-							$this->logTransaction($parsed, null, InboundEmailLog::STATUS_STORED, $envelope_recipient,
-								'delivered here to ' . implode(', ', $delivered), null, $domain->key);
-						} else {
-							$this->logTransaction($parsed, null, InboundEmailLog::STATUS_REJECTED, $envelope_recipient,
-								null, self::HERE_LOOP, $domain->key);
+						if (!$delivered) {
+							return $this->handleStoreOnly($parsed, $raw_email, $envelope_recipient, $domain, null, $auth, $content_spam,
+								null, self::HERE_LOOP);
 						}
+						$this->logTransaction($parsed, null, InboundEmailLog::STATUS_STORED, $envelope_recipient,
+							'delivered here to ' . implode(', ', $delivered), null, $domain->key);
 						return 0;
 					}
 					// forwardToCatchAll() makes its own confirmation split: it asks an
-					// address that was never asked, and logs the mail unconfirmed.
+					// address that was never asked, and keeps the mail until it confirms.
 					return $this->forwardToCatchAll($parsed, $raw_email, $envelope_recipient, $domain,
 						$domain->get('ied_catch_all_address'), $auth, $content_spam);
 
@@ -676,11 +677,12 @@ class InboundEmailRouter {
 		// the arrival record, so a retry does not count the sender twice. Only
 		// what is left, the outside destinations, takes the forward path.
 		$outside = array();
-		$here_only = null; // when nothing is forwarded outside: the addresses delivered to here
+		$got_here = array(); // the mailboxes here that have it
+		$here_only = false;  // nothing is left to forward outside
 		if ($forwards) {
 			$outside = $alias->outside_destinations();
 			if (count($outside) < count($alias->get_destinations_array())) {
-				list($here_code, $delivered) = $this->deliverHere($raw_email, $envelope_recipient,
+				list($here_code, $got_here) = $this->deliverHere($raw_email, $envelope_recipient,
 					array_diff($alias->get_destinations_array(), $outside), $provider_auth, $provider_spam);
 				if ($here_code !== 0) {
 					// Each address here that took it is marked, so the retry
@@ -689,32 +691,41 @@ class InboundEmailRouter {
 				}
 				if (!$outside) {
 					$forwards = false;
-					$here_only = $delivered;
-					if ($stores && $delivered) {
-						$store_note = 'delivered here to ' . implode(', ', $delivered);
+					$here_only = true;
+					if ($stores && $got_here) {
+						$store_note = 'delivered here to ' . implode(', ', $got_here);
 					}
 				}
 			}
 		}
 
-		// A mailbox that only forwards stores no row, so its sender record counts
-		// the arrival here; otherwise every message to it would read as a first
-		// contact, a token whose weight the corpus learned from stored mail.
-		if (!$stores) {
-			SpamSenderRecords::recordArrival(intval($alias->key), (string)$content_spam['decision']['fingerprint']);
-		}
+		// A mailbox that only forwards stores no row for a message that went on or
+		// was held as spam, so its sender record counts the arrival here;
+		// otherwise every message to it would read as a first contact, a token
+		// whose weight the corpus learned from stored mail. Where a row is stored,
+		// the store counts it.
+		$arrived = function () use ($stores, $alias, $content_spam): void {
+			if (!$stores) {
+				SpamSenderRecords::recordArrival(intval($alias->key), (string)$content_spam['decision']['fingerprint']);
+			}
+		};
+		// A message that cannot be forwarded stays in the mailbox it came for, and
+		// its row says why: the sender is told it arrived, so it has to be somewhere.
+		$keep = function (string $why) use ($parsed, $raw_email, $envelope_recipient, $domain, $alias, $auth, $content_spam): int {
+			return $this->handleStoreOnly($parsed, $raw_email, $envelope_recipient, $domain, $alias, $auth, $content_spam, null, $why);
+		};
 
 		// A forward-only mailbox whose every destination is a mailbox here keeps
 		// nothing itself: its row says where the message went. Not 'forwarded',
-		// which the forwarding rate limits count.
-		if ($here_only !== null && !$stores) {
-			if ($here_only) {
-				$this->logTransaction($parsed, $alias, InboundEmailLog::STATUS_STORED, $envelope_recipient,
-					'delivered here to ' . implode(', ', $here_only), null, $domain->key);
-			} else {
-				$this->logTransaction($parsed, $alias, InboundEmailLog::STATUS_REJECTED, $envelope_recipient,
-					null, self::HERE_LOOP, $domain->key);
+		// which the forwarding rate limits count. When every one of them already
+		// had it on this route, it ends here.
+		if ($here_only && !$stores) {
+			if (!$got_here) {
+				return $keep(self::HERE_LOOP);
 			}
+			$arrived();
+			$this->logTransaction($parsed, $alias, InboundEmailLog::STATUS_STORED, $envelope_recipient,
+				'delivered here to ' . implode(', ', $got_here), null, $domain->key);
 			return 0;
 		}
 
@@ -754,6 +765,7 @@ class InboundEmailRouter {
 					return $this->laterFor($e);
 				}
 			}
+			$arrived();
 			$this->logTransaction($parsed, $alias, InboundEmailLog::STATUS_SPAM_HELD, $envelope_recipient, null, null, $domain->key, $held_id);
 			return 0;
 		}
@@ -781,67 +793,106 @@ class InboundEmailRouter {
 			}
 		}
 
-		// 6. Rate limiting — gates the FORWARD only. A rate-limited or From-less
-		// forward_and_store message keeps its copy (already stored above); only
-		// the relay attempt is blocked.
-		if (!$this->checkAliasRateLimit($alias->key)) {
-			$this->logTransaction($parsed, $alias, InboundEmailLog::STATUS_RATE_LIMITED, $envelope_recipient, null, null, $domain->key, $stored_id);
-			return 0;
-		}
-		if (!$this->checkDomainRateLimit($domain->key)) {
-			$this->logTransaction($parsed, $alias, InboundEmailLog::STATUS_RATE_LIMITED, $envelope_recipient, null, null, $domain->key, $stored_id);
-			return 0;
-		}
-
-		// 7. Basic header checks (forward path requires a usable From header)
-		if (empty($parsed['from'])) {
-			$this->logTransaction($parsed, $alias, InboundEmailLog::STATUS_REJECTED, $envelope_recipient, null, 'Missing From header', $domain->key, $stored_id);
-			return 0;
-		}
-
-		// 8. Forward — unless the message is itself an automatic forward, in
-		// which case relaying it again is how two forwarders loop. The copy a
-		// forward_and_store alias keeps was stored above, so nothing is lost;
-		// a pure forward drops it here rather than bouncing, because a bounce
-		// to a forwarder is the same loop by another route.
-		$loop = self::forwardLoopRefusal($parsed);
-		if ($loop !== null) {
-			$this->logTransaction($parsed, $alias, InboundEmailLog::STATUS_REJECTED, $envelope_recipient, null, 'Forward loop guard: ' . $loop, $domain->key, $stored_id);
-			return 0;
-		}
-		// Only to destinations whose owner agreed (rule 4 of
+		// 6. Only to destinations whose owner agreed (rule 4 of
 		// specs/relay_receive_only_forwarding.md). The rest are logged and skipped;
-		// a destination never asked is asked now.
+		// a destination never asked is asked now. One that has not agreed is not
+		// waiting for this mail, so nothing is kept for it while another has it,
+		// outside or in a mailbox here.
 		require_once(PathHelper::getIncludePath('plugins/mailbox/includes/ForwardConfirmation.php'));
 		$split = ForwardConfirmation::partition(intval($domain->key), intval($alias->key), $outside);
+		$destinations = $split['confirmed'];
+		if (!$destinations && !$stores && !$got_here) {
+			return $keep(self::notConfirmed($split['unconfirmed']));
+		}
+
+		// 7. May it be forwarded at all: the hourly limits, a sender, no loop. This
+		// gates the FORWARD only: a forward_and_store message keeps the copy stored
+		// above, and a mailbox that only forwards keeps the message instead. It is
+		// never bounced: a bounce to a forwarder is a loop by another route.
+		$blocked = $destinations ? $this->forwardBlocked($parsed, $alias, $domain) : null;
+		if ($blocked !== null) {
+			if (!$stores) {
+				return $keep($blocked['why'] . self::gotIt($got_here));
+			}
+			$this->logTransaction($parsed, $alias, $blocked['status'], $envelope_recipient, null, $blocked['why'], $domain->key, $stored_id);
+			return 0;
+		}
 		if ($split['unconfirmed']) {
 			$this->logTransaction($parsed, $alias, InboundEmailLog::STATUS_UNCONFIRMED, $envelope_recipient,
 				implode(',', $split['unconfirmed']), null, $domain->key, $stored_id);
 		}
-		$destinations = $split['confirmed'];
 		if (!$destinations) {
+			$arrived();
 			return 0;
 		}
+
+		// 8. Forward. Whoever got it stands on a line of its own, which the limits
+		// count, also where the mail service refused it for another.
 		$results = $this->forwardEmail($raw_email, $parsed, $alias, $domain, $destinations);
-
-		$all_success = !in_array(false, $results, true);
-		$dest_str = implode(',', $destinations);
-
-		if ($all_success) {
-			$this->logTransaction($parsed, $alias, InboundEmailLog::STATUS_FORWARDED, $envelope_recipient, $dest_str, null, $domain->key, $stored_id);
+		$sent = array_keys(array_filter($results));
+		$failed = array_values(array_diff($destinations, $sent));
+		if ($sent) {
+			$this->logTransaction($parsed, $alias, InboundEmailLog::STATUS_FORWARDED, $envelope_recipient, implode(',', $sent), null, $domain->key, $stored_id);
 			$alias->record_forward();
-		} else {
-			$failed = array();
-			foreach ($results as $dest => $success) {
-				if (!$success) {
-					$failed[] = $dest;
-				}
+		}
+		if (!$failed) {
+			$arrived();
+		} elseif (!$stores) {
+			$why = self::refusedFor($failed) . self::gotIt(array_merge($sent, $got_here));
+			$code = $keep($why);
+			if ($code === 0 || !$sent) {
+				return $code;
 			}
-			$this->logTransaction($parsed, $alias, InboundEmailLog::STATUS_ERROR, $envelope_recipient, $dest_str, 'Failed to deliver to: ' . implode(', ', $failed), $domain->key, $stored_id);
+			// Somebody has it, and a retry would send it to them again.
+			$arrived();
+			$this->logTransaction($parsed, $alias, InboundEmailLog::STATUS_ERROR, $envelope_recipient, implode(',', $failed),
+				$why . '. It could not be kept here: ' . $this->why_later['reason'], $domain->key);
+			return 0;
+		} else {
+			$this->logTransaction($parsed, $alias, InboundEmailLog::STATUS_ERROR, $envelope_recipient, implode(',', $failed), 'Failed to deliver to: ' . implode(', ', $failed), $domain->key, $stored_id);
 		}
 		$this->recordForwardAttempt($alias, $stored_id, $parsed, $envelope_recipient, $results);
 
 		return 0;
+	}
+
+	/**
+	 * Why this message may not be forwarded now, whoever it would go to, or null
+	 * when it may: an hourly limit is reached, it names no sender, or it is
+	 * itself an automatic forward, and relaying it again is how two forwarders
+	 * loop. $alias is null for the domain's catch-all, which the domain's limit
+	 * holds too.
+	 *
+	 * @return array{status:string,why:string}|null the log line's status, and the words for a person
+	 */
+	private function forwardBlocked(array $parsed, $alias, $domain): ?array {
+		if ($alias && !$this->checkAliasRateLimit($alias->key)) {
+			return array('status' => InboundEmailLog::STATUS_RATE_LIMITED, 'why' => 'the limit of forwards for this address was reached');
+		}
+		if (!$this->checkDomainRateLimit($domain->key)) {
+			return array('status' => InboundEmailLog::STATUS_RATE_LIMITED, 'why' => 'the limit of forwards for ' . $domain->get('ied_domain') . ' was reached');
+		}
+		if (empty($parsed['from'])) {
+			return array('status' => InboundEmailLog::STATUS_REJECTED, 'why' => 'it has no From header');
+		}
+		$loop = self::forwardLoopRefusal($parsed);
+		return $loop === null ? null
+			: array('status' => InboundEmailLog::STATUS_REJECTED, 'why' => 'Forward loop guard: ' . $loop);
+	}
+
+	/** @param string[] $addresses */
+	private static function notConfirmed(array $addresses): string {
+		return 'not confirmed yet: ' . implode(', ', $addresses);
+	}
+
+	/** @param string[] $failed the destinations the mail service refused it for */
+	private static function refusedFor(array $failed): string {
+		return 'the mail service refused it for ' . implode(', ', $failed);
+	}
+
+	/** @param string[] $addresses who has the message although it could not go to everybody */
+	private static function gotIt(array $addresses): string {
+		return $addresses ? '; ' . implode(', ', $addresses) . ' got it' : '';
 	}
 
 	/**
@@ -905,8 +956,13 @@ class InboundEmailRouter {
 	 * failure OR when the per-domain volume cap is reached, so the sender
 	 * retries (the cap defers, it never drops). The dedup mechanism is the
 	 * UNIQUE constraint on (iem_message_id_header, iem_recipient).
+	 *
+	 * @param string|null $note     what the log line says of where it went
+	 * @param string|null $kept_why why a message that was to be forwarded is stored instead: its
+	 *                              line says `kept` and this, and the people of the mailbox are
+	 *                              told of it (KeptForwards)
 	 */
-	private function handleStoreOnly($parsed, $raw_email, $envelope_recipient, $domain, $alias, $auth = null, $content_spam = null, ?string $note = null) {
+	private function handleStoreOnly($parsed, $raw_email, $envelope_recipient, $domain, $alias, $auth = null, $content_spam = null, ?string $note = null, ?string $kept_why = null) {
 		if ($auth === null) {
 			$auth = $this->readAuthResults($raw_email);
 		}
@@ -941,13 +997,17 @@ class InboundEmailRouter {
 			// Not for a mailbox reached by way of another: the entry is done with only when every one of them has it.
 			$saved = $this->storeMessage($raw_email, $parsed, $alias, $domain, $envelope_recipient, $auth, $content_spam,
 				$this->spool_id !== null && !$this->route ? array('relay_spool_id' => $this->spool_id) : array());
+			if ($kept_why !== null && KeptForwards::isNotice($parsed)) {
+				// The notice about kept mail, kept itself: told of, it would be the next day's notice, for ever.
+				list($note, $kept_why) = array('not forwarded: ' . $kept_why, null);
+			}
 			$this->logTransaction(
 				$parsed,
 				$alias,
-				InboundEmailLog::STATUS_STORED,
+				$kept_why !== null && !$saved['dedup'] ? InboundEmailLog::STATUS_KEPT : InboundEmailLog::STATUS_STORED,
 				$envelope_recipient,
 				$saved['dedup'] ? 'duplicate (Message-ID already stored)' : $note,
-				null,
+				$saved['dedup'] ? null : $kept_why,
 				$domain->key,
 				$saved['message'] ? intval($saved['message']->key) : null
 			);
@@ -3920,35 +3980,36 @@ class InboundEmailRouter {
 	 *
 	 * Relays the original message bytes through the resolved relay (same path as
 	 * the alias forward), so attachments and MIME structure are preserved — the
-	 * earlier rebuild-from-parsed-parts approach was lossy.
+	 * earlier rebuild-from-parsed-parts approach was lossy. A message that
+	 * cannot be forwarded is kept with the domain's other mail for addresses
+	 * nobody created.
 	 */
 	private function forwardToCatchAll($parsed, $raw_email, $envelope_recipient, $domain, $catch_all_address, array $auth, array $content_spam) {
 		// Never relay spam, as the alias forward does not: a catch-all forwards
 		// whatever is addressed to anything at the domain, which is most of the spam.
-		$decision = $this->spamDecision(null, $auth, $content_spam, $parsed, $this->extractBodies($raw_email, $parsed));
-		if ($decision['verdict'] === InboundEmailMessage::SPAM_VERDICT_SPAM) {
+		$content_spam['decision'] = $this->spamDecision(null, $auth, $content_spam, $parsed, $this->extractBodies($raw_email, $parsed));
+		if ($content_spam['decision']['verdict'] === InboundEmailMessage::SPAM_VERDICT_SPAM) {
 			$this->logTransaction($parsed, null, InboundEmailLog::STATUS_SPAM_HELD, $envelope_recipient, null, null, $domain->key);
 			return 0;
 		}
-		$loop = self::forwardLoopRefusal($parsed);
-		if ($loop !== null) {
-			$this->logTransaction($parsed, null, InboundEmailLog::STATUS_REJECTED, $envelope_recipient, null, 'Forward loop guard: ' . $loop, $domain->key);
-			return 0;
+		$keep = function (string $why) use ($parsed, $raw_email, $envelope_recipient, $domain, $auth, $content_spam): int {
+			return $this->handleStoreOnly($parsed, $raw_email, $envelope_recipient, $domain, null, $auth, $content_spam, null, $why);
+		};
+		$blocked = $this->forwardBlocked($parsed, null, $domain);
+		if ($blocked !== null) {
+			return $keep($blocked['why']);
 		}
 		require_once(PathHelper::getIncludePath('plugins/mailbox/includes/ForwardConfirmation.php'));
 		$split = ForwardConfirmation::partition(intval($domain->key), null, array($catch_all_address));
 		if (!$split['confirmed']) {
-			$this->logTransaction($parsed, null, InboundEmailLog::STATUS_UNCONFIRMED, $envelope_recipient,
-				implode(',', $split['unconfirmed']), null, $domain->key);
-			return 0;
+			return $keep(self::notConfirmed($split['unconfirmed']));
 		}
 		list($raw_mime, $envelope_sender) = $this->buildForwardMessage($raw_email, $parsed, $domain, $envelope_recipient);
 
-		$results = $this->relay($raw_mime, $envelope_sender, $split['confirmed']);
-		$success = !in_array(false, $results, true);
-		$status = $success ? InboundEmailLog::STATUS_FORWARDED : InboundEmailLog::STATUS_ERROR;
-		$this->logTransaction($parsed, null, $status, $envelope_recipient, $catch_all_address, $success ? null : 'Catch-all delivery failed', $domain->key);
-
+		if (!array_filter($this->relay($raw_mime, $envelope_sender, $split['confirmed']))) {
+			return $keep(self::refusedFor($split['confirmed']));
+		}
+		$this->logTransaction($parsed, null, InboundEmailLog::STATUS_FORWARDED, $envelope_recipient, $catch_all_address, null, $domain->key);
 		return 0;
 	}
 
@@ -4494,13 +4555,22 @@ class InboundEmailRouter {
 		return null;
 	}
 
+	/** A limit of forwards per window as it is set; 0 is no limit. */
+	private function forwardLimit(string $setting, int $default): int {
+		$value = trim((string)$this->settings->get_setting($setting));
+		return $value === '' ? $default : max(0, intval($value));
+	}
+
 	/**
 	 * Check per-alias rate limit using the inbound email log table.
 	 */
 	protected function checkAliasRateLimit($alias_id) {
 		$db = DbConnector::get_instance()->get_db_link();
 		$window = intval($this->settings->get_setting('mailbox_forwarding_rate_limit_window')) ?: 3600;
-		$max = intval($this->settings->get_setting('mailbox_forwarding_rate_limit_per_alias')) ?: 50;
+		$max = $this->forwardLimit('mailbox_forwarding_rate_limit_per_alias', 50);
+		if ($max === 0) {
+			return true;
+		}
 
 		$sql = "SELECT COUNT(*) as cnt FROM iel_inbound_email_logs
 				WHERE iel_iea_inbound_email_alias_id = ?
@@ -4523,7 +4593,10 @@ class InboundEmailRouter {
 	protected function checkDomainRateLimit($domain_id) {
 		$db = DbConnector::get_instance()->get_db_link();
 		$window = intval($this->settings->get_setting('mailbox_forwarding_rate_limit_window')) ?: 3600;
-		$max = intval($this->settings->get_setting('mailbox_forwarding_rate_limit_per_domain')) ?: 200;
+		$max = $this->forwardLimit('mailbox_forwarding_rate_limit_per_domain', 200);
+		if ($max === 0) {
+			return true;
+		}
 
 		$sql = "SELECT COUNT(*) as cnt FROM iel_inbound_email_logs
 				WHERE iel_ied_inbound_email_domain_id = ?

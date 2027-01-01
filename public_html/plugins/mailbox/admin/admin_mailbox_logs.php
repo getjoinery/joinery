@@ -3,6 +3,7 @@
 /**
  * Inbound Email - Logs
  *
+ * @version 1.7 - the status `kept`: in the filter, and as a warning
  * @version 1.6 - text cut to a length is cut between characters, never inside one
  * @version 1.5 - text cells go to the row helper unescaped, the status badge as Markup
  * @version 1.4 - a report_filed line links to the deliverability reports page
@@ -74,7 +75,7 @@ echo '<div class="row g-2 align-items-center">';
 echo '<div class="col-auto"><label class="col-form-label">Status:</label></div>';
 echo '<div class="col-auto"><select name="status" class="form-select form-select-sm">';
 echo '<option value="">All</option>';
-$statuses = array('forwarded', 'stored', 'report_filed', 'rejected', 'discarded', 'rate_limited', 'store_capped', 'bounce_forwarded', 'error');
+$statuses = array('forwarded', 'stored', 'kept', 'report_filed', 'rejected', 'discarded', 'rate_limited', 'store_capped', 'bounce_forwarded', 'error');
 foreach ($statuses as $s) {
 	$sel = ($filter_status === $s) ? ' selected' : '';
 	echo '<option value="' . $s . '"' . $sel . '>' . $s . '</option>';
@@ -108,7 +109,7 @@ foreach ($logs as $log) {
 	$status_class = 'bg-secondary';
 	if ($status === 'forwarded' || $status === 'bounce_forwarded' || $status === 'stored' || $status === 'report_filed') $status_class = 'bg-success';
 	elseif ($status === 'rejected' || $status === 'error') $status_class = 'bg-danger';
-	elseif ($status === 'rate_limited' || $status === 'store_capped') $status_class = 'bg-warning text-dark';
+	elseif ($status === 'kept' || $status === 'rate_limited' || $status === 'store_capped') $status_class = 'bg-warning text-dark';
 
 	$rowvalues = array();
 	array_push($rowvalues, $log->get_local('iel_create_time', 'M j g:i A'));

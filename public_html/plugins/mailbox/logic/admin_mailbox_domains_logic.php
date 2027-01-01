@@ -1,4 +1,5 @@
 <?php
+// @version 1.15 - a mailbox that only forwards needs its one owner for Fortress when it holds mail it could not forward
 // @version 1.14 - restoring a domain restores each mailbox through its model, which writes down what it forwards to
 // @version 1.13 - a message whose move to Fortress failed can be kept as it is (action fortress_keep_message)
 // @version 1.12 - deleting, restoring and removing a domain are a POST only: a link changes none
@@ -71,8 +72,9 @@ function admin_mailbox_domains_fortress_refusal(InboundEmailDomain $domain, int 
 			return 'The mailbox ' . $address . ' collects mail from another provider, so this domain cannot be '
 				. 'Fortress: the server holds a password that can read the whole source mailbox.';
 		}
-		if ((string)$alias->get('iea_delivery_mode') === InboundEmailAlias::MODE_FORWARD) {
-			continue;   // forwards and stores nothing, so there is nothing to seal
+		if ((string)$alias->get('iea_delivery_mode') === InboundEmailAlias::MODE_FORWARD
+				&& (new MultiInboundEmailMessage(array('alias_id' => intval($alias->key))))->first() === null) {
+			continue;   // it forwards, and holds nothing it could not forward: there is nothing to seal
 		}
 		$owners = InboundEmailMailboxGrant::user_ids_for_alias(intval($alias->key));
 		if (count($owners) > 1) {

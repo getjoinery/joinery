@@ -11,6 +11,7 @@
  * through the existing per-object editors (domain, alias, IMAP) which highlight
  * the Accounts tab.
  *
+ * @version 1.7 - which forward-only mailboxes hold mail, so the page offers Read on them too
  * @version 1.6 - the relay-or-direct choice card is gone (Enable/Disable relay decide it), so no gate to handle
  * @version 1.5
  * @changelog 1.5 - Reports which OAuth providers have app credentials, so the
@@ -97,6 +98,26 @@ function admin_mailbox_accounts_logic(array $input): LogicResult {
 		}
 	}
 
+	// A mailbox that only forwards keeps what could not be forwarded, so one that
+	// holds mail opens in the reader like any other.
+	$forward_only = array();
+	foreach ($tree as $node) {
+		foreach ($node['mailboxes'] as $m) {
+			if (($m['alias']->get('iea_delivery_mode') ?: InboundEmailAlias::MODE_FORWARD) === InboundEmailAlias::MODE_FORWARD) {
+				$forward_only[] = intval($m['alias']->key);
+			}
+		}
+	}
+	$holds_mail = array();
+	if ($forward_only) {
+		$q = DbConnector::get_instance()->get_db_link()->prepare('SELECT iea_inbound_email_alias_id FROM iea_inbound_email_aliases
+			WHERE iea_inbound_email_alias_id IN (' . implode(',', array_fill(0, count($forward_only), '?')) . ')
+			  AND EXISTS (SELECT 1 FROM iem_inbound_email_messages
+				WHERE iem_iea_inbound_email_alias_id = iea_inbound_email_alias_id AND iem_delete_time IS NULL)');
+		$q->execute($forward_only);
+		$holds_mail = array_fill_keys(array_map('intval', $q->fetchAll(PDO::FETCH_COLUMN)), true);
+	}
+
 	// "This mailbox looks unfinished" hints (specs/mailbox_setup_verdicts.md).
 	// Deliberately cheap: free domain-row signals, two bounded arrival queries,
 	// and whatever verdict the scheduled task last stored — never a live check.
@@ -122,6 +143,7 @@ function admin_mailbox_accounts_logic(array $input): LogicResult {
 		'session'            => $session,
 		'settings'           => $settings,
 		'tree'               => $tree,
+		'holds_mail'         => $holds_mail,
 		'setup_hints'        => $setup_hints,
 		'deleted_domains'    => $deleted_domains,
 		'can_imap'           => $can_imap,

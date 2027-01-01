@@ -22,6 +22,7 @@
  * leaves who a message went to and what was said about them out of the attempt
  * lines, and sets locked:true beside the rest.
  *
+ * @version 1.9 - a message kept because it could not be forwarded says so, and why
  * @version 1.8 - says some recipients could not be sent only of an attempt that lost one, not of a send Joinery Direct shared
  * @version 1.7 - a closed window hides who Joinery Direct and the carrier delivered to, as it hides the recipients
  * @version 1.6 - a Joinery Direct message's sender check reads as verified
@@ -289,6 +290,10 @@ class MailboxMessageTimeline {
 				$title = 'Handed to a plugin';
 				$detail = $dest !== '' ? $dest : ($error !== '' ? $error : null);
 				break;
+			case InboundEmailLog::STATUS_KEPT:
+				$title = 'Kept in ' . $alias . ' — not forwarded';
+				$detail = $error !== '' ? $error : null;
+				break;
 			case InboundEmailLog::STATUS_UNCONFIRMED:
 				$title = 'Not forwarded — destination not confirmed yet';
 				$detail = $dest !== '' ? 'to ' . str_replace(',', ', ', $dest) : null;
@@ -299,7 +304,7 @@ class MailboxMessageTimeline {
 				break;
 			case InboundEmailLog::STATUS_RATE_LIMITED:
 				$title = 'Forward held back — rate limit reached';
-				$detail = null;
+				$detail = $error !== '' ? $error : null;
 				break;
 			case InboundEmailLog::STATUS_REJECTED:
 				$title = 'Forward refused';

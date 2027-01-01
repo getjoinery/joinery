@@ -429,7 +429,8 @@ function _filter_scope_options($viewer = null): array {
  * Can inbound filters fire for this mailbox? True only when it stores
  * locally-received mail (delivery mode store / forward_and_store) and is NOT
  * IMAP-backed — the exact condition under which storeMessage (and thus the
- * filter hook) runs. Pure-forward mailboxes never store; IMAP-polled mailboxes
+ * filter hook) runs. A pure-forward mailbox stores only what it could not
+ * forward, which the domain's own filters judge; IMAP-polled mailboxes
  * are stored off the storeExtracted path, which has no filter hook.
  */
 function _filter_alias_is_filterable(InboundEmailAlias $alias): bool {

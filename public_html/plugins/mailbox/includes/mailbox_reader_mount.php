@@ -36,6 +36,7 @@
  * mailbox is open. See plugins/mailbox/docs/overview.md § The list toolbar and
  * multi-select.
  *
+ * @version 1.43.0 - open_mailbox takes unmatched:D, a domain's mail for addresses nobody created
  * @version 1.42.0 - the Fortress banner links to where the messages that could not move are listed
  * @version 1.41.0 - compose_to: an address to open a new message to
  * @version 1.40.0 - loads joinery-pdf-pages.js for the PDF page preview
@@ -104,9 +105,10 @@ require_once(PathHelper::getIncludePath('plugins/mailbox/includes/MailboxSender.
  *                                            window.MailboxFortress.
  *   - open_message        (array|null)       a conversation to open on load
  *                                            (alias_id, thread_key, subject)
- *   - open_mailbox        (int|null)         a mailbox to show on load in place of
- *                                            the last one viewed; ignored unless it
- *                                            is in initial_mailboxes
+ *   - open_mailbox        (string|null)      a mailbox to show on load in place of
+ *                                            the last one viewed: its id, or
+ *                                            unmatched:<domain id>; ignored unless
+ *                                            it is in initial_mailboxes
  *   - compose_to          (string|null)      an address to open a new message to on load
  */
 /**
@@ -263,8 +265,9 @@ function mailbox_render_mailbox_reader($page, array $opts): void {
 		// mailbox and thread, already checked against the viewer's grants.
 		'openMessage'       => $opts['open_message'] ?? null,
 		// A mailbox a link asked for (?mailbox=N, a mailbox's Read link on the admin Accounts
-		// page); the script shows it only when the viewer's seed holds it.
-		'openMailbox'       => !empty($opts['open_mailbox']) ? intval($opts['open_mailbox']) : null,
+		// page; ?mailbox=unmatched:D, the mail of domain D for addresses nobody created); the
+		// script shows it only when the viewer's seed holds it.
+		'openMailbox'       => $opts['open_mailbox'] ?? null,
 		// An address a link asked to write to (?compose=ADDRESS).
 		'composeTo'         => $opts['compose_to'] ?? null,
 		// What a copy of an attachment saved to the member's Drive could open in

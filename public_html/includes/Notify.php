@@ -26,7 +26,8 @@
  * whose notify block says `"push_text": "generic"`, or a dispatch whose
  * payload carries `push_protected` true, is pushed as the generic text only.
  *
- * @version 2.10
+ * @version 2.11
+ * @changelog 2.11 - The email names its signal in the X-Joinery-Signal header.
  * @changelog 2.10 - A disabled account gets nothing either, even when a signal names it.
  * @changelog 2.9 - A topic subscription holds while the account may follow the topic (may_follow()), read at delivery and on save; a closed account gets nothing at all.
  * @changelog 2.8 - The email goes on the outbox through EmailSender::queue(), about the recipient's account (specs/email_outbox.md).
@@ -43,6 +44,9 @@
  */
 
 class Notify {
+
+	/** On every notification email: the signal it is about, so that whoever receives the mail here can tell. */
+	const SIGNAL_HEADER = 'X-Joinery-Signal';
 
 	/** Per-request dedupe of "missing template field" warnings. */
 	private static $logged_missing = array();
@@ -344,7 +348,7 @@ class Notify {
 
 			if ($send_email) {
 				try {
-					self::_enqueue_email($uid, $title, $body, $link);
+					self::_enqueue_email($uid, $title, $body, $link, $signal);
 				} catch (Exception $e) {
 					error_log('[Notify] email enqueue failed for user ' . $uid . ': ' . $e->getMessage());
 				}
@@ -406,7 +410,7 @@ class Notify {
 	 * email telling somebody that something needs their attention and then not
 	 * saying where leaves them to go and find it.
 	 */
-	private static function _enqueue_email($user_id, $title, $body, $link = null) {
+	private static function _enqueue_email($user_id, $title, $body, $link, string $signal) {
 		require_once(PathHelper::getIncludePath('data/users_class.php'));
 		require_once(PathHelper::getIncludePath('includes/LibraryFunctions.php'));
 
@@ -471,6 +475,7 @@ class Notify {
 			->from($from, $from_name)
 			->subject($title)
 			->html($html)
+			->header(self::SIGNAL_HEADER, $signal)
 			->about($user);
 		try {
 			(new EmailSender())->queue($queued);

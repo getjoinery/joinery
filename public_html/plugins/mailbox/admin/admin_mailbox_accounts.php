@@ -16,6 +16,7 @@
  * page links at its top and on each mailbox that keeps its mail (Read).
  * DNS/host diagnostics live on the Setup tab.
  *
+ * @version 1.14 - Read also on a mailbox that only forwards and holds mail it could not forward
  * @version 1.13 - Read mail link, and Read on each mailbox that keeps its mail (opens the member reader)
  * @version 1.12 - a feed's skipped messages (Retry) and paused folders (Resume)
  * @version 1.11 - the level badges carry the domain's add-ons in force
@@ -280,8 +281,9 @@ $connect_button = function ($imap) use ($imap_action, $oauth_providers) {
 				</div>
 
 				<div class="iea-mb-actions">
-					<?php // A mailbox that keeps its mail opens in the reader; a forward-only one has nothing to read.
-					if (($alias->get('iea_delivery_mode') ?: InboundEmailAlias::MODE_FORWARD) !== InboundEmailAlias::MODE_FORWARD): ?>
+					<?php // A mailbox that keeps its mail opens in the reader; a forward-only one when it holds any.
+					if (($alias->get('iea_delivery_mode') ?: InboundEmailAlias::MODE_FORWARD) !== InboundEmailAlias::MODE_FORWARD
+							|| isset($holds_mail[intval($alias->key)])): ?>
 						<a class="btn btn-sm btn-outline-primary"
 						   href="/profile/mailbox/mailbox?mailbox=<?php echo intval($alias->key); ?>">Read</a>
 					<?php endif; ?>

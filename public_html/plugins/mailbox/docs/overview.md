@@ -909,8 +909,8 @@ live on the **Server** tab.
 | `mailbox_srs_enabled` | `0` | SRS envelope rewriting for forwarded mail; the Server tab asks for it only once something forwards off this site (a mailbox or catch-all forwarding to an address that is not a mailbox here, or a filter with Forward to) |
 | `mailbox_srs_secret` | (empty) | Signs the rewritten addresses. While it is empty, or cannot be opened, SRS is off whatever the switch says (`SRSRewriter::ready()`) |
 | `mailbox_forwarding_max_destinations` | `10` | Max destinations per alias |
-| `mailbox_forwarding_rate_limit_per_alias` | `50` | Per-alias limit per window |
-| `mailbox_forwarding_rate_limit_per_domain` | `200` | Per-domain limit per window |
+| `mailbox_forwarding_rate_limit_per_alias` | `50` | Forwards of one alias per window; `0` is no limit |
+| `mailbox_forwarding_rate_limit_per_domain` | `200` | Forwards of one domain per window, its catch-all's included; `0` is no limit |
 | `mailbox_forwarding_rate_limit_window` | `3600` | Rate limit window (seconds) |
 | `mailbox_log_retention_days` | `30` | Days the inbound delivery log is kept. `0` keeps it indefinitely. |
 | `mailbox_trash_retention_days` | `30` | Days mail stays in Trash before it is permanently deleted. `0` keeps it indefinitely. See [Trash and retention](#trash-and-retention). |
@@ -1164,7 +1164,7 @@ lands in its Spam view. It comes before the forward-side gates and does not
 count toward the forwarding rate limits: the forwarding mailbox's log line is
 `stored`, "delivered here to ...". The addresses a message is passing through
 are kept while it is delivered, so a mailbox never delivers to itself, a loop
-(a to b to a) ends with a `rejected` "Forward loop guard" line, and a chain (a
+(a to b to a) ends in the last mailbox on it, which keeps the message, and a chain (a
 to b to c) arrives. Each mailbox that took it is marked, so a retry delivers
 only to the rest. Only the remaining outside destinations take the forward
 path below. An address on one of this site's domains that no mailbox answers
@@ -1180,7 +1180,9 @@ only when its button is pressed (a mail scanner following the link confirms
 nothing). The mailbox and domain editors send it on save, list each
 destination's state under the form, and offer Resend (at most once an hour); a
 destination that reaches a forward path some other way is asked by the first
-message. Until it confirms, forwards skip it and log `unconfirmed`. One
+message. Until it confirms, forwards skip it and log `unconfirmed`; while none of a
+mailbox's destinations has confirmed, the mailbox keeps the mail (see
+[Mail that cannot be forwarded is kept](#mail-that-cannot-be-forwarded-is-kept)). One
 confirmation covers every way one mailbox's mail reaches that address
 (`InboundForwardDestination`, keyed by domain, mailbox — none for the
 catch-all — and address; `ForwardConfirmation`).
@@ -1238,12 +1240,56 @@ When the provider relay is the primary path, any destination it fails is
 `EmailSender` uses. Only the failed destinations are retried, so a partial
 provider success never double-sends. The retry is skipped when it could not
 help: when no base `smtp_host` is configured, or when the active provider *is*
-the SMTP relay (same transport). A failure that survives both paths is logged
-`STATUS_ERROR` as before.
+the SMTP relay (same transport). A message that fails on both paths is logged
+`STATUS_ERROR` where the mailbox has its copy, and is kept where it has none (next
+section).
 
 All forward paths — alias forward, `forward_and_store`, and the domain
 catch-all forward — go through this resolver, so the catch-all forward
 preserves attachments and MIME structure exactly like the alias forward.
+
+### Mail that cannot be forwarded is kept
+
+The sender of an accepted message is told it arrived, so what is not judged spam is
+always somewhere. A
+`forward_and_store` mailbox has its copy before anything is sent on. A mailbox that
+only forwards, and a domain's catch-all, store the message themselves when the
+forward cannot go out:
+
+| Why | Words in the log |
+|---|---|
+| the address's or the domain's forwards per window are used up | `the limit of forwards for ... was reached` |
+| no `From` header | `it has no From header` |
+| it is an automatic forward, or a loop between mailboxes here | `Forward loop guard: ...` |
+| none of the destinations has confirmed, and no mailbox here has it | `not confirmed yet: ...` |
+| the mail service refused it for a destination | `the mail service refused it for ...`, and who got it |
+
+`InboundEmailRouter::forwardBlocked()` answers the first three for both paths. The
+message is stored as any other: by the mailbox's protection level, filters and volume
+cap, under the address it was sent to. A catch-all's goes to the domain's mail for
+addresses nobody created. Its log line is `kept`, with the reason and the message it
+stored, and the message's own history says so. One copy is kept however many
+destinations were refused. A destination that has not confirmed is not waiting for
+the message, so nothing is kept for it alone while another destination gets it, outside
+or in a mailbox here. Where some destinations got a message and others were refused it,
+a `forwarded` line names the first, and the limits count it. Mail judged spam is not
+kept by an address that only forwards: it is logged `spam_held` before any forward.
+
+When the message can be neither sent nor stored (a full disk, a protected mailbox
+with nobody to seal to), the answer is 75 and the sender, or the relay's next pull,
+tries again. When one of several destinations already has it, a retry would send it
+to them twice, so the answer is 0 and an `error` line says who is without it.
+
+**Who is told.** The `TellKeptForwards` task (every run) raises `mailbox.forward_kept`
+for each address with `kept` lines nobody was told of (`iel_told_time`), at most once
+in 24 hours for one address (`KeptForwards`): to the people who have the mailbox, or
+to the superadmins where nobody has it and for a catch-all. That notice is mailed as
+well, and its mail can come to an address that cannot be forwarded: it is stored there
+with a `stored` line, which nobody is told of (`KeptForwards::isNotice()`, by the
+`X-Joinery-Signal` header of notification mail). The address's settings
+page shows what was kept in the last 30 days, and the Accounts tab offers **Read** on a
+forward-only mailbox that holds mail. A domain goes to Fortress only when such a mailbox
+has its one owner, as every mailbox with mail must.
 
 ### Forwarding off a protected domain
 
@@ -1282,9 +1328,9 @@ three signals: our own marker, a foreign `Auto-Submitted: auto-forwarded`, or
 a vacation reply still reaches the owner.
 
 A refused message is never bounced, because a bounce to a forwarder is the same
-loop by another route. The alias path logs it `rejected` with the reason and
-keeps whatever its delivery mode keeps (a `forward_and_store` copy was already
-stored). The filter action reads the message as it arrived, which ingest hands
+loop by another route. It is in the mailbox: a `forward_and_store` mailbox has its
+copy and logs the refusal `rejected`, and a mailbox that only forwards keeps it, as does
+the catch-all (next section). The filter action reads the message as it arrived, which ingest hands
 it; without that it reads the raw the row keeps, or its retained header block
 (`iem_raw_headers`), so a lean record is guarded too.
 
@@ -1433,7 +1479,7 @@ echo $?   # 0 = success, 67 = unknown alias, 75 = temp failure
 
 Each alias has a **delivery mode** (`iea_delivery_mode`):
 
-- **`forward`** (default) — relay to one or more destination addresses; no copy is kept locally. Each destination receives forwards only once the person at it confirms, or at once when it is a mailbox on this site, which is delivered here (see **Forwarding relay**), and a mailbox at Fortress or under Seal at the relay forwards only to one mailbox here that keeps its mail as safe (see **Never off the site where the server cannot read the mail**).
+- **`forward`** (default) — relay to one or more destination addresses; no copy is kept locally, except of a message that cannot be forwarded (see [Mail that cannot be forwarded is kept](#mail-that-cannot-be-forwarded-is-kept)). Each destination receives forwards only once the person at it confirms, or at once when it is a mailbox on this site, which is delivered here (see **Forwarding relay**), and a mailbox at Fortress or under Seal at the relay forwards only to one mailbox here that keeps its mail as safe (see **Never off the site where the server cannot read the mail**).
 - **`store`** — persist the message to `iem_inbound_email_messages` for inspection in the admin Mailbox tab. Nothing is relayed. Destinations are not required.
 - **`forward_and_store`** — relay AND keep a faithful copy of the original message.
 
@@ -1450,13 +1496,13 @@ A domain is created with catch-all mode `store` by every path that creates one: 
 |---|---|
 | `store` | catch-all mode is `store`; or a catch-all address is set on a domain that may not forward (`forwarding_offered()` is false) |
 | `forward` | a catch-all address is set and has confirmed, or is a mailbox on this site |
-| `forward_unconfirmed` | a catch-all address is set, is not a mailbox on this site and has not confirmed: the mail is accepted, logged `unconfirmed` and sent nowhere |
+| `forward_unconfirmed` | a catch-all address is set, is not a mailbox on this site and has not confirmed: the mail is kept on the site until it does, and not forwarded |
 | `refuse` | no catch-all address, `ied_reject_unmatched` on |
 | `drop` | no catch-all address, `ied_reject_unmatched` off |
 
 The method only reads. An address that was never asked to confirm is asked when mail arrives for it (`ForwardConfirmation::partition()`), not when the word is read.
 
-**The server's own mail.** Mail a scheduled job or a system notice sends to `root` is addressed to `root@` Postfix's `myorigin`, which on a site whose mail hostname is its mail domain is the site's own domain. The Setup tab's **This server's own mail** row (`domain.own_mail`, recommended, on that one domain, where the site has its own mail server) says whether that mail has anywhere to go. It passes when a `root` mailbox keeps the mail or forwards to an address that has confirmed or is a mailbox on this site, or, with no `root` mailbox, when `unmatched_policy()` is `store` or `forward`. Otherwise it warns, saying whether the mail is refused, thrown away, or accepted and sent nowhere, with the page that fixes it.
+**The server's own mail.** Mail a scheduled job or a system notice sends to `root` is addressed to `root@` Postfix's `myorigin`, which on a site whose mail hostname is its mail domain is the site's own domain. The Setup tab's **This server's own mail** row (`domain.own_mail`, recommended, on that one domain, where the site has its own mail server) says whether that mail has anywhere to go. It passes when a `root` mailbox keeps the mail or forwards to an address that has confirmed or is a mailbox on this site, or, with no `root` mailbox, when `unmatched_policy()` is `store` or `forward`. Otherwise it warns, saying whether the mail is refused, thrown away, or kept here unforwarded, with the page that fixes it.
 
 ## Local Mailbox
 
@@ -1465,7 +1511,8 @@ Locally-stored inbound messages are read in the **Mailbox Reader** at
 Gmail-style reader. The admin section (`Emails > Email setup`) is
 configuration only: its **Accounts** tab is the landing tab, with a **Read
 mail** link at the top and a **Read** button on each mailbox that keeps its
-mail, which opens the reader on that mailbox (`?mailbox=N`). The
+mail, which opens the reader on that mailbox (`?mailbox=N`; `?mailbox=unmatched:D` opens
+the mail of domain D for addresses nobody created). The
 conversation list updates in place after mutations
 (`specs/implemented/mailbox_reader_list_persistence.md`): an action that takes rows out of
 the current view (delete, restore, spam, archive-from-Inbox) removes exactly

@@ -241,7 +241,7 @@ $fresh = rlk_domain('fresh', $suffix, array('ied_reject_unmatched' => true, 'ied
 	'ied_catch_all_address' => 'never-asked@example.net'), $domain_ids);
 $before = $dest_rows();
 check($policy($reject) === 'refuse' && $policy($store) === 'store' && $policy($discard) === 'drop', 'refuse, store and drop from the settings that cause them');
-check($policy($fresh) === 'forward_unconfirmed', 'a forwarding address that has not confirmed: accepted and sent nowhere');
+check($policy($fresh) === 'forward_unconfirmed', 'a forwarding address that has not confirmed: kept here, not forwarded');
 check($dest_rows() === $before, 'asking writes nothing and asks nobody to confirm');
 $fresh_model = InboundEmailDomain::GetByDomain($fresh);
 $confirmed = new InboundForwardDestination(NULL);
@@ -284,7 +284,7 @@ $unconf = rlk_domain('unconf', $suffix, array('ied_reject_unmatched' => true, 'i
 	'ied_catch_all_address' => 'never-asked@example.net'), $domain_ids);
 $before = $dest_rows();
 $r = $own_row($unconf);
-check($r[0]['status'] === 'warn' && strpos($r[0]['summary'], 'sent nowhere until the forwarding address confirms') !== false
+check($r[0]['status'] === 'warn' && strpos($r[0]['summary'], 'kept here and not forwarded until the forwarding address confirms') !== false
 	&& strpos($r[0]['fix']['link']['url'], 'admin_mailbox_domains') !== false, 'an unconfirmed catch-all address: its own words and its own fix', json_encode($r));
 check($own_row($fresh)[0]['status'] === 'pass', 'a confirmed catch-all address forwards it');
 rlk_alias($reject, 'root', true);
@@ -297,7 +297,7 @@ $root_fwd->set('iea_destinations', 'ops@example.net');
 $root_fwd->set('iea_is_enabled', true);
 $root_fwd->save();
 $r = $own_row($discard);
-check($r[0]['status'] === 'warn' && strpos($r[0]['summary'], 'sent nowhere') !== false
+check($r[0]['status'] === 'warn' && strpos($r[0]['summary'], 'kept here and not forwarded') !== false
 	&& strpos($r[0]['fix']['link']['url'], 'iea_inbound_email_alias_id=' . (int)$root_fwd->key) !== false,
 	'a root mailbox that only forwards, to an address that has not confirmed: the same warning, pointing at the mailbox', json_encode($r));
 $ok = new InboundForwardDestination(NULL);

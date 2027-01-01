@@ -25,6 +25,7 @@
  *
  * Run: php tests/run.php --only=plugins/mailbox/tests/receive_only_forwarding_test.php
  *
+ * @version 1.1 - what an unconfirmed address does not get is kept in the mailbox
  * @version 1.0
  */
 
@@ -153,8 +154,8 @@ try {
 	$router = new RofRouter();
 	$code = $router->processEmail(rof_raw('fwd@' . $std->get('ied_domain'), 'u1-' . $suffix), 'fwd@' . $std->get('ied_domain'));
 	check($code === 0 && $router->relay->calls === array(), 'an unconfirmed destination gets nothing');
-	$un = rof_logs((int)$std->key, InboundEmailLog::STATUS_UNCONFIRMED);
-	check(count($un) === 1 && $un[0]['iel_destinations'] === 'friend@example.test', 'logged unconfirmed, naming it');
+	$un = rof_logs((int)$std->key, InboundEmailLog::STATUS_KEPT);
+	check(count($un) === 1 && $un[0]['iel_error_message'] === 'not confirmed yet: friend@example.test', 'the message is kept, and its line names it');
 	$row = InboundForwardDestination::find((int)$std->key, (int)$fwd->key, 'friend@example.test');
 	check($row && !$row->is_confirmed() && (int)$row->get('ifd_request_count') === 1 && $row->get('ifd_token_hash'),
 		'a destination never asked is asked once, by the first message');
@@ -218,8 +219,8 @@ try {
 	$catch_addr = 'anyone@' . $catch->get('ied_domain');
 	$router = new RofRouter();
 	$router->processEmail(rof_raw($catch_addr, 'c1-' . $suffix), $catch_addr);
-	check($router->relay->calls === array() && count(rof_logs((int)$catch->key, InboundEmailLog::STATUS_UNCONFIRMED)) === 1,
-		'an unconfirmed catch-all address gets nothing');
+	check($router->relay->calls === array() && count(rof_logs((int)$catch->key, InboundEmailLog::STATUS_KEPT)) === 1,
+		'an unconfirmed catch-all address gets nothing, and the message is kept');
 	mailbox_confirm_forward_destination((int)$catch->key, null, 'catcher@example.test');
 	$router = new RofRouter();
 	$router->processEmail(rof_raw($catch_addr, 'c2-' . $suffix), $catch_addr);

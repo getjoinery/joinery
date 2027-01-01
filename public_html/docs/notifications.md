@@ -132,7 +132,8 @@ Push reaches only the browsers (and apps) the person registered; with none, it c
 - **Email** is never sent inline. Notify writes a `equ_queued_emails` row with
   `READY_TO_SEND` status; the `SendQueuedEmails` scheduled task delivers it on its
   next run. This keeps email out of latency-sensitive paths like checkout. No
-  notification email is time-critical.
+  notification email is time-critical. Each names its signal in the
+  `X-Joinery-Signal` header (`Notify::SIGNAL_HEADER`).
 - **Push** is queued with `PushSender::queue()` and sent once the response has
   gone back to the browser (see [Push Notifications](push_notifications.md)).
 

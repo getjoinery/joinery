@@ -348,8 +348,8 @@ try {
 	$router = new FhRouter();
 	$router->processEmail(fh_raw('typo' . $m, 'typo-' . $suffix), 'typo' . $m);
 	$logs = fh_logs($typo);
-	check(fh_ifd_count((int)$main->key, 'nosuch' . $m) === 1 && $logs && end($logs)['iel_status'] === 'unconfirmed'
-		&& $router->relay->calls === array(), 'it is asked to confirm and sent nowhere yet', json_encode($logs));
+	check(fh_ifd_count((int)$main->key, 'nosuch' . $m) === 1 && $logs && end($logs)['iel_status'] === 'kept'
+		&& $router->relay->calls === array(), 'it is asked to confirm, and the message is kept meanwhile', json_encode($logs));
 	check(InboundEmailHealth::forwardingCounts()['mailbox'] >= 1, 'and it counts as forwarding');
 
 	$imap = fh_domain('imap', $suffix, array('ied_is_imap_source' => true), $domain_ids);

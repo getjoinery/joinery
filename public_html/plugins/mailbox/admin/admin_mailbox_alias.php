@@ -3,6 +3,7 @@
 /**
  * Inbound Email - Create/Edit Alias
  *
+ * @version 1.17 - says what the mailbox kept because it could not be forwarded
  * @version 1.16 - a mailbox that may not forward offers Forward to a mailbox on this site
  * @version 1.15 - the mode's help text says a mailbox on this site is delivered here, unasked
  * @version 1.14 - the confirmation for a mailbox already in use, and who was given it in the last 90 days
@@ -152,7 +153,7 @@ $formwriter->dropinput('iea_delivery_mode', 'Delivery Mode', [
 		? 'Store mode keeps messages in the local mailbox (visible on the Mailbox tab) '
 			. 'and does not forward. Forward mode requires at least one destination. '
 			. 'Nothing is forwarded to an address until the person at it confirms, unless it is a mailbox '
-			. 'on this site, which is delivered here at once.'
+			. 'on this site, which is delivered here at once. Mail that cannot be forwarded is kept in this mailbox.'
 		: 'This mailbox\'s mail is sealed to a key this server does not hold (Fortress, or Seal at the relay), '
 			. 'so it never leaves this site: a forward would hand the receiving provider a readable copy. '
 			. 'It can go to one other mailbox on this site that is protected as strongly, and is sealed and '
@@ -213,6 +214,7 @@ if ($is_edit && $forwarding_offered && $alias->mode_forwards()) {
 	echo mailbox_forward_confirmation_panel(intval($alias->get('iea_ied_inbound_email_domain_id')), intval($alias->key),
 		$alias->get_destinations_array(), '/plugins/mailbox/admin/admin_mailbox_alias',
 		array('iea_inbound_email_alias_id' => intval($alias->key)));
+	echo mailbox_kept_forwards_note(intval($alias->get('iea_ied_inbound_email_domain_id')), intval($alias->key));
 }
 
 // Who was given this mailbox's mail, and by whom: what its holders see too.

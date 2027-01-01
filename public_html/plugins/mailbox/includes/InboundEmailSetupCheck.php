@@ -33,6 +33,7 @@
  * not in front, and the checklist walks the mail back here. Topology is
  * deployment-level; security level is per-domain.
  *
+ * @version 2.02 - the own-mail row: what an unconfirmed address does not get is kept here
  * @version 2.01 - a forward to a mailbox on this site is not forwarding (no SRS row) and needs no confirmation (own-mail row)
  * @version 2.00 - SMTP2GO is among the providers an SPF record of a protected domain may not name
  * @version 1.99 - the sealed-at-rest row passes with the messages their owner keeps at an older level, and says how many; one
@@ -3037,7 +3038,7 @@ class InboundEmailSetupCheck {
 	 * (ForwardConfirmation::may_receive()), or, with no root mailbox, when the domain keeps or
 	 * forwards mail for addresses nobody created
 	 * (InboundEmailDomain::unmatched_policy()). Otherwise the mail is refused,
-	 * thrown away or accepted and sent nowhere, and the row says which. Reads
+	 * thrown away or kept unread until an address confirms, and the row says which. Reads
 	 * only: nothing is asked to confirm from here.
 	 *
 	 * @return array zero or one check row
@@ -3057,7 +3058,7 @@ class InboundEmailSetupCheck {
 		$row = function ($status, $summary, $fix = null) use ($domain, $label, $what) {
 			return array($this->r('domain.own_mail', $domain, 'domain', $label, self::RECOMMENDED, $status, $what . $summary, '', $fix));
 		};
-		$unconfirmed = 'is accepted and sent nowhere until the forwarding address confirms.';
+		$unconfirmed = 'is kept here and not forwarded until the forwarding address confirms.';
 
 		require_once(PathHelper::getIncludePath('plugins/mailbox/data/inbound_email_aliases_class.php'));
 		require_once(PathHelper::getIncludePath('plugins/mailbox/data/inbound_forward_destinations_class.php'));

@@ -1,0 +1,6 @@
+{
+  "name": "Tell about mail kept instead of forwarded",
+  "description": "A forwarding address keeps what it cannot send on (the limit of forwards, a refusal by the mail service, a destination that has not confirmed). This tells the mailbox's people, or the superadmins when nobody has the mailbox, at most once a day for one address.",
+  "activate_on_install": true,
+  "default_frequency": "every_run"
+}

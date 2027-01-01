@@ -1,8 +1,9 @@
 {
     "name": "Mailbox",
     "description": "Self-hosted email: receiving, forwarding, local mailboxes, webmail reader, IMAP sync, DKIM/SRS",
-    "version": "1.0.65",
+    "version": "1.0.66",
     "security_fixes": {
+        "1.0.66": "A message that an address cannot forward is kept in its mailbox, and the people of the mailbox are told.",
         "1.0.65": "A message made to keep the mail reader busy, or to use up its memory, is stored without being taken apart.",
         "1.0.64": "A message from the mail relay that cannot be stored no longer stands before the ones behind it: it steps aside, and is kept sealed on this server when it goes on failing.",
         "1.0.63": "A message whose attachments the database refused is kept with its whole original, and is never reported as stored when it is not.",
@@ -917,6 +918,25 @@
                 "title_template": "Relay slot {slot} was removed with mail nobody collected",
                 "body_template": "{detail}",
                 "link_template": "/plugins/mailbox/admin/admin_mailbox_fleet"
+            }
+        },
+        "mailbox.forward_kept": {
+            "label": "Mail kept instead of forwarded",
+            "description": "A forwarding address could not send mail on (the limit of forwards, a refusal by the mail service, a destination that has not confirmed, a loop) and kept it in the mailbox. Told to the mailbox's people, or to the superadmins when nobody has the mailbox, at most once a day for one address.",
+            "category": "Mailbox",
+            "payload": {
+                "what": "How many messages, and to which address",
+                "why": "Why they were not forwarded",
+                "link": "The mailbox, or the address's settings",
+                "recipients": "The mailbox's people, or the superadmins"
+            },
+            "notify": {
+                "ntf_type": "system",
+                "supports_topic": false,
+                "default_email": true,
+                "title_template": "{what} kept, not forwarded",
+                "body_template": "Why: {why}. They are in the mailbox on this site. You are told of this at most once a day.",
+                "link_template": "{link}"
             }
         },
         "mailbox.relay_mail_set_aside": {

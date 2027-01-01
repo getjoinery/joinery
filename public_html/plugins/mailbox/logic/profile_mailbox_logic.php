@@ -6,6 +6,7 @@
  * member sees is decided entirely by MailboxViewer: the mailboxes they hold
  * grants for (superadmins are all-access).
  *
+ * @version 1.8.0 - ?mailbox=unmatched:D names a domain's mail for addresses nobody created
  * @version 1.7.0 - ?compose=ADDRESS opens a new message to that address (compose_to)
  * @version 1.6.0 - ?mailbox=N names the mailbox to show (open_mailbox)
  * @version 1.5.0 - a level-10 account yet to confirm oversight gets the reader, not the empty state (mail_access_hardening WP3)
@@ -62,9 +63,10 @@ function profile_mailbox_logic(array $input): LogicResult {
 		'session'           => $session,
 		'settings'          => $settings,
 		'open_message'      => $open_message,
-		// ?mailbox=N shows that mailbox first (the admin Accounts page's Read link). The
+		// ?mailbox=N shows that mailbox first (the admin Accounts page's Read link), and
+		// ?mailbox=unmatched:D a domain's mail for addresses nobody created. The
 		// reader shows it only if the viewer's seed holds it, so nothing is revealed.
-		'open_mailbox'      => intval($input['mailbox'] ?? 0) ?: null,
+		'open_mailbox'      => is_scalar($input['mailbox'] ?? null) && preg_match('/^(unmatched:)?[1-9]\d*$/D', (string)$input['mailbox']) ? (string)$input['mailbox'] : null,
 		// ?compose=ADDRESS opens a new message to that address (Messages' "Send an email
 		// instead"). One plain address or nothing; the member still writes and sends it.
 		'compose_to'        => filter_var($input['compose'] ?? '', FILTER_VALIDATE_EMAIL) ?: null,
