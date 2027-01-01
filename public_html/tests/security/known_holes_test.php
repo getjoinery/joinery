@@ -59,6 +59,7 @@ const ACCEPTED = array(
 		'RUSTSEC-2026-0620', // curve25519-dalek
 		'RUSTSEC-2026-0459', // libsqlite3-sys
 		'RUSTSEC-2026-0543', // chrono
+		'RUSTSEC-2026-0752', // zbus: a local user can stall the Linux tray program, nothing read (card 593)
 	)),
 );
 
