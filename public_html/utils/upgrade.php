@@ -34,6 +34,7 @@
 	 * could have changed in between. The origin
 	 * (root_node) upgrades from nothing and aborts before any of this.
 	 *
+	 * @version 1.62 - the library step's warnings are printed without --verbose too
 	 * @version 1.61 - run as root, it first asks root's copy of the host converger whether root may run this site's code
 	 *                 (--check-tree), before a file of the site is loaded: an upgrade ends by giving the whole tree to
 	 *                 root, vendor/ and kept forks included, which no release replaces
@@ -2756,7 +2757,8 @@
 				exit(1);
 			} else {
 				echo "✓ Composer dependencies validated<br>";
-				if ($verbose) {
+				// A warning says what could not be brought, and why: never left out.
+				if ($verbose || strpos(implode("\n", $composer_output), 'COMPOSER WARNINGS') !== false) {
 					echo implode('<br>', $composer_output) . "<br>";
 				}
 			}

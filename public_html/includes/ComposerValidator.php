@@ -8,6 +8,12 @@
  * signature covers (specs/plugin_own_vendor.md); vendorOverlaps() checks that
  * two copies of one library agree.
  *
+ * @version 1.18 - a library's folder with nothing in it counts as missing: an install killed while it unpacks leaves
+ *                one, and composer takes it for installed. An install that broke off is run a second time
+ * @version 1.17 - every library of composer.lock is compared with vendor/, not only those composer.json names:
+ *                behindTheList() is a warning of validate() and a reason for installIfNeeded() to install; when that
+ *                install fails and changed nothing, the site goes on with the libraries it has; the in-place prune
+ *                refuses a copy that holds a library vendor/ does not, since it carries over lists and no library
  * @version 1.16 - a swap that fails removes its copy instead of leaving a whole vendor/ for the next run (B28,
  *                seen on wd5 11-22)
  * @version 1.15 - a vendor/ that is a mount point (every site container's) is updated in place: the new
@@ -101,7 +107,14 @@ class ComposerValidator {
             return false;
         }
 
-        // Check 7: installed packages nothing needs. A warning, never an
+        // Check 7: libraries composer.json does not name. A warning: the site
+        // runs on the ones it has, and installIfNeeded() brings the others.
+        $behind = $this->behindTheList();
+        if (!empty($behind)) {
+            $this->warnings[] = "Libraries not as composer.lock has them: " . implode('; ', $behind);
+        }
+
+        // Check 8: installed packages nothing needs. A warning, never an
         // error: an upgrade run as root removes them, and nothing that reads
         // validate() should turn a node red over them.
         $unneeded = $this->unneededPackages();
@@ -110,7 +123,7 @@ class ComposerValidator {
                 . " (the next upgrade run as root removes them)";
         }
 
-        // Check 8: an active plugin's vendor/ holds a library core or another
+        // Check 9: an active plugin's vendor/ holds a library core or another
         // active plugin also holds, at another build. A warning: a core
         // upgrade can move a shared library under an active plugin, and core's
         // copy is the one loaded (specs/plugin_own_vendor.md).
@@ -253,6 +266,8 @@ class ComposerValidator {
             return false;
         }
         
+        $installedFolders = (array)self::vendorPackages(rtrim($this->composerPath, '/'));
+
         // What the lock says SHOULD be installed, to catch a vendor tree that
         // carries the right package names at the wrong versions.
         $lockedPackages = $this->getLockedPackages($composerLockPath);
@@ -281,7 +296,8 @@ class ComposerValidator {
             }
 
             $key = strtolower($packageName);
-            if (!isset($installedPackages[$key])) {
+            if (!isset($installedPackages[$key])
+                    || (isset($installedFolders[$key]) && !self::hasFiles(rtrim($this->composerPath, '/'), $installedFolders[$key]))) {
                 $missingPackages[] = $packageName;
                 continue;
             }
@@ -405,8 +421,8 @@ class ComposerValidator {
 
     /**
      * The packages a vendor tree holds, from its composer/installed.json:
-     * name => [version, reference, shasum, require]. Null when the tree has
-     * no installed.json.
+     * name => [version, reference, shasum, require, provide, path]. Null when
+     * the tree has no installed.json.
      */
     public static function vendorPackages(string $vendor_dir): ?array {
         $path = rtrim($vendor_dir, '/') . '/composer/installed.json';
@@ -444,6 +460,8 @@ class ComposerValidator {
                 'reference' => (string)($package['dist']['reference'] ?? ($package['source']['reference'] ?? '')),
                 'shasum'    => (string)($package['dist']['shasum'] ?? ''),
                 'require'   => (array)($package['require'] ?? []),
+                // The library's folder, from vendor/composer/; '' in a lock, and for a package without files.
+                'path'      => (string)($package['install-path'] ?? ''),
                 // What a package stands in for (symfony/polyfill-mbstring
                 // provides ext-mbstring): a requirement another package in
                 // the same tree provides is met (reviewer2 C5).
@@ -451,6 +469,57 @@ class ComposerValidator {
             ];
         }
         return $map;
+    }
+
+    /**
+     * The libraries vendor/ does not hold as composer.lock has them, one line
+     * each: name => what is wrong. This asks what composer itself asks before
+     * it exchanges a library, and whether the library's folder holds anything,
+     * since an install that broke off leaves it listed without. Development
+     * packages are never installed on a site and are not asked about, nor are
+     * the files inside a folder. Empty when everything is right, and when
+     * either list cannot be read (validate() has its own words for that).
+     */
+    public function behindTheList(): array {
+        return self::differences(self::lockPackages($this->lockPath()), $this->composerPath);
+    }
+
+    /** Which of the packages $should the vendor directory does not hold: name => what is wrong. */
+    private static function differences(?array $should, string $vendor_dir): array {
+        $vendor_dir = rtrim($vendor_dir, '/');
+        $is = self::vendorPackages($vendor_dir);
+        if ($should === null || $is === null) {
+            return [];
+        }
+        $plain = function (string $version): string {
+            return preg_replace('/^v(?=\d)/', '', strtolower($version));
+        };
+        $wrong = [];
+        foreach ($should as $name => $want) {
+            $have = $is[$name] ?? null;
+            if ($have === null) {
+                $wrong[$name] = $name . ' is not installed';
+            } elseif ($plain($have['version']) !== $plain($want['version'])
+                    || ($have['reference'] !== '' && $want['reference'] !== '' && $have['reference'] !== $want['reference'])) {
+                $same = $plain($have['version']) === $plain($want['version']);
+                $wrong[$name] = $name . ' is at ' . ($same ? self::describeBuild($have) : $have['version'])
+                    . ', not ' . ($same ? self::describeBuild($want) : $want['version']);
+            } elseif (!self::hasFiles($vendor_dir, $have)) {
+                $wrong[$name] = 'the folder of ' . $name . ' is missing or empty';
+            }
+        }
+        return $wrong;
+    }
+
+    /** Is there anything in the library's folder? A package without files of its own has no folder to ask about. */
+    private static function hasFiles(string $vendor_dir, array $package): bool {
+        return $package['path'] === ''
+            || count((array)@scandir($vendor_dir . '/composer/' . $package['path'], SCANDIR_SORT_NONE)) > 2;
+    }
+
+    /** The composer.lock this code ships (or a test's). */
+    private function lockPath(): string {
+        return $this->pruneLock ?? PathHelper::getBasePath() . '/composer.lock';
     }
 
     /**
@@ -813,7 +882,7 @@ class ComposerValidator {
      */
     public function unneededPackages(?string $vendor_dir = null, ?string $lock_path = null): array {
         $list = $this->installedPackageList($vendor_dir);
-        $lock_path = $lock_path ?? $this->pruneLock ?? PathHelper::getBasePath() . '/composer.lock';
+        $lock_path = $lock_path ?? $this->lockPath();
         if ($list === null || !is_file($lock_path)) {
             return [];
         }
@@ -861,7 +930,7 @@ class ComposerValidator {
     /** @var string|null tests: stop after this step (1-5) to prove what is left */
     private $pruneStopAfter = null;
 
-    /** @var string|null tests: the composer.lock the keep set is read from */
+    /** @var string|null tests: the composer.lock read in place of the shipped one (lockPath()) */
     private $pruneLock = null;
 
     /** @var bool|null tests: whether vendor/ is a mount point (null: ask /proc/self/mountinfo) */
@@ -1090,7 +1159,10 @@ class ComposerValidator {
      *   3. only then remove the packages nothing names any more, and any
      *      vendor/bin link left pointing at one.
      * Refused when the copy's autoloader class is not the live one's, since
-     * a half-replaced autoloader would then mix two classes. A failure in 1
+     * a half-replaced autoloader would then mix two classes; and when the
+     * copy holds a library vendor/ does not (an install before this failed),
+     * since only lists are carried over: vendor/ would name a library it
+     * does not have, and every later check would call it right. A failure in 1
      * leaves a vendor/ that loads (both maps' files are present); one in 3
      * leaves unneeded folders nothing names, which the next upgrade removes.
      */
@@ -1102,6 +1174,13 @@ class ComposerValidator {
         $live_init = $suffix($vendor);
         if ($live_init === '' || $live_init !== $suffix($new)) {
             $this->pruneLog[] = 'vendor/ is a mount point and the copy\'s autoloader is not the live one\'s; vendor/ is as it was';
+            return false;
+        }
+
+        $missing = self::differences(self::vendorPackages($new), $vendor);
+        if (!empty($missing)) {
+            $this->pruneLog[] = 'vendor/ is a mount point and is not as composer.lock has it (' . implode('; ', $missing)
+                . '); it is as it was, and the next upgrade installs those first';
             return false;
         }
 
@@ -1381,19 +1460,27 @@ class ComposerValidator {
     }
     
     /**
-     * Install dependencies if validation fails due to missing or mismatched composer files
-     * @return bool True if install succeeded or wasn't needed, false if install failed
+     * Run composer install when a library is missing or is not the one
+     * composer.lock has (validate()'s errors, behindTheList()).
+     *
+     * A site whose named libraries are all right runs without the install: no
+     * network, no composer or a full disk must not cost it an update. So
+     * where behindTheList() was the only reason, an install that fails and
+     * changed nothing is a warning. One that broke off half way is run once
+     * more, and is a failure when that does not mend it.
+     *
+     * @return bool True if the libraries are usable, false if they are not
      */
     public function installIfNeeded() {
-        // Run validation first
-        if ($this->validate()) {
-            return true; // Already valid, no install needed
+        $whole = $this->validate();
+        if ($whole && !$this->behindTheList()) {
+            return true;
         }
 
         // Check if the errors are composer-install-fixable
         // Note: 'autoload.php not found' handles fresh installs where vendor directory doesn't exist
         $installFixableErrors = ['composer.lock not found', 'Missing required packages', 'Package version mismatch', 'Vendor directory mismatch', 'autoload.php not found'];
-        $canFix = false;
+        $canFix = $whole;
 
         foreach ($this->errors as $error) {
             foreach ($installFixableErrors as $fixableError) {
@@ -1413,31 +1500,91 @@ class ComposerValidator {
         $composerJsonPath = $basePath . '/composer.json';
 
         if (!file_exists($composerJsonPath)) {
-            return false; // No composer.json to install from
+            return $whole; // No composer.json to install from
         }
 
-        // Change to project directory and run composer install
-        $originalDir = getcwd();
-        chdir($basePath);
-
-        $output = [];
-        $returnCode = 0;
-        exec($this->composerEnvPrefix() . 'composer install --no-dev --optimize-autoloader --no-interaction 2>&1', $output, $returnCode);
-
-        chdir($originalDir);
+        $this->dropEmptyFolders();
+        $before = $this->treeState();
+        list($returnCode, $output) = $this->runInstall($basePath);
+        if ($returnCode !== 0 && $this->treeState() !== $before) {
+            // It broke off half way. A second run puts back what the first took out;
+            // a rollback would not, since vendor/ is not part of it.
+            $this->dropEmptyFolders();
+            list($returnCode, $output) = $this->runInstall($basePath);
+        }
 
         if ($returnCode !== 0) {
+            if ($whole && $this->treeState() === $before) {
+                $this->warnings[] = "Composer could not install those libraries. The site goes on with the ones it has, and the next upgrade tries again: "
+                    . $this->lastWords($output);
+                return true;
+            }
             $this->errors[] = "Composer install failed: " . implode("\n", $output);
             return false;
         }
 
-        // Clear previous validation results and re-validate
-        $this->errors = [];
-        $this->warnings = [];
-
         return $this->validate();
     }
-    
+
+    /** One `composer install` in $basePath: [exit code, output lines]. */
+    private function runInstall(string $basePath): array {
+        $originalDir = getcwd();
+        chdir($basePath);
+        $output = [];
+        $returnCode = 0;
+        try {
+            exec($this->composerEnvPrefix() . 'composer install --no-dev --optimize-autoloader --no-interaction --no-plugins 2>&1', $output, $returnCode);
+        } catch (RuntimeException $e) {
+            // Root's composer home is not root's own: composer was not started.
+            $output = [$e->getMessage()];
+            $returnCode = 1;
+        }
+        chdir($originalDir);
+        return [$returnCode, $output];
+    }
+
+    /**
+     * Take away the listed libraries' folders that hold nothing. Composer
+     * empties a library's folder before it fills it, and one that is there
+     * counts as installed for it: an empty one would stay empty for good.
+     */
+    private function dropEmptyFolders(): void {
+        $vendor = rtrim($this->composerPath, '/');
+        foreach ((array)self::vendorPackages($vendor) as $package) {
+            if ($package['path'] !== '') {
+                @rmdir($vendor . '/composer/' . $package['path']); // never one with a file in it
+            }
+        }
+    }
+
+    /** The end of what composer said, in one line, without the usage text it closes with. */
+    private function lastWords(array $output): string {
+        $said = array_filter(array_map('trim', $output), function (string $line): bool {
+            return $line !== '' && strpos($line, 'install [--') !== 0;
+        });
+        return implode(' ', array_slice($said, -6));
+    }
+
+    /**
+     * What a failed install may not have changed: composer's own files in
+     * vendor/ (the lists and the autoloader), and which library folders hold
+     * anything. Composer empties a library's folder before it puts the new
+     * one in its place.
+     */
+    private function treeState(): string {
+        $vendor = rtrim($this->composerPath, '/');
+        $files = array_merge([$vendor . '/autoload.php'],
+            (array)glob($vendor . '/composer/*.php'), (array)glob($vendor . '/composer/*.json'));
+        $state = [];
+        foreach ($files as $file) {
+            $state[] = $file . ' ' . (string)@sha1_file($file);
+        }
+        foreach ((array)self::vendorPackages($vendor) as $name => $package) {
+            $state[] = $name . ' ' . (int)self::hasFiles($vendor, $package);
+        }
+        return implode("\n", $state);
+    }
+
     /**
      * Get formatted output for command line
      * @return string

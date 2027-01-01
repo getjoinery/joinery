@@ -23,6 +23,7 @@
  * (tasks/PluginHealthReport.php) and its result recorded, so a management
  * node reads it with the rest of the node's status. See recordFleetReport().
  *
+ * @version 1.13 - the Composer check names a library that is not as composer.lock has it, not only those composer.json names
  * @version 1.12 - a report whose reasons would take it past what the agent carries has the longest cut (fitChecks(), card 375)
  * @version 1.11 - the recorded report carries what the site's local forks lack (ForkSecurity)
  * @version 1.10 - a probe of an IPv6 address connects
@@ -273,11 +274,14 @@ class PluginProvisioning {
      * required package at composer.lock's version, every active plugin's
      * declared packages) is whole. A refused setting alone is `unmet`: the
      * site runs, since PathHelper loads ../vendor/ in its place, but the
-     * setting says something else and someone should set it right. A broken
-     * vendor tree is `error`, in the validator's own words. Reported to a
-     * management node with the plugin checks, where either fails the node's
-     * health; it is how a node that still carries an old vendor path, or a
-     * tree an upgrade left short, says so without a shell.
+     * setting says something else and someone should set it right. So is a
+     * library that is not as composer.lock has it while every one
+     * composer.json names is (ComposerValidator::behindTheList()): the site
+     * runs on an older one, which may lack a security fix, until an upgrade's
+     * install works. A broken vendor tree is `error`, in the validator's own
+     * words. Reported to a management node with the plugin checks, where
+     * either fails the node's health; it is how a node that still carries an
+     * old vendor path, or a tree an upgrade left short, says so without a shell.
      *
      * A path is configuration, not a secret, so the refused value is named.
      * The validator reads composer.json, composer.lock and the vendor tree's
@@ -294,9 +298,12 @@ class PluginProvisioning {
         }
         $problem = $problem === null ? null : (string)$problem;
         $errors = array();
+        $behind = array();
         try {
             $validator = $validator ?? new ComposerValidator();
-            if (!$validator->validate()) {
+            if ($validator->validate()) {
+                $behind = $validator->behindTheList();
+            } else {
                 $errors = array_values(array_filter(array_map('strval', (array)$validator->getErrors()), 'strlen'));
                 if (!$errors) {
                     $errors = array('the Composer libraries did not validate, and the validator gave no reason');
@@ -311,9 +318,16 @@ class PluginProvisioning {
             $out['reason'] = mb_substr($why, 0, self::FLEET_REASON_MAX);
             return $out;
         }
+        $unmet = array();
         if ($problem !== null) {
+            $unmet[] = $problem . '. The site runs on ../vendor/; set the Composer path to ../vendor/ in the settings so the setting says what loads.';
+        }
+        if ($behind) {
+            $unmet[] = 'Libraries not as this release has them: ' . implode('; ', $behind) . '. The next upgrade installs them; its output says why if it cannot.';
+        }
+        if ($unmet) {
             $out['state'] = 'unmet';
-            $out['reason'] = mb_substr($problem . '. The site runs on ../vendor/; set the Composer path to ../vendor/ in the settings so the setting says what loads.', 0, self::FLEET_REASON_MAX);
+            $out['reason'] = mb_substr(implode(' ', $unmet), 0, self::FLEET_REASON_MAX);
         }
         return $out;
     }

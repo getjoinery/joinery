@@ -33,7 +33,9 @@ check($live['plugin'] === 'core' && $live['key'] === 'composer' && $live['label'
 
 $expect_problem = PathHelper::composerSettingProblem();
 $expect_valid = (new ComposerValidator())->validate();
-$expected = !$expect_valid ? 'error' : ($expect_problem !== null ? 'unmet' : 'verified');
+// A library raised in the code and not yet installed on this box is unmet, as on any site.
+$expect_behind = (new ComposerValidator())->behindTheList() !== array();
+$expected = !$expect_valid ? 'error' : ($expect_problem !== null || $expect_behind ? 'unmet' : 'verified');
 check($live['state'] === $expected,
 	'this site\'s own setting and vendor tree, judged as PathHelper and the validator judge them (' . $expected . ')', json_encode($live));
 check($live['state'] !== 'verified' || $live['reason'] === '', 'a verified check carries no reason', json_encode($live));
@@ -48,8 +50,24 @@ check(strpos($r['reason'], "'/home/user1/vendor/'") !== false && strpos($r['reas
 	'the reason names the value refused and the path that loads instead', $r['reason']);
 
 $r = PluginProvisioning::composerCheck(null, $whole);
-check($r['state'] === ($whole->validate() ? 'verified' : 'error'),
+check($r['state'] === ($whole->validate() ? ($expect_behind ? 'unmet' : 'verified') : 'error'),
 	'no setting problem and a whole tree: verified', json_encode($r));
+
+section('A library that is not as the release has it');
+
+// This site's own tree, read against a lock that wants one more library.
+$lock = json_decode((string)file_get_contents(PathHelper::getBasePath() . '/composer.lock'), true);
+$lock['packages'][] = array('name' => 'harness/not-there', 'version' => '1.0.0');
+$wants_more = harness_owned_scratch_dir('composer_check') . '/composer.lock';
+file_put_contents($wants_more, json_encode($lock));
+$behind = new ComposerValidator();
+$behind->usePruneSeamsForTest(array('lock' => $wants_more));
+$r = PluginProvisioning::composerCheck(null, $behind);
+check($r['state'] === ($expect_valid ? 'unmet' : 'error') && (!$expect_valid || strpos($r['reason'], 'harness/not-there is not installed') !== false),
+	'it is unmet, and the library is named', json_encode($r));
+$r = PluginProvisioning::composerCheck($refused, $behind);
+check(!$expect_valid || ($r['state'] === 'unmet' && strpos($r['reason'], $refused) === 0 && strpos($r['reason'], 'harness/not-there') !== false),
+	'with a refused setting as well, both are said', json_encode($r));
 
 section('A vendor tree that is not whole');
 

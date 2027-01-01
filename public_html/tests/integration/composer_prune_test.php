@@ -25,6 +25,7 @@
  *
  * Run: php tests/run.php --filter=composer_prune
  *
+ * @version 1.6 - a mount-point vendor/ with a library the lock does not have is left alone
  * @version 1.5 - a failed swap leaves no copy behind (B28)
  * @version 1.4 - a mount-point vendor/ is updated in place; a copy with another autoloader class is refused
  * @version 1.3 - the keep set is the lock alone: the plugin cases go with the plugin composer tier
@@ -287,6 +288,35 @@ $vx = cp_validator($site, array('mount_point' => true, 'settle' => 0, 'composer'
 }));
 check($vx->pruneUnneededPackages() === false && cp_fingerprint($site . '/vendor') === $before,
 	'a copy whose autoloader is another class is never mixed in: vendor/ is as it was', implode(' | ', $vx->getPruneLog()));
+
+// The install before the prune failed, so the copy got a library vendor/ never
+// did. Only lists are carried over there: they would name what is not on disk.
+foreach (array(
+	'another version' => function (string $copy) {
+		$list = json_decode((string)file_get_contents($copy . '/composer/installed.json'), true);
+		$list['packages'][0]['version'] = '1.0.1';
+		file_put_contents($copy . '/composer/installed.json', json_encode($list));
+	},
+	'one more library' => function (string $copy) {
+		$list = json_decode((string)file_get_contents($copy . '/composer/installed.json'), true);
+		$list['packages'][] = array('name' => 'new/z', 'version' => '1.0.0');
+		file_put_contents($copy . '/composer/installed.json', json_encode($list));
+		$lock = json_decode((string)file_get_contents(dirname($copy) . '/composer.lock'), true);
+		$lock['packages'][] = array('name' => 'new/z', 'version' => '1.0.0');
+		file_put_contents(dirname($copy) . '/composer.lock', json_encode($lock));
+	},
+) as $what => $raise) {
+	$site = cp_make_site($everything);
+	$before = cp_fingerprint($site . '/vendor');
+	$vr = cp_validator($site, array('mount_point' => true, 'settle' => 0, 'composer' => function (string $copy) use ($raise) {
+		cp_fake_composer($copy);
+		$raise($copy);
+		return true;
+	}));
+	check($vr->pruneUnneededPackages() === false && cp_fingerprint($site . '/vendor') === $before
+		&& strpos(implode(' ', $vr->getPruneLog()), 'is not as composer.lock has it') !== false,
+		"a copy that holds $what: vendor/ is as it was, and the log says why", implode(' | ', $vr->getPruneLog()));
+}
 
 section('validate() warns, never errors');
 
