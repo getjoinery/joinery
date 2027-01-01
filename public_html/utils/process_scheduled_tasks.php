@@ -15,6 +15,7 @@
  * stop the tasks ordered after it, and it cannot leave its row showing a stale
  * last-run-success.
  *
+ * @version 2.15 - a run that hangs is ended by a later pass, after the quiet minutes its task's JSON names, and told as a failure
  * @version 2.14 - a pass stops when an upgrade replaces the site's code under it; a task that fails then is due again, not failed
  * @version 2.13 - a task whose dates cannot be read (a time zone PHP does not know) is an error on its own row; it ended the pass
  * @version 2.12 - a failure whose words are the same and only its counts moved is the same failure, recorded once
@@ -128,6 +129,36 @@ function scheduled_task_record_failure(array $task, string $message, ?Throwable 
 }
 
 /**
+ * A task that is still running when it is due again may hang. End that run
+ * when its JSON says after how many quiet minutes (HangingTaskRun), and say so
+ * on the row. It was not a run, so the last run time stays and the task is due
+ * on the next pass.
+ */
+function scheduled_task_end_hanging_run(ScheduledTask $task): bool {
+	try {
+		$metadata = ScheduledTaskRegistry::metadataFor((string)$task->get('sct_task_class'));
+		$seconds = (int)round(60 * (float)($metadata['hangs_after_quiet_minutes'] ?? 0));
+		$quiet = $seconds > 0 ? HangingTaskRun::end((string)$task->get('sct_name'), $seconds) : null;
+		if ($quiet === null) {
+			return false;
+		}
+		$message = 'Its last run hung: it did nothing for ' . intdiv($quiet, 60) . ' minutes and was ended. It runs again on the next pass.';
+		echo "[" . cron_stamp() . "]   $message\n";
+		$before = array('name' => (string)$task->get('sct_name'), 'file' => (string)$task->resolve_task_file(),
+			'previous_status' => (string)$task->get('sct_last_run_status'),
+			'previous_message' => (string)$task->get('sct_last_run_message'));
+		$task->set('sct_last_run_status', 'error');
+		$task->set('sct_last_run_message', $message);
+		$task->save();
+		scheduled_task_record_failure($before, $message);
+		return true;
+	} catch (Throwable $e) {
+		echo "[" . cron_stamp() . "]   WARNING: whether its run hangs could not be told: " . $e->getMessage() . "\n";
+		return false;
+	}
+}
+
+/**
  * Last-resort status recorder.
  *
  * Registered so that a failure PHP cannot catch — an out-of-memory kill, a
@@ -176,6 +207,7 @@ register_shutdown_function(function () use (&$current_task_id, &$current_task) {
 // never becomes the prediction.
 $dbconnector = DbConnector::get_instance();
 $dblink = $dbconnector->get_db_link();
+HangingTaskRun::sign();
 
 try {
 	require_once(PathHelper::getIncludePath('data/settings_class.php'));
@@ -313,6 +345,10 @@ foreach ($tasks as $task) {
 		echo "[" . cron_stamp() . "]   WARNING: Could not acquire advisory lock: " . $e->getMessage() . "\n";
 	}
 	if (!$lock_acquired) {
+		if (scheduled_task_end_hanging_run($task)) {
+			$tasks_errored++;
+			continue;
+		}
 		echo "[" . cron_stamp() . "]   skipped: already running\n";
 		$tasks_skipped++;
 		continue;

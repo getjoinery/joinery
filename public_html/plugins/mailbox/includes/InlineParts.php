@@ -16,12 +16,20 @@
  * (MailboxService::resolveInlineImages): the cid: URL's value, URL-decoded,
  * with any angle brackets trimmed.
  *
+ * @version 1.1 - reading the references takes time in step with the body's size, and at most MOST_IDS are kept
  * @version 1.0
  */
 final class InlineParts {
 
-	/** A cid: URL in an HTML body; group 1 is its value. */
-	const CID_URL = '/cid:([^"\'\s>]+)/i';
+	/**
+	 * A cid: URL in an HTML body; group 1 is its value. Without (*NO_START_OPT)
+	 * PCRE looks, at every match, through the rest of the body for a C and for a
+	 * c: a body full of references then takes time in the square of its size.
+	 */
+	const CID_URL = '/(*NO_START_OPT)cid:([^"\'\s>]+)/i';
+
+	/** So many different Content-IDs are read of one body; a message has at most MimeParse::MAX_PARTS parts. */
+	const MOST_IDS = 5000;
 
 	/** The Content-ID a cid: URL value names. */
 	public static function idFromReference(string $value): string {
@@ -34,12 +42,14 @@ final class InlineParts {
 		if ($html === null || $html === '' || stripos($html, 'cid:') === false) {
 			return $ids;
 		}
-		if (preg_match_all(self::CID_URL, $html, $m)) {
-			foreach ($m[1] as $value) {
-				$id = self::idFromReference($value);
-				if ($id !== '') {
-					$ids[$id] = true;
-				}
+		// What CID_URL finds, one at a time: a list of every match of a large body does not fit in memory.
+		$small = strtolower($html);
+		for ($at = 0; count($ids) < self::MOST_IDS && ($at = strpos($small, 'cid:', $at)) !== false; $at += $long) {
+			$at += 4;
+			$long = strcspn($html, "\"'> \t\r\n\v\f", $at);
+			$id = self::idFromReference(substr($html, $at, $long));
+			if ($id !== '') {
+				$ids[$id] = true;
 			}
 		}
 		return $ids;

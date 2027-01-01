@@ -36,6 +36,7 @@
  *
  * See specs/safe_attachment_preview.md and docs/document_text.md.
  *
+ * @version 1.9.5 - the header lines of a stored message come from MimeParse, each bounded
  * @version 1.9.4 - code and settings files (css, py, php, ts, .env, Makefile and their kind) are known by name
  * @version 1.9.3 - a read whose class map was removed between the look and the launch (a plugin switched, an upgrade)
  *                runs once more instead of failing (classMapWentAway())
@@ -1872,18 +1873,17 @@ class DocumentText {
 
 	/**
 	 * A forwarded .eml: the headers a reader cares about, then the text body.
-	 * Parsed with the same Horde MIME parser the mailbox itself uses, so a
-	 * forwarded message reads the way it would if it had arrived directly.
+	 * Parsed the way the mailbox itself reads mail (MimeParse), so a forwarded
+	 * message reads the way it would if it had arrived directly.
 	 */
 	private static function emlText(string $bytes): string {
 		require_once(PathHelper::getComposerAutoloadPath());
 		try {
-			$split = preg_split("/\r?\n\r?\n/", $bytes, 2);
-			$headerText = $split[0] ?? '';
 			$out = array();
-			$headers = Horde_Mime_Headers::parseHeaders($headerText);
-			foreach (array('From', 'To', 'Cc', 'Date', 'Subject') as $name) {
-				$value = self::emlHeader($headers, $name);
+			$names = array('From', 'To', 'Cc', 'Date', 'Subject');
+			$headers = MimeParse::headerLines($bytes, $names);
+			foreach ($names as $name) {
+				$value = self::emlHeader((string)($headers[strtolower($name)] ?? ''));
 				if ($value !== '') $out[] = $name . ': ' . $value;
 			}
 			if (count($out)) $out[] = '';
@@ -1913,14 +1913,8 @@ class DocumentText {
 	}
 
 	/** One header value as a plain decoded string, or ''. */
-	private static function emlHeader($headers, string $name): string {
-		if (!$headers) return '';
+	private static function emlHeader(string $value): string {
 		try {
-			$element = $headers->getHeader($name);
-			if ($element === null) return '';
-			$value = $element->value;
-			if (is_array($value)) $value = count($value) ? implode(', ', $value) : '';
-			$value = (string)$value;
 			if ($value !== '' && class_exists('Horde_Mime')) {
 				$value = (string)Horde_Mime::decode($value);
 			}

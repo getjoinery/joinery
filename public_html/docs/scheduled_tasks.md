@@ -67,6 +67,7 @@ Place in `/tasks/` (core) or `/plugins/{plugin}/tasks/` (plugin).
 - `activate_on_install` — Create the task's row automatically (see [Activate on install](#activate-on-install))
 - `activated_by_hand` — `false` for a task whose rows the feature that owns it makes (one per thing it runs for, each with its own config), which the Scheduled Tasks page then never offers for activation. `SandboxScheduledRun` is one: a row per approved schedule of a sandboxed plugin
 - `requires_plugins` — Plugins the task needs besides its own, e.g. `["email_lists"]`. While one is inactive the runner skips the task and records `skipped: needs email_lists` as its last result, which the Scheduled Tasks page shows; the row is not retired, so the task runs again once the plugin is back
+- `hangs_after_quiet_minutes` — After how many minutes without a question to the database a run of this task counts as hanging (see [A run that hangs](#a-run-that-hangs)). Leave it out for a task that may rightly be quiet for long
 - `replaces` — Class names this task absorbed, for retirement messages (see [Supersession](#supersession--say-what-replaced-it))
 
 **Config field types:**
@@ -546,6 +547,22 @@ know about the lock — but it means tasks that legitimately want to run
 in parallel across ticks would be serialized. The cron tick is every
 minute, so the lock is what keeps a task slower than the tick from
 piling up: later ticks skip it rather than stack behind it.
+
+### A run that hangs
+
+A run that never ends keeps its lock, so every later pass would skip the task.
+A task whose work asks the database something every few minutes declares
+`hangs_after_quiet_minutes` in its JSON. When a pass finds such a task still
+running, it asks PostgreSQL who holds the lock and since when that connection
+has been idle. The runner writes its process number on its connection, so the
+pass knows the program. After that many minutes the pass ends it, writes the
+row as `error` with `Its last run hung: ...`, records it as any task failure,
+and leaves the last run time as it was, so the task runs on the next pass
+(`HangingTaskRun`). A query that is still working is never counted as quiet.
+
+The value is well over the longest time a healthy run is quiet: every network
+call the task makes needs its own timeout below it. Without the key a run is
+never ended.
 
 ### A test holding passes off
 

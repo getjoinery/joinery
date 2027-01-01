@@ -91,7 +91,8 @@ check($r->error && ($r->data['smtp_code'] ?? '') === '550 5.7.1', 'A message fro
 
 section('A message signed as a whole is refused');
 $raw = str_replace('Content-Type: text/plain; charset=UTF-8', 'Content-Type: multipart/signed; protocol="application/pgp-signature"; boundary="b"',
-	$compose('<' . $address . '>', '<x2@' . $domain_name . '>'));
+	$compose('<' . $address . '>', '<x2@' . $domain_name . '>', array(), "--b\r\nContent-Type: text/plain\r\n\r\nHello there\r\n"
+		. "--b\r\nContent-Type: application/pgp-signature\r\n\r\nsignature\r\n--b--"));
 $r = $submit($raw, array('alice@example.org'));
 check($r->error && ($r->data['smtp_code'] ?? '') === '554 5.6.0' && strpos($r->error, 'PGP/MIME') !== false,
 	'PGP/MIME is refused 554 5.6.0, saying why', (string)$r->error);

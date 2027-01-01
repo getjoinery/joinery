@@ -28,6 +28,7 @@ class FileBlobException extends SystemBaseException {}
  * pointing at a blob is in the same visibility class. Dedup scoping and the
  * flip / copy-on-write split in File::move_to_correct_directory() maintain it.
  *
+ * @version 1.6.10 - a type not asked because the limit of questions was reached is no failure to log
  * @version 1.6.9 - whether a made file was taken back is asked of the database: its name may be another file's by then (B599)
  * @version 1.6.8 - a file made in a transaction that is taken back takes its bytes with it (B588)
  * @version 1.6.7 - refused deletes are asked for again (B575); what a stopped delete or write left is found by the
@@ -399,7 +400,7 @@ class FileBlob extends SystemBase {
 		require_once(PathHelper::getIncludePath('data/files_class.php'));
 		$detected    = File::detect_mime_file($src_path);
 		$stored_mime = ($detected !== null) ? $detected : (string)$mime;
-		if (File::$mime_was_unasked) {
+		if (File::$mime_was_unasked && MimeSniffer::$may_ask === null) { // a limit that was reached is no failure
 			error_log('FileBlob: the type of ' . basename($src_path) . ' could not be asked; stored as unknown bytes and asked again when the same bytes next arrive');
 		}
 

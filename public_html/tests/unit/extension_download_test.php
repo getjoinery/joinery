@@ -23,7 +23,10 @@ harness_boot();
 $root = PathHelper::getAbsolutePath('');
 $pick = function (string $dir, string $manifest) use ($root): string {
 	foreach (glob(rtrim($root, '/') . '/' . $dir . '/*/' . $manifest) ?: array() as $path) {
-		return basename(dirname($path));
+		$name = basename(dirname($path));
+		if (strpos($name, '_fixture_') === false) { // another test's, and gone in a moment
+			return $name;
+		}
 	}
 	return '';
 };

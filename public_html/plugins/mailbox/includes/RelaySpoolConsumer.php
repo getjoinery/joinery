@@ -39,6 +39,7 @@
  * pinned to the relay's identity, and the relay scopes every path to this
  * tenant's own spool: ids only, no paths, no root.
  *
+ * @version 2.1 - a run on the command line takes at most RUN_MEMORY; an error's first line is cut at a line's end only
  * @version 2.0 - a message that ends the program, or fails for a day, steps aside and is kept on this server; each
  *   entry is written down before it is fetched and confirmed in small groups; Joinery Direct comes last, and one
  *   whose sender's key is not in its DNS ends after three days
@@ -126,6 +127,9 @@ class RelaySpoolConsumer {
 
 	/** Work on one entry in the timed pull, in seconds of the program's own time. */
 	const ENTRY_SECONDS = 120;
+
+	/** The memory a run may take on the command line, which has no limit of its own. */
+	const RUN_MEMORY = '512M';
 
 	/** The longest an entry that keeps failing is left alone before it is tried again. */
 	const RETRY_MAX_SECONDS = 3600;
@@ -276,9 +280,13 @@ class RelaySpoolConsumer {
 		if (!$lock->fetchColumn()) {
 			return null;
 		}
+		$memory = PHP_SAPI === 'cli' && ini_get('memory_limit') === '-1' ? @ini_set('memory_limit', self::RUN_MEMORY) : false;
 		try {
 			return $work();
 		} finally {
+			if ($memory !== false) {
+				@ini_set('memory_limit', $memory);
+			}
 			// Session advisory locks are reentrant per connection, so this unlock
 			// pairs exactly with the acquire above whatever the body did.
 			$unlock = $db->prepare('SELECT pg_advisory_unlock(?, ?)');
@@ -643,7 +651,7 @@ class RelaySpoolConsumer {
 
 	/** An error's first line. The database quotes the row it refused, which is the message, on the next ones. */
 	private static function firstLine(string $words): string {
-		return trim((string)preg_split('/\R/', trim($words), 2)[0]);
+		return trim((string)preg_split('/[\r\n]+/', trim($words), 2)[0]);
 	}
 
 	private function forget(RelayWaiting $row): void {

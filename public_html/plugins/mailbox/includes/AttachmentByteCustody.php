@@ -18,6 +18,8 @@
  * a bonus on top of dedup, never a condition of it, and a total failure leaves
  * the dedup outcome exactly as it was.
  *
+ * @version 1.7 - a last part that may be cut off is not taken for the attachment; a part is matched against every
+ *   attachment of the message, so one that has its file already is not taken for another of the same name
  * @version 1.6 - the temporary copy of an attachment is its owner's alone, sealed or not
  * @version 1.5
  * @changelog 1.5 - adoptBytes() stores a part that is empty when its caller has read the part and says so
@@ -70,7 +72,8 @@ class AttachmentByteCustody {
 		return self::adoptVia($message_id, $router, function () use ($delivered) {
 			$parts = array();
 			foreach ($delivered as $d) {
-				if (is_array($d) && (string)($d['bytes'] ?? '') !== '') {
+				// One that came empty fills no row, but it is matched: another of its name must not be taken for it.
+				if (is_array($d)) {
 					$parts[] = new DeliveredAttachmentPart($d);
 				}
 			}
@@ -123,14 +126,16 @@ class AttachmentByteCustody {
 				return 0;
 			}
 
-			$rows = new MultiInboundMessageAttachment(
-				array('message_id' => $message_id, 'file_backed' => false));
-			$rows->load();
+			// Every row of the message takes part in the matching, also one that has
+			// its file: of two attachments of one name, the first would else be taken
+			// for the second once only the second is still open.
 			$manifest = array();
-			foreach ($rows as $row) {
+			$open = 0;
+			foreach (new MultiInboundMessageAttachment(array('message_id' => $message_id)) as $row) {
 				$manifest[] = $row;
+				$open += $row->get('ima_fil_file_id') ? 0 : 1;
 			}
-			if (empty($manifest)) {
+			if ($open === 0) {
 				return 0;
 			}
 
@@ -159,12 +164,20 @@ class AttachmentByteCustody {
 				$owner_id = $router->attachmentOwnerId($alias);
 			}
 
-			$pairs = self::matchPartsToRows($manifest, $parts);
-
 			$adopted = 0;
-			foreach ($pairs as $row_index => $part_index) {
+			$unmatched = $open;
+			foreach (self::matchPartsToRows($manifest, $parts) as $row_index => $part_index) {
+				$part = $parts[$part_index];
+				if ($manifest[$row_index]->get('ima_fil_file_id')) {
+					continue;
+				}
+				// A last part that may be cut off is not the attachment: its row stays as it is.
+				if ($part instanceof Horde_Mime_Part && MimeParse::isCutOff($part)) {
+					continue;
+				}
+				$unmatched--;
 				try {
-					if (self::adoptOnePart($manifest[$row_index], $parts[$part_index], $sealed, intval($owner_id))) {
+					if (self::adoptOnePart($manifest[$row_index], $part, $sealed, intval($owner_id))) {
 						$adopted++;
 					}
 				} catch (\Throwable $e) {
@@ -174,13 +187,12 @@ class AttachmentByteCustody {
 				}
 			}
 
-			$unmatched = count($manifest) - count($pairs);
 			if ($unmatched > 0) {
 				// Attaching the WRONG bytes to a row is worse than leaving it as a
 				// reference, so an ambiguous or absent match is skipped and said out
 				// loud. The row keeps working exactly as it did.
 				error_log('AttachmentByteCustody: message ' . $message_id . ' — ' . $unmatched . ' of '
-					. count($manifest) . ' attachment row(s) could not be matched to a part in the '
+					. $open . ' attachment row(s) could not be matched to a whole part in the '
 					. 'in-hand copy; they stay reference-backed.');
 			}
 

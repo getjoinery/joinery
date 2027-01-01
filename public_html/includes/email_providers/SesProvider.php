@@ -18,6 +18,7 @@
  * CREDENTIALS ARE TYPED-IN KEYS ONLY. Both ses_access_key_id and
  * ses_secret_access_key must be set; blank keys mean SES is not configured.
  *
+ * @version 1.14 - relayRawMessage() says between destinations that the run is at work
  * @version 1.13 - inbound: a notification's certificate is fetched from Amazon's SNS address of an AWS region and nowhere
  *                else: a bucket's address (sns.s3.amazonaws.com) has the same ending
  * @version 1.12 - RefusedAddressSource: the addresses it will not deliver to, and trying one again
@@ -504,6 +505,7 @@ class SesProvider implements EmailServiceProvider, InboundEmailProvider, ApiSubm
         $config_set = $settings->get_setting('ses_configuration_set');
 
         foreach ($destinations as $destination) {
+            HangingTaskRun::atWork();
             $params = [
                 'Content' => ['Raw' => ['Data' => base64_encode($raw_mime)]],
                 'Destination' => ['ToAddresses' => [$destination]],

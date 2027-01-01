@@ -26,6 +26,7 @@
  * which every caller treats as the least trusted kind. A question that could
  * not be asked is null, so the caller can tell the two apart.
  *
+ * @version 1.2 - $may_ask: a message of many files asks for the types of its first ones only
  * @version 1.1 - sniff() answers null when nobody could be asked (after one more try), and asks without the fence
  *                when the launcher itself refuses to start (reviewer2 B9)
  * @version 1.0
@@ -42,6 +43,9 @@ class MimeSniffer implements SandboxParserInterface {
 	const TOOL_LIMIT_BYTES = 268435456;
 
 	const UNKNOWN = 'application/octet-stream';
+
+	/** How many more questions this process asks, or null for no limit. Past it the answer is null: nobody was asked. */
+	public static $may_ask = null;
 
 	/** Test hook: a `file` path in place of the machine's, '' to pretend it is absent. Null restores. */
 	public static $file_override = null;
@@ -64,6 +68,9 @@ class MimeSniffer implements SandboxParserInterface {
 	 * not, since the bytes may be why.
 	 */
 	public static function sniff($bytes): ?string {
+		if (self::$may_ask !== null && --self::$may_ask < 0) {
+			return null;
+		}
 		$bytes = substr((string)$bytes, 0, self::READ_BYTES);
 		$answer = self::ask($bytes);
 		if ($answer === null) {

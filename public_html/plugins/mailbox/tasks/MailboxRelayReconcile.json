@@ -3,6 +3,7 @@
   "description": "Keeps a hardened ingest relay in step with this deployment: enrolls a seeded site that can receive only through a relay, pushes the alias routing map, pulls the sealed mail spool, and reconciles the hosted relay fleet — in that order, every cron pass. No-op on colocated deployments.",
   "activate_on_install": true,
   "default_frequency": "every_run",
+  "hangs_after_quiet_minutes": 15,
   "config_fields": {
     "spool_max_per_run": {
       "type": "number",

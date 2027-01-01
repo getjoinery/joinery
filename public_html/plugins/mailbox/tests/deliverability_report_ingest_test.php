@@ -26,6 +26,7 @@
  *
  * Run: php tests/run.php db --filter=deliverability_report_ingest
  *
+ * @version 1.3 - how many attachments of one message are tried, and which first
  * @version 1.2 - the Setup row and the Logs tab lead to the reports page
  * @version 1.1 - one test per unread reason word, the shape columns, the cut original
  * @version 1.0
@@ -339,6 +340,19 @@ $catch_all = 'No parser for this report kind';
 $t = DeliverabilityReportIngest::tryParts(array());
 check($t['unread_reason'] === DeliverabilityReportIngest::REASON_NO_CANDIDATE_PART && $t['shape'] === null && $t['kind'] === null,
 	'no_candidate_part: no part to try, and no shape', json_encode($t));
+$tried = array();
+$candidate = function (string $name, bool $named) use (&$tried): array {
+	return array('name' => $name, 'name_match' => $named, 'part' => new class($name, $tried) {
+		public function __construct(private string $name, private array &$tried) {}
+		public function getContents($o = array()) { $this->tried[] = $this->name; return ''; }
+		public function getType() { return 'application/gzip'; }
+		public function getName() { return $this->name; }
+	});
+};
+$list = array();
+for ($i = 1; $i <= 40; $i++) { $list[] = $candidate("a$i.gz", $i === 30); }
+DeliverabilityReportIngest::tryParts($list);
+check(array_values(array_unique($tried)) === array('a30.gz', 'a1.gz', 'a2.gz'), 'of forty attachments three are tried, the one named like a report first', json_encode($tried));
 
 $r = dvi_file_one($db, $router, $udom, dvi_carrier_parts($uname, 'reporter.example',
 	array(array($part_name, gzencode('this is plain text, not a report'), 'application/gzip'))));

@@ -44,6 +44,22 @@ require_once(__DIR__ . '/lib/mailbox_test_fixture.php');
 section('InlineParts reads references as the reader does');
 $ids = InlineParts::referencedIds('<p><img src="cid:a%40x"> <img src=\'CID:<b@x>\'> <a href="cid:c@x">c</a> cid: </p>');
 check($ids === array('a@x' => true, 'b@x' => true, 'c@x' => true), 'URL-decoded, brackets trimmed, any case of cid:', json_encode($ids));
+// Before the pattern is first used: PHP keeps a pattern the way it was compiled.
+ini_set('pcre.jit', '0');
+$full = str_repeat('cid:a ', 700000);
+$began = microtime(true);
+$count = preg_match_all(InlineParts::CID_URL, $full);
+$took = microtime(true) - $began;
+check($count === 700000 && $took < 2, 'a body of 4 MB full of references is gone through in a short time where the patterns are not compiled', sprintf('%d in %.1f s', $count, $took));
+unset($full);
+$mixed = "<img src=cid:one> cid:\u{e9}t%C3%A9 cid:cid:x CID: cid:<> cId:12\x0bcid:13\x0ccid:14\tcid:15\n<i>cid:16</i> cid:one acid:y \"cid:last";
+preg_match_all(InlineParts::CID_URL, $mixed, $found);
+$found = array_fill_keys(array_filter(array_map('InlineParts::idFromReference', $found[1]), 'strlen'), true);
+check(InlineParts::referencedIds($mixed) === $found && isset($found['cid:x'], $found["\u{e9}t\u{e9}"], $found[13], $found['last']) && count($found) === 10,
+	'and they are the ones the reader replaces', json_encode(array_keys($found)));
+$many = '';
+for ($i = 0; $i < InlineParts::MOST_IDS + 10; $i++) { $many .= "<img src=\"cid:n$i@x\">"; }
+check(count(InlineParts::referencedIds($many)) === InlineParts::MOST_IDS, 'so many different ones are read, and no more');
 check(InlineParts::referencedIds(null) === array() && InlineParts::referencedIds('<p>no pictures</p>') === array(),
 	'no HTML, or HTML with no cid:, shows nothing');
 check(InlineParts::isInline('<a@x>', $ids) && InlineParts::isInline('a@x', $ids), 'a Content-ID with or without brackets matches');

@@ -1,8 +1,9 @@
 {
     "name": "Mailbox",
     "description": "Self-hosted email: receiving, forwarding, local mailboxes, webmail reader, IMAP sync, DKIM/SRS",
-    "version": "1.0.64",
+    "version": "1.0.65",
     "security_fixes": {
+        "1.0.65": "A message made to keep the mail reader busy, or to use up its memory, is stored without being taken apart.",
         "1.0.64": "A message from the mail relay that cannot be stored no longer stands before the ones behind it: it steps aside, and is kept sealed on this server when it goes on failing.",
         "1.0.63": "A message whose attachments the database refused is kept with its whole original, and is never reported as stored when it is not.",
         "1.0.59": "A finished mailbox download asks for a confirmation first, and an account just recovered through DNS cannot share, forward, rename or delete mailboxes in use.",

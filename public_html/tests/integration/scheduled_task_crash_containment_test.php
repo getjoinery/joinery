@@ -28,6 +28,8 @@
  *      records it and must not exit before the runner's handler marks the row.
  *   J. An upgrade replaces the site's code while the pass runs. The task it hit
  *      has not failed and has not run; the tasks after it wait for the next pass.
+ *   K. A task's run hangs. A later pass ends it when the task says after how many
+ *      quiet minutes, and leaves it when the task says nothing.
  *
  * The test drives the real runner as a subprocess, because the containment
  * lives in process-level control flow that an in-process call cannot exercise.
@@ -35,6 +37,7 @@
  *
  * Run: php tests/integration/scheduled_task_crash_containment_test.php
  *
+ * @version 1.9 - K: a run that hangs is ended by a later pass
  * @version 1.8 - J: a pass stops when an upgrade replaces the site's code under it, and the task it hit is due again
  * @version 1.7 - I: a task whose dates cannot be read does not end the pass
  * @version 1.6 - H: a failure whose counts moved is recorded once; one naming another site is recorded
@@ -493,6 +496,39 @@ PHP
 	check($status_of('CrashTestFatal')['sct_last_run_message'] === 'ran after the upgrade'
 		&& $status_of('CrashTestCanary')['sct_last_run_message'] === 'canary ran', 'the next pass runs both',
 		json_encode(array($status_of('CrashTestFatal'), $status_of('CrashTestCanary'))));
+
+	// -----------------------------------------------------------------------
+	section('K. A run that hangs is ended by a later pass');
+
+	$db->exec("DELETE FROM sct_scheduled_tasks WHERE sct_task_class LIKE 'CrashTest%'");
+	$body = function ($run) { return "<?php\nrequire_once(PathHelper::getIncludePath('includes/ScheduledTaskInterface.php'));\n"
+		. "class CrashTestFatal implements ScheduledTaskInterface { public function run(array \$config) { $run return array('status' => 'success', 'message' => 'ran to its end'); } }\n"; };
+	$hanging = $body('echo "hanging\n"; for ($end = microtime(true) + 20; microtime(true) < $end;) { }');
+	$write_task('CrashTestFatal', $hanging);
+	$activate('CrashTestFatal');
+	$activate('CrashTestCanary');
+	$hung = proc_open(array(PHP_BINARY, $runner), array(1 => array('pipe', 'w'), 2 => array('file', '/dev/null', 'w')), $pipes);
+	harness_defer(function () use ($hung) { if (is_resource($hung)) { @proc_terminate($hung, 9); @proc_close($hung); } });
+	while (($line = fgets($pipes[1])) !== false && strpos($line, 'hanging') === false) { }
+	check($line !== false, 'a pass stands in a task that works without an end');
+	usleep(1300000);
+	$pass = function () use ($runner): string { $output = array(); exec('php ' . escapeshellarg($runner) . ' 2>&1', $output); return implode("\n", $output); };
+
+	$log = $pass();
+	check(proc_get_status($hung)['running'] && strpos($log, 'skipped: already running') !== false && strpos($log, 'canary ran') !== false,
+		'the task says nothing of hanging: the next pass skips it and goes on', $log);
+
+	$write_task('CrashTestFatal', $hanging, array('hangs_after_quiet_minutes' => 0.02));
+	$errors_before = count($errors_at('CrashTestFatal'));
+	$log = $pass();
+	$row = $status_of('CrashTestFatal');
+	check(!proc_get_status($hung)['running'] && $row['sct_last_run_status'] === 'error' && strpos((string)$row['sct_last_run_message'], 'Its last run hung') === 0,
+		'it says after how long: the next pass ends the run, and the row says so', json_encode($row) . ' ' . $log);
+	check(count($errors_at('CrashTestFatal')) === $errors_before + 1, 'recorded as an error');
+
+	$write_task('CrashTestFatal', $body(''), array('hangs_after_quiet_minutes' => 0.02));
+	$pass();
+	check($status_of('CrashTestFatal')['sct_last_run_message'] === 'ran to its end', 'and the pass after that runs it', json_encode($status_of('CrashTestFatal')));
 
 } finally {
 	touch($entry, $entry_time);

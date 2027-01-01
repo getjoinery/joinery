@@ -28,6 +28,7 @@
  * returned: deferred past the queue lifetime, Postfix bounces it
  * (InboundDeferralExpiry).
  *
+ * @version 1.9 - one message may take 512 MB
  * @version 1.8 - refuses a web request
  * @version 1.7 - starts with PCRE's JIT off: executable memory is refused where Postfix runs it
  * @version 1.6 - a message arriving while the mailbox is switched off is deferred (and, on its last retry,
@@ -48,6 +49,11 @@ if (php_sapi_name() !== 'cli') {
 // allocate and PHP warns on every delivery before falling back to the
 // interpreter. Start on the interpreter.
 ini_set('pcre.jit', '0');
+
+// The command line has no memory limit of its own. A message of the largest
+// size the server takes (25 MB) needs under a third of this; one that needs
+// more is deferred by the guard below, and the rest of the server goes on.
+ini_set('memory_limit', '512M');
 
 $envelope_recipient = isset($argv[1]) ? (string)$argv[1] : '';
 $queue_id = isset($argv[2]) ? (string)$argv[2] : '';

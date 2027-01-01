@@ -31,6 +31,7 @@
  * live there. A failure of any kind is recorded rather than ever aborting
  * ingest of the carrying message.
  *
+ * @version 1.5 - at most three attachments of a message are tried, those named like a report first, within thirty seconds
  * @version 1.4 - text is cut between characters, never inside one: the database refuses half a character, and the save recording a failure failed itself.
  * @version 1.3 - a report the jail failed on keeps the launcher's own refusal words (jailFailureText())
  * @version 1.2 - an unread report says why, as a compiled word (dvr_unread_reason), with the shape of the last
@@ -70,6 +71,10 @@ class DeliverabilityReportIngest {
 	const UNREAD_REASONS = array(self::REASON_NO_CANDIDATE_PART, self::REASON_PART_EMPTY_OR_TOO_BIG,
 		self::REASON_JAIL_FAILED, self::REASON_NOT_EXTRACTABLE, self::REASON_UNKNOWN_STRUCTURE,
 		self::REASON_PARSE_EXCEPTION, self::REASON_NO_PARSER);
+
+	/** Attachments of one message that are opened, and the seconds for all of them. A real report has one. */
+	const MAX_TRIES = 3;
+	const TRY_SECONDS = 30;
 
 	/** Caps on the stranger's text kept in the shape columns. */
 	const PAYLOAD_NAME_CAP = 255;
@@ -178,7 +183,9 @@ class DeliverabilityReportIngest {
 	}
 
 	/**
-	 * Try each candidate part in the jail until one is a report. Returns
+	 * Try the candidate parts in the jail until one is a report: MAX_TRIES of
+	 * them, those named like a report first, and none is begun that could run
+	 * past TRY_SECONDS. Returns
 	 * ['payload', 'payload_name', 'parsed_payload', 'parse_error', 'kind',
 	 * 'unread_reason', 'shape']: the report part found (kind set), or none
 	 * (kind null) with the reason the LAST part tried did not open. With no
@@ -188,7 +195,12 @@ class DeliverabilityReportIngest {
 		$out = array('payload' => null, 'payload_name' => null, 'parsed_payload' => null, 'parse_error' => null,
 			'kind' => null, 'unread_reason' => self::REASON_NO_CANDIDATE_PART,
 			'shape' => null);
-		foreach ($candidates as $c) {
+		usort($candidates, function (array $a, array $b) { return (int)!empty($b['name_match']) <=> (int)!empty($a['name_match']); });
+		$last_start = microtime(true) + self::TRY_SECONDS - DocumentText::TIMEOUT_SECONDS;
+		foreach (array_slice($candidates, 0, self::MAX_TRIES) as $i => $c) {
+			if ($i > 0 && microtime(true) > $last_start) {
+				break;
+			}
 			$contents = self::partContents($c['part']);
 			$out['shape'] = self::partShape($c, $contents);
 			if ($contents === null || $contents === '' || strlen($contents) > self::MAX_COMPRESSED_BYTES) {

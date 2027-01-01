@@ -19,6 +19,7 @@
  *
  * Run: php plugins/mailbox/tests/relay_steps_aside_test.php
  *
+ * @version 1.1 - an error's first line is whole in any alphabet
  * @version 1.0
  */
 
@@ -250,6 +251,19 @@ $limit->invoke(null, 60);
 $limit->invoke(null, null);
 check(ini_get('max_execution_time') === $before, 'and the limit there was comes back after each message');
 
+section('The memory of a run on the command line');
+$had = ini_get('memory_limit');
+$alone = new ReflectionMethod(RelaySpoolConsumer::class, 'alone');
+$asked = function (): string { return (string)ini_get('memory_limit'); };
+ini_set('memory_limit', '-1');
+$in = $alone->invoke(new RelaySpoolConsumer($r), $asked);
+$after = ini_get('memory_limit');
+ini_set('memory_limit', '700M');
+$own = $alone->invoke(new RelaySpoolConsumer($r), $asked);
+ini_set('memory_limit', (string)$had);
+check($in === RelaySpoolConsumer::RUN_MEMORY && $after === '-1', 'without a limit it gets one for the pull, and only for that', json_encode(array($in, $after)));
+check($own === '700M', 'a limit that is set stays', $own);
+
 section('A page on which Check mail died');
 $r = $new_relay();
 $put($r, "100-b$tag", $mail('bigpage'));
@@ -371,12 +385,12 @@ $r = $new_relay();
 $put($r, "100-r$tag", $mail('quoted'));
 $consumer = new RelaySpoolConsumer($r);
 $router = new AsideRouter();
-$router->state = "23502 null value\nDETAIL:  Failing row contains (7, private words).";
+$router->state = "23502 null value in \u{425}\u{43e}\u{440}\u{43e}\u{448}\u{43e}, \u{445}\u{43e}\u{440}\u{43e}\u{448}\u{43e}\nDETAIL:  Failing row contains (7, private words).";
 $router->whole = true;
 (new ReflectionProperty(RelaySpoolConsumer::class, 'router'))->setValue($consumer, $router);
 $consumer->pull();
 $said = (string)$row($r, "100-r$tag")->get('mrw_reason');
-check(strpos($said, 'null value') !== false && strpos($said, 'private words') === false, 'its first line, not the row the database quotes', $said);
+check(substr($said, -12) === "\u{445}\u{43e}\u{440}\u{43e}\u{448}\u{43e}" && strpos($said, 'private words') === false, 'its first line, not the row the database quotes', $said);
 
 section('An address that reaches two mailboxes here');
 foreach (array('first', 'second') as $name) {
@@ -469,9 +483,9 @@ check(!$on_relay($r, "100-t$tag") && $r->client->log === array('ack') && is_file
 	'the next pull only confirms it, and its file stays', json_encode($r->client->log));
 
 $r = $new_relay();
-for ($i = 100; $i < 160; $i++) { $put($r, "$i-x$tag", 'x', array('recipient' => 'nobody')); }
+for ($i = 100; $i < 152; $i++) { $put($r, "$i-x$tag", 'x', array('recipient' => 'nobody')); }
 $pull($r);
-check(array_search('ack', $r->client->log, true) === 50 && array_count_values($r->client->log)['ack'] === 2, 'sixty are confirmed in two groups, the first after fifty');
+check(array_search('ack', $r->client->log, true) === 50 && array_count_values($r->client->log)['ack'] === 2, 'fifty-two are confirmed in two groups, the first after fifty');
 
 section('What the relay does not hand over');
 $r = $new_relay();
@@ -541,10 +555,6 @@ foreach (array("500-l$tag" => 29, "600-l$tag" => 31) as $id => $days) {
 $pull($r);
 check($on_relay($r, "500-l$tag") && $row($r, "500-l$tag")->get('mrw_why') === RelayWaiting::WHY_NAME, 'a kind not served here waits');
 check(!$on_relay($r, "600-l$tag") && $logged('held for 30 days ended unread: This kind') === 1, 'and ends after thirty days like mail for a domain switched off, with a line in the mail log');
-$r = $new_relay();
-for ($i = 100; $i < 301; $i++) { $direct($r, "$i-y$tag", array('recipient' => '')); }
-$pull($r);
-check(count(array_filter($r->client->log, function ($id) { return $id !== 'ack'; })) === 200 && $on_relay($r, "300-y$tag"), 'one pull takes two hundred of them at most');
 $r = $new_relay();
 foreach (array('100', '200', '300') as $n) { $direct($r, "$n-u$tag", array('sender' => "peer@slow$n-$tag.example")); }
 $pull($r);

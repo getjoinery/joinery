@@ -29,6 +29,8 @@
  *
  * Run: php tests/run.php db --filter=mailbox_attachment_byte_custody
  *
+ * @version 1.6 - a message that is refused, or cut off in its last part, fills no row it cannot fill rightly, also of
+ *   two attachments of one name, and when the same copy comes again
  * @version 1.5 - teardown removes every file its messages hold: the ordinary duplicate's adopted attachment stayed
  * @version 1.4 - window store is RamStore: no APCu probe, a CLI process holds windows as the web does
  * @version 1.3
@@ -255,7 +257,7 @@ $import_raw = function (string $raw, string $name) use (&$file_ids, $alias_id, $
 
 /** The manifest rows of a message, oldest first. */
 $manifest_of = function (int $message_id): array {
-	$rows = new MultiInboundMessageAttachment(array('message_id' => $message_id));
+	$rows = new MultiInboundMessageAttachment(array('message_id' => $message_id), array('ima_inbound_message_attachment_id' => 'ASC'));
 	$rows->load();
 	$out = array();
 	foreach ($rows as $row) { $out[] = $row; }
@@ -274,6 +276,73 @@ $open_window = function (string $secret) use ($uid) {
 	vault_fixture_open_window($uid, $secret, UserEncryptionVault::SCOPE_USER,
 		array('idle' => null, 'absolute' => null));
 };
+
+// =========================================================================
+section('A copy that cannot be read, or ends in the middle');
+// =========================================================================
+
+$two = array(array('name' => 'one.pdf', 'type' => 'application/pdf', 'bytes' => $pdf), array('name' => 'two.pdf', 'type' => 'application/pdf', 'bytes' => $pdf . 'two'));
+$two_rows = array(
+	array('ima_filename' => 'one.pdf', 'ima_content_type' => 'application/pdf', 'ima_mime_part' => '2', 'ima_size_bytes' => 9),
+	array('ima_filename' => 'two.pdf', 'ima_content_type' => 'application/pdf', 'ima_mime_part' => '3', 'ima_size_bytes' => 9));
+$filled = function (InboundEmailMessage $m) use (&$file_ids, $manifest_of): array {
+	$out = array();
+	foreach ($manifest_of((int)$m->key) as $row) {
+		if ($row->get('ima_fil_file_id')) { $file_ids[] = (int)$row->get('ima_fil_file_id'); $out[] = $row->get('ima_filename'); }
+	}
+	return $out;
+};
+$m = $make_remote_message('refused-' . $suffix, $two_rows);
+$raw = str_replace('--BOUND42--', str_repeat("--BOUND42\r\n\r\nx\r\n", 1100) . '--BOUND42--', $build_raw('refused-' . $suffix, $two));
+AttachmentByteCustody::adopt((int)$m->key, $raw, new InboundEmailRouter());
+check($filled($m) === array() && count($manifest_of((int)$m->key)) === 2, 'a copy of more than a thousand parts fills no row, and adds none');
+$m = $make_remote_message('cut-' . $suffix, $two_rows);
+$raw = $build_raw('cut-' . $suffix, $two);
+AttachmentByteCustody::adopt((int)$m->key, substr($raw, 0, strrpos($raw, '--BOUND42--') - 30), new InboundEmailRouter());
+check($filled($m) === array('one.pdf'), 'of a copy that ends in its last attachment, only the one before it is taken', json_encode($filled($m)));
+AttachmentByteCustody::adopt((int)$m->key, $raw, new InboundEmailRouter());
+check($filled($m) === array('one.pdf', 'two.pdf'), 'and the last one from a whole copy later', json_encode($filled($m)));
+
+// Two attachments of one name and type: only where they stand in the message tells them apart.
+$twins = array(array('name' => 'img.pdf', 'type' => 'application/pdf', 'bytes' => $pdf . 'first'), array('name' => 'img.pdf', 'type' => 'application/pdf', 'bytes' => $pdf . 'second'));
+$twin_rows = array_map(function (array $row): array { return array('ima_filename' => 'img.pdf') + $row; }, $two_rows);
+$held = function (InboundEmailMessage $m) use (&$file_ids, $manifest_of): array {
+	$out = array();
+	foreach ($manifest_of((int)$m->key) as $row) {
+		$id = (int)$row->get('ima_fil_file_id');
+		if ($id) { $file_ids[] = $id; }
+		$out[] = $id ? substr((string)(new File($id, TRUE))->read_bytes('original'), -6) : null;
+	}
+	return $out;
+};
+foreach (array('inside the second' => 30, 'at the border before it' => null) as $where => $less) {
+	$id = 'twins-' . ($less ?? 'edge') . '-' . $suffix;
+	$m = $make_remote_message($id, $twin_rows);
+	$raw = $build_raw($id, $twins);
+	$cut = $less !== null ? substr($raw, 0, strrpos($raw, '--BOUND42--') - $less)
+		: substr($raw, 0, strrpos(substr($raw, 0, -20), '--BOUND42') + 11);
+	$file = array();
+	foreach (array('once', 'twice') as $time) {
+		AttachmentByteCustody::adopt((int)$m->key, $cut, new InboundEmailRouter());
+		check($held($m) === array(substr($pdf . 'first', -6), null), "a copy that ends $where, taken $time: the first has its own bytes, the second none", json_encode($held($m)));
+		$file[] = (int)$manifest_of((int)$m->key)[0]->get('ima_fil_file_id');
+	}
+	check($file[0] === $file[1], 'and the first keeps the file it had');
+	AttachmentByteCustody::adopt((int)$m->key, $raw, new InboundEmailRouter());
+	check($held($m) === array(substr($pdf . 'first', -6), 'second'), 'and the second its own, from a whole copy', json_encode($held($m)));
+}
+// The same where the parts come decoded, with no place in a message: nothing tells these two apart.
+$m = $make_remote_message('twins-direct-' . $suffix, array($twin_rows[0]));
+AttachmentByteCustody::adoptParts((int)$m->key, array(
+	array('filename' => 'img.pdf', 'content_type' => 'application/pdf', 'bytes' => $pdf . 'first'),
+	array('filename' => 'img.pdf', 'content_type' => 'application/pdf', 'bytes' => '')), new InboundEmailRouter());
+check($held($m) === array(null), 'of two delivered parts of one name, one of them empty, none is taken', json_encode($held($m)));
+$m = $make_remote_message('empty-direct-' . $suffix, $two_rows);
+InboundMessageAttachment::updateColumns((int)$manifest_of((int)$m->key)[1]->key, array('ima_filename' => 'one.pdf'));
+AttachmentByteCustody::adoptBytes($manifest_of((int)$m->key)[0], $pdf . 'first', false, $uid);
+AttachmentByteCustody::adoptParts((int)$m->key, array(
+	array('filename' => 'one.pdf', 'content_type' => 'application/pdf', 'bytes' => $pdf . 'first')), new InboundEmailRouter());
+check($held($m) === array(substr($pdf . 'first', -6), null), 'a delivered part of a name two rows have is not taken for the one still open', json_encode($held($m)));
 
 // =========================================================================
 section('Both orders converge on the same end state');

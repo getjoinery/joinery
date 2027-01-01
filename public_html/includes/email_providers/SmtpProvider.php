@@ -12,6 +12,7 @@
  * forwarding relay. The EmailMessage→PHPMailer mapping lives once in
  * SmtpMailer::applyMessage().
  *
+ * @version 1.12 - relayRawMessage() says between destinations that the run is at work
  * @version 1.11 - validateConfiguration(): a server that asks for a sign-in needs its user name and password too
  * @version 1.10 - getSpfMechanism(): a server given as an address in numbers is authorized by it (ip4: or ip6:)
  * @version 1.9 - unansweredPortNote() asks a server given as an IPv6 address too
@@ -326,6 +327,7 @@ class SmtpProvider implements EmailServiceProvider, RawMessageRelay, SendReceipt
         $results = [];
 
         foreach ($destinations as $destination) {
+            HangingTaskRun::atWork();
             try {
                 $mailer = new SmtpMailer($this->config);
                 $mailer->Sender = $envelope_sender;

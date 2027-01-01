@@ -83,6 +83,8 @@
  * dedup return adopts from the raw in hand, storeDirectMessage's from the
  * delivered parts. See AttachmentByteCustody.
  *
+ * @version 1.76 - a message that cannot be taken apart at a bounded cost is stored with its text and itself as its one
+ *   attachment (partsToStore()); what is read of a header block, a plain split and the types of files is bounded
  * @version 1.75 - an answer of 75 says why (whyLater()); a message whose text the database refuses is stored with cut
  *   text and its whole original; a message from a relay carries its spool id from its first moment (nowRouting())
  * @version 1.74 - a message is reported as stored only when it is: each step of keeping its attachments and its original
@@ -331,6 +333,19 @@ class InboundEmailRouter {
 
 	/** What a part of a message keeps of its text when the database refuses the whole, in characters. */
 	const CUT_TEXT_CHARS = 60000;
+
+	/** How much of a header block is read into names and values. */
+	const HEADER_BYTES = 1048576;
+
+	/** The attachment that holds the whole of a message MimeParse refuses: its name, and its part number. */
+	const WHOLE_MESSAGE_NAME = 'original-message.eml';
+	const WHOLE_MESSAGE_PART = 'original';
+
+	/** A message with more attachments than this is not taken apart: each one costs some 10 ms and a file. */
+	const MAX_FILES = 250;
+
+	/** Of one message, so many attachments have their type asked of libmagic (16 ms each); the rest are unknown bytes. */
+	const TYPES_ASKED = 50;
 
 	// The note a log line carries when a forward's every mailbox on this site
 	// already had the message on this route.
@@ -2259,7 +2274,7 @@ class InboundEmailRouter {
 	private function extractAttachmentsToFiles(int $message_id, string $raw_email, string $html, $alias,
 			?string $dek = null, bool $for_browser = false): array {
 		$owner_id = $this->attachmentOwnerId($alias);
-		$parts    = $this->enumerateNonTextParts($raw_email);
+		$parts    = $this->partsToStore($raw_email);
 		$shown    = InlineParts::referencedIds($html);
 		$sealing  = ($dek !== null);
 		$for_browser = $sealing && $for_browser;
@@ -2268,6 +2283,8 @@ class InboundEmailRouter {
 		$rows = array();          // pending ima_ row arrays
 		$manifest = array();
 
+		$may_ask = MimeSniffer::$may_ask;
+		MimeSniffer::$may_ask = self::TYPES_ASKED;
 		try {
 			// Phase 1: mint a private File per part (all-or-nothing).
 			foreach ($parts as $part) {
@@ -2341,8 +2358,38 @@ class InboundEmailRouter {
 			}
 			$this->deleteManifestRows($message_id);
 			throw $e;
+		} finally {
+			MimeSniffer::$may_ask = $may_ask;
 		}
 		return $manifest;
+	}
+
+	/**
+	 * The parts that become Files: a message's attachments, or the message
+	 * itself as its one attachment where MimeParse refuses it or it has more than
+	 * MAX_FILES. Only storing asks here. Whoever matches parts to a list that
+	 * exists already asks enumerateNonTextParts().
+	 *
+	 * @return Horde_Mime_Part[]
+	 */
+	private function partsToStore(string $raw_email): array {
+		try {
+			$parts = $this->enumerateNonTextParts($raw_email);
+			if (count($parts) <= self::MAX_FILES) {
+				return $parts;
+			}
+			$why = 'it has ' . count($parts) . ' attachments';
+		} catch (MimeParseHazardException $e) {
+			$why = $e->getMessage();
+		}
+		error_log('InboundEmailRouter: a message is stored with itself as its one attachment: ' . $why);
+		$whole = new Horde_Mime_Part();
+		$whole->setType('message/rfc822');
+		$whole->setDisposition('attachment');
+		$whole->setName(self::WHOLE_MESSAGE_NAME);
+		$whole->setMimeId(self::WHOLE_MESSAGE_PART);
+		$whole->setContents($raw_email, array('encoding' => 'binary'));
+		return array($whole);
 	}
 
 	/**
@@ -2558,7 +2605,7 @@ class InboundEmailRouter {
 	public function rawFallsShort(InboundEmailMessage $msg, string $raw_email): ?string {
 		try {
 			$parsed = MimeParse::parseMessage($raw_email);
-		} catch (MimeParseHazardException | Horde_Mime_Exception $e) {
+		} catch (MimeParseHazardException | \Horde_Exception $e) {
 			return 'it cannot be taken apart: ' . $e->getMessage();
 		}
 		if (self::rawIsWhole($msg, $raw_email, $parsed)) {
@@ -2574,7 +2621,15 @@ class InboundEmailRouter {
 			if ($part === null) {
 				return 'attachment ' . intval($att->key) . ' is not in it';
 			}
-			if ($size === 0 && strlen((string)$part->getContents()) < intval($att->get('ima_size_bytes'))) {
+			if ($size > 0) {
+				continue; // the copy is as long as the message was
+			}
+			if (MimeParse::isCutOff($part)) {
+				return 'attachment ' . intval($att->key) . ' stands at its end, which may be missing';
+			}
+			// A list written by an earlier reader may count one byte too many in each 8 KB.
+			$listed = intval($att->get('ima_size_bytes'));
+			if (strlen((string)$part->getContents()) < $listed - intdiv($listed, 8192) - 1) {
 				return 'attachment ' . intval($att->key) . ' is shorter in it than it was';
 			}
 		}
@@ -2589,8 +2644,7 @@ class InboundEmailRouter {
 	 * Whether a raw copy is certainly all of its message, and was read as such.
 	 * Every multipart in it must reach its closing boundary, a line of its own
 	 * that no part of it begins after (the same words may stand earlier, in a
-	 * text): the parser leaves out the last part of one that does not, even where
-	 * its bytes are there. A copy shorter than the message was must end with it,
+	 * text): the last part of one that does not may be cut off. A copy shorter than the message was must end with it,
 	 * too. A message in one piece must be as long as it was when it arrived.
 	 */
 	private static function rawIsWhole(InboundEmailMessage $msg, string $raw_email, Horde_Mime_Part $parsed): bool {
@@ -3196,7 +3250,8 @@ class InboundEmailRouter {
 			return array('from' => '', 'to' => '', 'subject' => '', 'headers' => array(), 'body' => $normalized);
 		}
 
-		$header_block = substr($normalized, 0, $split_pos);
+		// Real header blocks are a few KB. What a longer one says past the limit is not read.
+		$header_block = substr($normalized, 0, min($split_pos, self::HEADER_BYTES));
 		$body = substr($normalized, $split_pos + 2);
 
 		// Parse headers, handling continuation lines
@@ -4634,8 +4689,8 @@ class InboundEmailRouter {
 	}
 
 	/**
-	 * Legacy hand-rolled body splitter (multipart handled two levels deep) —
-	 * the fallback when the Horde MIME parse fails on a malformed message.
+	 * Hand-rolled body splitter (multipart handled two levels deep): the
+	 * bodies of a message that MimeParse refuses, from its first thousand parts.
 	 *
 	 * Returns ['plain' => string, 'html' => string].
 	 */
@@ -4672,42 +4727,37 @@ class InboundEmailRouter {
 			return $result;
 		}
 		$boundary = $bm[1];
+		$left = MimeParse::MAX_PARTS;
+		$take = function (array $p) use (&$result): void {
+			$type = (string)($p['headers']['content-type'] ?? '');
+			$which = stripos($type, 'text/html') !== false ? 'html' : ($type === '' || stripos($type, 'text/plain') !== false ? 'plain' : null);
+			if ($which !== null && $result[$which] === '') {
+				$result[$which] = $this->toUtf8($this->decodePartBody($p['body'], $p['headers']['content-transfer-encoding'] ?? ''),
+					$this->extractCharset($type));
+			}
+		};
 
 		$parts = $this->splitMultipart($body, $boundary);
+		if (!$parts) {
+			$result['plain'] = $this->toUtf8($body, $this->extractCharset($ct_raw)); // its border is not in it
+		}
 		foreach ($parts as $part) {
+			if (--$left < 0 || ($result['plain'] !== '' && $result['html'] !== '')) {
+				break;
+			}
 			$p = $this->parseMimePart($part);
-			$p_ct = $p['headers']['content-type'] ?? '';
-			$p_cte = $p['headers']['content-transfer-encoding'] ?? '';
-			$decoded = $this->decodePartBody($p['body'], $p_cte);
-			$charset = $this->extractCharset($p_ct);
-			$decoded = $this->toUtf8($decoded, $charset);
-
-			if (stripos($p_ct, 'multipart/') !== false) {
-				// Nested multipart — recurse one level by re-running extract on this part
-				if (preg_match('/boundary\s*=\s*"?([^";\s]+)"?/i', $p_ct, $nb)) {
-					$sub_parts = $this->splitMultipart($p['body'], $nb[1]);
-					foreach ($sub_parts as $sub) {
-						$sp = $this->parseMimePart($sub);
-						$sp_ct = $sp['headers']['content-type'] ?? '';
-						$sp_cte = $sp['headers']['content-transfer-encoding'] ?? '';
-						$sd = $this->toUtf8(
-							$this->decodePartBody($sp['body'], $sp_cte),
-							$this->extractCharset($sp_ct)
-						);
-						if (stripos($sp_ct, 'text/html') !== false && $result['html'] === '') {
-							$result['html'] = $sd;
-						} elseif (stripos($sp_ct, 'text/plain') !== false && $result['plain'] === '') {
-							$result['plain'] = $sd;
-						}
-					}
-				}
+			$type = (string)($p['headers']['content-type'] ?? '');
+			if (stripos($type, 'multipart/') === false) {
+				$take($p);
 				continue;
 			}
-
-			if (stripos($p_ct, 'text/html') !== false && $result['html'] === '') {
-				$result['html'] = $decoded;
-			} elseif (stripos($p_ct, 'text/plain') !== false && $result['plain'] === '') {
-				$result['plain'] = $decoded;
+			if (preg_match('/boundary\s*=\s*"?([^";\s]+)"?/i', $type, $inner)) {
+				foreach ($this->splitMultipart($p['body'], $inner[1]) as $sub) {
+					if (--$left < 0) {
+						break;
+					}
+					$take($this->parseMimePart($sub));
+				}
 			}
 		}
 
@@ -4728,7 +4778,8 @@ class InboundEmailRouter {
 			$body = substr($body, 0, $end_pos);
 		}
 		// Split on the boundary delimiter
-		$raw_parts = preg_split('/(^|\n)--' . preg_quote($boundary, '/') . '\r?\n/', $body);
+		$raw_parts = array_slice(preg_split('/(^|\n)--' . preg_quote($boundary, '/') . '\r?\n/', $body, MimeParse::MAX_PARTS + 2) ?: [],
+			0, MimeParse::MAX_PARTS + 1); // what stands before the first border is the first
 		$parts = [];
 		foreach ($raw_parts as $rp) {
 			$rp = trim($rp);
@@ -4745,7 +4796,7 @@ class InboundEmailRouter {
 		if ($split_pos === false) {
 			return ['headers' => [], 'body' => $normalized];
 		}
-		$header_block = substr($normalized, 0, $split_pos);
+		$header_block = substr($normalized, 0, min($split_pos, self::HEADER_BYTES));
 		$body = substr($normalized, $split_pos + 2);
 		$headers = [];
 		$current = null;

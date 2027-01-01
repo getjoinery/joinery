@@ -53,6 +53,7 @@
  *
  * Run: php tests/run.php db --only=raise_raw_copy
  *
+ * @version 1.8 - a copy whose last attachment may be cut off; a list that counts a byte too many in each 8 KB
  * @version 1.7 - the pass runs as an admin of level 8, as the pages run it
  * @version 1.6 - copies that may be cut short are sealed whole
  * @version 1.5 - attachments that have files of their own
@@ -552,8 +553,9 @@ try {
 			return str_replace('<p>The text.</p>', "<p>The text.</p>\r\n--rrc-b--\r\n", $cut($raw));
 		}, 'strlen'),
 		'whole, but not to be taken apart' => $plain('p-hazard', function (string $raw) {
-			return str_replace('<p>The text.</p>', "<p>The text.</p>\r\n> --rrc-b--\r\n", $raw);
+			return str_replace('--rrc-b--', str_repeat("--rrc-b\r\n\r\nx\r\n", MimeParse::MAX_PARTS) . '--rrc-b--', $raw);
 		}, 'strlen'),
+		'both attachments in it, but no end, and its length not known' => $plain('p-edge', $unclosed),
 	);
 	$scan_cut = $with_raw('rrc-p-scan-' . $suffix, 'inline', $scan($raw_for('rrc-p-scan-' . $suffix)));
 	InboundEmailMessage::updateColumns($scan_cut, array('iem_raw_message' => substr((string)$row($scan_cut)['iem_raw_message'], 0, -400), 'iem_size_bytes' => null));
@@ -604,10 +606,20 @@ try {
 	$never_closed = $plain('p-open', $unclosed);
 	$list($never_closed)['data.bin']->permanent_delete();    // the parser never listed it: that part was not closed
 	$closed_less = $plain('p-less', $dropped);
+	$miscounted = $plain('p-count', function (string $raw) use ($unclosed) {
+		$before = "filename=\"pic.png\"\r\nContent-Transfer-Encoding: base64\r\n\r\n";
+		return str_replace($before, $before . base64_encode(str_repeat('p', 20481)), $unclosed($raw));
+	});
+	$list($miscounted)['data.bin']->permanent_delete();
+	$att = $list($miscounted)['pic.png'];
+	$att->set('ima_size_bytes', 20481 + strlen('picture bytes of rrc-p-count-' . $suffix) + 2);
+	$att->save();
 	$result = $again();
 	check($result['remaining'] === 0 && $finished($text), 'a message that is only its text is finished, though its length was never recorded', json_encode($result));
 	check($finished($never_closed) && intval($list($never_closed)['pic.png']->get('ima_fil_file_id')) > 0,
 		'and one that arrived without its end, all that is listed being there');
+	check($finished($miscounted) && intval($list($miscounted)['pic.png']->get('ima_fil_file_id')) > 0,
+		'also where the list, written by an earlier reader, counts one byte too many in each 8 KB');
 	$atts = $list($closed_less);
 	check($finished($closed_less) && count($atts) === 2 && isset($atts['pic.png'], $atts['data.bin']),
 		'an attachment a whole copy does not have stays listed', json_encode(array_keys($atts)));

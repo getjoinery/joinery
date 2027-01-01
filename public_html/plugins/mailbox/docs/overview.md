@@ -1591,6 +1591,34 @@ file-backed rows, `ima_fil_file_id` pointing at its `File`. Dispatch everywhere 
 | no `ima_fil_file_id`, driver `remote` | the IMAP source | fetch the part on demand (`ImapIngestor::fetchPart`) |
 | no `ima_fil_file_id`, stored raw | inside the raw (legacy / fallback row) | `getRawMimePart($section)` |
 
+#### Taking a message apart
+
+`MimeParse::parseMessage()` goes through the message itself and gives back the mail
+library's part tree. It has limits, far above any honest mail: 50 levels of parts
+inside one another, 1,000 parts, and a ceiling on the describing lines and on the
+bytes the parts hold together. A message over a limit throws
+`MimeParseHazardException`. So does a multipart that holds text and no part, because
+its border is missing or is not the one its header names: nothing is left out
+silently. Nothing in the platform gives a whole message, or its header block, to the
+library.
+
+Such a message still arrives. `InboundEmailRouter` stores the text its plain
+splitter finds, and one attachment, `original-message.eml` (`ima_mime_part` =
+`original`): the message as it came, byte for byte, sealed like any other attachment.
+A message with more than 250 attachments (`MAX_FILES`) is kept the same way. Of the
+attachments of one message the first 50 (`TYPES_ASKED`) have their type worked out
+from all their bytes; the files of the others are typed by their first bytes, or kept
+as unknown bytes. The list shows the type the sender gave for every one.
+
+Adopting bytes for an attachment that is already listed never uses that one
+attachment: a copy that cannot be taken apart fills no row, and neither does a
+last part that may be cut off (`MimeParse::isCutOff()`). The parts of a copy are
+matched against every attachment of the message, the ones that have their file
+included, so of two with one name and type neither is taken for the other.
+
+The program Postfix starts for a message, and a relay pull on the command line, each
+run with 512 MB of memory at most.
+
 **A part is inline when the HTML body shows it.** `ima_is_inline` is true exactly
 when the message's HTML references the part's Content-ID with a `cid:` URL
 (`InlineParts`, read the way the reader resolves it: URL-decoded, angle brackets
@@ -6967,10 +6995,8 @@ more than an instant.
 that sends a parser into a loop becomes one failed entry with a reason rather than a
 cron worker pinned at 100% CPU holding the task's "already running" lock. The guard is
 CLI-only by nature (pcntl does not exist under FPM), which matches where batches run.
-Raw MIME parsing itself goes through core `MimeParse::parseMessage()`, which refuses
-the one input shape known to hang the Horde parser — a declared boundary quoted
-mid-line in the body — with `MimeParseHazardException`; the body walk then falls back
-to the legacy splitter and the message still imports.
+Raw MIME parsing itself goes through core `MimeParse::parseMessage()`, whose cost is
+bounded (see [Taking a message apart](#taking-a-message-apart)).
 
 **The page shows when the next batch lands.** The import panel's poll carries
 `next_batch` from `MailImportService::nextBatch()`: a countdown to the runner's next
