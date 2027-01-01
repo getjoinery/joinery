@@ -8,7 +8,8 @@
 /**
  * The calendar form (calendar_logic, a page POST) and the calendar_entry_save
  * action are two doors onto one save, _calendar_save_entry(). The same entry
- * sent through each is stored identically, and each refuses the same things.
+ * sent through each is stored identically, and each refuses the same things. The
+ * AI chat's own action, create_calendar_entry, is at the end.
  *
  *   php tests/calendar/entry_save_two_doors_test.php
  */
@@ -20,6 +21,7 @@ require_once(PathHelper::getIncludePath('includes/calendar/CalendarSubject.php')
 require_once(PathHelper::getIncludePath('data/entries_class.php'));
 require_once(PathHelper::getIncludePath('logic/calendar_logic.php'));
 require_once(PathHelper::getIncludePath('logic/calendar_entry_save_logic.php'));
+require_once(PathHelper::getIncludePath('logic/create_calendar_entry_logic.php'));
 
 $user = make_user('caldoors');
 $user->set('usr_timezone', 'America/New_York');
@@ -64,6 +66,27 @@ function stored(CalendarEntry $e): array {
 
 // Each case: the form's fields and the action's fields for the same entry.
 $cases = [
+    'a timed entry from Monday to Wednesday' => [
+        ['entry_title' => 'Same', 'entry_date' => '2031-03-03', 'entry_end_date' => '2031-03-05', 'entry_start' => '09:00', 'entry_end' => '08:30',
+         'entry_blocks' => '1', 'entry_reminder' => '', 'entry_location' => '', 'entry_link' => '', 'entry_notes' => ''],
+        ['title' => 'Same', 'date' => '2031-03-03', 'end_date' => '2031-03-05', 'start_time' => '09:00', 'end_time' => '08:30',
+         'reminder_minutes' => '', 'location' => '', 'link' => '', 'notes' => ''],
+        '2031-03-03 09:00 to 2031-03-05 08:30',
+    ],
+    'an evening that runs past midnight' => [
+        ['entry_title' => 'Same', 'entry_date' => '2031-03-07', 'entry_end_date' => '2031-03-08', 'entry_start' => '22:00', 'entry_end' => '01:00',
+         'entry_blocks' => '1', 'entry_reminder' => '', 'entry_location' => '', 'entry_link' => '', 'entry_notes' => ''],
+        ['title' => 'Same', 'date' => '2031-03-07', 'end_date' => '2031-03-08', 'start_time' => '22:00', 'end_time' => '01:00',
+         'reminder_minutes' => '', 'location' => '', 'link' => '', 'notes' => ''],
+        '2031-03-07 22:00 to 2031-03-08 01:00',
+    ],
+    'an all-day entry of three days, over the day the clocks go forward' => [
+        ['entry_title' => 'Same', 'entry_date' => '2031-03-08', 'entry_end_date' => '2031-03-10', 'entry_all_day' => '1',
+         'entry_reminder' => '', 'entry_location' => '', 'entry_link' => '', 'entry_notes' => ''],
+        ['title' => 'Same', 'date' => '2031-03-08', 'end_date' => '2031-03-10', 'all_day' => true, 'blocks' => false,
+         'reminder_minutes' => '', 'location' => '', 'link' => '', 'notes' => ''],
+        '2031-03-08 00:00 to 2031-03-11 00:00',
+    ],
     'a timed entry in another zone' => [
         ['entry_title' => 'Same', 'entry_date' => '2031-03-04', 'entry_start' => '09:00', 'entry_end' => '10:30',
          'entry_timezone' => 'Europe/Paris', 'entry_blocks' => '1', 'entry_reminder' => '15',
@@ -105,7 +128,8 @@ $cases = [
 ];
 
 section('The same entry through each door is stored the same');
-foreach ($cases as $label => [$form, $api]) {
+foreach ($cases as $label => $case) {
+    [$form, $api] = $case;
     $n = entry_count($subject);
     $r = form_save($form);
     $from_form = (bool)$r->redirect && entry_count($subject) === $n + 1 ? stored(newest($subject)) : null;
@@ -114,6 +138,10 @@ foreach ($cases as $label => [$form, $api]) {
     check($from_form !== null && $from_api !== null, "$label: both doors saved it", (string)$r->error);
     check($from_form === $from_api, "$label: stored identically",
         json_encode(array_diff_assoc((array)$from_form, (array)$from_api)) . ' vs ' . json_encode(array_diff_assoc((array)$from_api, (array)$from_form)));
+    if (isset($case[2])) {
+        $span = substr((string)$from_api['cal_start_local'], 0, 16) . ' to ' . substr((string)$from_api['cal_end_local'], 0, 16);
+        check($span === $case[2], "$label: from the day and time it starts to those it ends", $span);
+    }
 }
 $weekly = null;
 foreach (new MultiCalendarEntry(['subject_type' => $subject->type, 'subject_id' => $subject->id]) as $e) {
@@ -131,12 +159,27 @@ section('Each door refuses the same things, and writes nothing');
 $base_form = ['entry_title' => 'No', 'entry_date' => '2031-04-01', 'entry_start' => '09:00', 'entry_end' => '10:00',
               'entry_reminder' => '', 'entry_location' => '', 'entry_link' => '', 'entry_notes' => ''];
 $base_api  = ['title' => 'No', 'date' => '2031-04-01', 'start_time' => '09:00', 'end_time' => '10:00'];
+$bad_date = 'Enter a valid date, in the years 1000 to 9998.';
+$bad_end = 'Enter a valid end date, in the years 1000 to 9998.';
 $refusals = [
     'a zone that is an offset, not a name' => [['entry_timezone' => '+05:00'], ['timezone' => '+05:00'], 'Unknown time zone.'],
     'a zone that does not exist'           => [['entry_timezone' => 'Mars/Olympus'], ['timezone' => 'Mars/Olympus'], 'Unknown time zone.'],
     'an end before the start'              => [['entry_end' => '08:00'], ['end_time' => '08:00'], 'Enter a start and end time (end after start), or mark it all-day.'],
     'a time that is not a time'            => [['entry_start' => '9am'], ['start_time' => '9am'], 'Enter a start and end time (end after start), or mark it all-day.'],
-    'a date that is not a date'            => [['entry_date' => '04/01/2031'], ['date' => '04/01/2031'], 'Enter a valid date.'],
+    'a date that is not a date'            => [['entry_date' => '04/01/2031'], ['date' => '04/01/2031'], $bad_date],
+    'February 31'                          => [['entry_date' => '2031-02-31'], ['date' => '2031-02-31'], $bad_date],
+    'an empty end date'                    => [['entry_end_date' => ''], ['end_date' => ''], $bad_end],
+    'an end date of February 31'           => [['entry_date' => '2031-02-01', 'entry_end_date' => '2031-02-31'], ['date' => '2031-02-01', 'end_date' => '2031-02-31'], $bad_end],
+    'a start in the year 9999'             => [['entry_date' => '9999-01-01'], ['date' => '9999-01-01'], $bad_date],
+    'a start in the year 202'              => [['entry_date' => '0202-04-01'], ['date' => '0202-04-01'], $bad_date],
+    'an all-day end of December 31, 9999'  => [['entry_end_date' => '9999-12-31', 'entry_all_day' => '1'], ['end_date' => '9999-12-31', 'all_day' => true], $bad_end],
+    'a timed end of December 31, 9999'     => [['entry_end_date' => '9999-12-31', 'entry_end' => '23:30'], ['end_date' => '9999-12-31', 'end_time' => '23:30'], $bad_end],
+    'an end date before the start date'    => [['entry_end_date' => '2031-03-31'], ['end_date' => '2031-03-31'], 'The end date is before the start date.'],
+    'an end before the start, one day'     => [['entry_end_date' => '2031-04-01', 'entry_end' => '08:00'], ['end_date' => '2031-04-01', 'end_time' => '08:00'],
+                                               'The end has to be after the start. If it runs past midnight, set the end date to the next day.'],
+    'several days and no end time'         => [['entry_end_date' => '2031-04-03', 'entry_end' => ''], ['end_date' => '2031-04-03', 'end_time' => ''], 'Enter a start and end time (end after start), or mark it all-day.'],
+    'a repeating entry of 367 days'        => [['entry_end_date' => '2032-04-01', 'entry_all_day' => '1', 'entry_repeats' => '1', 'rec_frequency' => 'yearly'],
+                                               ['end_date' => '2032-04-01', 'all_day' => true, 'recurrence' => ['type' => 'yearly']], 'A repeating entry can last a year at most.'],
     'a link that is not a web address'     => [['entry_link' => 'javascript:alert(1)'], ['link' => 'javascript:alert(1)'], null],
 ];
 foreach ($refusals as $label => [$form_change, $api_change, $message]) {
@@ -148,6 +191,24 @@ foreach ($refusals as $label => [$form_change, $api_change, $message]) {
     check(in_array($ra->error, $form_errors, true) && ($message === null || $ra->error === $message), "$label: with the same sentence",
         json_encode($form_errors) . ' vs ' . json_encode($ra->error));
     check(entry_count($subject) === $n, "$label: nothing written");
+}
+
+section('How long an entry may be');
+$r = api_save(['end_date' => '2032-03-31', 'all_day' => true, 'recurrence' => ['type' => 'yearly']] + $base_api);
+check(!$r->error, 'a repeating one of 366 days is saved', (string)$r->error);
+newest($subject)->soft_delete();
+$r = api_save(['end_date' => '2131-04-01', 'all_day' => true] + $base_api);
+check(!$r->error, 'one that does not repeat has no limit', (string)$r->error);
+newest($subject)->soft_delete();
+foreach (['all day' => ['all_day' => true], 'timed, in the zone furthest behind' => ['end_time' => '23:59', 'timezone' => 'Pacific/Pago_Pago']] as $label => $more) {
+    $r = api_save(['end_date' => '9998-12-31'] + $more + $base_api);
+    check(!$r->error, "one until the last day there is, $label, is saved", (string)$r->error);
+    $last = newest($subject);
+    $found = array_filter(CalendarItemSourceRegistry::getItems($subject, '2031-06-01 00:00:00', '2031-06-02 00:00:00'), function ($i) use ($last) { return $i->entry_id === (int)$last->key; });
+    check(count($found) === 1, 'and is on the days between');
+    $r = api_save(['entry_id' => $last->key, 'date' => '2031-04-02'] + $more + $base_api);
+    check($r->error === $bad_end, 'moved a day with its length kept, it would end too late', (string)$r->error);
+    $last->soft_delete();
 }
 
 section('An entry that is gone cannot be edited through either door');
@@ -222,5 +283,21 @@ form_save(['entry_id' => (string)$quick->key] + $base_form);
 $quick = new CalendarEntry($quick->key, true);
 check(!$quick->get('cal_blocks_availability'), 'the form: an unticked blocks box means it does not block');
 check($quick->get('cal_reminder_minutes') === null && (string)$quick->get('cal_link') === '', 'the form: it sends every field, so empty ones clear');
+
+section("The AI chat's action");
+$ask = ['title' => 'Trip', 'start_local' => '2031-06-02 00:00:00', 'timezone' => 'America/New_York', 'all_day' => true];
+$r = create_calendar_entry_logic(['last_day' => '2031-06-04'] + $ask);
+$e = newest($subject);
+check(!$r->error && $e->get('cal_start_local') . ' to ' . $e->get('cal_end_local') === '2031-06-02 00:00:00 to 2031-06-05 00:00:00', 'whole days until the last one', (string)$r->error);
+$r = create_calendar_entry_logic(['all_day' => false, 'start_local' => '2031-06-02 09:00:00'] + $ask);
+check(!$r->error && newest($subject)->get('cal_end_local') === '2031-06-02 10:00:00', 'a timed one with no end is an hour', (string)$r->error);
+$r = create_calendar_entry_logic(['all_day' => false, 'start_local' => '2031-06-02 20:00:00', 'end_local' => '2031-06-02 24:00:00'] + $ask);
+check(!$r->error && substr((string)(new CalendarEntry(newest($subject)->key, true))->get('cal_end_local'), 0, 19) === '2031-06-03 00:00:00', 'an end at 24:00 is midnight', (string)$r->error);
+foreach (['a last day of December 31, 9999' => ['last_day' => '9999-12-31'], 'month 13' => ['start_local' => '2031-13-01 09:00:00', 'all_day' => false], 'month 13, all day' => ['start_local' => '2031-13-01 00:00:00'],
+          'an end at 25 o\'clock' => ['start_local' => '2031-06-02 09:00:00', 'end_local' => '2031-06-02 25:00:00', 'all_day' => false]] as $label => $change) {
+    $n = entry_count($subject);
+    $r = create_calendar_entry_logic($change + $ask);
+    check(strpos((string)$r->error, 'in the years 1000 to 9998') !== false && entry_count($subject) === $n, "$label is refused, nothing written", (string)$r->error);
+}
 
 harness_finish();

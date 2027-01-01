@@ -89,6 +89,7 @@ function calendar_logic(array $input): LogicResult {
         $saved = _calendar_save_entry($subject, $session, $tz, [
             'entry_id'        => LibraryFunctions::fetch_variable_local($input, 'entry_id', NULL, '', '', 'safemode', 'int'),
             'date'            => $date,
+            'end_date'        => isset($input['entry_end_date']) ? LibraryFunctions::fetch_variable_local($input, 'entry_end_date', '', '', '', 'safemode', NULL) : null,
             'title'           => LibraryFunctions::fetch_variable_local($input, 'entry_title', '', '', '', 'safemode', NULL),
             'all_day'         => !empty($input['entry_all_day']),
             'blocks'          => !empty($input['entry_blocks']),
@@ -230,6 +231,9 @@ function _calendar_month_param($date): string {
  * $in:
  *   entry_id         int|null — update when set, create otherwise
  *   date             Y-m-d
+ *   end_date         Y-m-d, the day it ends on: the date of the end time, or the
+ *                    last day when all_day. null or absent = the length in days
+ *                    stays as stored (a new entry ends the day it starts)
  *   title            string
  *   all_day, blocks  bool
  *   start_time, end_time  'HH:MM' or 'HH:MM:SS' (ignored when all_day)
@@ -254,6 +258,7 @@ function _calendar_save_entry(CalendarSubject $subject, $session, string $defaul
 
     $eid     = (int)($in['entry_id'] ?? 0);
     $date    = trim((string)($in['date'] ?? ''));
+    $end_date = isset($in['end_date']) ? trim((string)$in['end_date']) : null;
     $title   = trim((string)($in['title'] ?? ''));
     $all_day = !empty($in['all_day']);
     $blocks  = !empty($in['blocks']);
@@ -286,15 +291,22 @@ function _calendar_save_entry(CalendarSubject $subject, $session, string $defaul
         }
     }
 
-    if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $date)) {
-        $out['errors'][] = 'Enter a valid date.';
+    $date_ok = CalendarEntry::isDay($date);
+    if (!$date_ok) {
+        $out['errors'][] = 'Enter a valid date, in the years 1000 to 9998.';
+    }
+    $bad_end = 'Enter a valid end date, in the years 1000 to 9998.';
+    if ($end_date !== null && !CalendarEntry::isDay($end_date)) {
+        $out['errors'][] = $bad_end;
+    } elseif ($end_date !== null && $date_ok && $end_date < $date) {
+        $out['errors'][] = 'The end date is before the start date.';
     }
     if ($out['errors']) {
         return $out;
     }
 
-    // The stored entry comes first: an edit keeps its length in days, and an
-    // edit of a whole series starts from the day the series started.
+    // The stored entry comes first: an edit that names no end date keeps its
+    // length in days, and an edit of a whole series starts from the day the series started.
     try {
         $entry = $eid ? new CalendarEntry($eid, true) : new CalendarEntry(NULL);
         if ($eid) {
@@ -346,19 +358,39 @@ function _calendar_save_entry(CalendarSubject $subject, $session, string $defaul
     $first = ($repeats && $scope === 'all')
         ? _calendar_add_days(substr(_calendar_local_span($entry)[0], 0, 10), $moved) : $date;
 
+    // How many days after its first day it ends; null when the caller did not say.
+    $days_sent = $end_date !== null ? _calendar_days_between($date, $end_date) : null;
+
     if ($all_day) {
+        $last        = _calendar_add_days($first, $days_sent ?? _calendar_days_kept($entry, true));
         $start_local = $first . ' 00:00:00';
-        $end_local   = _calendar_add_days($first, _calendar_days_kept($entry, true) + 1) . ' 00:00:00';
+        $end_local   = _calendar_add_days($last, 1) . ' 00:00:00';
     } else {
         $start_t = _calendar_normalize_time($in['start_time'] ?? '');
         $end_t   = _calendar_normalize_time($in['end_time'] ?? '');
-        $days    = _calendar_days_kept($entry, false, $start_t, $end_t);
-        if ($start_t === '' || $end_t === '' || ($days === 0 && $end_t <= $start_t)) {
-            $out['errors'][] = 'Enter a start and end time (end after start), or mark it all-day.';
+        $days    = $days_sent ?? _calendar_days_kept($entry, false, $start_t, $end_t);
+        $no_time = $start_t === '' || $end_t === '';
+        if ($no_time || ($days === 0 && $end_t <= $start_t)) {
+            $out['errors'][] = ($no_time || $days_sent === null)
+                ? 'Enter a start and end time (end after start), or mark it all-day.'
+                : 'The end has to be after the start. If it runs past midnight, set the end date to the next day.';
             return $out;
         }
+        $last        = _calendar_add_days($first, $days);
         $start_local = $first . ' ' . $start_t;
-        $end_local   = _calendar_add_days($first, $days) . ' ' . $end_t;
+        $end_local   = $last . ' ' . $end_t;
+    }
+    // A length that was kept can lead past the last day there is.
+    if (!CalendarEntry::isDay($last)) {
+        $out['errors'][] = $bad_end;
+        return $out;
+    }
+    // RecurrenceRule walks a series from its own length before the days shown,
+    // and stops after RANGE_WALK_LIMIT days: one that lasts longer is nowhere on
+    // the calendar. One occurrence on its own is saved as a single entry.
+    if ($repeats && $scope !== 'this' && $end_local > _calendar_add_days($first, 366) . substr($start_local, 10)) {
+        $out['errors'][] = 'A repeating entry can last a year at most.';
+        return $out;
     }
     $start_utc = LibraryFunctions::convert_time($start_local, $tz, 'UTC', 'Y-m-d H:i:s');
     $end_utc   = LibraryFunctions::convert_time($end_local,   $tz, 'UTC', 'Y-m-d H:i:s');
@@ -498,21 +530,36 @@ function _calendar_add_days(string $date, int $days): string {
     return date('Y-m-d', strtotime($date . sprintf(' %+d days', $days)));
 }
 
-/** A stored entry's wall-clock [start, end], 'Y-m-d H:i:s' in its own zone. */
-function _calendar_local_span(CalendarEntry $entry): array {
+/** A stored entry's wall-clock [start, end], 'Y-m-d H:i:s' in its own zone; $tz is for an old one that has none. */
+function _calendar_local_span(CalendarEntry $entry, string $tz = 'UTC'): array {
     $span = [];
     foreach (['start', 'end'] as $which) {
         $local = $entry->get('cal_' . $which . '_local')
-            ?: LibraryFunctions::convert_time($entry->get('cal_' . $which . '_utc'), 'UTC', $entry->get('cal_timezone') ?: 'UTC', 'Y-m-d H:i:s');
+            ?: LibraryFunctions::convert_time($entry->get('cal_' . $which . '_utc'), 'UTC', $entry->get('cal_timezone') ?: $tz, 'Y-m-d H:i:s');
         $span[] = substr((string)$local, 0, 19);
     }
     return $span;
 }
 
 /**
+ * What a form shows of a stored entry: date, start_time, end_date, end_time, in
+ * its own zone ($tz for an old one that has none). The end date of an all-day
+ * entry is its last day, as in a save.
+ */
+function _calendar_form_times(CalendarEntry $entry, string $tz): array {
+    [$start, $end] = _calendar_local_span($entry, $tz);
+    $end_date = substr($end, 0, 10);
+    if ($entry->get('cal_all_day') && substr($end, 11) === '00:00:00') {
+        $end_date = _calendar_add_days($end_date, -1);
+    }
+    $date = substr($start, 0, 10);
+    return ['date' => $date, 'start_time' => substr($start, 11), 'end_date' => max($date, $end_date), 'end_time' => substr($end, 11)];
+}
+
+/**
  * How many days after its first day an entry ends: 0 when it ends the day it
- * starts, 1 for a night shift or a two-day trip. The form has one date, so a
- * save takes this from the stored entry; a new entry has none.
+ * starts, 1 for a night shift or a two-day trip. A save that names no end date
+ * takes this from the stored entry; a new entry has none.
  *
  * $all_day is what the entry is being saved as. An all-day entry ends at the
  * midnight after its last day, so that midnight is not a day of its own.

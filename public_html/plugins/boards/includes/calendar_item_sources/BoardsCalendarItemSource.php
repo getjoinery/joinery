@@ -121,8 +121,12 @@ class BoardsCalendarItemSource implements CalendarItemSource {
 	private function item(string $due_utc, string $timezone, string $start_utc, string $end_utc, string $title, string $url, string $source_key): ?CalendarItem {
 		$all_day = LibraryFunctions::convert_time($due_utc, 'UTC', $timezone, 'H:i') === '00:00';
 		$start = $due_utc;
-		// An all-day item spans its local day; a timed one is a short chip.
-		$end = gmdate('Y-m-d H:i:s', strtotime($due_utc . ' UTC') + ($all_day ? 86400 : 900));
+		// An all-day item spans its local day, to the next midnight there; a timed one is a short chip.
+		$end = LibraryFunctions::time_shift($due_utc, '15 minutes', 'Y-m-d H:i:s');
+		if ($all_day) {
+			$midnight = LibraryFunctions::time_shift(LibraryFunctions::convert_time($due_utc, 'UTC', $timezone, 'Y-m-d H:i:s'), '1 day', 'Y-m-d H:i:s');
+			$end = LibraryFunctions::convert_time($midnight, $timezone, 'UTC', 'Y-m-d H:i:s');
+		}
 		if (!($start < $end_utc && $end > $start_utc)) {
 			return null;
 		}

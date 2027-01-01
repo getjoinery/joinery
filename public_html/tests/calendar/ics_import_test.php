@@ -225,6 +225,26 @@ ok('all-day end_local next-day midnight', $m['end_local'] === '2026-07-05 00:00:
 $m = $mapTimes->invoke(null, map_props("UID:t4\nDTSTART:20260601T120000Z\nDURATION:PT1H30M"), $USER_TZ);
 ok('DURATION PT1H30M → end 13:30 UTC', $m['end_utc'] === '2026-06-01 13:30:00');
 
+// All-day with a DURATION: counted in dates, so it ends at a midnight also over
+// the day the clocks go forward (March 14, 2027 has 23 hours in New York).
+foreach (['20270314 P1D' => '2027-03-15', '20270312 P3D' => '2027-03-15', '20270314 P1W' => '2027-03-21', '20270314 PT24H' => '2027-03-15',
+          '20270314 PT36H' => '2027-03-16', '20270314 PT1H' => '2027-03-15', '20270314 PT0S' => '2027-03-15', '20270314 -P1D' => '2027-03-15'] as $case => $end) {
+    [$day, $length] = explode(' ', $case);
+    $m = $mapTimes->invoke(null, map_props("UID:t4b\nDTSTART;VALUE=DATE:$day\nDURATION:$length"), $USER_TZ);
+    ok("all-day $case ends at the midnight after its last day", $m['end_local'] === $end . ' 00:00:00' && $m['end_utc'] === $end . ' 04:00:00');
+}
+
+// 23:30 on December 31, 9999 in New York is already the year 10000 in UTC, where
+// times are compared. Noon that day is not.
+$build = new ReflectionMethod('IcsImporter', '_buildEntry');
+foreach (['233000' => false, '120000' => true] as $time => $kept) {
+    $told = ['failed' => [], 'warnings' => [], 'imported_as_single' => 0];
+    $ev = ['props' => map_props("UID:t4c\nDTSTART;TZID=America/New_York:20260601T120000\nDTEND;TZID=America/New_York:99991231T$time")];
+    $entry = $build->invokeArgs(null, [$ev, new CalendarSubject('user', 1), $USER_TZ, &$told, false]);
+    ok("an event until $time on December 31, 9999 " . ($kept ? 'is taken' : 'is refused, and says why'),
+        $kept ? $entry !== null && !$told['failed'] : $entry === null && ($told['failed'][0]['reason'] ?? '') === 'The event ends after the year 9999.');
+}
+
 // Outlook's name for a zone, and an old one, are read as that zone.
 $m = $mapTimes->invoke(null, map_props("UID:t5a\nDTSTART;TZID=Pacific Standard Time:20260601T120000\nDTEND;TZID=Pacific Standard Time:20260601T130000"), $USER_TZ);
 ok('an Outlook zone name is that zone: 12:00 PDT → 19:00 UTC', $m['timezone'] === 'America/Los_Angeles' && $m['start_utc'] === '2026-06-01 19:00:00' && empty($m['warning']));

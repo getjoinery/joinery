@@ -6,6 +6,7 @@
  * #calendar-page-config: { tz, back_url, occurrence_date, level_remaining,
  * new_entry_date, viewer, list, colors }; list is what calendar_list answers.
  *
+ * @version 1.3 - both forms have an end date, which moves along with the start date; an all-day entry is read in its own zone
  * @version 1.2 - the list of calendars, and the calendar an entry is on
  * @version 1.1 - "More options" takes what was typed along to the full form; the view popover says when an entry is cancelled or tentative
  * @version 1.0
@@ -344,6 +345,30 @@
     }
 
     // =========================================================================
+    // Both forms: a new start date moves the end date by as many days, so the
+    // length stays. A browser reports a date while its year is still being typed
+    // (0002, 0020, 0202); read as ISO text, such a year is itself.
+    // =========================================================================
+    function shiftDate(iso, ms){
+        var d = new Date(Date.parse(iso + 'T00:00:00Z') + ms);
+        return isNaN(d) ? '' : d.toISOString().slice(0, 10);
+    }
+    function pairDates(f){
+        var start = f && f.querySelector('[name="entry_date"]');
+        var end = f && f.querySelector('[name="entry_end_date"]');
+        if (!start || !end) { return; }
+        var was = start.value;
+        start.addEventListener('focus', function(){ was = start.value || was; });
+        start.addEventListener('change', function(){
+            if (!start.value) { return; }   // not a whole date yet
+            var length = Date.parse(end.value) - Date.parse(was);
+            end.value = shiftDate(start.value, length > 0 ? length : 0) || end.value;
+            was = start.value;
+        });
+    }
+    pairDates(fullForm);
+
+    // =========================================================================
     // "More options": what was typed in the create popover comes along to the
     // full form through this tab's own storage. A title is private, so it never
     // goes into the address. Read once and gone, whichever calendar page opens
@@ -381,6 +406,7 @@
         var field = function(name){ return fullForm.querySelector('[name="' + name + '"]'); };
         field('entry_title').value = typed.title;
         field('entry_location').value = typed.location;
+        field('entry_end_date').value = typed.end_date || typed.date;
         // Before the form's show/hide rules start (DOMContentLoaded), which read the box.
         field('entry_all_day').checked = typed.all_day;
         field('entry_blocks').checked = typed.blocks;
@@ -462,7 +488,7 @@
     var viewed   = null;   // the feed item currently shown in view mode
     var STATUS_WORDS = { cancelled: 'Cancelled', tentative: 'Tentative' };
 
-    if (form) { form.submit = function(){}; }
+    if (form) { form.submit = function(){}; pairDates(form); }
 
     function parseUTCDate(s){ return s ? new Date(String(s).replace(' ','T')+'Z') : null; }
 
@@ -477,7 +503,7 @@
         var h = p.hour === '24' ? '00' : p.hour;
         return {date:p.year+'-'+p.month+'-'+p.day, time:h+':'+p.minute+':'+p.second};
     }
-    function fmtDay(d){ return new Intl.DateTimeFormat([], {timeZone: USER_TZ, weekday:'short', month:'short', day:'numeric'}).format(d); }
+    function fmtDay(d, tz){ return new Intl.DateTimeFormat([], {timeZone: tz || USER_TZ, weekday:'short', month:'short', day:'numeric'}).format(d); }
     function fmtClock(d, tz){ return new Intl.DateTimeFormat([], {timeZone: tz || USER_TZ, hour:'numeric', minute:'2-digit'}).format(d); }
 
     // "9:00 AM – 10:00 AM in Los Angeles (PDT)" — only when the entry was
@@ -498,13 +524,17 @@
     }
 
     // "Tue, Sep 22 · 9:00 AM – 10:00 AM", "Tue, Sep 22 · All day",
-    // "Tue, Sep 22 – Thu, Sep 24 · All day" (all-day end is exclusive).
+    // "Tue, Sep 22 – Thu, Sep 24 · All day" (all-day end is exclusive). An
+    // all-day entry is on its own days wherever the viewer is, so it is read in
+    // the zone it was written in.
     function whenText(it){
         var s = parseUTCDate(it.start), e = parseUTCDate(it.end);
         if (!s) { return ''; }
         if (it.all_day) {
-            var last = e ? new Date(e.getTime() - 60000) : s;
-            var a = fmtDay(s), b = fmtDay(last);
+            var last = e && e > s ? new Date(e.getTime() - 60000) : s;
+            var a, b;
+            try { a = fmtDay(s, it.timezone); b = fmtDay(last, it.timezone); }
+            catch (err) { a = fmtDay(s); b = fmtDay(last); }   // a zone this browser does not know
             return (a === b ? a : a + ' – ' + b) + ' · All day';
         }
         var sd = fmtDay(s), text = sd + ' · ' + fmtClock(s);
@@ -601,7 +631,7 @@
         viewed = null;
         titleEl.textContent = 'New entry';
         setField('action', 'save'); setField('entry_id', '');
-        setField('entry_title', ''); setField('entry_date', opts.date||'');
+        setField('entry_title', ''); setField('entry_date', opts.date||''); setField('entry_end_date', opts.date||'');
         setField('entry_all_day', true);
         setField('entry_start', ''); setField('entry_end', '');
         setField('entry_blocks', false);
@@ -679,6 +709,7 @@
         var body = {
             entry_id:   getField('entry_id'),
             date:       getField('entry_date'),
+            end_date:   getField('entry_end_date'),
             title:      getField('entry_title'),
             start_time: getField('entry_start'),
             end_time:   getField('entry_end'),
@@ -737,6 +768,7 @@
     moreBtn.addEventListener('click', function(){
         carryToFullForm({
             date:     getField('entry_date'),
+            end_date: getField('entry_end_date'),
             title:    getField('entry_title'),
             all_day:  !!getField('entry_all_day'),
             start:    getField('entry_start'),

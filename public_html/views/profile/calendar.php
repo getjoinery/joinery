@@ -70,24 +70,19 @@ if ($posted) {
 // Pre-fill values from local times (wall-clock in $edit_tz, the zone the form submits in).
 if ($posted) {
     $e_date  = (string)($_POST['entry_date']  ?? '');
+    $e_end_date = (string)($_POST['entry_end_date'] ?? '');
     $e_start = (string)($_POST['entry_start'] ?? '');
     $e_end   = (string)($_POST['entry_end']   ?? '');
 } elseif ($is_edit) {
-    // In occurrence mode, shift the pre-fill date to the occurrence_date.
+    ['date' => $e_date, 'end_date' => $e_end_date, 'start_time' => $e_start, 'end_time' => $e_end] = _calendar_form_times($display_entry, $edit_tz);
+    // One occurrence: its own dates, as far apart as those of the series.
     if ($is_occurrence && $occurrence_date) {
-        $e_date  = $occurrence_date;
-        // Times from parent's wall-clock (H:i:s portion of cal_start_local).
-        $ls = $display_entry->get('cal_start_local') ?: $display_entry->get('cal_start_utc');
-        $le = $display_entry->get('cal_end_local')   ?: $display_entry->get('cal_end_utc');
-        $e_start = $ls ? substr($ls, 11) : '';
-        $e_end   = $le ? substr($le, 11) : '';
-    } else {
-        $e_date  = LibraryFunctions::convert_time($display_entry->get('cal_start_utc'), 'UTC', $edit_tz, 'Y-m-d');
-        $e_start = LibraryFunctions::convert_time($display_entry->get('cal_start_utc'), 'UTC', $edit_tz, 'H:i:s');
-        $e_end   = LibraryFunctions::convert_time($display_entry->get('cal_end_utc'),   'UTC', $edit_tz, 'H:i:s');
+        $e_end_date = _calendar_add_days($occurrence_date, _calendar_days_between($e_date, $e_end_date));
+        $e_date     = $occurrence_date;
     }
 } else {
     $e_date  = (isset($_GET['d']) && preg_match('/^\d{4}-\d{2}-\d{2}$/', $_GET['d'])) ? $_GET['d'] : '';
+    $e_end_date = $e_date;
     $e_start = '';
     $e_end   = '';
 }
@@ -108,13 +103,6 @@ foreach ([$e_start, $e_end] as $t) {
     }
 }
 ksort($time_options);
-
-// The form has one date; an entry that ends on a later day says so.
-$days_later = $is_edit ? _calendar_days_kept($display_entry, false) : 0;
-$date_help  = ($days_later > 0 && strtotime($e_date) !== false)
-    ? 'Ends ' . $days_later . ($days_later === 1 ? ' day' : ' days') . ' later, on '
-        . date('D, M j', strtotime($e_date . ' +' . $days_later . ' days')) . '. A new date keeps that length.'
-    : '';
 
 // The month the grid opens on: the entry being edited, else ?m (where a save,
 // delete or cancel sends the reader back to), else today.
@@ -287,7 +275,9 @@ $formwriter->dropinput('entry_calendar', 'Calendar', [
     'options' => $entry_calendars,
     'value'   => $posted ? (string)($_POST['entry_calendar'] ?? '') : (string)$entry_calendar,
 ]);
-$formwriter->dateinput('entry_date', 'Date', ['value' => $e_date, 'helptext' => $date_help]);
+// A new start date moves the end date along (assets/js/calendar-page.js).
+$formwriter->dateinput('entry_date', 'Start date', ['value' => $e_date]);
+$formwriter->dateinput('entry_end_date', 'End date', ['value' => $e_end_date]);
 $formwriter->checkboxinput('entry_all_day', 'All day', [
     'value' => $posted ? !empty($_POST['entry_all_day']) : ($is_edit ? (bool)$display_entry->get('cal_all_day') : false),
     'visibility_rules' => [
@@ -295,8 +285,8 @@ $formwriter->checkboxinput('entry_all_day', 'All day', [
         'unchecked' => ['show' => ['entry_start', 'entry_end', 'entry_timezone']],
     ],
 ]);
-$formwriter->dropinput('entry_start', 'Start', ['options' => $time_options, 'value' => $e_start]);
-$formwriter->dropinput('entry_end',   'End',   ['options' => $time_options, 'value' => $e_end]);
+$formwriter->dropinput('entry_start', 'Start time', ['options' => $time_options, 'value' => $e_start]);
+$formwriter->dropinput('entry_end',   'End time',   ['options' => $time_options, 'value' => $e_end]);
 // The zone the times above are in. Defaults to the viewer's own; an entry
 // made for a call in another city is entered in that city's zone and the
 // calendar shows it at the viewer's local time.
@@ -454,7 +444,7 @@ $formwriter->dropinput('entry_reminder', 'Reminder', [
                     'count' => ['show' => ['rec_count'], 'hide' => ['rec_end_date']],
                 ],
             ]);
-            $formwriter->dateinput('rec_end_date', 'End date', ['value' => $cur_rec_end ?: '']);
+            $formwriter->dateinput('rec_end_date', 'Repeat until', ['value' => $cur_rec_end ?: '']);
             $formwriter->numberinput('rec_count', 'Number of occurrences', ['value' => $rec_count_val, 'min' => 1, 'max' => 999]);
             ?>
         </div><!-- #rec_section -->
@@ -544,7 +534,14 @@ $popwriter->hiddeninput('entry_id', '', ['value' => '', 'id' => 'pop_entry_id'])
     <div class="cal-popup-body">
 <?php
 $popwriter->textinput('entry_title', 'Title', ['placeholder' => 'Add title', 'id' => 'pop_entry_title']);
-$popwriter->dateinput('entry_date', 'Date', ['id' => 'pop_entry_date']);
+?>
+        <div class="cal-pop-time-row">
+<?php
+$popwriter->dateinput('entry_date', 'Start date', ['id' => 'pop_entry_date']);
+$popwriter->dateinput('entry_end_date', 'End date', ['id' => 'pop_entry_end_date']);
+?>
+        </div>
+<?php
 $popwriter->checkboxinput('entry_all_day', 'All day', ['value' => true, 'id' => 'pop_entry_all_day']);
 ?>
         <div class="cal-pop-times" id="cal-pop-times">

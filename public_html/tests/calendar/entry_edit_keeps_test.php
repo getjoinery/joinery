@@ -9,8 +9,9 @@
  * What an edit of a calendar entry keeps. An edit of every occurrence keeps
  * the day the series started, and a moved date moves the series, its days, its
  * end and its skipped dates by the same number of days. An entry over several
- * days, or past midnight, keeps its length whichever occurrences are edited,
- * and the form's time lists hold the times the entry has; the page of a new
+ * days, or past midnight, keeps its length whichever occurrences are edited
+ * when the save names no end date, and has the one it names when it does. The
+ * form and the calendar_entry action give the day it ends on. The form's time lists hold the times the entry has; the page of a new
  * entry says which date and person it is for. Deleting a series, or
  * the rest of one, takes the occurrences edited on their own with it. A series
  * that moves to another calendar takes them along, but not one that had been put
@@ -25,6 +26,7 @@ require_once(PathHelper::getIncludePath('data/entries_class.php'));
 require_once(PathHelper::getIncludePath('data/entry_exceptions_class.php'));
 require_once(PathHelper::getIncludePath('logic/calendar_logic.php'));
 require_once(PathHelper::getIncludePath('logic/calendar_entry_save_logic.php'));
+require_once(PathHelper::getIncludePath('logic/calendar_entry_logic.php'));
 
 $user = make_user('calkeeps');
 $user->set('usr_timezone', 'America/New_York');
@@ -167,6 +169,37 @@ foreach (array('this', 'future', 'all') as $scope) {
 	check(!$r->error && span($saved) === $want, "$scope: the night shift ends the next morning", $r->error . ' ' . span($saved));
 }
 
+section('A save that names an end date');
+$trip = entry(array('date' => '2031-05-05', 'end_date' => '2031-05-07', 'all_day' => true));
+check(span($trip) === '2031-05-05 00:00 to 2031-05-08 00:00', 'three days, all day', span($trip));
+edit($trip, array('date' => '2031-05-05', 'end_date' => '2031-05-09', 'all_day' => true));
+check(span($trip) === '2031-05-05 00:00 to 2031-05-10 00:00', 'made longer', span($trip));
+edit($trip, array('date' => '2031-05-06', 'end_date' => '2031-05-06', 'all_day' => true));
+check(span($trip) === '2031-05-06 00:00 to 2031-05-07 00:00', 'made one day', span($trip));
+edit($trip, array('date' => '2031-05-06', 'end_date' => '2031-05-07', 'start_time' => '20:00', 'end_time' => '23:00'));
+check(span($trip) === '2031-05-06 20:00 to 2031-05-07 23:00', 'given times and a second day, it lasts over a day', span($trip));
+edit($trip, array('date' => '2031-05-06', 'end_date' => null, 'start_time' => '20:00', 'end_time' => '21:00'));
+check(span($trip) === '2031-05-06 20:00 to 2031-05-07 21:00', 'an end date of null is none named', span($trip));
+$days_shown = function (CalendarEntry $e): string {
+	$shown = calendar_entry_logic(array('entry_id' => $e->key))->data['entry'];
+	return $shown['date'] . ' ' . $shown['start_time'] . ' to ' . $shown['end_date'] . ' ' . $shown['end_time'];
+};
+check($days_shown($trip) === '2031-05-06 20:00:00 to 2031-05-07 21:00:00', 'calendar_entry gives the day it ends on', $days_shown($trip));
+edit($trip, array('date' => '2031-05-06', 'end_date' => '2031-05-08', 'all_day' => true));
+check($days_shown($trip) === '2031-05-06 00:00:00 to 2031-05-08 00:00:00', 'and the last day of an all-day one', $days_shown($trip));
+$weekly_on = array('ends' => 'never') + $until;
+foreach (array('this' => '2031-07-15 00:00 to 2031-07-18 00:00', 'future' => '2031-07-15 00:00 to 2031-07-18 00:00', 'all' => '2031-07-08 00:00 to 2031-07-11 00:00') as $scope => $want) {
+	$weekend = entry(array('date' => '2031-07-07', 'end_date' => '2031-07-08', 'all_day' => true, 'recurrence' => $mondays));
+	$r = edit($weekend, array('date' => '2031-07-15', 'end_date' => '2031-07-17', 'occurrence_date' => '2031-07-14', 'scope' => $scope, 'all_day' => true, 'recurrence' => $weekly_on));
+	$saved = $scope === 'all' ? $weekend : newest();
+	check(!$r->error && span($saved) === $want, "$scope: a day later and a day longer", $r->error . ' ' . span($saved));
+}
+$r = edit($weekend, array('date' => '2031-07-15', 'end_date' => '2033-07-15', 'occurrence_date' => '2031-07-15', 'scope' => 'this', 'all_day' => true, 'recurrence' => $weekly_on));
+check(!$r->error && span(newest()) === '2031-07-15 00:00 to 2033-07-16 00:00', 'one occurrence on its own may be longer than a year', $r->error . ' ' . span(newest()));
+$n = count(mine());
+$r = edit($weekend, array('date' => '2031-07-22', 'end_date' => '2033-07-22', 'occurrence_date' => '2031-07-22', 'scope' => 'future', 'all_day' => true, 'recurrence' => $weekly_on));
+check($r->error === 'A repeating entry can last a year at most.' && count(mine()) === $n && span($weekend) === '2031-07-08 00:00 to 2031-07-11 00:00', 'the rest of a series may not, and nothing changes', $r->error . ' ' . span($weekend));
+
 section('Deleting takes the occurrences edited on their own with it');
 /** A series of six Mondays from January 6, with the 13th and the 27th edited on their own. */
 function edited_series(array $repeat): array {
@@ -262,6 +295,17 @@ $new = form_page(array('d' => '2031-08-04'));
 check(($page_data($new)['new_entry_date'] ?? null) === '2031-08-04' && ($page_data($new)['viewer'] ?? null) === (int)$user->key,
 	'that of a new entry names its date and who is asking', json_encode($page_data($new)));
 check(strpos($new, 'id="cal-popup-status"') !== false, 'the view popover has a line for a cancelled or tentative entry');
-check(strpos($html, 'Ends 1 day later, on Tue, Aug 5. A new date keeps that length.') !== false, 'an entry that ends on a later day says so');
+/** The start and end date a page's full form shows. */
+$dates_in = function (string $html): string {
+	$out = array();
+	foreach (array('entry_date', 'entry_end_date') as $name) {
+		$out[] = preg_match('~<input[^>]*name="' . $name . '"[^>]*>~', $html, $tag) && preg_match('~ value="([^"]*)"~', $tag[0], $m) ? $m[1] : 'none';
+	}
+	return implode(' to ', $out);
+};
+check($dates_in($new) === '2031-08-04 to 2031-08-04', 'a new entry ends on the day it starts', $dates_in($new));
+check($dates_in(form_page(array('edit_entry' => $trip->key))) === '2031-05-06 to 2031-05-08', 'an all-day entry shows its last day', $dates_in(form_page(array('edit_entry' => $trip->key))));
+$third = form_page(array('parent_id' => $weekend->key, 'occurrence_date' => '2031-07-29'));
+check($dates_in($third) === '2031-07-29 to 2031-07-31', 'one occurrence its own two dates, not those of the first', $dates_in($third));
 
 harness_finish();

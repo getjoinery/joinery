@@ -43,6 +43,21 @@ ok('toArray exposes start/end/color/source_key', $arr['start'] === '2026-07-01 1
 ok('an item is confirmed unless its source says otherwise, and the feed says which', ($arr['status'] ?? null) === 'confirmed'
     && ((new CalendarItem(['start_utc' => '2026-07-01 14:00:00', 'end_utc' => '2026-07-01 15:00:00', 'status' => 'cancelled']))->toArray()['status'] ?? null) === 'cancelled');
 
+section('Which days an item is on');
+$days = function (string $start, ?string $end, string $viewer, bool $all_day = false, ?string $zone = null): string {
+    return implode(' ', (new CalendarItem(['start_utc' => $start, 'end_utc' => $end, 'all_day' => $all_day, 'timezone' => $zone]))->days($viewer));
+};
+ok('a timed item, in the viewer\'s zone', $days('2026-07-01 02:00:00', '2026-07-01 05:00:00', 'America/New_York') === '2026-06-30 2026-07-01'
+    && $days('2026-07-01 02:00:00', '2026-07-01 05:00:00', 'Europe/Berlin') === '2026-07-01 2026-07-01');
+ok('one that ends at midnight is not on the day after', $days('2026-07-01 20:00:00', '2026-07-02 04:00:00', 'America/New_York') === '2026-07-01 2026-07-01');
+foreach (['America/Los_Angeles', 'America/New_York', 'Asia/Tokyo'] as $viewer) {
+    ok("an all-day January 12 of New York is that day in $viewer", $days('2027-01-12 05:00:00', '2027-01-13 05:00:00', $viewer, true, 'America/New_York') === '2027-01-12 2027-01-12');
+}
+ok('over the day the clocks go forward too', $days('2027-03-13 05:00:00', '2027-03-15 04:00:00', 'America/New_York', true, 'America/New_York') === '2027-03-13 2027-03-14');
+ok('with no zone it is read in the viewer\'s', $days('2027-01-12 05:00:00', '2027-01-13 05:00:00', 'America/New_York', true) === '2027-01-12 2027-01-12');
+ok('one that ends when it starts, before it, or never is on the day it starts', $days('2026-07-01 00:00:00', '2026-07-01 00:00:00', 'UTC') === '2026-07-01 2026-07-01'
+    && $days('2026-07-02 00:00:00', '2026-07-01 00:00:00', 'UTC') === '2026-07-02 2026-07-02' && $days('2026-07-01 09:00:00', null, 'UTC') === '2026-07-01 2026-07-01');
+
 section('1.2 / projection boundary: visibility stripping');
 $busy = $item->atVisibility(CalendarItem::VIS_BUSY);
 ok('busy copy drops the title', $busy->title === null);

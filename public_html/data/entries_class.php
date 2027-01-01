@@ -26,6 +26,7 @@ class CalendarEntryException extends SystemBaseException {}
  * quick-create popover, the API save and an approved AI proposal all work
  * with the window closed. Editing sealed content needs the window.
  *
+ * @version 1.8 - isDay(): the days an entry can be on, asked by everything that writes one
  * @version 1.7 - every entry is saved onto one of its owner's calendars, the default when none is named
  * @version 1.6 - a time zone nobody knows is refused
  * @version 1.5 - an entry's own words are marked for the AI as somebody else's
@@ -250,6 +251,16 @@ class CalendarEntry extends SystemBase {
 				'locked'   => true,
 			);
 		}
+	}
+
+	/**
+	 * Is this (Y-m-d) a day an entry can be on? February 31 is not. Nor is one
+	 * after the year 9998: times are kept and compared as text with a year of four
+	 * digits, and the day after the last one has to fit too, in every zone.
+	 */
+	public static function isDay(string $date): bool {
+		return preg_match('/^([1-9]\d{3})-(\d{2})-(\d{2})$/D', $date, $m)
+			&& (int)$m[1] <= 9998 && checkdate((int)$m[2], (int)$m[3], (int)$m[1]);
 	}
 
 	/**

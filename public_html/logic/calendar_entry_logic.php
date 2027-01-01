@@ -3,8 +3,8 @@
  * API action: calendar_entry — one native calendar entry, shaped for an editor.
  *
  * POST /api/v1/action/calendar_entry (session key). Params: entry_id.
- * Returns the entry's wall-clock fields (date, start/end times, timezone),
- * flags, and recurrence settings. For a recurring parent the caller supplies
+ * Returns the entry's wall-clock fields (date, end_date, start/end times,
+ * timezone; the end_date of an all-day entry is its last day), flags, and recurrence settings. For a recurring parent the caller supplies
  * its own occurrence_date context (from the feed item) when editing a single
  * occurrence — the stored fields returned here are the series values.
  *
@@ -12,7 +12,8 @@
  * `locked: true` with its times and no content; the editor runs the unlock
  * and asks again.
  *
- * @version 1.3.0
+ * @version 1.4.0
+ * @changelog 1.4.0 - end_date: the day the entry ends on
  * @changelog 1.3.0 - calendar_id: the calendar the entry is on
  * @changelog 1.2.0 - locked: a sealed entry read with the window closed
  * @changelog 1.1.0 - location, link, notes in the payload
@@ -24,6 +25,7 @@ function calendar_entry_logic(array $input): LogicResult {
 	require_once(PathHelper::getIncludePath('includes/LogicResult.php'));
 	require_once(PathHelper::getIncludePath('includes/LibraryFunctions.php'));
 	require_once(PathHelper::getIncludePath('data/entries_class.php'));
+	require_once(PathHelper::getIncludePath('logic/calendar_logic.php')); // _calendar_form_times()
 
 	$session = SessionControl::get_instance();
 	if (!$session->get_user_id()) {
@@ -45,21 +47,10 @@ function calendar_entry_logic(array $input): LogicResult {
 		return LogicResult::error('Entry not found.');
 	}
 
-	// Wall-clock values in the entry's own timezone (what an editor pre-fills);
-	// fall back to converting the UTC instants into the viewer's timezone for
-	// rows predating local storage.
+	// Wall-clock values in the entry's own timezone (what an editor pre-fills),
+	// or the viewer's for an old row without one.
 	$tz = $entry->get('cal_timezone') ?: $session->get_timezone();
-	$ls = $entry->get('cal_start_local');
-	$le = $entry->get('cal_end_local');
-	if ($ls) {
-		$date    = substr($ls, 0, 10);
-		$start_t = substr($ls, 11, 8);
-		$end_t   = $le ? substr($le, 11, 8) : '';
-	} else {
-		$date    = LibraryFunctions::convert_time($entry->get('cal_start_utc'), 'UTC', $tz, 'Y-m-d');
-		$start_t = LibraryFunctions::convert_time($entry->get('cal_start_utc'), 'UTC', $tz, 'H:i:s');
-		$end_t   = LibraryFunctions::convert_time($entry->get('cal_end_utc'),   'UTC', $tz, 'H:i:s');
-	}
+	$times = _calendar_form_times($entry, $tz);
 
 	$is_recurring = $entry->is_recurring_parent();
 	$content = $entry->content();
@@ -71,9 +62,10 @@ function calendar_entry_logic(array $input): LogicResult {
 			'entry_id'               => (int)$entry->key,
 			'locked'                 => $content['locked'],
 			'title'                  => $content['locked'] ? '' : (string)($content['title'] ?: ''),
-			'date'                   => $date,
-			'start_time'             => $start_t,
-			'end_time'               => $end_t,
+			'date'                   => $times['date'],
+			'end_date'               => $times['end_date'],
+			'start_time'             => $times['start_time'],
+			'end_time'               => $times['end_time'],
 			'timezone'               => $tz,
 			'calendar_id'            => $calendar ? (int)$calendar->key : null,
 			'all_day'                => (bool)$entry->get('cal_all_day'),

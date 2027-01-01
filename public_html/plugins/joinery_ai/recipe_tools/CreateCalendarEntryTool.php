@@ -21,6 +21,7 @@ require_once(PathHelper::getIncludePath('includes/LibraryFunctions.php'));
  * The subject is always the acting user. Nothing in the input can aim the
  * entry at anyone else's calendar.
  *
+ * @version 1.6 - last_day: an all-day entry over several days, on the card too
  * @version 1.5 - a time zone by an old name is taken, not swapped for the owner's
  * @version 1.4 - proposalFields(): the card as labelled fields; the whole
  *   note behind a 'more', the link on one line the owner can expand
@@ -98,14 +99,15 @@ class CreateCalendarEntryTool implements RecipeToolInterface, QueueableToolInter
     /**
      * "Mon, Sep 14 · 1:30–2:00 PM EDT (12:30–1:00 PM CDT)". The year appears
      * only when it is not this year; a multi-day span states both ends in
-     * full; an all-day entry says so instead of a clock time.
+     * full; an all-day entry says so instead of a clock time, after its first
+     * and, when there is one, its last day.
      */
     private static function whenLine(array $input, ?int $owner_id): string {
         $start = trim((string)($input['start_local'] ?? ''));
         $end   = trim((string)($input['end_local'] ?? ''));
         $known_tz = LibraryFunctions::time_zone_name($input['timezone'] ?? '');
         $event_tz = $known_tz ?: trim((string)($input['timezone'] ?? ''));
-        if (!preg_match('/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/', $start)) {
+        if (!CalendarEntryImporter::isTime($start)) {
             // Malformed input still renders literally — the card never hides
             // what would be attempted.
             return 'When: ' . ($start === '' ? '(empty)' : ProposedActionFacts::revealed($start))
@@ -113,9 +115,19 @@ class CreateCalendarEntryTool implements RecipeToolInterface, QueueableToolInter
         }
         if ($known_tz === '') $event_tz = self::ownerTimezone($owner_id);
         if (!empty($input['all_day'])) {
-            return self::dayLabel($start, $event_tz, $event_tz) . ' · all day';
+            $days = self::dayLabel($start, $event_tz, $event_tz);
+            try {
+                $last = CalendarEntryImporter::lastDay($start, $input['last_day'] ?? null);
+                if ($last !== substr($start, 0, 10)) {
+                    $days .= ' – ' . self::dayLabel($last . ' 00:00:00', $event_tz, $event_tz);
+                }
+            } catch (InvalidArgumentException $e) {
+                // Refused when approved; shown as it was written.
+                $days .= ' – ' . ProposedActionFacts::revealed(trim((string)$input['last_day']));
+            }
+            return $days . ' · all day';
         }
-        if (!preg_match('/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/', $end)) $end = '';
+        if (!CalendarEntryImporter::isTime($end)) $end = '';
 
         $owner_tz = self::ownerTimezone($owner_id);
         $line = self::spanLabel($start, $end, $event_tz, $owner_tz);
@@ -245,9 +257,10 @@ class CreateCalendarEntryTool implements RecipeToolInterface, QueueableToolInter
             'properties' => [
                 'title'       => ['type' => 'string', 'description' => 'Event title (max 255 chars).'],
                 'start_local' => ['type' => 'string', 'description' => 'Start, Y-m-d H:i:s wall clock.'],
-                'end_local'   => ['type' => 'string', 'description' => 'End, Y-m-d H:i:s wall clock. Defaults to one hour after the start.'],
+                'end_local'   => ['type' => 'string', 'description' => 'End of a timed entry, Y-m-d H:i:s wall clock. Defaults to one hour after the start.'],
                 'timezone'    => ['type' => 'string', 'description' => 'IANA timezone (e.g. America/New_York). Defaults to the owner\'s.'],
-                'all_day'     => ['type' => 'boolean', 'description' => 'True for a date with no time (a deadline, a due date).'],
+                'all_day'     => ['type' => 'boolean', 'description' => 'True for a date with no time (a deadline, a due date) or whole days (a trip, a conference).'],
+                'last_day'    => ['type' => 'string', 'description' => 'The last day of an all-day entry over several days, Y-m-d; omit it for one day. In an .ics file, and in cal_end_local, the end of an all-day event is the day AFTER its last day.'],
                 'location'    => ['type' => 'string', 'description' => 'Where it is, as stated (room, address, venue, "Zoom"). Max 255 chars.'],
                 'link'        => ['type' => 'string', 'description' => 'The one http(s) URL that gets the owner in (join, tickets, confirmation), copied exactly.'],
                 'notes'       => ['type' => 'string', 'description' => 'Plain-text facts the owner will need (confirmation number, dial-in, what to bring).'],
@@ -265,7 +278,7 @@ class CreateCalendarEntryTool implements RecipeToolInterface, QueueableToolInter
         if ($tz === '') {
             $tz = $ctx->ownerTimezone();
         }
-        if ($end_local === null && !$all_day && $start_local !== '') {
+        if ($end_local === null && !$all_day && CalendarEntryImporter::isTime($start_local)) {
             $end_local = LibraryFunctions::time_shift($start_local, '1 hour', 'Y-m-d H:i:s');
         }
 
@@ -282,6 +295,7 @@ class CreateCalendarEntryTool implements RecipeToolInterface, QueueableToolInter
             'end_local'   => $end_local,
             'timezone'    => $tz,
             'all_day'     => $all_day,
+            'last_day'    => $input['last_day'] ?? null,
             'source'      => $source_ref !== null ? 'email' : 'assistant',
             'source_ref'  => $source_ref,
         ];

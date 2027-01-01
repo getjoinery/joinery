@@ -25,7 +25,7 @@ function create_calendar_entry_logic(array $input): LogicResult {
     $timezone    = (string)($input['timezone'] ?? '');
     $all_day     = !empty($input['all_day']);
 
-    if (($end_local === null || $end_local === '') && $start_local !== '') {
+    if (($end_local === null || $end_local === '') && CalendarEntryImporter::isTime($start_local)) {
         $end_local = LibraryFunctions::time_shift($start_local, '1 hour', 'Y-m-d H:i:s');
     }
 
@@ -36,6 +36,7 @@ function create_calendar_entry_logic(array $input): LogicResult {
             'end_local'   => $end_local,
             'timezone'    => $timezone,
             'all_day'     => $all_day,
+            'last_day'    => $input['last_day'] ?? null,
             'source'      => 'assistant',
             'source_ref'  => null,
         ]);
@@ -61,9 +62,10 @@ function create_calendar_entry_logic_descriptor(): array {
         'input'            => [
             'title'       => ['type' => 'string', 'required' => true,  'max_length' => 255, 'label' => 'Title'],
             'start_local' => ['type' => 'string', 'required' => true,  'label' => 'Start (Y-m-d H:i:s, wall clock)'],
-            'end_local'   => ['type' => 'string', 'required' => false, 'label' => 'End (Y-m-d H:i:s, wall clock; default 1 hour after start)'],
+            'end_local'   => ['type' => 'string', 'required' => false, 'label' => 'End of a timed entry (Y-m-d H:i:s, wall clock; default 1 hour after start)'],
             'timezone'    => ['type' => 'string', 'required' => true,  'label' => 'IANA timezone (e.g. America/New_York)'],
-            'all_day'     => ['type' => 'bool',   'required' => false, 'label' => 'All-day entry'],
+            'all_day'     => ['type' => 'bool',   'required' => false, 'label' => 'True for a date with no time (a deadline, a due date) or whole days (a trip, a conference).'],
+            'last_day'    => ['type' => 'string', 'required' => false, 'label' => 'Last day of an all-day entry over several days (Y-m-d); omit it for one day. In an .ics file, and in cal_end_local, the end of an all-day event is the day AFTER its last day.'],
         ],
     ];
 }

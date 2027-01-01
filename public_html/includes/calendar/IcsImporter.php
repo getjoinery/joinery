@@ -21,6 +21,7 @@
  * setup wizard): the upload's checks, which calendar it goes into, then the three
  * stages.
  *
+ * @version 1.8 - an all-day event with a DURATION ends at a midnight, also where the clocks change; an event that ends after the year 9999 is refused
  * @version 1.7 - an import goes into a calendar the member picks, or a new one, and can move
  *   the entries already here into it; the file's own name is read; an event id over 255
  *   characters is recognised when the file comes again
@@ -693,6 +694,11 @@ class IcsImporter {
 			$summary['failed'][] = ['uid' => $uid, 'reason' => 'Could not read the event start/end time.'];
 			return null;
 		}
+		// Times are compared as text: an entry that ends in the year 10000 would be on no day.
+		if (strlen($map['end_utc']) > 19) {
+			$summary['failed'][] = ['uid' => $uid, 'reason' => 'The event ends after the year 9999.'];
+			return null;
+		}
 		if (!empty($map['warning'])) { $summary['warnings'][] = $map['warning']; }
 
 		$entry = new CalendarEntry(NULL);
@@ -814,7 +820,11 @@ class IcsImporter {
 
 		if ($end_utc === null && isset($props['DURATION'])) {
 			$secs = self::_durationToSeconds($props['DURATION']['value']);
-			if ($secs !== null) {
+			if ($secs !== null && $all_day) {
+				// Counted in dates: a day is not 86400 seconds where the clocks change.
+				$end_local = LibraryFunctions::time_shift($start_local, self::wholeDays($secs) . ' days', 'Y-m-d H:i:s');
+				$end_utc   = LibraryFunctions::convert_time($end_local, $user_tz, 'UTC', 'Y-m-d H:i:s');
+			} elseif ($secs !== null) {
 				$end_utc   = LibraryFunctions::time_shift($start_utc, $secs . ' seconds', 'Y-m-d H:i:s');
 				$end_local = LibraryFunctions::convert_time($end_utc, 'UTC', $tz_store, 'Y-m-d H:i:s');
 			}
@@ -881,6 +891,11 @@ class IcsImporter {
 		      + (int)($m[5] ?? 0) * 60
 		      + (int)($m[6] ?? 0);
 		return $sign * $secs;
+	}
+
+	/** How many days an all-day event of this length is on: rounded up, at least one. */
+	public static function wholeDays(int $seconds): int {
+		return max(1, (int)ceil($seconds / 86400));
 	}
 
 	/** Parse an RRULE value string into an uppercase-keyed assoc. */

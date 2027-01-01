@@ -1,6 +1,6 @@
 {
     "name": "Joinery AI",
-    "version": "0.9.59",
+    "version": "0.9.60",
     "security_fixes": {
         "0.9.59": "The page that adds a computer no longer takes its name from the address it was opened with, says what an added computer is sent, and the admin gets a mail when one is added.",
         "0.9.52": "Giving another person's recipe a new owner, or sending its results to another address, is asked about first, written down and told to that person, and the runs so far stay with whom they ran for.",

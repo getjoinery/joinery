@@ -5861,7 +5861,9 @@ whitespace-collapsed and capped at 120 characters), plus, for file-backed
 parts only, readable text — a `text/plain` body (collapsed, capped at 2000
 characters per part) or a `text/calendar`/`.ics` invite parsed with
 `IcsImporter::parse()` and rendered as a deterministic `ICS EVENT:` block
-(title, start with its timezone, end, location, organizer). All attachment
+(title, start with its timezone, end, location, organizer). For an invite of
+whole days the block says `last day:` where others say `end:`, with the last day
+the event is still on. All attachment
 text combined is capped at 4000 characters, with the same
 `[truncated, N characters total]` marker style `EmailSecurityDigest` uses. A
 section-pointer or IMAP (`remote`) part gets its metadata line only — no
@@ -5937,7 +5939,7 @@ digest, its own `aip_recipe_item_log` row) reads for a real, dated event
 and puts it on the recipe owner's calendar — see
 `plugins/joinery_ai/docs/overview.md` § Calendar access. When the digest's
 ATTACHMENTS section carries an ICS EVENT block (an invite attached to the
-email), that job takes the invite's own title/start/end/timezone as
+email), that job takes the invite's own title/start/end/last day/timezone as
 authoritative instead of inferring them from prose.
 
 ## Filters

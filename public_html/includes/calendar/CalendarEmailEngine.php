@@ -29,6 +29,7 @@ require_once(PathHelper::getIncludePath('data/users_class.php'));
  * session-gated compose transport is structurally unavailable — never route
  * these through resolveOutboundTransport().
  *
+ * @version 1.5 - a summary lists an item under each of its days; a reminder's end has its date when it is on another day
  * @version 1.4 - an entry's title, and the summary's locations, are escaped in the mail's body; the subject keeps the plain title
  * @version 1.3 - a sealed entry (Private calendar) reminds with its time only and lists in a
  *                summary as "Private entry": cron holds no window, so nothing is decrypted
@@ -235,6 +236,8 @@ class CalendarEmailEngine {
 	public function reminderVars(CalendarEntry $entry, string $start_utc, string $end_utc, User $user): array {
 		$tz = $entry->get('cal_timezone') ?: ($user->get('usr_timezone') ?: 'UTC');
 		$sealed = $entry->rowIsSealed();
+		$full = 'l, M j, Y g:i A T';
+		$same_day = LibraryFunctions::convert_time($start_utc, 'UTC', $tz, 'Y-m-d') === LibraryFunctions::convert_time($end_utc, 'UTC', $tz, 'Y-m-d');
 		return [
 			'recipient'     => $user->export_as_array(),
 			// Title and details are escaped HERE: the template renderer
@@ -248,8 +251,8 @@ class CalendarEmailEngine {
 			'location'      => $sealed ? '' : htmlspecialchars((string)$entry->get('cal_location'), ENT_QUOTES, 'UTF-8'),
 			'link'          => $sealed ? '' : htmlspecialchars((string)$entry->get('cal_link'), ENT_QUOTES, 'UTF-8'),
 			'notes'         => $sealed ? '' : htmlspecialchars((string)$entry->get('cal_notes'), ENT_QUOTES, 'UTF-8'),
-			'start_display' => LibraryFunctions::convert_time($start_utc, 'UTC', $tz, 'l, M j, Y g:i A T'),
-			'end_display'   => LibraryFunctions::convert_time($end_utc, 'UTC', $tz, 'g:i A T'),
+			'start_display' => LibraryFunctions::convert_time($start_utc, 'UTC', $tz, $full),
+			'end_display'   => LibraryFunctions::convert_time($end_utc, 'UTC', $tz, $same_day ? 'g:i A T' : $full),
 			'start_short'   => LibraryFunctions::convert_time($start_utc, 'UTC', $tz, 'g:i A'),
 			'calendar_url'  => $this->baseUrl() . '/profile/calendar',
 			'settings_url'  => $this->baseUrl() . '/profile/calendar_settings',
@@ -315,7 +318,8 @@ class CalendarEmailEngine {
 	 * Template vars for a summary covering the local period starting at
 	 * $period_key, or NULL when the period holds nothing (no email for an
 	 * empty calendar). Items come from the full source aggregation — native
-	 * entries, events, bookings — exactly what the calendar page shows.
+	 * entries, events, bookings — exactly what the calendar page shows. One
+	 * over several days is listed under each of them that is in the period.
 	 */
 	public function summaryVars(User $user, string $kind, string $period_key, string $tz): ?array {
 		$days_span = ($kind === CalendarEmail::KIND_SUMMARY_WEEKLY) ? 7 : 1;
@@ -329,24 +333,17 @@ class CalendarEmailEngine {
 		$items = array_filter($items, function ($item) {
 			return $item->status !== 'cancelled';
 		});
-		if (empty($items)) {
-			return NULL;
-		}
 		usort($items, function ($a, $b) {
 			return strcmp($a->start_utc, $b->start_utc);
 		});
 
 		// Group into per-day line lists, everything formatted in the user's zone.
+		$last_of_period = date('Y-m-d', strtotime($period_key . ' +' . ($days_span - 1) . ' days'));
 		$by_day = [];
 		foreach ($items as $item) {
-			$day = LibraryFunctions::convert_time($item->start_utc, 'UTC', $tz, 'Y-m-d');
-			$when = $item->all_day
-				? 'All day'
-				: LibraryFunctions::convert_time($item->start_utc, 'UTC', $tz, 'g:i A')
-					. ' – ' . LibraryFunctions::convert_time($item->end_utc, 'UTC', $tz, 'g:i A');
 			// A locked item is a sealed entry this pass cannot open (cron has no
 			// window): its time is real, its name is not for an email to carry.
-			$line = $when . ' — ' . ($item->locked ? self::PRIVATE_LABEL
+			$line = ' — ' . ($item->locked ? self::PRIVATE_LABEL
 				: ($item->title !== null && $item->title !== '' ? $item->title : 'Busy'));
 			if (!$item->locked && $item->location !== null && $item->location !== '') {
 				$line .= ' @ ' . $item->location;
@@ -359,9 +356,18 @@ class CalendarEmailEngine {
 			} elseif ($item->type === CalendarItem::TYPE_BOOKING) {
 				$line .= ' · booking';
 			}
-			// Escaped here, as in reminderVars(): the template puts the line in as it is.
-			$by_day[$day][] = ['text' => htmlspecialchars($line, ENT_QUOTES, 'UTF-8')];
+			$span = $item->days($tz);
+			for ($day = max($span[0], $period_key); $day <= min($span[1], $last_of_period); $day = date('Y-m-d', strtotime($day . ' +1 day'))) {
+				// Escaped here, as in reminderVars(): the template puts the line in as it is.
+				$by_day[$day][] = ['text' => htmlspecialchars($this->timeOn($item, $span, $day, $tz) . $line, ENT_QUOTES, 'UTF-8')];
+			}
 		}
+		// Asked after the days are known: an all-day item from another zone can be
+		// fetched for the period without being on one of its days.
+		if (!$by_day) {
+			return NULL;
+		}
+		ksort($by_day);
 
 		$days = [];
 		foreach ($by_day as $day => $lines) {
@@ -385,6 +391,19 @@ class CalendarEmailEngine {
 			'calendar_url' => $this->baseUrl() . '/profile/calendar',
 			'settings_url' => $this->baseUrl() . '/profile/calendar_settings',
 		];
+	}
+
+	/** The time a summary gives for an item on one of its days; $span is its first and last day. */
+	private function timeOn(CalendarItem $item, array $span, string $day, string $tz): string {
+		if ($item->all_day) {
+			return 'All day';
+		}
+		$start = LibraryFunctions::convert_time($item->start_utc, 'UTC', $tz, 'g:i A');
+		$end   = LibraryFunctions::convert_time($item->end_utc, 'UTC', $tz, 'g:i A');
+		if ($span[0] === $span[1]) {
+			return $start . ' – ' . $end;
+		}
+		return $day === $span[0] ? 'from ' . $start : ($day === $span[1] ? 'until ' . $end : 'All day');
 	}
 
 	// ─── Shared plumbing ────────────────────────────────────────────────────

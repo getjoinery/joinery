@@ -23,11 +23,14 @@
  *    entry lands tentative on the owner's calendar with email provenance;
  *  - an event that has already ended is never proposed, and a proposal
  *    expires when its event does;
+ *  - an all-day event over several days is proposed, shown and saved with its last
+ *    day, and expires after it; with no last_day it is one day, whatever end_local says;
  *  - declining writes nothing;
  *  - a proposal whose recipe is gone fails closed on approval.
  *
  * Run: php tests/run.php db --filter=schedule_job_proposal
  *
+ * @version 1.5 - whole days: last_day
  * @version 1.4 - its rows are named by harness_fixture_name(), so another run leaves them alone while this one lives
  * @version 1.3
  * @changelog 1.3 - location/link/notes on the proposal and card; the link gate
@@ -359,6 +362,61 @@ check(EmailScheduleJob::admittedLink('javascript:alert(1)', $digest) === null, '
 check(EmailScheduleJob::admittedLink('https://ok.example.com/ab', $digest) === null, 'a URL that merely extends a listed one is refused');
 check(EmailScheduleJob::admittedLink('', $digest) === null && EmailScheduleJob::admittedLink(null, $digest) === null, 'no link is no link');
 check(count($pending_for_recipe()) === 0, 'nothing is left pending after the details section');
+
+// =====================================================================
+section('an event over whole days has its last day');
+// =====================================================================
+
+$plus = function (int $days) { return gmdate('Y-m-d', time() + $days * 86400); };
+$day_name = function (string $day) { return date(substr($day, 0, 4) === gmdate('Y') ? 'D, M j' : 'D, M j, Y', strtotime($day)); };
+$whole = ['event_found' => true, 'title' => 'Conference', 'start_local' => $plus(21) . ' 00:00:00', 'timezone' => 'UTC', 'all_day' => true];
+foreach ([
+	'three days'                   => [['last_day' => $plus(23)], $plus(23), $day_name($plus(21)) . ' – ' . $day_name($plus(23)) . ' · all day'],
+	'an empty last_day'            => [['last_day' => ''], $plus(21), $day_name($plus(21)) . ' · all day'],
+	'only an end_local, the day after' => [['end_local' => $plus(22) . ' 00:00:00'], $plus(21), $day_name($plus(21)) . ' · all day'],
+	'an end_local before the start' => [['start_local' => $plus(21) . ' 09:00:00', 'end_local' => $plus(21) . ' 00:00:00'], $plus(21), $day_name($plus(21)) . ' · all day'],
+] as $label => [$more, $last, $line]) {
+	$said = $more + $whole;
+	$told = '';
+	try { $job->validateVerdict($said); } catch (InvalidArgumentException $e) { $told = $e->getMessage(); }
+	$id = $mk('Conference, ' . $label);
+	$job->recordVerdict((string)$id, $said, $recipe, 'test-model');
+	$pending = $pending_for_recipe();
+	$card = $pending ? ActionQueue::card($pending[0]) : ['facts' => []];
+	check($told === '' && count($pending) === 1 && ($card['facts'][1] ?? '') === $line, "$label: the card names the days", $told . ' ' . json_encode($card['facts'], JSON_UNESCAPED_UNICODE));
+	if (!$pending) { continue; }
+	ActionQueue::resolve((int)$pending[0]->key, $owner_uid, 'approve');
+	$saved = $entries_for((string)$id);
+	$got = $saved ? $saved[0]->get('cal_start_local') . ' to ' . $saved[0]->get('cal_end_local') : 'none';
+	check($got === $plus(21) . ' 00:00:00 to ' . gmdate('Y-m-d', strtotime($last . ' UTC') + 86400) . ' 00:00:00', "$label: and those are saved", $got);
+}
+$no_day = 'last_day must be a date in Y-m-d format, in the years 1000 to 9998.';
+foreach (['before the start' => [$plus(20), 'last_day must not be before the day of start_local.'], 'no date' => ['Thursday', $no_day],
+		'February 31' => [substr($plus(400), 0, 4) . '-02-31', $no_day], 'December 31, 9999' => ['9999-12-31', $no_day]] as $label => [$last, $want]) {
+	$told = '';
+	try { $job->validateVerdict(['last_day' => $last] + $whole); } catch (InvalidArgumentException $e) { $told = $e->getMessage(); }
+	check($told === $want, "a last day that is $label is refused", $told);
+}
+foreach (['month 13' => $plus(30), 'the year 9999' => '9999-12-31', '25 o\'clock' => $plus(30)] as $label => $day) {
+	$time = $label === 'month 13' ? substr($day, 0, 4) . '-13-01 09:00:00' : $day . ($label === 'the year 9999' ? ' 23:30:00' : ' 25:00:00');
+	foreach (['start_local' => ['start_local' => $time], 'end_local' => ['end_local' => $time]] as $field => $change) {
+		$timed = $change + ['start_local' => $plus(21) . ' 09:00:00', 'all_day' => false] + $whole;
+		$told = '';
+		try { $job->validateVerdict($timed); } catch (InvalidArgumentException $e) { $told = $e->getMessage(); }
+		check(strpos($told, $field . ' must be a real time') === 0, "$field with $label is refused before it is recorded", $told);
+		$done = (new CreateCalendarEntryTool())->execute($timed, new ApprovedActionContext($recipe, $owner_uid));
+		check(is_array($done) && !empty($done['is_error']), 'and by the tool, which answers', json_encode($done));
+	}
+}
+check(CreateCalendarEntryTool::name() && strpos((new CreateCalendarEntryTool())->renderProposedAction(['last_day' => 'Thursday'] + $whole, $owner_uid)[1], ' – Thursday · all day') !== false,
+	'and a card for one shows it as written');
+check(EmailScheduleJob::endsUtc('2030-03-01 00:00:00', null, 'America/New_York', true, '2030-03-03') === '2030-03-04 05:00:00', 'it ends when its last day does');
+$id = $mk('Under way');
+$job->recordVerdict((string)$id, ['start_local' => $plus(-1) . ' 00:00:00', 'last_day' => $plus(1)] + $whole, $recipe, 'test-model');
+$pending = $pending_for_recipe();
+check(count($pending) === 1 && substr((string)$pending[0]->get('aqa_expires_time'), 0, 19) === $plus(2) . ' 00:00:00', 'one that began yesterday is proposed, until its last day is over',
+	$pending ? (string)$pending[0]->get('aqa_expires_time') : 'none');
+if ($pending) { ActionQueue::resolve((int)$pending[0]->key, $owner_uid, 'decline'); }
 
 // =====================================================================
 section('a proposal whose recipe is gone fails closed');

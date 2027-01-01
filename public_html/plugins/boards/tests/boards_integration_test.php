@@ -70,6 +70,14 @@ foreach ($items as $item) { $by_title[$item->title] = $item; }
 check(isset($by_title['Timed card']) && !$by_title['Timed card']->all_day, 'a card with a due time is a timed item');
 check(isset($by_title['Timed card']) && $by_title['Timed card']->start_utc === $timed_utc, 'at its due time', (string)($by_title['Timed card']->start_utc ?? ''));
 check(isset($by_title['All-day card']) && $by_title['All-day card']->all_day, 'a due time at local midnight is an all-day item');
+$before = (string)$midnight_utc;
+foreach (array('2027-03-14' => '2027-03-15 04:00:00', '2027-11-07' => '2027-11-08 05:00:00', '2027-06-01' => '2027-06-02 04:00:00') as $day => $ends) {
+	BoardsCards::update(new BoardCard((int)$all_day->key, TRUE), $board, $owner, array('due' => boards_local_to_utc($day . ' 00:00:00', $tz)));
+	$on = null;
+	foreach ($source->getItems($subject, $day . ' 00:00:00', $ends, CalendarItem::VIS_DETAILS) as $item) { if ($item->title === 'All-day card') { $on = $item; } }
+	check($on && $on->end_utc === $ends && $on->days($tz) === array($day, $day), "due $day, it is on that day alone, also where the clocks change", $on ? $on->end_utc . ' ' . json_encode($on->days($tz)) : 'not there');
+}
+BoardsCards::update(new BoardCard((int)$all_day->key, TRUE), $board, $owner, array('due' => $before));
 check(!isset($by_title['Done card']), 'a done card is not on the calendar');
 check(!isset($by_title['Not on me']), 'nor a card the person is not on');
 check(isset($by_title['My step (First card)']), 'a checklist item assigned to the person is, named with its card');

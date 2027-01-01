@@ -55,9 +55,10 @@ class CalendarItem {
     // color, for the owner only: a stranger learns neither.
     public $calendar_id = null;
 
-    // The zone the entry was written in (IANA id; native entries only). The
+    // The zone the item was written in (IANA id; native entries and Boards). The
     // instants above are UTC regardless; this lets a viewer in another zone
-    // see "9:00 AM in Los Angeles" beside their own local rendering.
+    // see "9:00 AM in Los Angeles" beside their own local rendering, and says
+    // which days an all-day item is on (days()).
     public $timezone = null;
 
     // A native entry on a Private calendar whose owner's vault window is
@@ -93,6 +94,26 @@ class CalendarItem {
             return $this->color;
         }
         return self::TYPE_COLORS[$this->type] ?? self::TYPE_COLORS[self::TYPE_PERSONAL];
+    }
+
+    /**
+     * The first and the last day the item is on, [Y-m-d, Y-m-d]: the day it starts
+     * and the day of its last moment. The end itself does not count, so an item
+     * that ends at midnight is not on the day after.
+     *
+     * A timed item is read in the viewer's zone, an all-day one in its own: January
+     * 12 is January 12 wherever the viewer is. spanOf() in assets/js/calendar-grid.js is the
+     * same rule for the web grid.
+     */
+    public function days(string $viewer_tz): array {
+        $tz    = ($this->all_day && $this->timezone) ? $this->timezone : $viewer_tz;
+        $first = LibraryFunctions::convert_time($this->start_utc, 'UTC', $tz, 'Y-m-d');
+        if (!$this->end_utc || $this->end_utc <= $this->start_utc) {
+            return [$first, $first];
+        }
+        $last = LibraryFunctions::convert_time(
+            LibraryFunctions::time_shift($this->end_utc, '-1 second', 'Y-m-d H:i:s'), 'UTC', $tz, 'Y-m-d');
+        return [$first, max($first, $last)];
     }
 
     /**

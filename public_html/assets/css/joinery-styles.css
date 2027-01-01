@@ -2059,7 +2059,7 @@ dialog.jy-ui::backdrop { background: rgba(0, 0, 0, 0.45); }
    whose 1px lines come from a gap over a border-coloured backdrop (no double
    borders), chips are solid colour with a darker left handle, and past chips
    invert to grey with the colour kept on the handle. */
-.jy-ui .joinery-calgrid { font-family: inherit; --cg-border: var(--jy-color-border-strong, #c8ccd4); --cg-accent: #2563eb; }
+.jy-ui .joinery-calgrid { font-family: inherit; --cg-border: var(--jy-color-border-strong, #c8ccd4); --cg-accent: #2563eb; --cg-head: 2rem; --cg-line: 1.6rem; }
 .jy-ui .calgrid-toolbar { display: flex; align-items: center; gap: .5rem; margin-bottom: .75rem; flex-wrap: wrap; }
 .jy-ui .calgrid-toolbar button { background: var(--jy-color-bg); border: 1px solid var(--cg-border); border-radius: 6px; padding: .35rem .7rem; cursor: pointer; font: inherit; font-weight: 500; color: var(--jy-color-text); }
 .jy-ui .calgrid-toolbar button:hover { background: var(--jy-color-surface-alt); }
@@ -2071,7 +2071,7 @@ dialog.jy-ui::backdrop { background: rgba(0, 0, 0, 0.45); }
 .jy-ui .calgrid-cell { min-height: 100px; padding: .3rem; vertical-align: top; background: var(--jy-color-bg); }
 .jy-ui .calgrid-cell.is-other { background: var(--jy-color-surface); }
 .jy-ui .calgrid-cell.is-other .calgrid-daynum { color: var(--jy-color-text-subtle); }
-.jy-ui .calgrid-daynum { font-size: .8125rem; font-weight: 500; display: inline-flex; align-items: center; justify-content: center; width: 1.5rem; height: 1.5rem; margin-bottom: .2rem; border-radius: 50%; }
+.jy-ui .calgrid-daynum { font-size: .8125rem; font-weight: 500; display: flex; align-items: center; justify-content: center; width: 1.5rem; height: 1.5rem; margin-bottom: .2rem; border-radius: 50%; }
 .jy-ui .calgrid-cell.is-today .calgrid-daynum { background: var(--cg-accent); color: #fff; font-weight: 600; }
 .jy-ui .calgrid-chip { --chip-color: #2563eb; display: block; width: 100%; box-sizing: border-box; text-align: left; font-family: inherit; font-size: .78rem; font-weight: 500; line-height: 1.35; padding: .15rem .4rem .15rem .45rem; margin-bottom: .2rem; border: 0; border-left: 3px solid rgba(0, 0, 0, .28); border-left-color: color-mix(in srgb, var(--chip-color) 60%, #000); border-radius: 4px; background: var(--chip-color); color: #fff; cursor: pointer; text-decoration: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .jy-ui .calgrid-chip:hover { filter: brightness(.92); }
@@ -2092,6 +2092,15 @@ dialog.jy-ui::backdrop { background: rgba(0, 0, 0, 0.45); }
 .jy-ui .calgrid-chip.is-cancelled { background: var(--jy-color-surface); background: color-mix(in srgb, var(--chip-color) 10%, var(--jy-color-bg)); color: var(--jy-color-text-muted); border-left-color: var(--chip-color); text-decoration: line-through; }
 .jy-ui .calgrid-chip.is-tentative { background: var(--jy-color-bg); color: var(--jy-color-text); border: 1px dashed var(--chip-color); border-left: 3px solid var(--chip-color); }
 .jy-ui .calgrid-chip.is-tentative.is-past, .jy-ui .calgrid-chip.is-tentative.is-locked { background: var(--jy-color-surface-alt); color: var(--jy-color-text-muted); }
+/* An item over several days: one bar per week, in the same grid as the days and
+   over their cells. --cg-head is the height of the day number's line with the
+   cell's padding, --cg-line that of one bar with its gap; each cell leaves
+   --lines of them free (.calgrid-bars). An end that goes on in another week is
+   square and reaches the edge. */
+.jy-ui .calgrid-bars { height: calc(var(--lines) * var(--cg-line)); }
+.jy-ui .calgrid-chip.calgrid-bar { align-self: start; z-index: 1; width: auto; height: calc(var(--cg-line) - .2rem); margin: calc(var(--cg-head) + var(--line) * var(--cg-line)) .3rem 0; }
+.jy-ui .calgrid-chip.calgrid-bar.is-from-before { margin-left: 0; border-left-width: 0; border-top-left-radius: 0; border-bottom-left-radius: 0; }
+.jy-ui .calgrid-chip.calgrid-bar.is-going-on { margin-right: 0; border-right-width: 0; border-top-right-radius: 0; border-bottom-right-radius: 0; }
 /* The calendar's protection-level chip in the page header, beside Actions. */
 .jy-ui.cal-level-chip, .jy-ui .cal-level-chip { display: inline-flex; align-items: center; margin-right: .5rem; padding: .2rem .6rem; border-radius: 999px; border: 1px solid var(--jy-color-border); background: var(--jy-color-surface-alt); color: var(--jy-color-text-muted); font-size: .8rem; font-weight: 600; text-decoration: none; vertical-align: middle; }
 .jy-ui.cal-level-chip.is-private, .jy-ui .cal-level-chip.is-private { border-color: var(--jy-color-primary); color: var(--jy-color-primary); background: var(--jy-color-bg); }

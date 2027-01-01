@@ -3,6 +3,11 @@
  * .joinery-calgrid on the page, each reading its items and settings from its
  * own markup.
  *
+ * Which days an item is on is worked out once per drawing (spanOf()). In the
+ * month an item over several days is one bar per week, laid over the days' cells
+ * in the same CSS grid; the week lists it under each of its days.
+ *
+ * @version 1.3 - an item over several days is a bar in the month and under each of its days in the week; an all-day one is read in its own zone
  * @version 1.2 - of two replies from the feed only the one asked for last is drawn
  * @version 1.1 - a cancelled item is struck through and pale, a tentative one has a dashed outline, and both say so in words
  * @version 1.0
@@ -16,10 +21,10 @@
     // through the calendar's timezone: tzYmd() and fmtTime().
     function ymd(d){ return d.getFullYear() + '-' + String(d.getMonth()+1).padStart(2,'0') + '-' + String(d.getDate()).padStart(2,'0'); }
     var TZ = '';
-    function tzOpts(extra){ var o = extra || {}; if (TZ) { o.timeZone = TZ; } return o; }
-    function tzYmd(d){
-        try { return new Intl.DateTimeFormat('en-CA', tzOpts({year:'numeric', month:'2-digit', day:'2-digit'})).format(d); }
-        catch (e) { return ymd(d); }   // a zone this browser does not know
+    function tzOpts(extra, zone){ var o = extra || {}; if (zone || TZ) { o.timeZone = zone || TZ; } return o; }
+    function tzYmd(d, zone){
+        try { return new Intl.DateTimeFormat('en-CA', tzOpts({year:'numeric', month:'2-digit', day:'2-digit'}, zone)).format(d); }
+        catch (e) { return zone ? tzYmd(d) : ymd(d); }   // a zone this browser does not know
     }
     function fmtTime(d){
         try { return new Intl.DateTimeFormat([], tzOpts({hour: 'numeric', minute: '2-digit'})).format(d); }
@@ -30,6 +35,30 @@
     // An item that is not going to happen, or may not (the feed's `status`).
     var STATUS_WORDS = { cancelled: 'Cancelled', tentative: 'Tentative' };
     var MONTHS = ['January','February','March','April','May','June','July','August','September','October','November','December'];
+    function dayName(s){ return MONTHS[+s.slice(5, 7) - 1] + ' ' + (+s.slice(8, 10)); }
+
+    /**
+     * An item with its first and last day (Y-m-d): the day it starts and the day
+     * of its last moment, so one that ends at midnight is not on the day after.
+     * A timed item is read in the calendar's zone, an all-day one in its own:
+     * January 12 is January 12 wherever the reader is.
+     */
+    function spanOf(it){
+        var s = parseUTC(it.start), e = parseUTC(it.end);
+        if (!s) { return null; }
+        var zone = it.all_day ? it.timezone : '';
+        var first = tzYmd(s, zone), last = e && e > s ? tzYmd(new Date(e - 1), zone) : first;
+        if (last < first) { last = first; }
+        // In the month a night shift stays a label on the day it starts: as bars,
+        // a week of them would take two lines of every day.
+        return { it: it, start: s, end: e, first: first, last: last, isBar: last > first && (it.all_day || e - s >= 86400000) };
+    }
+    // The time a day of the week view shows for an item that is on it.
+    function timeOn(span, day){
+        if (span.it.all_day) { return 'All day'; }
+        if (day === span.first) { return fmtTime(span.start); }
+        return day === span.last ? 'until ' + fmtTime(span.end) : 'All day';
+    }
 
     function CalGrid(root){
         this.root = root;
@@ -107,16 +136,10 @@
             this.render();
         }
     };
-    CalGrid.prototype.eventsForDay = function(dayStr){
-        return this.items.filter(function(it){
-            var s = parseUTC(it.start); if (!s) return false;
-            return tzYmd(s) === dayStr;
-        }).sort(function(a,b){ return (a.start||'').localeCompare(b.start||''); });
-    };
-    CalGrid.prototype.chip = function(it){
-        var s = parseUTC(it.start);
-        var e = parseUTC(it.end);
-        var label = (it.all_day ? '' : (s ? fmtTime(s) + ' ' : '')) + (it.title || 'Busy');
+    /** One item as a label or a bar; `time` is what stands before its title, '' for nothing. */
+    CalGrid.prototype.chip = function(span, time){
+        var it = span.it, s = span.start, e = span.end;
+        var days = span.last > span.first ? dayName(span.first) + ' to ' + dayName(span.last) : '';
         var color = it.color || '#2563eb';
         var isNative = it.source_key && String(it.source_key).indexOf('native:') === 0;
         var el = document.createElement(isNative ? 'button' : (it.url ? 'a' : 'span'));
@@ -126,27 +149,25 @@
         // the popover offers the unlock.
         if (it.locked) { el.className += ' is-locked'; }
         // Past items render grey with the colour kept on the left handle
-        // (all-day items stay current for their whole day).
-        var isPast = it.all_day
-            ? (s && tzYmd(s) < tzYmd(new Date()))
-            : ((e || s) && (e || s) < new Date());
+        // (all-day items stay current until their last day is over).
+        var isPast = it.all_day ? span.last < tzYmd(new Date()) : (e || s) < new Date();
         if (isPast) { el.className += ' is-past'; }
         el.style.setProperty('--chip-color', color);
-        el.title = label + (it.location ? ' \u00b7 ' + it.location : '');
-        // The strike and the dashes are for the eye: a screen reader gets the word.
         var word = STATUS_WORDS[it.status];
-        if (word) {
-            el.className += ' is-' + it.status;
-            el.title += ' \u00b7 ' + word;
+        if (word) { el.className += ' is-' + it.status; }
+        el.title = [(it.all_day ? '' : fmtTime(s) + ' ') + (it.title || 'Busy'), days, it.location, word].filter(Boolean).join(' \u00b7 ');
+        // The strike, the dashes and the width of a bar are for the eye: a screen
+        // reader gets the words.
+        if (word || days) {
             var said = document.createElement('span');
             said.className = 'jy-sr-only';
-            said.textContent = word + ': ';
+            said.textContent = [word, days].filter(Boolean).join(': ') + ': ';
             el.appendChild(said);
         }
-        if (!it.all_day && s) {
+        if (time) {
             var tspan = document.createElement('span');
             tspan.className = 'calgrid-chip-time';
-            tspan.textContent = fmtTime(s);
+            tspan.textContent = time;
             el.appendChild(tspan);
         }
         el.appendChild(document.createTextNode(it.title || 'Busy'));
@@ -162,25 +183,69 @@
         var titleEl = this.root.querySelector('.calgrid-title');
         var body = this.root.querySelector('.calgrid-body');
         body.innerHTML = '';
+        this.spans = this.items.map(spanOf).filter(Boolean)
+            .sort(function(a, b){ return String(a.it.start).localeCompare(String(b.it.start)); });
         this.root.querySelectorAll('.calgrid-view').forEach(function(b){
             b.classList.toggle('is-active', b.dataset.v === this.view);
         }, this);
         if (this.view === 'month') { this.renderMonth(titleEl, body); }
         else { this.renderWeek(titleEl, body); }
     };
+    /**
+     * The bars of one week (its seven days, Y-m-d), put into the grid at `row`.
+     * Sorted by first day, then the longest first, each takes the highest line
+     * free on all its days. Returns how many lines each day has to leave free.
+     */
+    CalGrid.prototype.drawBars = function(grid, row, week){
+        var taken = [];   // taken[line][day]: a bar is there
+        var lines = [0, 0, 0, 0, 0, 0, 0];
+        this.spans.filter(function(b){ return b.isBar && b.first <= week[6] && b.last >= week[0]; })
+            .sort(function(a, b){ return a.first.localeCompare(b.first) || b.last.localeCompare(a.last); })
+            .forEach(function(b){
+                var from = Math.max(0, week.indexOf(b.first));
+                var to = b.last > week[6] ? 6 : week.indexOf(b.last);
+                var line = 0;
+                while ((taken[line] || []).slice(from, to + 1).some(Boolean)) { line++; }
+                taken[line] = taken[line] || [];
+                for (var d = from; d <= to; d++) { taken[line][d] = true; lines[d] = Math.max(lines[d], line + 1); }
+                var bar = this.chip(b, !b.it.all_day && b.first >= week[0] ? fmtTime(b.start) : '');
+                bar.className += ' calgrid-bar' + (b.first < week[0] ? ' is-from-before' : '') + (b.last > week[6] ? ' is-going-on' : '');
+                bar.style.gridRow = String(row);
+                bar.style.gridColumn = (from + 1) + ' / span ' + (to - from + 1);
+                bar.style.setProperty('--line', line);
+                grid.appendChild(bar);
+            }, this);
+        return lines;
+    };
     CalGrid.prototype.renderMonth = function(titleEl, body){
         titleEl.textContent = MONTHS[this.cursor.getMonth()] + ' ' + this.cursor.getFullYear();
         var grid = document.createElement('div'); grid.className = 'calgrid-grid';
-        DOW.forEach(function(d){ var h = document.createElement('div'); h.className = 'calgrid-dow'; h.textContent = d; grid.appendChild(h); });
+        // Every cell has its row and column written out: the bars share the grid,
+        // and would otherwise push the days along.
+        var place = function(el, row, column){ el.style.gridRow = String(row); el.style.gridColumn = String(column); grid.appendChild(el); };
+        DOW.forEach(function(d, i){ var h = document.createElement('div'); h.className = 'calgrid-dow'; h.textContent = d; place(h, 1, i + 1); });
         var r = this.rangeFor(); var day = new Date(r[0]); var todayStr = tzYmd(new Date());
         var month = this.cursor.getMonth();
+        var lines = [];
         for (var i = 0; i < 42; i++) {
+            var row = 2 + Math.floor(i / 7);
+            if (i % 7 === 0) {
+                // A week's bars stand before its days, for the Tab key and a screen reader.
+                var week = DOW.map(function(name, n){ return ymd(new Date(day.getFullYear(), day.getMonth(), day.getDate() + n)); });
+                lines = this.drawBars(grid, row, week);
+            }
             var cell = document.createElement('div'); cell.className = 'calgrid-cell';
             if (day.getMonth() !== month) { cell.className += ' is-other'; }
             var ds = ymd(day);
             if (ds === todayStr) { cell.className += ' is-today'; }
             var num = document.createElement('span'); num.className = 'calgrid-daynum'; num.textContent = day.getDate(); cell.appendChild(num);
-            this.eventsForDay(ds).forEach(function(it){ cell.appendChild(this.chip(it)); }, this);
+            if (lines[i % 7]) {
+                var room = document.createElement('div'); room.className = 'calgrid-bars'; room.style.setProperty('--lines', lines[i % 7]);
+                cell.appendChild(room);
+            }
+            this.spans.forEach(function(s){
+                if (!s.isBar && s.first === ds) { cell.appendChild(this.chip(s, s.it.all_day ? '' : fmtTime(s.start))); }
+            }, this);
             (function(self, key){
                 cell.addEventListener('click', function(ev){
                     if (ev.target.closest('.calgrid-chip')) { return; }
@@ -191,7 +256,7 @@
                 });
             })(this, ds);
             cell.style.cursor = 'pointer';
-            grid.appendChild(cell);
+            place(cell, row, i % 7 + 1);
             day.setDate(day.getDate() + 1);
         }
         body.appendChild(grid);
@@ -208,9 +273,9 @@
             dlabel.textContent = DOW[day.getDay()] + ' ' + day.getDate();
             if (ds === todayStr) { dlabel.style.fontWeight = '700'; }
             var evs = document.createElement('div'); evs.className = 'calgrid-week-events';
-            var dayEvents = this.eventsForDay(ds);
+            var dayEvents = this.spans.filter(function(s){ return s.first <= ds && s.last >= ds; });
             if (!dayEvents.length) { var em = document.createElement('span'); em.className = 'calgrid-empty'; em.textContent = '—'; evs.appendChild(em); }
-            dayEvents.forEach(function(it){ evs.appendChild(this.chip(it)); }, this);
+            dayEvents.forEach(function(s){ evs.appendChild(this.chip(s, timeOn(s, ds))); }, this);
             rowEl.appendChild(dlabel); rowEl.appendChild(evs);
             body.appendChild(rowEl);
             day.setDate(day.getDate() + 1);

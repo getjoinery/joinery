@@ -9,6 +9,10 @@
  *   scope            'this' | 'future' | 'all' — recurring edits only;
  *                    defaults to 'this' for occurrence edits
  *   date             Y-m-d (required)
+ *   end_date         Y-m-d, optional: the day it ends on, which is the date of the
+ *                    end time, or the last day when all_day. Left out, a new
+ *                    entry ends the day it starts and an old one keeps its
+ *                    length in days. (recurrence.end_date is the end of the repeating.)
  *   title            string
  *   all_day          bool
  *   blocks           bool (default true) — blocks booking availability
@@ -37,7 +41,8 @@
  * create works with the window closed; editing a sealed entry's content needs
  * the window, and a closed one answers an error carrying `locked: true`.
  *
- * @version 1.5.0
+ * @version 1.6.0
+ * @changelog 1.6.0 - end_date: an entry over several days
  * @changelog 1.5.0 - calendar_id
  * @changelog 1.4.1 - the save is checked against the session, not a hand-built identity
  * @changelog 1.4.0 - every check and write is _calendar_save_entry() in logic/calendar_logic.php, shared with the calendar form
@@ -66,6 +71,7 @@ function calendar_entry_save_logic(array $input): LogicResult {
 	$in = [
 		'entry_id'        => intval($input['entry_id'] ?? 0),
 		'date'            => $input['date'] ?? '',
+		'end_date'        => $input['end_date'] ?? null,
 		'title'           => $input['title'] ?? '',
 		'all_day'         => !empty($input['all_day']) && $input['all_day'] !== '0',
 		// A missing flag means the entry blocks booking.
@@ -131,6 +137,7 @@ function calendar_entry_save_logic_descriptor(): array {
 		'input'       => [
 			'entry_id'        => ['type' => 'int',    'required' => false, 'label' => 'Entry ID (update when present)'],
 			'date'            => ['type' => 'string', 'required' => false, 'label' => 'Entry date (Y-m-d)'],
+			'end_date'        => ['type' => 'string', 'required' => false, 'label' => 'Day it ends on (Y-m-d): the date of the end time, or the last day of an all-day entry; left out: the length in days stays'],
 			'title'           => ['type' => 'string', 'required' => false, 'label' => 'Title'],
 			'all_day'         => ['type' => 'bool',   'required' => false, 'label' => 'All-day'],
 			'blocks'          => ['type' => 'bool',   'required' => false, 'label' => 'Blocks booking availability'],

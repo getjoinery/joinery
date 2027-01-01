@@ -128,6 +128,55 @@ check(strpos($line, 'Lunch with Ann &lt;ann@example.com&gt; @ Bar &lt;b&gt;9&lt;
 $plain = (new CalendarEmailEngine(NOW_UTC))->reminderVars(make_entry($userA->key, ['cal_title' => 'Plain', 'cal_start_utc' => '2026-08-11 15:00:00']), '2026-08-11 15:00:00', '2026-08-11 16:00:00', $userA);
 check($plain['location'] === '' && $plain['link'] === '' && $plain['notes'] === '', 'an entry without details yields empty vars (template conditionals stay closed)');
 
+// ── Entries over several days ───────────────────────────────────────────────
+section('An entry over several days');
+$userD = make_user('calemD');
+$at = function (string $local, string $tz = 'America/Chicago') { return LibraryFunctions::convert_time($local, $tz, 'UTC', 'Y-m-d H:i:s'); };
+$over = function (string $title, string $start, string $end, bool $all_day = false, string $tz = 'America/Chicago') use ($userD, $at) {
+	return make_entry($userD->key, ['cal_title' => $title, 'cal_start_local' => $start, 'cal_end_local' => $end, 'cal_start_utc' => $at($start, $tz), 'cal_end_utc' => $at($end, $tz),
+		'cal_all_day' => $all_day, 'cal_timezone' => $tz]);
+};
+$summary_of = function (string $kind, string $day, string $tz = 'America/Chicago') use ($userD) {
+	$vars = (new CalendarEmailEngine(NOW_UTC))->summaryVars($userD, $kind, $day, $tz);
+	if ($vars === NULL) { return NULL; }
+	$out = [];
+	foreach ($vars['days'] as $d) { $out[$d['label']] = array_column($d['lines'], 'text'); }
+	return $out;
+};
+// Monday, September 14, 2026.
+$over('Leave', '2026-09-12 00:00:00', '2026-09-16 00:00:00', true);
+$over('Conference', '2026-09-14 09:00:00', '2026-09-16 17:00:00');
+$over('Dentist', '2026-09-15 08:00:00', '2026-09-15 09:00:00');
+$over('Party', '2026-09-17 20:00:00', '2026-09-18 00:00:00');
+$over('Night train', '2026-09-20 23:00:00', '2026-09-21 07:00:00');
+$got = $summary_of(CalendarEmail::KIND_SUMMARY_DAILY, '2026-09-15');
+check($got === ['Tuesday, September 15' => ['All day — Leave', 'All day — Conference', '8:00 AM – 9:00 AM — Dentist']], 'the email of its second day has it, under that day', json_encode($got, JSON_UNESCAPED_UNICODE));
+$got = $summary_of(CalendarEmail::KIND_SUMMARY_WEEKLY, '2026-09-14');
+check($got === [
+	'Monday, September 14' => ['All day — Leave', 'from 9:00 AM — Conference'],
+	'Tuesday, September 15' => ['All day — Leave', 'All day — Conference', '8:00 AM – 9:00 AM — Dentist'],
+	'Wednesday, September 16' => ['until 5:00 PM — Conference'],
+	'Thursday, September 17' => ['8:00 PM – 12:00 AM — Party'],
+	'Sunday, September 20' => ['from 11:00 PM — Night train'],
+], 'the week has each under each of its days from Monday to Sunday, in order', json_encode($got, JSON_UNESCAPED_UNICODE));
+$got = $summary_of(CalendarEmail::KIND_SUMMARY_DAILY, '2026-09-21');
+check($got === ['Monday, September 21' => ['until 7:00 AM — Night train']], 'the night train is in the next morning\'s email too', json_encode($got, JSON_UNESCAPED_UNICODE));
+// January 11 in Los Angeles runs into January 12 in Tokyo.
+$over('Holiday', '2027-01-11 00:00:00', '2027-01-12 00:00:00', true, 'America/Los_Angeles');
+$got = $summary_of(CalendarEmail::KIND_SUMMARY_DAILY, '2027-01-11', 'Asia/Tokyo');
+check($got === ['Monday, January 11' => ['All day — Holiday']], 'an all-day entry from another zone is on its own day', json_encode($got, JSON_UNESCAPED_UNICODE));
+// February 3 in Tokyo begins in the morning of February 2 in Los Angeles, before that evening's concert.
+$over('Visit', '2027-02-03 00:00:00', '2027-02-04 00:00:00', true, 'Asia/Tokyo');
+$over('Concert', '2027-02-02 20:00:00', '2027-02-02 22:00:00', false, 'America/Los_Angeles');
+$got = $summary_of(CalendarEmail::KIND_SUMMARY_WEEKLY, '2027-02-01', 'America/Los_Angeles');
+check($got === ['Tuesday, February 2' => ['8:00 PM – 10:00 PM — Concert'], 'Wednesday, February 3' => ['All day — Visit']], 'the days are in order, whatever began first', json_encode($got, JSON_UNESCAPED_UNICODE));
+check($summary_of(CalendarEmail::KIND_SUMMARY_DAILY, '2027-01-12', 'Asia/Tokyo') === NULL, 'and with nothing else on the next, that day has no email');
+$shift = $over('Shift', '2026-09-24 22:00:00', '2026-09-25 06:00:00');
+$ends = function ($entry) use ($userD) { return (new CalendarEmailEngine(NOW_UTC))->reminderVars($entry, $entry->get('cal_start_utc'), $entry->get('cal_end_utc'), $userD)['end_display']; };
+check($ends($shift) === 'Friday, Sep 25, 2026 6:00 AM CDT', 'a reminder gives the end its date when that is another day', $ends($shift));
+$lunch = $over('Lunch', '2026-09-25 12:00:00', '2026-09-25 13:00:00');
+check($ends($lunch) === '1:00 PM CDT', 'and only the time when it is the same', $ends($lunch));
+
 // ── Exclusions ──────────────────────────────────────────────────────────────
 section('All-day and cancelled excluded');
 make_entry($userA->key, ['cal_title' => 'All day', 'cal_start_utc' => '2026-08-10 05:00:00', 'cal_end_utc' => '2026-08-11 05:00:00', 'cal_all_day' => true, 'cal_reminder_minutes' => 60]);

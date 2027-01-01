@@ -20,6 +20,7 @@
  *
  * specs/joinery_ai_email_attachments.md
  *
+ * @version 1.5 - an invitation for whole days says its last day, not the day after
  * @version 1.4 - buildFromManifest(): metadata lines from a Fortress manifest, for the
  *   owner's browser to mirror (specs/fortress_mail_device_ai.md § R5)
  * @version 1.3 - refuses a Fortress message (server-side AI never reads one)
@@ -239,6 +240,7 @@ class EmailAttachmentDigest {
 	/**
 	 * ICS EVENT: <SUMMARY>
 	 *   start: <DTSTART value + tz as parsed>   end: <DTEND or duration-derived>
+	 *                                      or   last day: <date>, for whole days
 	 *   location: <LOCATION or (none)>   organizer: <ORGANIZER or (none)>
 	 *   url: <URL or (none)>
 	 *   description: <DESCRIPTION, whitespace-collapsed, capped, or (none)>
@@ -250,7 +252,8 @@ class EmailAttachmentDigest {
 		}
 
 		$start = isset($props['DTSTART']) ? self::formatIcsStart($props['DTSTART']) : '(none)';
-		$end = self::formatIcsEnd($props);
+		$last_day = self::lastDay($props);
+		$end = $last_day !== null ? 'last day: ' . $last_day : 'end: ' . self::formatIcsEnd($props);
 
 		$location = isset($props['LOCATION']['value']) ? trim((string)$props['LOCATION']['value']) : '';
 		if ($location === '') {
@@ -274,7 +277,7 @@ class EmailAttachmentDigest {
 		}
 
 		return "ICS EVENT: $summary\n"
-			. "  start: $start   end: $end\n"
+			. "  start: $start   $end\n"
 			. "  location: $location   organizer: $organizer\n"
 			. "  url: $url\n"
 			. "  description: $description";
@@ -294,7 +297,39 @@ class EmailAttachmentDigest {
 		return $tzid !== '' ? $display . ' ' . $tzid : $display;
 	}
 
-	/** DTEND value, or a DURATION-derived end when DTEND is absent. No tz suffix
+	/**
+	 * The last day (Y-m-d) of an event for whole days, or null for a timed one.
+	 * Whole days are a start that is a date with no time, or an event from
+	 * midnight to midnight in a zone's own time (not UTC). Its end is written as
+	 * the day after the last; some files give a one-day event the same start and
+	 * end, so the last day is never before the first.
+	 */
+	private static function lastDay(array $props): ?string {
+		$start = self::parseIcsDt((string)($props['DTSTART']['value'] ?? ''));
+		if ($start === null) {
+			return null;
+		}
+		$end = isset($props['DTEND']) ? self::parseIcsDt((string)($props['DTEND']['value'] ?? '')) : null;
+		$secs = (!isset($props['DTEND']) && isset($props['DURATION'])) ? self::durationToSeconds((string)($props['DURATION']['value'] ?? '')) : null;
+		if (!$start['is_date']) {
+			$midnights = $end !== null
+				? !$end['is_utc'] && $end['time'] === '00:00:00' && $end['date'] > $start['date']
+					&& ($props['DTEND']['params']['TZID'] ?? '') === ($props['DTSTART']['params']['TZID'] ?? '')
+				: $secs !== null && $secs > 0 && $secs % 86400 === 0;
+			if ($start['is_utc'] || $start['time'] !== '00:00:00' || !$midnights) {
+				return null;
+			}
+		}
+		$days = 1;
+		if ($end !== null) {
+			$days = (int)round((strtotime($end['date'] . ' UTC') - strtotime($start['date'] . ' UTC')) / 86400) + ($end['time'] === '00:00:00' ? 0 : 1);
+		} elseif ($secs !== null) {
+			$days = IcsImporter::wholeDays($secs);
+		}
+		return LibraryFunctions::time_shift($start['date'] . ' 00:00:00', (max(1, $days) - 1) . ' days', 'Y-m-d');
+	}
+
+	/** A timed event's DTEND value, or a DURATION-derived end when DTEND is absent. No tz suffix
 	 *  (the start line already states it; the event is a single time zone). */
 	private static function formatIcsEnd(array $props): string {
 		if (isset($props['DTEND'])) {
