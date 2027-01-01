@@ -1,8 +1,9 @@
 {
     "name": "Mailbox",
     "description": "Self-hosted email: receiving, forwarding, local mailboxes, webmail reader, IMAP sync, DKIM/SRS",
-    "version": "1.0.63",
+    "version": "1.0.64",
     "security_fixes": {
+        "1.0.64": "A message from the mail relay that cannot be stored no longer stands before the ones behind it: it steps aside, and is kept sealed on this server when it goes on failing.",
         "1.0.63": "A message whose attachments the database refused is kept with its whole original, and is never reported as stored when it is not.",
         "1.0.59": "A finished mailbox download asks for a confirmation first, and an account just recovered through DNS cannot share, forward, rename or delete mailboxes in use.",
         "1.0.56": "What an administrator reads through the AI chat, or a saved draft they open, from inside a member's account is written down under the administrator's name.",
@@ -615,11 +616,6 @@
             "managed": true
         },
         {
-            "name": "mailbox_relay_pull_failures",
-            "default": "",
-            "managed": true
-        },
-        {
             "name": "mailbox_fleet_service_url",
             "access_class": "keys",
             "default": "",
@@ -920,6 +916,25 @@
                 "title_template": "Relay slot {slot} was removed with mail nobody collected",
                 "body_template": "{detail}",
                 "link_template": "/plugins/mailbox/admin/admin_mailbox_fleet"
+            }
+        },
+        "mailbox.relay_mail_set_aside": {
+            "label": "Mail from the relay could not be stored",
+            "description": "A message failed every time this server tried to store it, for a day, or ended the program that stores mail three times. It is kept sealed on this server for 30 days and tried again every day and after every update, so the mail behind it comes in. Raised once, when it is set aside.",
+            "category": "Mailbox",
+            "payload": {
+                "relay_name": "The relay the mail came from",
+                "count": "How many messages were set aside",
+                "detail": "Why, which ones, and the folder their files are in"
+            },
+            "notify": {
+                "ntf_type": "system",
+                "supports_topic": true,
+                "audience": "superadmins",
+                "default_email": true,
+                "title_template": "{count} message(s) from {relay_name} could not be stored",
+                "body_template": "They are kept sealed on this server for 30 days and tried again every day and after every update. {detail}",
+                "link_template": "/plugins/mailbox/admin/admin_mailbox_server#relay-section"
             }
         },
         "mailbox.relay_pickup_stopped": {

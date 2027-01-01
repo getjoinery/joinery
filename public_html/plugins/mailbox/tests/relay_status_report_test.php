@@ -59,6 +59,12 @@ $relay->set('mrl_last_push_reason', 'unchanged');
 $relay->save();
 harness_register_row('mrl_mailbox_relays', 'mrl_mailbox_relay_id', intval($relay->key));
 
+$waits = new RelayWaiting(NULL);
+foreach (array('mrl_mailbox_relay_id' => intval($relay->key), 'spool_id' => '1700000000-secret-name', 'kind' => 'seal', 'why' => RelayWaiting::WHY_MAIL,
+	'reason' => 'sealed-by secret-name') as $column => $value) { $waits->set('mrw_' . $column, $value); }
+$waits->save();
+harness_defer(function () use ($waits) { RelayWaiting::forget(array($waits->key)); });
+
 $snapshot = function () use ($relay) {
 	$row = DbConnector::get_instance()->get_db_link()
 		->query('SELECT * FROM mrl_mailbox_relays WHERE mrl_mailbox_relay_id = ' . intval($relay->key))->fetch(PDO::FETCH_ASSOC);
@@ -77,6 +83,7 @@ check($r['transport_key'] === array('kind' => 'xwing', 'generation' => 2),
 	'the transport key\'s kind and generation', $json);
 check($r['map']['version'] === 41 && $r['map']['last_push_time'] === '2026-11-01 13:51:00'
 	&& $r['pickup']['held'] === 1 && $r['pickup']['last_drained_time'] === '2026-11-01 13:54:00', 'the map push and pickup');
+check($r['pickup']['waiting'] === array('site' => 0, 'name' => 0, 'mail' => 1, 'direct' => 0, 'aside' => 0), 'what waits, by reason, as numbers', $json);
 check($r['map']['last_attempt_time'] === '2026-11-01 16:25:00' && $r['map']['last_attempt_result'] === 'skipped'
 	&& $r['map']['last_attempt_reason'] === 'unchanged', 'the last map check: when, its result and its reason code', $json);
 check(strpos($json, 'secret-name') === false && strpos($json, 'sealed-') === false && strpos($json, substr($new['public'], 0, 24)) === false,

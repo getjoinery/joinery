@@ -405,6 +405,12 @@ names the site's transport key to the sender. The pull opens those parts with it
 message at once, and one with a vault has the parts sealed to that vault and held
 like any other.
 
+The pull takes Direct deliveries after the ordinary mail. One it cannot store says
+what it waits for (`DirectRelayIngest::heldFor()`): the sender's key, which has three
+days to come back to its DNS; a kind this site does not serve, or an address it does
+not know, which wait as long as mail for a disabled domain does. Many deliveries of
+one sender ask that sender's DNS once a pull.
+
 **The relay never signs, and the box never trusts it to.** The instance signing key
 stays on the box, exactly as DKIM's does; the relay transports an app-signed request
 it cannot alter, and holds no key with which to forge a sender or reproduce a

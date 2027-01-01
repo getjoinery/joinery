@@ -23,6 +23,8 @@
  *
  * A run's own values (sro_fields): mail_hostname, and relay_id on an update.
  *
+ * @version 1.7 - mail that fails here, and Joinery Direct deliveries that wait, are kept sealed on this server before a
+ *                relay is replaced and no longer stop it; the words for mail that waits say what it waits for
  * @version 1.6 - a birth on an enabled relay row stores the receive mode 'relay', as Enable relay does
  * @version 1.5 - afterDone(): a done run tests the relay's health (the Test Relay Health check); a shard does not
  * @version 1.4 -a name move also waits until the name answers no IPv6 address but the new server's
@@ -201,8 +203,11 @@ class RelayRolloutPayload implements RolloutPayload {
 	/**
 	 * An update drains the relay's spool before the re-image, because the
 	 * re-image destroys whatever is left on it. A relay that serves other
-	 * deployments is never re-imaged; held mail, a stalled drain or one that
-	 * does not finish stops the update with nothing changed.
+	 * deployments is never re-imaged. Mail that waits for something here (a
+	 * domain, an owner, room) stops the update with nothing changed, and so does
+	 * a drain that does not finish. Mail that fails here and Joinery Direct
+	 * deliveries that wait are kept on this server instead, sealed, and tried
+	 * again from there (RelaySpoolConsumer::setRestAside()).
 	 */
 	public function beforeRebuild(ServerRollout $run): string {
 		$relay = $this->relayOf($run);
@@ -216,34 +221,52 @@ class RelayRolloutPayload implements RolloutPayload {
 				. 'destroy their mail and their configuration, so it has been stopped. Nothing has been changed on the relay.');
 		}
 		$consumer = new RelaySpoolConsumer($relay);
-		$last_remaining = null;
 		for ($pass = 1; $pass <= self::DRAIN_MAX_PASSES; $pass++) {
-			$result = $consumer->pull();
-			$status = (string)($result['status'] ?? 'error');
-			if ($status === 'error') {
-				return 'Drain failed, trying again: ' . (string)($result['message'] ?? '');
+			$left = $this->drainOnce($consumer);
+			if ($left['failed'] !== '') {
+				return 'Drain failed, trying again: ' . $left['failed'];
 			}
-			if ($status === 'skipped') {
-				return 'The relay has no address to drain its spool from yet.';
+			if ($left['held'] > 0) {
+				throw new RolloutRefused($left['held'] . ' message(s) on the relay cannot be stored here yet, and a rebuild would '
+					. 'destroy them. ' . RelayWaiting::sentences(array('direct' => 0, 'mail' => 0, 'aside' => 0) + RelayWaiting::counts(intval($relay->key)))
+					. ' Start the update again when they are stored.');
 			}
-			$held = intval($result['held'] ?? 0);
-			$remaining = $held + intval($result['errors'] ?? 0);
-			if ($held > 0) {
-				throw new RolloutRefused($held . ' message(s) on the relay cannot be stored here yet, and a rebuild would '
-					. 'destroy them. They are held because their domain is disabled or unconfigured, or their owner cannot '
-					. 'be resolved. Fix that, or wait for the grace window to expire them, and start the update again.');
+			if ($left['stuck'] > 0) {
+				throw new RolloutRefused($left['stuck'] . ' message(s) on the relay could not be stored here, nor kept on this server '
+					. 'instead (is its disk full?), and a rebuild would destroy them. Nothing has been changed on the relay.');
 			}
-			if (intval($result['seals'] ?? 0) === 0) {
+			if ($left['empty']) {
 				return '';
 			}
-			if ($last_remaining !== null && $remaining >= $last_remaining && $remaining > 0) {
-				throw new RolloutRefused('The relay\'s spool is not emptying (' . $remaining . ' entr(y/ies) stuck across '
-					. 'successive passes), and a rebuild would destroy what is left. Nothing has been changed on the relay.');
-			}
-			$last_remaining = $remaining;
 		}
 		throw new RolloutRefused('The relay still had mail after ' . self::DRAIN_MAX_PASSES . ' drain passes. Nothing '
 			. 'has been changed on the relay; try the update again when it is quieter.');
+	}
+
+	/**
+	 * One pull, and what it could not store for good kept on this server.
+	 *
+	 * @return array{failed:string,held:int,stuck:int,empty:bool} why the relay was not collected from, or '';
+	 *   ordinary mail that waits for something here; messages that could be neither stored nor kept; nothing was left on it
+	 */
+	private function drainOnce(RelaySpoolConsumer $consumer): array {
+		$result = $consumer->pull();
+		$left = array('failed' => '', 'held' => 0, 'stuck' => 0, 'empty' => false);
+		if (empty($result['reached'])) {
+			$left['failed'] = (string)($result['message'] ?? '') ?: 'the relay was not asked';
+			return $left;
+		}
+		$left['held'] = $result['held'] - $result['held_direct'];
+		$rest = $result['errors'] + $result['held_direct'];
+		if ($left['held'] === 0 && $rest > 0) {
+			try {
+				$left['stuck'] = $consumer->setRestAside() > 0 ? 0 : $rest;
+			} catch (RelayClientException $e) {
+				$left['failed'] = $e->getMessage();
+			}
+		}
+		$left['empty'] = $result['seals'] === 0;
+		return $left;
 	}
 
 	public function minimumMemoryMb(): int {
@@ -325,16 +348,15 @@ class RelayRolloutPayload implements RolloutPayload {
 		}
 		$consumer = new RelaySpoolConsumer($relay, $drain);
 		for ($pass = 1; $pass <= self::DRAIN_MAX_PASSES; $pass++) {
-			$result = $consumer->pull();
-			$status = (string)($result['status'] ?? 'error');
-			if ($status === 'error' || $status === 'skipped') {
-				return 'Collecting the last mail from the old server: ' . (string)($result['message'] ?? $status);
+			$left = $this->drainOnce($consumer);
+			if ($left['failed'] !== '') {
+				return 'Collecting the last mail from the old server: ' . $left['failed'];
 			}
-			if (intval($result['held'] ?? 0) > 0) {
-				return intval($result['held']) . ' message(s) on the old server cannot be stored here yet; it is kept '
-					. 'until they can.';
+			if ($left['held'] + $left['stuck'] > 0) {
+				return ($left['held'] + $left['stuck']) . ' message(s) on the old server cannot be stored here yet; it is kept '
+					. 'until they can. ' . RelayWaiting::sentences(RelayWaiting::counts(intval($relay->key)));
 			}
-			if (intval($result['seals'] ?? 0) === 0) {
+			if ($left['empty']) {
 				foreach (array('mrl_drain_public_ip', 'mrl_drain_identity_fingerprint', 'mrl_drain_authserv_id') as $field) {
 					$relay->set($field, null);
 				}

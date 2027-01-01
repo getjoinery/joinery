@@ -83,6 +83,8 @@
  * dedup return adopts from the raw in hand, storeDirectMessage's from the
  * delivered parts. See AttachmentByteCustody.
  *
+ * @version 1.75 - an answer of 75 says why (whyLater()); a message whose text the database refuses is stored with cut
+ *   text and its whole original; a message from a relay carries its spool id from its first moment (nowRouting())
  * @version 1.74 - a message is reported as stored only when it is: each step of keeping its attachments and its original
  *                is behind a savepoint, and the last of them throws
  * @version 1.73 - a mailbox that may not forward hands its mail to the one mailbox here it names that keeps it as safe
@@ -321,12 +323,71 @@ class InboundEmailRouter {
 	 */
 	private $route = array();
 
+	/** @var array{site:bool,reason:string} why the last message is to be tried again later */
+	private $why_later = array('site' => true, 'reason' => '');
+
+	/** @var string|null the relay's spool id of the message being routed */
+	private $spool_id = null;
+
+	/** What a part of a message keeps of its text when the database refuses the whole, in characters. */
+	const CUT_TEXT_CHARS = 60000;
+
 	// The note a log line carries when a forward's every mailbox on this site
 	// already had the message on this route.
 	const HERE_LOOP = 'Forward loop guard: already delivered on this route';
 
 	function __construct() {
 		$this->settings = Globalvars::get_instance();
+	}
+
+	/**
+	 * Why the last message got the answer 75. 'site': this site cannot take it
+	 * now (an hourly limit, a full disk, no key to seal to, a database that is
+	 * away), and the same message will do later. Otherwise the message itself
+	 * failed, and may fail again.
+	 *
+	 * @return array{site:bool,reason:string}
+	 */
+	public function whyLater(): array {
+		return $this->why_later;
+	}
+
+	/** Answer 75, and say why. */
+	private function later(bool $site, string $reason): int {
+		$this->why_later = array('site' => $site, 'reason' => $reason);
+		return 75;
+	}
+
+	/** Answer 75 for an error, which says itself whose it is. */
+	private function laterFor(\Throwable $e): int {
+		// Connection lost; a deadlock; out of room, memory or connections; a lock not free; stopped; a disk or system error.
+		return $this->later($e instanceof MailboxStoreDeclined
+			|| in_array(substr(self::sqlState($e), 0, 2), array('08', '40', '53', '55', '57', '58'), true), $e->getMessage());
+	}
+
+	/** The SQLSTATE of a database error, however it was wrapped, or ''. */
+	private static function sqlState(\Throwable $e): string {
+		$state = '';
+		for (; $e !== null; $e = $e->getPrevious()) {
+			if ($e instanceof PDOException) {
+				$state = (string)($e->errorInfo[0] ?? $e->getCode());
+			}
+		}
+		return $state;
+	}
+
+	/**
+	 * The message routed next came from a relay as this spool entry; null when
+	 * it is done. A message stored as it is, for the address it was sent to,
+	 * carries the id from its first moment, so that the relay's entry is
+	 * recognised when the program dies before it said so, also without a
+	 * Message-ID.
+	 */
+	public function nowRouting(?string $spool_id): void {
+		$this->spool_id = $spool_id;
+		if ($spool_id !== null) {
+			$this->why_later = array('site' => true, 'reason' => ''); // the last one's is read after it is done
+		}
 	}
 
 	/**
@@ -360,7 +421,7 @@ class InboundEmailRouter {
 			} catch (\Throwable $e) {
 				// One address's failure is not the others': they are still tried.
 				error_log('InboundEmailRouter: routing one of ' . count($recipients) . ' recipients failed: ' . $e->getMessage());
-				$code = 75;
+				$code = $this->laterFor($e);
 			}
 			if ($mark !== '' && $code === 0) {
 				RequestLogger::log('mailbox_inbound_once', 'recipient', true, array('key' => $mark));
@@ -669,13 +730,13 @@ class InboundEmailRouter {
 					// re-store dedups (23505), so deferring cannot double-store.
 					error_log('InboundEmailRouter: ' . $e->getMessage());
 					$this->logTransaction($parsed, $alias, InboundEmailLog::STATUS_ERROR, $envelope_recipient, null, $e->getMessage(), $domain->key);
-					return 75;
+					return $this->laterFor($e);
 				} catch (\Throwable $e) {
 					// The copy is all that is kept of this message, so a store that
 					// fails defers it, as every other store path does. No log row:
 					// each retry would add one.
 					error_log('InboundEmailRouter: store of spam-held message failed, deferring for retry: ' . $e->getMessage());
-					return 75;
+					return $this->laterFor($e);
 				}
 			}
 			$this->logTransaction($parsed, $alias, InboundEmailLog::STATUS_SPAM_HELD, $envelope_recipient, null, null, $domain->key, $held_id);
@@ -701,7 +762,7 @@ class InboundEmailRouter {
 				$stored_id = $saved['message'] ? intval($saved['message']->key) : null;
 			} catch (\Throwable $e) {
 				error_log('InboundEmailRouter: forward_and_store copy failed, deferring for retry: ' . $e->getMessage());
-				return 75; // sender retries; no forward happened this pass, so no double-forward
+				return $this->laterFor($e); // sender retries; no forward happened this pass, so no double-forward
 			}
 		}
 
@@ -857,12 +918,14 @@ class InboundEmailRouter {
 				if (!$this->storeCapLoggedInWindow($domain->key, $window)) {
 					$this->logTransaction($parsed, $alias, InboundEmailLog::STATUS_STORE_CAPPED, $envelope_recipient, null, 'Store volume cap reached (' . $cap . '); deferring for retry', $domain->key);
 				}
-				return 75;
+				return $this->later(true, 'Store volume cap reached (' . $cap . ')');
 			}
 		}
 
 		try {
-			$saved = $this->storeMessage($raw_email, $parsed, $alias, $domain, $envelope_recipient, $auth, $content_spam);
+			// Not for a mailbox reached by way of another: the entry is done with only when every one of them has it.
+			$saved = $this->storeMessage($raw_email, $parsed, $alias, $domain, $envelope_recipient, $auth, $content_spam,
+				$this->spool_id !== null && !$this->route ? array('relay_spool_id' => $this->spool_id) : array());
 			$this->logTransaction(
 				$parsed,
 				$alias,
@@ -891,14 +954,14 @@ class InboundEmailRouter {
 			error_log('InboundEmailRouter: ' . $e->getMessage());
 			$this->logTransaction($parsed, $alias, InboundEmailLog::STATUS_ERROR,
 				$envelope_recipient, null, $e->getMessage(), $domain->key);
-			return 75;
+			return $this->laterFor($e);
 		} catch (\Throwable $e) {
 			error_log('InboundEmailRouter: store failed: ' . $e->getMessage());
 			// No alias.record_forward() etc — and DO NOT log here because
 			// returning 75 will cause Postfix to retry; logging would create
 			// noise rows for transient failures. The retry succeeds via the
 			// DB unique constraint.
-			return 75;
+			return $this->laterFor($e);
 		}
 	}
 
@@ -1005,10 +1068,29 @@ class InboundEmailRouter {
 			$this->logTransaction($parsed, $alias, InboundEmailLog::STATUS_STORE_CAPPED, $envelope_recipient, null,
 				'This site is at its disk allowance; deferring for retry', $domain->key);
 		}
-		return 75;
+		return $this->later(true, 'This site is at its disk allowance');
 	}
 
 	public function storeMessage($raw_email, $parsed, $alias, $domain, $envelope_recipient, $auth = null, $content_spam = null, array $options = array()) {
+		try {
+			return $this->storeMessageOnce($raw_email, $parsed, $alias, $domain, $envelope_recipient, $auth, $content_spam, $options);
+		} catch (\Throwable $e) {
+			// The database refuses the text itself: letters it does not take (class 22), or more
+			// different words than its search index holds (54). It would refuse it every time. Not
+			// inside a caller's transaction, where nothing more can be written.
+			if (!in_array(substr(self::sqlState($e), 0, 2), array('22', '54'), true)
+					|| DbConnector::get_instance()->get_db_link()->inTransaction()) {
+				throw $e;
+			}
+			error_log('InboundEmailRouter: the database refused the text of a message, storing its beginning and the whole original: '
+				. $e->getMessage());
+			return $this->storeMessageOnce($raw_email, $parsed, $alias, $domain, $envelope_recipient, $auth, $content_spam,
+				array('cut_text' => true) + $options);
+		}
+	}
+
+	/** One try of storeMessage(). 'cut_text' in $options: the beginning of the text, and the original kept whole. */
+	private function storeMessageOnce($raw_email, $parsed, $alias, $domain, $envelope_recipient, $auth, $content_spam, array $options) {
 		// Before any work: InboundEmailMessage::save() refuses the new row at
 		// the allowance anyway, on every path that stores.
 		if (DiskAllowance::isFull()) {
@@ -1021,6 +1103,9 @@ class InboundEmailRouter {
 			$content_spam = $this->resolveContentSpam($raw_email);
 		}
 		$bodies = $this->extractBodies($raw_email, $parsed);
+		if (!empty($options['cut_text'])) {
+			$bodies = self::cutBodies($bodies);
+		}
 
 		$message_id_header = isset($parsed['headers']['message-id'])
 			? (is_array($parsed['headers']['message-id'])
@@ -1158,6 +1243,9 @@ class InboundEmailRouter {
 		if (!empty($options['import_run_id'])) {
 			$row['iem_mir_mail_import_run_id'] = intval($options['import_run_id']);
 		}
+		if (!empty($options['relay_spool_id'])) {
+			$row['iem_relay_spool_id'] = substr((string)$options['relay_spool_id'], 0, 255);
+		}
 
 		// The whole store — the row insert, the content seal (when sealing), and
 		// the attachment/raw persistence — is ONE transaction, committed only
@@ -1233,7 +1321,12 @@ class InboundEmailRouter {
 			// private Files and store the lean record (or fall back to raw storage
 			// on failure). Runs INSIDE the transaction so the row and its
 			// attachments/raw commit together — never a bare row.
-			$manifest = $this->persistRawAndManifest(intval($msg->key), $raw_email, (string)$bodies['html'], $alias, $dek, $for_browser);
+			if (!empty($options['cut_text']) && !$for_browser) {
+				$this->keepWhole(intval($msg->key), $raw_email, (string)$bodies['html'], $dek);
+				$manifest = array();
+			} else {
+				$manifest = $this->persistRawAndManifest(intval($msg->key), $raw_email, (string)$bodies['html'], $alias, $dek, $for_browser);
+			}
 			if ($for_browser) {
 				InboundEmailMessage::sealFortressDerived(intval($msg->key), $vault, $dek, array(
 					'sender' => $sender, 'subject' => $subject,
@@ -2106,33 +2199,43 @@ class InboundEmailRouter {
 				. ' (falling back to raw storage): ' . $e->getMessage());
 		}
 
+		$this->keepWhole($message_id, $raw_email, $html, $dek);
+		return array();
+	}
+
+	/**
+	 * Keep the whole message as it came, with a list of its attachments that
+	 * points into it: what a message that is not split into Files stands on.
+	 */
+	private function keepWhole(int $message_id, string $raw_email, string $html, ?string $dek): void {
 		if ($dek !== null) {
-			// Sealed message, extraction failed: preserve the raw WITHOUT leaking
-			// plaintext by sealing the whole RFC822 as one AEAD blob under the
+			// A sealed message: seal the whole RFC822 as one AEAD blob under the
 			// same message DEK before it hits the raw store. The section-pointer
 			// manifest is parsed from the in-memory plaintext as usual;
 			// getRawMessage() opens the blob in-window (iem_raw_sealed), so the
 			// download/forward paths keep working exactly like the plaintext
-			// fallback — just gated on the owner's unlock window. The sealed
+			// one — just gated on the owner's unlock window. The sealed
 			// mailbox loses nothing a plaintext mailbox would have kept.
-			error_log('INBOUND_SEALED_ATTACHMENT_EXTRACTION_FAILED message_id=' . $message_id
-				. ' — falling back to SEALED raw storage.');
-			require_once(PathHelper::getIncludePath('includes/VaultCrypto.php'));
-			$crypto = new VaultCrypto();
-			$sealed_raw = $crypto->sealField($raw_email, $dek, InboundEmailMessage::rawAd($message_id));
+			$sealed_raw = (new VaultCrypto())->sealField($raw_email, $dek, InboundEmailMessage::rawAd($message_id));
 			$this->persistRawFallback($message_id, $sealed_raw);
 			DbConnector::get_instance()->get_db_link()
 				->prepare('UPDATE iem_inbound_email_messages SET iem_raw_sealed = true WHERE iem_inbound_email_message_id = ?')
 				->execute([$message_id]);
-			$this->writeManifestBeside($message_id, $raw_email, $html);
-			return array();
+		} else {
+			$this->persistRawFallback($message_id, $raw_email);
 		}
-
-		// Fallback: persist the whole raw and write a section-pointer manifest —
-		// the pre-lean storage shape, still fully supported by download/forward.
-		$this->persistRawFallback($message_id, $raw_email);
 		$this->writeManifestBeside($message_id, $raw_email, $html);
-		return array();
+	}
+
+	/** The beginning of each text, as text every database takes, under a line that says so. */
+	private static function cutBodies(array $bodies): array {
+		$say = 'The text of this message could not be stored whole. This is its beginning. Show original has all of it.';
+		$cut = function (string $text): string {
+			return mb_substr(DocumentText::clip($text, 4 * self::CUT_TEXT_CHARS), 0, self::CUT_TEXT_CHARS);
+		};
+		$html = $cut((string)$bodies['html']);
+		return array('plain' => '[' . $say . "]\n\n" . $cut((string)$bodies['plain']),
+			'html' => $html === '' ? '' : '<p>[' . $say . ']</p>' . $html);
 	}
 
 	/**
@@ -2599,15 +2702,25 @@ class InboundEmailRouter {
 		try {
 			DbConnector::savepoint('mail_raw_hold', function () use ($db, $message_id, $raw_email) {
 				RawMessageStore::holding($message_id, function () use ($db, $message_id, $raw_email) {
-					$descriptor = RawMessageStore::write($message_id, $raw_email);
-					// A savepoint of its own: letting go of the message's lock is a statement too.
-					DbConnector::savepoint('mail_raw_row', function () use ($db, $message_id, $descriptor) {
-						$upd = $db->prepare(
-							"UPDATE iem_inbound_email_messages
-							 SET iem_raw_storage_driver = ?, iem_raw_storage_key = ?
-							 WHERE iem_inbound_email_message_id = ?");
-						$upd->execute([$descriptor['driver'], $descriptor['key'], $message_id]);
-					});
+					$made = null; // the file, when there was none before
+					try {
+						// A savepoint of its own: letting go of the message's lock is a statement too.
+						DbConnector::savepoint('mail_raw_row', function () use ($db, $message_id, $raw_email, &$made) {
+							$path = RawMessageStore::localPathForKey(RawMessageStore::keyFor($message_id));
+							$made = is_file($path) ? null : $path;
+							$descriptor = RawMessageStore::write($message_id, $raw_email);
+							$upd = $db->prepare(
+								"UPDATE iem_inbound_email_messages
+								 SET iem_raw_storage_driver = ?, iem_raw_storage_key = ?
+								 WHERE iem_inbound_email_message_id = ?");
+							$upd->execute([$descriptor['driver'], $descriptor['key'], $message_id]);
+						});
+					} catch (\Throwable $e) {
+						if ($made !== null && is_file($made)) {
+							@unlink($made); // no row names it
+						}
+						throw $e;
+					}
 				});
 			});
 		} catch (\Throwable $e) {
@@ -4555,7 +4668,7 @@ class InboundEmailRouter {
 
 		// Multipart — extract boundary
 		if (!preg_match('/boundary\s*=\s*"?([^";\s]+)"?/i', $ct_raw, $bm)) {
-			$result['plain'] = $body;
+			$result['plain'] = $this->toUtf8($body, $this->extractCharset($ct_raw));
 			return $result;
 		}
 		$boundary = $bm[1];

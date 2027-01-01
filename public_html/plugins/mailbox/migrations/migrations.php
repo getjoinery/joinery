@@ -2033,4 +2033,13 @@ return [
 			return true;
 		},
 	],
+	[
+		// Which relay entries wait, and why, stands in mrw_relay_waiting (RelayWaiting).
+		'id' => 'mrw_001_pull_failures_have_a_table',
+		'version' => '1.0.64',
+		'up' => function ($dbconnector) {
+			$dbconnector->get_db_link()->exec("DELETE FROM stg_settings WHERE stg_name = 'mailbox_relay_pull_failures'");
+			return true;
+		},
+	],
 ];

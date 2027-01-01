@@ -25,10 +25,23 @@
  * plane unable to reach the relay → the relay keeps spooling until the next
  * successful pull.
  *
+ * NO ENTRY STANDS IN THE WAY OF THE OTHERS. Each one is written down
+ * (RelayWaiting) before it is asked for, so that one on which the program dies
+ * is known to the next pull. New mail comes first, then what failed or waits
+ * and is due again, each after a pause that grows, then Joinery Direct
+ * deliveries. Mail that only waits for something here (a limit, a key, a
+ * domain switched back on) stays on the relay. A message that itself fails for
+ * a day, or ends the program three times, is kept sealed on this server
+ * instead (RelaySetAside), the operator is told, and it is tried again from
+ * there.
+ *
  * Every request is signed with this deployment's relay client identity and
  * pinned to the relay's identity, and the relay scopes every path to this
  * tenant's own spool: ids only, no paths, no root.
  *
+ * @version 2.0 - a message that ends the program, or fails for a day, steps aside and is kept on this server; each
+ *   entry is written down before it is fetched and confirmed in small groups; Joinery Direct comes last, and one
+ *   whose sender's key is not in its DNS ends after three days
  * @version 1.24 - a sealed entry for a mailbox that hands its mail to another here is filed in that mailbox,
  *   or in its own when it was sealed to its own owner before the handoff was set (holdsKey())
  * @version 1.23 - an entry that fails steps aside for a while (rememberFailed) and does not use up a pull's cap, so
@@ -92,26 +105,55 @@ require_once(PathHelper::getIncludePath('plugins/mailbox/data/mailbox_relays_cla
 require_once(PathHelper::getIncludePath('plugins/mailbox/data/inbound_email_domains_class.php'));
 require_once(PathHelper::getIncludePath('plugins/mailbox/data/inbound_email_messages_class.php'));
 require_once(PathHelper::getIncludePath('includes/SealedBox.php'));
+require_once(PathHelper::getIncludePath('includes/joinery_direct/DirectRelayIngest.php'));
 
 class RelaySpoolConsumer {
 
 	/** Safety cap on entries taken in per pull pass. Held and failed ones, which stay on the relay, do not count. */
 	const DEFAULT_MAX = 500;
 
-	/** The longest an entry that keeps failing is left alone before it is tried again. */
-	const RETRY_MAX_SECONDS = 3600;
-
-	/** The most failed entries remembered: the oldest, which are the ones at the head of the listing. */
-	const REMEMBERED_MAX = 1000;
-
 	/** How long one pull pass goes on when its caller names no deadline. */
 	const MAX_SECONDS = 300;
 
-	/** Entries asked for per page of the relay's listing. */
-	const LIST_PAGE = 200;
+	/** Entries asked for per page of the relay's listing: the most a relay gives. */
+	const LIST_PAGE = 500;
 
 	/** Advisory-lock class for the per-relay pull lock (74211/74212 are taken). */
 	const PULL_LOCK_CLASS = 74213;
+
+	/** The outcomes that take an entry off the relay. Every other word leaves it there. */
+	const DONE = array('stored', 'pending', 'dedup', 'routed', 'unroutable', 'aged_out');
+
+	/** Work on one entry in the timed pull, in seconds of the program's own time. */
+	const ENTRY_SECONDS = 120;
+
+	/** The longest an entry that keeps failing is left alone before it is tried again. */
+	const RETRY_MAX_SECONDS = 3600;
+
+	/** Mail that only waits for something here is asked for again after this, or later the longer it has waited. */
+	const HELD_MIN_SECONDS = 120;
+	const HELD_MAX_SECONDS = 600;
+
+	/** A message that ended the program this often is not opened again in the pull; it is set aside. */
+	const MAX_DEATHS = 3;
+
+	/** One that fails is set aside after this long and this many tries. */
+	const ASIDE_AFTER_SECONDS = 86400;
+	const ASIDE_AFTER_TRIES = 6;
+
+	/** After this long also when nothing shows that the fault is the message's. */
+	const ASIDE_ALWAYS_SECONDS = 259200;
+
+	/** Stored entries are confirmed to the relay after so many, or so many seconds. */
+	const CONFIRM_EVERY = 50;
+	const CONFIRM_SECONDS = 10;
+
+	/** What one pull gives to Joinery Direct deliveries, which come after the mail. */
+	const DIRECT_MAX = 200;
+	const DIRECT_SECONDS = 30;
+
+	/** How long a Direct delivery waits for its sender's key to come back to its DNS. */
+	const DIRECT_KEY_SECONDS = 259200;
 
 	/** @var MailboxRelay */
 	private $relay;
@@ -127,8 +169,27 @@ class RelaySpoolConsumer {
 	 */
 	private $drain;
 
-	/** @var string|null the entry whose artifact is being fetched */
+	/** @var RelayWaiting[] every row of this relay, by spool id */
+	private $waiting = array();
+
+	/** @var RelayWaiting|null the entry being fetched */
 	private $fetching = null;
+
+	/** @var RelayWaiting[] stored or set aside here, and the relay not told yet */
+	private $unconfirmed = array();
+
+	/** @var float when the relay was last told */
+	private $confirmed_at = 0.0;
+
+	/** @var int entries the relay removed in this run */
+	private $acked = 0;
+
+	/** @var RelayWaiting[] set aside in this run */
+	private $set_aside = array();
+
+	/** @var string why the entry in hand is not done with (RelayWaiting::WHY_*), and in words */
+	private $hold_why = '';
+	private $hold_reason = '';
 
 	public function __construct(MailboxRelay $relay, ?array $drain = null) {
 		$this->relay = $relay;
@@ -137,12 +198,13 @@ class RelaySpoolConsumer {
 	}
 
 	/**
-	 * Pull, store, and ack one batch: at most $max entries taken in, until
+	 * Pull, store, and confirm one batch: at most $max entries taken in, until
 	 * $deadline (a microtime(true) value; MAX_SECONDS from now when null), and
-	 * always at least one looked at. An entry that failed before and is waiting
-	 * for its next try is counted (in 'seals' and 'errors': it is still on the
-	 * relay) but not fetched. Returns
-	 * ['status'=>'success'|'error'|'skipped', 'message'=>..., 'stored'=>int, 'pending'=>int, 'acked'=>int].
+	 * always at least one looked at. An entry that waits for its next try is
+	 * counted (in 'seals' and 'held' or 'errors': it is still on the relay) but
+	 * not fetched. Returns
+	 * ['status'=>'success'|'error'|'skipped', 'message'=>..., 'stored'=>int, 'pending'=>int, 'acked'=>int,
+	 * 'held'=>int, 'held_direct'=>int (of those, Joinery Direct), 'errors'=>int, 'reached'=>bool (the relay answered throughout)].
 	 */
 	public function pull(int $max = self::DEFAULT_MAX, ?float $deadline = null): array {
 		if (!$this->relay->usesRelayApi()) {
@@ -154,25 +216,84 @@ class RelaySpoolConsumer {
 		if ($this->drain === null && trim((string)$this->relay->get('mrl_public_ip')) === '') {
 			return array('status' => 'skipped', 'message' => 'relay has no public address yet');
 		}
+		return $this->alone(function () use ($max, $deadline) {
+			return $this->pullLocked($max, $deadline ?? microtime(true) + self::MAX_SECONDS);
+		}) ?? array('status' => 'skipped', 'message' => 'another pull is already running');
+	}
 
-		// One pull per relay at a time, enforced here at the chokepoint every pull
-		// path passes through (the scheduled reconcile AND the reader's check-mail
-		// action). A second caller reports 'skipped' — the running pull is already
-		// bringing in the same blobs, so there is nothing for it to add.
+	/**
+	 * Take the rest off the relay before it is replaced: what failed here, and
+	 * the Joinery Direct deliveries that wait, kept sealed on this server
+	 * (RelaySetAside) and tried again from there. Ordinary mail that only waits
+	 * for a domain, an owner or room stays where it is. Returns how many were
+	 * set aside. Throws RelayClientException when the relay does not answer, or
+	 * another pull is at it.
+	 */
+	public function setRestAside(): int {
+		$count = $this->alone(function () {
+			$stage = $this->stageDir();
+			if ($stage === null) {
+				return 0;
+			}
+			try {
+				$this->begin();
+				foreach ($this->waiting as $id => $row) {
+					if ($row->isAside() || $row->get('mrw_shard') !== $this->shard() || $row->get('mrw_why') === RelayWaiting::WHY_STORED
+							|| ($row->get('mrw_kind') !== 'direct' && $row->get('mrw_why') !== RelayWaiting::WHY_MAIL)) {
+						continue;
+					}
+					$kind = (string)$row->get('mrw_kind');
+					if ($this->api(function (RelayClient $c) use ($id, $kind, $stage) { return $this->fetch($c, (string)$id, $kind, null, $stage); })) {
+						$this->setAside($row, $stage . '/' . $id . '.' . $kind, $stage . '/' . $id . '.meta');
+					}
+				}
+				$this->confirm();
+				return count($this->set_aside);
+			} catch (RelayClientException $e) {
+				$this->fetchFailed($e);
+				throw $e;
+			} finally {
+				$this->cleanup($stage);
+				$this->announceSetAside();
+			}
+		});
+		if ($count === null) {
+			throw new RelayClientException(RelayClient::FAIL_UNREACHABLE, 'another pull is already running');
+		}
+		return $count;
+	}
+
+	/**
+	 * One pull per relay at a time, enforced here at the chokepoint every pull
+	 * path passes through (the scheduled reconcile AND the reader's check-mail
+	 * action). Null when another one is at it: that one is already bringing in
+	 * the same entries, so there is nothing for a second to add.
+	 */
+	private function alone(callable $work) {
 		$db = DbConnector::get_instance()->get_db_link();
 		$lock = $db->prepare('SELECT pg_try_advisory_lock(?, ?)');
 		$lock->execute(array(self::PULL_LOCK_CLASS, intval($this->relay->key)));
 		if (!$lock->fetchColumn()) {
-			return array('status' => 'skipped', 'message' => 'another pull is already running');
+			return null;
 		}
 		try {
-			return $this->pullLocked($max, $deadline ?? microtime(true) + self::MAX_SECONDS);
+			return $work();
 		} finally {
 			// Session advisory locks are reentrant per connection, so this unlock
 			// pairs exactly with the acquire above whatever the body did.
 			$unlock = $db->prepare('SELECT pg_advisory_unlock(?, ?)');
 			$unlock->execute(array(self::PULL_LOCK_CLASS, intval($this->relay->key)));
 		}
+	}
+
+	/** What one run knows, read anew under the lock: another run may have ended since this object was made. */
+	private function begin(): void {
+		$this->waiting = RelayWaiting::ofRelay(intval($this->relay->key));
+		$this->unconfirmed = array();
+		$this->confirmed_at = microtime(true);
+		$this->acked = 0;
+		$this->set_aside = array();
+		$this->fetching = null;
 	}
 
 	private function pullLocked(int $max, float $deadline): array {
@@ -182,94 +303,78 @@ class RelaySpoolConsumer {
 		}
 
 		try {
-			$seals = 0; $stored = 0; $pending = 0; $errors = 0; $held = 0;
-			$acked_ids = array();
+			$seals = 0; $stored = 0; $pending = 0; $errors = 0; $held = 0; $held_direct = 0; $waiting = 0; $held_now = 0;
 			$failure = null;
 			$exhausted = false;
-			$waiting = 0;
-			$failed_ids = array();
-			$read_ids = array();
-			$entries = $this->entries($stage, array_filter(self::failedBefore(), function ($f) { return $f['until'] > time(); }));
+			$this->begin();
+			$this->settleOpen();
+			$entries = $this->entries($stage, $deadline);
 			try {
-				foreach ($entries as $spool_id => $kind) {
+				foreach ($entries as $spool_id => $what) {
 					$seals++;
-					if ($kind === 'waiting') {
+					$row = $this->waiting[$spool_id];
+					$outcome = 'hold';
+					if ($what === 'waiting') {
 						$waiting++;
-						$errors++;
-						if (microtime(true) >= $deadline) {
-							break;
-						}
-						continue;
-					}
-					$meta_path = $stage . '/' . $spool_id . '.meta';
-					$artifact = $stage . '/' . $spool_id . '.' . $kind;
-					try {
-						$outcome = $kind === 'direct'
-							? $this->ingestDirect($artifact, $meta_path, (string)$spool_id)
-							: $this->ingestOne($artifact, $meta_path, (string)$spool_id);
-						$read_ids[] = (string)$spool_id;
+					} else {
+						$outcome = $this->take($row, $stage . '/' . $spool_id . '.' . $row->get('mrw_kind'), $stage . '/' . $spool_id . '.meta');
 						if ($outcome === 'stored' || $outcome === 'routed') { $stored++; }
 						if ($outcome === 'pending') { $pending++; }
-						// 'hold' is recoverable mail we deliberately leave on the relay
-						// (domain disabled/unconfigured, or relay-sealed mail's owner not yet
-						// resolvable) — do NOT ack it, so a later pull stores it once the
-						// domain returns or the owner resolves. It is NOT an error, so it
-						// does not inflate the error count or log per pass; the aggregate
-						// held count below is the operator-visible signal. Every other
-						// non-throwing outcome (stored/pending/dedup/bounce/unroutable/
-						// aged_out) is durable or a deliberate ack-drop → safe to ack.
-						if ($outcome === 'hold') {
-							$held++;
-						} else {
-							$acked_ids[] = (string)$spool_id;
-						}
-					} catch (\Throwable $e) {
-						$errors++;
-						$failed_ids[] = (string)$spool_id;
-						error_log('RelaySpoolConsumer: failed on ' . $spool_id . ': ' . $e->getMessage());
-						// Do NOT ack — leave it on the relay for a later pull.
 					}
-					// Held and failed entries stay at the head of the listing, so they are
-					// read past without counting: only the deadline bounds how many.
+					// What stays on the relay: 'held' is mail that only waits for something here
+					// or for its sender's DNS, 'errors' mail that itself failed. A message set
+					// aside is off it, like a stored one.
+					if ($outcome === 'hold' && !$row->isAside()) {
+						if ($row->get('mrw_why') === RelayWaiting::WHY_MAIL) {
+							$errors++;
+						} else {
+							$held++;
+							$held_direct += $row->get('mrw_kind') === 'direct' ? 1 : 0;
+							$held_now += $what === 'waiting' ? 0 : 1;
+						}
+					}
+					// In small groups, so that a run that dies late fetches little twice.
+					if (count($this->unconfirmed) >= self::CONFIRM_EVERY
+							|| ($this->unconfirmed && microtime(true) - $this->confirmed_at >= self::CONFIRM_SECONDS)) {
+						$this->confirm();
+					}
+					// Held and failed entries are read past without counting: only the deadline bounds how many.
 					if ($seals - $held - $errors >= $max || microtime(true) >= $deadline) {
 						break;
 					}
 				}
-				// Read to its end, with nothing torn: the generator says so by
-				// returning, which a loop left early never lets it do.
+				// Read to its end, with nothing torn or left unread: the generator says so
+				// by returning, which a loop left early never lets it do.
 				$exhausted = !$entries->valid() && $entries->getReturn();
+				$this->confirm();
 			} catch (RelayClientException $e) {
 				$failure = 'relay API pull failed (' . $e->failure_class . '): ' . $e->getMessage();
-				// The relay is there and this one entry did not come: it steps aside
-				// too, or it would end every pull at the same place.
-				if ($this->fetching !== null
-						&& in_array($e->failure_class, array(RelayClient::FAIL_HTTP, RelayClient::FAIL_TIMEOUT), true)) {
-					$failed_ids[] = $this->fetching;
+				$this->fetchFailed($e);
+				try {
+					$this->confirm();
+				} catch (RelayClientException $again) {
+					// Stored and written down as such: confirmed first by the next pull.
 				}
 			}
+			$this->retryAside($deadline);
 
-			$acked = $this->ack($acked_ids);
-			self::rememberFailed($failed_ids, $read_ids);
-
-			if ($held > 0) {
-				// One aggregate line per pass — never per-blob (the pull runs every
-				// cron pass and held blobs persist across passes).
-				error_log('RelaySpoolConsumer: ' . $held . ' blob(s) HELD on the relay '
-					. '(domain disabled/unconfigured, owner of relay-sealed mail unresolved, a protected '
-					. 'mailbox with no key to seal to, or end-to-end mail sealed in a form or to a key '
-					. 'no vault here holds) — the Setup tab names a sealing mailbox that needs repair.');
+			if ($held_now > 0) {
+				// One aggregate line per pass that met a held entry — never per entry.
+				error_log('RelaySpoolConsumer: ' . $held . ' entr(y/ies) HELD on the relay. '
+					. RelayWaiting::sentences(RelayWaiting::counts(intval($this->relay->key))));
 			}
 
 			$msg = sprintf('pulled %d entr(y/ies): %d stored, %d pending-parse, %d held, %d acked, %d error(s)',
-				$seals, $stored, $pending, $held, $acked, $errors)
-				. ($waiting > 0 ? ', ' . $waiting . ' of them left for a later try' : '');
-			// 'seals' is what this pass read, and it is the only way a caller can
+				$seals, $stored, $pending, $held, $this->acked, $errors)
+				. ($waiting > 0 ? ', ' . $waiting . ' of them left for a later try' : '')
+				. ($this->set_aside ? ', ' . count($this->set_aside) . ' set aside on this server' : '');
+			// 'seals' is what this pass met, and it is the only way a caller can
 			// tell "the spool is empty" from "this pass moved nothing". A
 			// drain-before-wipe depends on that distinction.
 			$counts = array('seals' => $seals, 'stored' => $stored, 'pending' => $pending, 'held' => $held,
-				'acked' => $acked, 'errors' => $errors);
+				'held_direct' => $held_direct, 'acked' => $this->acked, 'errors' => $errors, 'reached' => $failure === null);
 			if ($failure !== null) {
-				// What came before the failure is stored and acked; the rest waits.
+				// What came before the failure is stored; the rest waits.
 				return array('status' => 'error', 'message' => $failure . ($seals > 0 ? '; before that, ' . $msg : '')) + $counts;
 			}
 
@@ -290,22 +395,280 @@ class RelaySpoolConsumer {
 			return array('status' => $status, 'message' => $msg) + $counts;
 		} finally {
 			$this->cleanup($stage);
+			$this->announceSetAside();
+		}
+	}
+
+	// --- One entry ---------------------------------------------------------------
+
+	/**
+	 * Store one fetched entry and write down what became of it. Answers the
+	 * outcome, or 'hold' for everything that is not done with, whatever the
+	 * reason: only the words in DONE may take an entry off the relay.
+	 */
+	private function take(RelayWaiting $row, string $artifact, string $meta_path): string {
+		$spool_id = (string)$row->get('mrw_spool_id');
+		if (!$row->isAside() && intval($row->get('mrw_deaths')) >= self::MAX_DEATHS) {
+			// Not opened again: it is taken home as it is.
+			$this->setAside($row, $artifact, $meta_path);
+			return 'hold';
+		}
+		$this->hold(RelayWaiting::WHY_SITE, '');
+		$outcome = 'hold';
+		try {
+			self::workLimit(self::ENTRY_SECONDS);
+			$outcome = $row->get('mrw_kind') === 'direct'
+				? $this->ingestDirect($artifact, $meta_path, $spool_id)
+				: $this->ingestOne($artifact, $meta_path, $spool_id);
+		} catch (\Throwable $e) {
+			error_log('RelaySpoolConsumer: failed on ' . $spool_id . ': ' . self::firstLine($e->getMessage()));
+			$this->hold(RelayWaiting::WHY_MAIL, $e->getMessage());
+		} finally {
+			self::workLimit(null);
+		}
+
+		if (in_array($outcome, self::DONE, true)) {
+			if ($row->isAside()) {
+				RelaySetAside::drop($row);
+				$this->forget($row);
+			} else {
+				$this->put($row, array('mrw_why' => RelayWaiting::WHY_STORED, 'mrw_open' => ''));
+				$this->unconfirmed[] = $row;
+			}
+			return $outcome;
+		}
+		if ($this->hold_why === RelayWaiting::WHY_MAIL) {
+			$this->strike($row, $this->hold_reason, false);
+			if ($this->isWornOut($row, $meta_path)) {
+				$this->setAside($row, $artifact, $meta_path);
+			}
+			return 'hold';
+		}
+		// Waits as long as it has waited already, within bounds: what it waits for (the
+		// hour's limit, a key, a domain switched back on) is over at once when it is over.
+		$age = time() - ($row->at('mrw_create_time') ?? time());
+		$longest = $row->isAside() || $row->get('mrw_kind') === 'direct' ? self::RETRY_MAX_SECONDS : self::HELD_MAX_SECONDS;
+		$this->put($row, array('mrw_why' => $this->hold_why, 'mrw_reason' => $this->hold_reason, 'mrw_open' => '',
+			'mrw_until' => RelayWaiting::stamp(time() + max(self::HELD_MIN_SECONDS, min($longest, $age)))));
+		return 'hold';
+	}
+
+	/** Say why the entry in hand is not done with; take() writes it down. Answers 'hold'. */
+	private function hold(string $why, string $reason): string {
+		$this->hold_why = $why;
+		$this->hold_reason = $reason;
+		return 'hold';
+	}
+
+	/**
+	 * The message itself failed once more: left alone twice as long as the time
+	 * before (2 minutes, 4, 8, ...) up to RETRY_MAX_SECONDS.
+	 */
+	private function strike(RelayWaiting $row, string $reason, bool $died): void {
+		$tries = intval($row->get('mrw_tries')) + 1;
+		$deaths = intval($row->get('mrw_deaths')) + ($died ? 1 : 0);
+		$wait = (int)min(self::RETRY_MAX_SECONDS, 60 * 2 ** min($tries, 10));
+		if ($row->isAside()) {
+			$wait = 86400;
+		} elseif ($deaths >= self::MAX_DEATHS) {
+			$wait = 0; // its turn to be set aside
+		}
+		$this->put($row, array('mrw_why' => RelayWaiting::WHY_MAIL, 'mrw_reason' => $reason, 'mrw_open' => '',
+			'mrw_tries' => $tries, 'mrw_deaths' => $deaths,
+			'mrw_failed_time' => $row->get('mrw_failed_time') ?: RelayWaiting::stamp(time()),
+			'mrw_died_time' => $died ? RelayWaiting::stamp(time()) : $row->get('mrw_died_time'),
+			'mrw_cli_only' => $died || $row->get('mrw_cli_only'), // no page is to die on it as well
+			'mrw_until' => RelayWaiting::stamp(time() + $wait)));
+	}
+
+	/**
+	 * Has a message failed often and long enough to be taken off the relay? When
+	 * other mail of its kind came in meanwhile: otherwise the fault may be this
+	 * site's. That proof cannot come when failing mail fills the relay, which
+	 * then takes no other, so after ASIDE_ALWAYS_SECONDS it is not asked for.
+	 */
+	private function isWornOut(RelayWaiting $row, string $meta_path): bool {
+		$since = $row->at('mrw_failed_time');
+		if ($row->isAside() || $since === null || $since > time() - self::ASIDE_AFTER_SECONDS
+				|| intval($row->get('mrw_tries')) < self::ASIDE_AFTER_TRIES) {
+			return false;
+		}
+		if ($since <= time() - self::ASIDE_ALWAYS_SECONDS) {
+			return true;
+		}
+		$meta = is_file($meta_path) ? json_decode((string)file_get_contents($meta_path), true) : null;
+		$db = DbConnector::get_instance()->get_db_link();
+		$q = $db->prepare('SELECT 1 FROM iel_inbound_email_logs WHERE iel_relay_spool_id IS NOT NULL AND iel_create_time > ? LIMIT 1');
+		$q->execute(array(RelayWaiting::stamp($since)));
+		if ($q->fetchColumn()) {
+			return true;
+		}
+		if (is_array($meta) && ($meta['key_kind'] ?? 'transport') === 'transport') {
+			return false; // mail sealed to its owner's own key says nothing about this relay's key
+		}
+		$q = $db->prepare('SELECT 1 FROM iem_inbound_email_messages WHERE iem_relay_spool_id IS NOT NULL AND iem_create_time > ? LIMIT 1');
+		$q->execute(array(RelayWaiting::stamp($since)));
+		return (bool)$q->fetchColumn();
+	}
+
+	/**
+	 * Keep the sealed file here and let the relay delete its own. When it
+	 * cannot be kept whole (no room), it stays on the relay and waits.
+	 */
+	private function setAside(RelayWaiting $row, string $artifact, string $meta_path): void {
+		$spool_id = (string)$row->get('mrw_spool_id');
+		try {
+			RelaySetAside::keep($row, $artifact, $meta_path);
+		} catch (\Throwable $e) {
+			error_log('RelaySpoolConsumer: ' . $spool_id . ' could not be set aside: ' . $e->getMessage());
+			$this->put($row, array('mrw_open' => '', 'mrw_until' => RelayWaiting::stamp(time() + self::RETRY_MAX_SECONDS)));
+			return;
+		}
+		$this->put($row, array('mrw_open' => '', 'mrw_cli_only' => true, 'mrw_aside_time' => RelayWaiting::stamp(time()),
+			'mrw_aside_version' => mb_substr(LibraryFunctions::get_joinery_version(), 0, 30),
+			'mrw_until' => RelayWaiting::stamp(time() + ($row->get('mrw_why') === RelayWaiting::WHY_MAIL ? 86400 : self::RETRY_MAX_SECONDS))));
+		$this->unconfirmed[] = $row;
+		$this->set_aside[] = $row;
+		$meta = is_file($meta_path) ? json_decode((string)file_get_contents($meta_path), true) : null;
+		$to = is_array($meta) ? (string)($meta['recipient'] ?? '') : '';
+		$this->logEnd('', $to, 'This message could not be stored. It is kept sealed on this server for ' . RelaySetAside::KEEP_DAYS
+			. ' days and tried again (relay entry ' . $spool_id . '): ' . (string)$row->get('mrw_reason'));
+	}
+
+	/**
+	 * Try the messages set aside again: after every new release, and once a
+	 * day. Only in the timed pull, last of all, and not within an hour of one
+	 * that ended the program, so they never stand in the way of other work.
+	 */
+	private function retryAside(float $deadline): void {
+		if (PHP_SAPI !== 'cli' || $this->drain !== null) {
+			return;
+		}
+		RelaySetAside::sweep();
+		$version = mb_substr(LibraryFunctions::get_joinery_version(), 0, 30);
+		$aside = array_filter($this->waiting, function ($row) { return $row->isAside(); });
+		foreach ($aside as $row) {
+			if (($row->at('mrw_died_time') ?? 0) > time() - 3600 && ($row->at('mrw_died_time') ?? 0) > ($row->at('mrw_aside_time') ?? 0)) {
+				return;
+			}
+		}
+		foreach ($aside as $spool_id => $row) {
+			list($file, $meta) = RelaySetAside::files($row);
+			if (($row->at('mrw_aside_time') ?? 0) < time() - RelaySetAside::KEEP_DAYS * 86400 || !is_file($file)) {
+				error_log('RelaySpoolConsumer: ' . $spool_id . ' was kept for ' . RelaySetAside::KEEP_DAYS . ' days and never stored; deleted.');
+				RelaySetAside::drop($row);
+				$this->forget($row);
+				continue;
+			}
+			if (microtime(true) >= $deadline) {
+				return;
+			}
+			if (($row->at('mrw_until') ?? 0) > time() && $row->get('mrw_aside_version') === $version) {
+				continue;
+			}
+			$this->put($row, array('mrw_open' => 'cli', 'mrw_aside_version' => $version));
+			if ($this->take($row, $file, $meta) !== 'hold') {
+				error_log('RelaySpoolConsumer: ' . $spool_id . ', set aside before, is stored.');
+			}
 		}
 	}
 
 	/**
-	 * Store one spool entry. Returns one of:
-	 *   'stored' | 'pending' | 'dedup'  — durable (or handled) → ack;
-	 *   'routed'     — transport-sealed mail the router stored, forwarded, filed or
-	 *                  dropped with a log line, as it would on a colocated box → ack;
-	 *   'unroutable' — genuinely undeliverable (no/malformed recipient) → ack-drop
-	 *                  with a loud log;
-	 *   'hold'       — recoverable mail whose domain is disabled/unconfigured or
-	 *                  whose relay-sealed mail's owner is not yet resolvable → do NOT ack,
-	 *                  leave on the relay for a later pull (Fixes 6/7);
-	 *   'aged_out'   — a held blob past the grace window → ack-drop with a loud log.
-	 * Throws only on a real failure (so the caller leaves it un-acked to retry).
+	 * Entries still marked open: the last run ended on them. One that was
+	 * stored before the end only lacks its confirmation. A page's run counts as
+	 * no failure of the message (a page has less memory): the timed pull reads it.
 	 */
+	private function settleOpen(): void {
+		foreach ($this->waiting as $spool_id => $row) {
+			$open = (string)$row->get('mrw_open');
+			if ($open === '') {
+				continue;
+			}
+			if (!$row->isAside() && ($this->alreadyStored((string)$spool_id) || $this->alreadyRouted((string)$spool_id))) {
+				$this->put($row, array('mrw_why' => RelayWaiting::WHY_STORED, 'mrw_open' => ''));
+			} elseif ($open === 'web') {
+				$this->put($row, array('mrw_open' => '', 'mrw_cli_only' => true, 'mrw_until' => RelayWaiting::stamp(time()),
+					'mrw_why' => $row->get('mrw_why') === RelayWaiting::WHY_NEW ? RelayWaiting::WHY_MAIL : $row->get('mrw_why'),
+					'mrw_reason' => 'Check mail ended while it read this message.'));
+			} else {
+				error_log('RelaySpoolConsumer: the last pull ended on ' . $spool_id . '; it steps aside.');
+				$this->strike($row, 'The program that stores mail ended while it read this message.', true);
+			}
+		}
+	}
+
+	/** One line in the mail log for a message that ends, or is kept, unread. */
+	private function logEnd(string $from, string $to, string $words): void {
+		try {
+			$at = strrpos($to, '@');
+			$domain = $at === false ? null : InboundEmailDomain::GetByDomain(strtolower(substr($to, $at + 1)));
+			InboundEmailLog::CreateEntry($from, $to, '', null, InboundEmailLog::STATUS_ERROR, null, $words, $domain ? intval($domain->key) : null);
+		} catch (\Throwable $e) {
+			error_log('RelaySpoolConsumer: no mail log line (' . $e->getMessage() . ') for: ' . $words);
+		}
+	}
+
+	/** Tell the operator, once a run, which messages were set aside. */
+	private function announceSetAside(): void {
+		$rows = $this->set_aside;
+		$this->set_aside = array();
+		if (!$rows) {
+			return;
+		}
+		$ids = array_map(function ($row) { return (string)$row->get('mrw_spool_id'); }, $rows);
+		error_log('RelaySpoolConsumer: set aside in ' . RelaySetAside::dir() . ': ' . implode(', ', $ids));
+		try {
+			SignalBus::dispatch('mailbox.relay_mail_set_aside', array(
+				'relay_name' => trim((string)$this->relay->get('mrl_name')) ?: 'the relay',
+				'count'      => (string)count($rows),
+				'detail'     => 'Why: ' . mb_substr((string)$rows[0]->get('mrw_reason'), 0, 200)
+					. ' Entries: ' . implode(', ', array_slice($ids, 0, 5)) . (count($ids) > 5 ? ', and more' : '')
+					. '. Files: ' . RelaySetAside::dir(),
+			));
+		} catch (\Throwable $e) {
+			error_log('RelaySpoolConsumer: could not announce it: ' . $e->getMessage());
+		}
+	}
+
+	/** Write columns of a row. */
+	private function put(RelayWaiting $row, array $values): void {
+		if (isset($values['mrw_reason'])) {
+			$values['mrw_reason'] = DocumentText::clip(self::firstLine((string)$values['mrw_reason']), 500);
+		}
+		foreach ($values as $column => $value) {
+			$row->set($column, $value);
+		}
+		$row->save();
+	}
+
+	/** An error's first line. The database quotes the row it refused, which is the message, on the next ones. */
+	private static function firstLine(string $words): string {
+		return trim((string)preg_split('/\R/', trim($words), 2)[0]);
+	}
+
+	private function forget(RelayWaiting $row): void {
+		RelayWaiting::forget(array($row->key));
+		unset($this->waiting[(string)$row->get('mrw_spool_id')]);
+	}
+
+	/**
+	 * Bound the work on one entry, so a message that keeps the program busy
+	 * without an end stops it, as one that uses up its memory does, and the
+	 * next pull counts it. Time spent waiting for the relay, the database or
+	 * another program is not counted. Only from the command line; null puts
+	 * back what was set there.
+	 */
+	private static function workLimit(?int $seconds): void {
+		static $was = null;
+		if (PHP_SAPI !== 'cli') {
+			return;
+		}
+		if ($seconds !== null) {
+			$was = (int)ini_get('max_execution_time');
+		}
+		set_time_limit($seconds ?? (int)$was);
+	}
+
 	/**
 	 * Store one Joinery Direct delivery the relay accepted on this box's behalf.
 	 *
@@ -337,11 +700,40 @@ class RelaySpoolConsumer {
 			return 'unroutable';
 		}
 
-		require_once(PathHelper::getIncludePath('includes/joinery_direct/DirectRelayIngest.php'));
 		// Read first: a key that cannot be read leaves the entry on the relay. Inside
 		// the opener it would pass for parts sealed to the recipient's own key.
-		return DirectRelayIngest::store($container,
+		$outcome = DirectRelayIngest::store($container,
 			!empty($container['sealed']) ? self::transportOpener($this->relay) : null);
+		return in_array($outcome, self::DONE, true) ? $outcome : $this->directWaits($container, $spool_id);
+	}
+
+	/**
+	 * A Direct delivery that cannot be taken in now. Its sender's key missing
+	 * from DNS may come back, so it waits; after DIRECT_KEY_SECONDS, and when the
+	 * sender's DNS answers and still has no such key, it ends with a line in the
+	 * mail log. When that DNS does not answer, it waits on, and ends like mail for
+	 * a domain that is switched off (holdOrAgeOut()). So does one of a kind, or for
+	 * an address, not known here.
+	 */
+	private function directWaits(array $container, string $spool_id): string {
+		$sender = strtolower(trim((string)($container['sender'] ?? '')));
+		$recipient = strtolower(trim((string)$container['recipient']));
+		if (DirectRelayIngest::heldFor() !== DirectRelayIngest::HELD_KEY) {
+			return $this->holdOrAgeOut($container, $spool_id, DirectRelayIngest::heldFor() === DirectRelayIngest::HELD_KIND
+				? 'This kind of Joinery Direct delivery is not served here: ' . (string)($container['kind'] ?? '')
+				: 'No mailbox here has the address of this Joinery Direct delivery: ' . $recipient);
+		}
+		$domain = DirectProtocol::domainOf($sender);
+		$since = $this->waiting[$spool_id]->at('mrw_create_time') ?? time();
+		if ($since > time() - self::DIRECT_KEY_SECONDS) {
+			return $this->hold(RelayWaiting::WHY_NAME, 'The key that signed this Joinery Direct message is not in the DNS of ' . $domain . '.');
+		}
+		if (DirectCapability::isWithoutKey($domain, (string)($container['key_id'] ?? ''))) {
+			$this->logEnd($sender, $recipient, 'A Joinery Direct message was dropped. The key that signed it has not been in the DNS of '
+				. $domain . ' for three days, so nothing shows who sent it (relay entry ' . $spool_id . ').');
+			return 'unroutable';
+		}
+		return $this->holdOrAgeOut($container, $spool_id, 'The DNS of ' . $domain . ' does not answer, so nothing shows who sent this Joinery Direct message.');
 	}
 
 	/**
@@ -357,6 +749,19 @@ class RelaySpoolConsumer {
 		};
 	}
 
+	/**
+	 * Store one spool entry. Returns one of:
+	 *   'stored' | 'pending' | 'dedup'  — durable (or handled) → ack;
+	 *   'routed'     — transport-sealed mail the router stored, forwarded, filed or
+	 *                  dropped with a log line, as it would on a colocated box → ack;
+	 *   'unroutable' — genuinely undeliverable (no/malformed recipient) → ack-drop
+	 *                  with a loud log;
+	 *   'hold'       — recoverable mail whose domain is disabled/unconfigured, whose
+	 *                  relay-sealed mail's owner is not yet resolvable, or that the
+	 *                  router answers 75 for → do NOT ack; hold() says why;
+	 *   'aged_out'   — a held blob past the grace window → ack-drop with a loud log.
+	 * Throws only on a real failure (so the caller leaves it un-acked to retry).
+	 */
 	private function ingestOne(string $seal_path, string $meta_path, string $spool_id): string {
 		// Idempotency FIRST, before the sidecar is required: if this spool id is
 		// already stored, the prior pull just failed to ack — nothing to do but ack
@@ -478,21 +883,30 @@ class RelaySpoolConsumer {
 	 * seals; every decision about the mail is made here.
 	 *
 	 * The router's 75 means "try again later" (a sealing mailbox with no key, a
-	 * store cap, a database blip): the entry stays on the relay, unacked, with
-	 * no age-out, because the relay told the sender 250. Anything else is final,
-	 * and the log lines it wrote are marked with the spool id so a re-pull after
-	 * a lost ack finds them and routes nothing twice.
+	 * store cap, a database blip, a message that cannot be stored): the entry
+	 * stays on the relay, unacked, because the relay told the sender 250, and
+	 * the router says which it is (whyLater()). Anything else is final, and the
+	 * log lines it wrote are marked with the spool id so a re-pull after a lost
+	 * ack finds them and routes nothing twice. A message row carries the spool
+	 * id from its first moment (nowRouting()), so that one stored by a run that
+	 * then died is known.
 	 */
 	private function routeTransport(string $sealed_raw, string $recipient_raw, array $meta, string $spool_id): string {
 		$raw = (new SealedBox())->openDek($sealed_raw, $this->relay->transportSecretKey());
 		$auth = $this->router->authFromRelayMeta($meta, $this->relayAuthservId());
 
 		$this->router->takeLoggedIds();
-		$code = $this->router->processEmail($raw, $recipient_raw, $auth);
+		$this->router->nowRouting($spool_id);
+		try {
+			$code = $this->router->processEmail($raw, $recipient_raw, $auth);
+		} finally {
+			$this->router->nowRouting(null);
+		}
 		$log_ids = $this->router->takeLoggedIds();
 
 		if ($code === 75) {
-			return 'hold';
+			$why = $this->router->whyLater();
+			return $this->hold($why['site'] ? RelayWaiting::WHY_SITE : RelayWaiting::WHY_MAIL, $why['reason']);
 		}
 		$this->markRouted($spool_id, $log_ids);
 		if ($code === 67) {
@@ -560,7 +974,7 @@ class RelaySpoolConsumer {
 		if ($scope !== InboundEmailMessage::SEAL_SCOPE_FORTRESS
 				|| VaultCrypto::parseEdgeScope($sealed_dek) !== $scope
 				|| !VaultCrypto::isEdgeField($sealed_raw)) {
-			return 'hold';
+			return $this->hold(RelayWaiting::WHY_SITE, 'It is sealed in a form no browser here opens: the relay program is too old.');
 		}
 
 		$public_key = (string)($meta['public_key'] ?? '');
@@ -574,7 +988,7 @@ class RelaySpoolConsumer {
 			$generation = $this->generationOf($holder, $public_key);
 		}
 		if ($vault === null) {
-			return 'hold';
+			return $this->hold(RelayWaiting::WHY_SITE, 'The mailbox of ' . $recipient . ' has no owner with a mail vault.');
 		}
 		if ($generation === null) {
 			error_log('RelaySpoolConsumer: relay-sealed Fortress message ' . $spool_id
@@ -672,10 +1086,11 @@ class RelaySpoolConsumer {
 	 * out only once it is older than the grace window — so a permanently
 	 * disabled domain or a deleted vault can't accumulate blobs forever.
 	 *
-	 * Age is measured from the .meta received_utc (RFC3339, stamped by the
-	 * sealer and immutable), so the decision is stable across pulls. A missing
-	 * or unparseable timestamp is treated as "keep holding" (never age out on
-	 * doubt). 'hold' is logged only in aggregate by the caller, never per pass.
+	 * Age is measured from received_utc in the .meta, or in a Direct container
+	 * (RFC3339, stamped by the relay and immutable), so the decision is stable
+	 * across pulls. A missing or unparseable timestamp is treated as "keep
+	 * holding" (never age out on doubt). 'hold' is logged only in aggregate by
+	 * the caller, never per pass.
 	 */
 	private function holdOrAgeOut(array $meta, string $spool_id, string $reason): string {
 		$grace_days = intval(Globalvars::get_instance()->get_setting('mailbox_relay_orphan_grace_days'));
@@ -688,9 +1103,11 @@ class RelaySpoolConsumer {
 			error_log('RelaySpoolConsumer: AGED-OUT blob ' . $spool_id . ' (' . $reason
 				. ') — held past the ' . $grace_days . '-day grace window (received ' . $received
 				. '); dropping.');
+			$this->logEnd((string)($meta['sender'] ?? ''), (string)($meta['recipient'] ?? ''), 'A message held for ' . $grace_days . ' days ended unread: '
+				. $reason . ' (relay entry ' . $spool_id . ').');
 			return 'aged_out';
 		}
-		return 'hold';
+		return $this->hold(RelayWaiting::WHY_NAME, $reason);
 	}
 
 	/** True if routing this spool id already wrote its log lines (a forward stores no row). */
@@ -710,18 +1127,29 @@ class RelaySpoolConsumer {
 	}
 
 	/**
-	 * The relay's complete entries, oldest first, as spool id => kind ('seal' or
-	 * 'direct'): each is fetched into the staging directory (the artifact and
-	 * its .meta) when it is asked for and removed when the next one is, on one
-	 * keep-alive connection. A fetch that fails mid-entry removes what it wrote,
-	 * so a torn pair is never handed out.
+	 * The relay's entries as spool id => 'fetched' (its file and .meta are in the
+	 * staging directory until the next one is asked for) or 'waiting' (it is not
+	 * due; nothing was fetched). Each is written down before it is fetched.
+	 *
+	 * In this order: what is stored here and only lacks its confirmation; new
+	 * mail, oldest first, as the listing is read; mail that is due again; new
+	 * Joinery Direct deliveries, then those due again, at most DIRECT_MAX of them
+	 * or DIRECT_SECONDS. Of those due again, the one due longest comes first. So
+	 * what failed or waits never stands before what is new, all of it gets its
+	 * turn, and no delivery is begun while stored mail is not confirmed.
 	 *
 	 * The listing ends: each page starts after the last id of the one before,
-	 * and ids sort by arrival. Returns whether nothing on it was torn (B41).
-	 *
-	 * @param array $waiting spool id => anything: entries not to fetch now, handed out as kind 'waiting'
+	 * and ids sort by arrival. Returns whether it was read to its end with
+	 * nothing torn and nothing left over (B41).
 	 */
-	private function entries(string $stage, array $waiting = array()): \Generator {
+	private function entries(string $stage, float $deadline): \Generator {
+		foreach ($this->waiting as $row) {
+			if ($row->get('mrw_why') === RelayWaiting::WHY_STORED && $row->get('mrw_shard') === $this->shard()) {
+				$this->unconfirmed[] = $row;
+			}
+		}
+		$this->confirm();
+
 		// The listing is where a pin mismatch surfaces; withApi re-fetches a
 		// hosted slot's coordinates once and retries. The fetches below reuse the
 		// client the retry settled on.
@@ -732,37 +1160,37 @@ class RelaySpoolConsumer {
 		});
 		$after = '';
 		$whole = true;
+		$listed = array();
+		$due = array('seal' => array(), 'direct' => array()); // spool id => size
+		$new_direct = array();
 		while (!empty($page['entries'])) {
 			$from = $after;
 			foreach ($page['entries'] as $entry) {
 				$id = (string)($entry['id'] ?? '');
 				$kind = (string)($entry['kind'] ?? '');
 				$after = $id !== '' ? $id : $after;
-				if (!preg_match('/^[A-Za-z0-9._-]+$/', $id) || !in_array($kind, array('seal', 'direct'), true)) {
+				if (!preg_match('/^[A-Za-z0-9._-]{1,200}$/', $id) || !isset($due[$kind])) {
 					continue;
 				}
-				if (isset($waiting[$id])) {
+				$listed[$id] = true;
+				$size = isset($entry['size']) ? (int)$entry['size'] : null;
+				$row = $this->waiting[$id] ?? null;
+				if ($row !== null && $row->get('mrw_shard') !== $this->shard()) {
+					$this->put($row, array('mrw_shard' => $this->shard())); // the slot moved, or the relay got a new identity
+				}
+				if ($row !== null && ($row->isAside() || $row->get('mrw_why') === RelayWaiting::WHY_STORED)) {
+					$this->unconfirmed[] = $row; // here, and its confirmation got lost
+				} elseif ($row !== null && !$this->isDue($row)) {
 					yield $id => 'waiting';
-					continue;
-				}
-				$this->fetching = $id;
-				$client->spoolFetch($id, $kind, $stage . '/' . $id . '.' . $kind);
-				$this->fetching = null;
-				$torn = false;
-				try {
-					$client->spoolFetch($id, 'meta', $stage . '/' . $id . '.meta');
-				} catch (RelayClientException $e) {
-					// A .direct needs no sidecar (its container is self-describing);
-					// a .seal without one is a torn pair and is left for the next pull.
-					$torn = $kind === 'seal';
-				}
-				if ($torn) {
-					$whole = false;
+				} elseif ($row !== null) {
+					$due[$kind][$id] = $size;
+				} elseif ($kind === 'direct') {
+					$new_direct[$id] = $size;
+				} elseif ($this->fetch($client, $id, $kind, $size, $stage)) {
+					yield $id => 'fetched';
 				} else {
-					yield $id => $kind;
+					$whole = false;
 				}
-				@unlink($stage . '/' . $id . '.' . $kind);
-				@unlink($stage . '/' . $id . '.meta');
 			}
 			if (empty($page['more'])) {
 				break;
@@ -772,82 +1200,160 @@ class RelaySpoolConsumer {
 			}
 			$page = $client->spoolList($after, self::LIST_PAGE);
 		}
+		$this->forgetGone($listed);
+		foreach ($due as &$of_kind) {
+			uksort($of_kind, function ($a, $b) {
+				return $this->waiting[$a]->at('mrw_until') <=> $this->waiting[$b]->at('mrw_until');
+			});
+		}
+		unset($of_kind);
+
+		foreach ($due['seal'] as $id => $size) {
+			if ($this->fetch($client, (string)$id, 'seal', $size, $stage)) {
+				yield $id => 'fetched';
+			} else {
+				$whole = false;
+			}
+		}
+		$this->confirm();
+
+		$ends = min($deadline, microtime(true) + self::DIRECT_SECONDS);
+		$asked = 0;
+		foreach ($new_direct + $due['direct'] as $id => $size) {
+			if ($asked++ >= self::DIRECT_MAX || microtime(true) >= $ends) {
+				return false;
+			}
+			if ($this->fetch($client, (string)$id, 'direct', $size, $stage)) {
+				yield $id => 'fetched';
+			}
+		}
 		return $whole;
 	}
 
-	/**
-	 * The entries that failed, and when each may be tried again: spool id =>
-	 * ['failures' => int, 'until' => epoch]. Kept in the managed setting
-	 * mailbox_relay_pull_failures, one map for every shard (a spool id is unique).
-	 */
-	private static function failedBefore(): array {
-		$stored = json_decode((string)Globalvars::get_instance()->get_setting('mailbox_relay_pull_failures', true, true), true);
-		$out = array();
-		foreach (is_array($stored) ? $stored : array() as $id => $f) {
-			if (is_array($f) && isset($f['failures'], $f['until'])) {
-				$out[(string)$id] = array('failures' => (int)$f['failures'], 'until' => (int)$f['until']);
-			}
-		}
-		return $out;
+	/** Is it an entry's turn? Check mail leaves alone what a page's run died on. */
+	private function isDue(RelayWaiting $row): bool {
+		return ($row->at('mrw_until') ?? 0) <= time() && (PHP_SAPI === 'cli' || !$row->get('mrw_cli_only'));
 	}
 
 	/**
-	 * Record the entries that failed in this pass, each left alone twice as long
-	 * as the time before (2 minutes, 4, 8, ...) up to RETRY_MAX_SECONDS, and
-	 * forget the ones that were read. One not met again for a day after its wait
-	 * is no longer on the relay and is forgotten too. Not remembering costs only
-	 * an earlier try, so it never fails the pull.
+	 * Write an entry down and bring its file and .meta into the staging
+	 * directory, which then holds no other. False for one that is no longer on
+	 * the relay, or whose .meta is not there yet: it is not written down then.
 	 */
-	private static function rememberFailed(array $failed_ids, array $read_ids): void {
-		$before = self::failedBefore();
-		$after = array_diff_key($before, array_flip($read_ids));
-		foreach ($failed_ids as $id) {
-			$failures = ($before[$id]['failures'] ?? 0) + 1;
-			$after[$id] = array('failures' => $failures,
-				'until' => time() + (int)min(self::RETRY_MAX_SECONDS, 60 * 2 ** min($failures, 10)));
+	private function fetch(RelayClient $client, string $id, string $kind, ?int $size, string $stage): bool {
+		foreach (glob($stage . '/*') ?: array() as $file) {
+			@unlink($file);
 		}
-		$after = array_filter($after, function ($f) { return $f['until'] > time() - 86400; });
-		ksort($after, SORT_STRING);
-		$after = array_slice($after, 0, self::REMEMBERED_MAX, true);
-		if ($after == $before) {
+		$row = $this->waiting[$id] ?? null;
+		$new = $row === null;
+		if ($new) {
+			$row = new RelayWaiting(NULL);
+			$row->set('mrw_mrl_mailbox_relay_id', intval($this->relay->key));
+			$row->set('mrw_spool_id', $id);
+			$row->set('mrw_shard', $this->shard());
+			$row->set('mrw_kind', $kind);
+			$row->set('mrw_why', RelayWaiting::WHY_NEW);
+			$row->set('mrw_create_time', RelayWaiting::stamp(time()));
+		}
+		$this->put($row, array('mrw_open' => PHP_SAPI === 'cli' ? 'cli' : 'web'));
+		$this->waiting[$id] = $row;
+		$this->fetching = $row;
+		$there = true;
+		try {
+			$got = $client->spoolFetch($id, $kind, $stage . '/' . $id . '.' . $kind);
+			if ($size !== null && $got !== $size) {
+				throw new RelayClientException(RelayClient::FAIL_LOCAL, $got . ' of its ' . $size . ' bytes are in ' . $stage);
+			}
+			// A .direct needs no sidecar (its container is self-describing).
+			if ($kind === 'seal') {
+				$client->spoolFetch($id, 'meta', $stage . '/' . $id . '.meta');
+			}
+		} catch (RelayClientException $e) {
+			if ($e->http_status !== 404) {
+				throw $e;
+			}
+			// Gone since the listing was made, or a torn pair: the relay has not
+			// finished writing it, or an old one left half of it behind. A stored
+			// one among these only lacks its confirmation (ingestOne asks first).
+			$there = is_file($stage . '/' . $id . '.' . $kind) && ($this->alreadyStored($id) || $this->alreadyRouted($id));
+			if (!$there && $new) {
+				$this->forget($row);
+			} elseif (!$there) {
+				$this->put($row, array('mrw_open' => '', 'mrw_until' => RelayWaiting::stamp(time() + self::HELD_MIN_SECONDS)));
+			}
+		}
+		$this->fetching = null;
+		return $there;
+	}
+
+	/**
+	 * A fetch ended the run. When the relay answered and this one entry did not
+	 * come, the entry steps aside, or it would end every run at the same place.
+	 * So does one this server had no room for, without a strike against it. A
+	 * relay that is away, or asks for fewer requests, says nothing about the
+	 * entry.
+	 */
+	private function fetchFailed(RelayClientException $e): void {
+		$row = $this->fetching;
+		$this->fetching = null;
+		if ($row === null) {
 			return;
 		}
-		try {
-			Setting::put('mailbox_relay_pull_failures', $after ? json_encode($after) : '');
-		} catch (\Throwable $e) {
-			error_log('RelaySpoolConsumer: could not remember which entries failed: ' . $e->getMessage());
+		if ($e->http_status !== 429 && in_array($e->failure_class, array(RelayClient::FAIL_HTTP, RelayClient::FAIL_TIMEOUT), true)) {
+			$this->strike($row, 'The relay did not hand it over: ' . $e->getMessage(), false);
+		} elseif ($e->failure_class === RelayClient::FAIL_LOCAL) {
+			$this->put($row, array('mrw_why' => RelayWaiting::WHY_SITE, 'mrw_reason' => $e->getMessage(), 'mrw_open' => '',
+				'mrw_until' => RelayWaiting::stamp(time() + self::HELD_MAX_SECONDS)));
+		} elseif ($row->get('mrw_why') === RelayWaiting::WHY_NEW) {
+			$this->forget($row);
+		} else {
+			$this->put($row, array('mrw_open' => ''));
 		}
 	}
 
-	/**
-	 * Delete the durably-stored entries on the relay — the ack: one signed
-	 * POST /relay/spool/ack, ids only. The relay resolves them inside this
-	 * tenant's spool and rejects anything with a path separator. Returns the
-	 * count acked.
-	 */
-	private function ack(array $spool_ids): int {
-		if (empty($spool_ids)) {
-			return 0;
-		}
-		$ids = array();
-		foreach ($spool_ids as $id) {
-			// spool ids are our own <unixnano>-<hex>; keep only safe chars defensively.
-			$safe = preg_replace('/[^A-Za-z0-9._-]/', '', $id);
-			if ($safe !== '') { $ids[] = $safe; }
-		}
-		if (empty($ids)) {
-			return 0;
-		}
-		try {
-			$acked = 0;
-			foreach (array_chunk($ids, 400) as $chunk) {
-				$acked += $this->api(function (RelayClient $c) use ($chunk) { return $c->spoolAck($chunk); });
+	/** Forget the rows of entries that are on no listing any more and of which nothing is kept here. */
+	private function forgetGone(array $listed): void {
+		$drain = $this->relay->drainSource();
+		$other = $this->drain !== null ? $this->mainShard() : ($drain['pin'] ?? null);
+		$keys = array();
+		foreach ($this->waiting as $id => $row) {
+			if (!isset($listed[$id]) && !$row->isAside() && $row->get('mrw_shard') !== $other) {
+				$keys[] = $row->key;
+				unset($this->waiting[$id]);
 			}
-			return $acked;
-		} catch (RelayClientException $e) {
-			error_log('RelaySpoolConsumer: ack failed (' . $e->failure_class . '): ' . $e->getMessage());
-			return 0;
 		}
+		RelayWaiting::forget($keys);
+	}
+
+	/**
+	 * Tell the relay what is stored here (POST /relay/spool/ack, ids only), and
+	 * forget those rows; the relay deletes its copies. Throws when it does not
+	 * answer: the rows then say so, and the next run tells it first.
+	 */
+	private function confirm(): void {
+		$this->confirmed_at = microtime(true);
+		foreach (array_chunk($this->unconfirmed, 400) as $rows) {
+			$ids = array_map(function ($row) { return (string)$row->get('mrw_spool_id'); }, $rows);
+			$this->acked += $this->api(function (RelayClient $c) use ($ids) { return $c->spoolAck($ids); });
+			$keys = array();
+			foreach ($rows as $row) {
+				if (!$row->isAside()) {
+					$keys[] = $row->key;
+					unset($this->waiting[(string)$row->get('mrw_spool_id')]);
+				}
+			}
+			RelayWaiting::forget($keys);
+			array_splice($this->unconfirmed, 0, count($rows));
+		}
+	}
+
+	/** The identity of the machine this run collects from. */
+	private function shard(): string {
+		return $this->drain !== null ? (string)$this->drain['pin'] : $this->mainShard();
+	}
+
+	private function mainShard(): string {
+		return trim((string)$this->relay->get('mrl_identity_fingerprint'));
 	}
 
 	/**
@@ -861,8 +1367,22 @@ class RelaySpoolConsumer {
 		return $fn(RelayClient::forTenant((string)$this->drain['ip'], (string)$this->drain['pin'], $this->relay->tenantSlug()));
 	}
 
+	/**
+	 * A folder for the entry in hand. The name says the site and the relay, so
+	 * that what a run left behind when it died is deleted by the next one: it
+	 * runs under the same lock, so no other is using it. What another site or an
+	 * earlier version left is deleted when it is a day old.
+	 */
 	private function stageDir(): ?string {
-		$dir = sys_get_temp_dir() . '/joinery-relay-pull-' . bin2hex(random_bytes(6));
+		$all = sys_get_temp_dir() . '/joinery-relay-pull-';
+		$mine = $all . substr(hash('sha256', PathHelper::getSiteRoot()), 0, 10) . '-' . intval($this->relay->key) . '-';
+		foreach (glob($all . '*', GLOB_ONLYDIR) ?: array() as $dir) {
+			if (@fileowner($dir) === posix_geteuid()
+					&& (strpos($dir, $mine) === 0 || (int)@filemtime($dir) < time() - 86400)) {
+				$this->cleanup($dir);
+			}
+		}
+		$dir = $mine . bin2hex(random_bytes(6));
 		return @mkdir($dir, 0700, true) ? $dir : null;
 	}
 

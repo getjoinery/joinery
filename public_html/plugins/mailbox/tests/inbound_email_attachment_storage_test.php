@@ -18,6 +18,7 @@
  *
  * Run: php plugins/mailbox/tests/inbound_email_attachment_storage_test.php  (schema synced).
  *
+ * @version 1.4 - each savepoint of the fallback has its case; the run leaves no file of a stored original behind
  * @version 1.3 - a statement the database refuses in the attachments: the message is kept, or the store says it was not
  * @version 1.2 - AtomicAbortRouter follows persistRawAndManifest()'s signature (the body HTML)
  * @version 1.1 - AtomicAbortRouter follows persistRawAndManifest()'s signature (Fortress flag, manifest return)
@@ -70,6 +71,18 @@ class RefusedWritesRouter extends InboundEmailRouter {
 	}
 }
 
+/** Router whose message's raw lock is held by another connection, and which does not wait for it. */
+class HeldRawRouter extends InboundEmailRouter {
+	public $other;
+	protected function persistRawAndManifest(int $message_id, string $raw_email, string $html, $alias = null,
+			?string $dek = null, bool $for_browser = false): array {
+		$space = CloudOffloadEngine::lockSpace('iem_inbound_email_messages');
+		$this->other->query('SELECT pg_advisory_lock(' . intval($space) . ', ' . $message_id . ')');
+		DbConnector::get_instance()->get_db_link()->exec("SET LOCAL lock_timeout = '50ms'");
+		return parent::persistRawAndManifest($message_id, $raw_email, $html, $alias, $dek, $for_browser);
+	}
+}
+
 class InboundAttachmentStorageTest {
 	private $db;
 	private $suffix;
@@ -98,6 +111,7 @@ class InboundAttachmentStorageTest {
 			$this->testForwardReEmbedsInline();
 			$this->testAtomicStoreRollback();
 			$this->testRefusedStatements();
+			$this->testEachPartOfTheFallback();
 		} catch (\Throwable $e) {
 			check(false, 'EXCEPTION', $e->getMessage() . ' @ ' . $e->getFile() . ':' . $e->getLine());
 		} finally {
@@ -354,6 +368,70 @@ class InboundAttachmentStorageTest {
 		$this->ok($store($this->router, $token) !== null, 'and then the message is stored');
 	}
 
+	/**
+	 * The fallback has three steps the database can refuse: the message's lock,
+	 * the row that names the file, and the list of attachments. Each one alone
+	 * leaves the message stored with its original.
+	 *
+	 * Here the session has its own temporary tables under the real names, with a
+	 * rule that refuses the one statement. They go with the section.
+	 */
+	private function testEachPartOfTheFallback() {
+		$alias = $this->makeAlias('step' . $this->suffix);
+		$auth = array('dkim' => 'unverified', 'spf' => 'unverified', 'dmarc' => 'unverified', 'source' => 'none');
+		$shadow = function (array $rules) {
+			foreach ($rules as $table => $rule) {
+				$this->db->exec("CREATE TEMP TABLE $table (LIKE public.$table INCLUDING ALL)");
+				$this->db->exec("ALTER TABLE pg_temp.$table ADD CHECK ($rule)");
+			}
+		};
+		$clear = function () {
+			foreach (array('ima_inbound_message_attachments', 'iem_inbound_email_messages') as $table) { $this->db->exec("DROP TABLE IF EXISTS pg_temp.$table"); }
+		};
+		$files = function () { return count(glob(dirname(RawMessageStore::localPathForKey(RawMessageStore::keyFor(1))) . '/*') ?: array()); };
+		$no_file = 'ima_fil_file_id IS NULL'; // no part can be split off, so the fallback runs
+		foreach (array(
+			'the list of attachments' => array(array('ima_inbound_message_attachments' => 'false', 'iem_inbound_email_messages' => 'true'), 'local', 0),
+			'the row that names the file' => array(array('ima_inbound_message_attachments' => $no_file, 'iem_inbound_email_messages' => "iem_raw_storage_driver <> 'local'"), 'inline', 1),
+			'the lock of the message' => array(array('ima_inbound_message_attachments' => $no_file, 'iem_inbound_email_messages' => 'true'), 'inline', 1),
+		) as $what => $case) {
+			list($rules, $driver, $listed) = $case;
+			$token = 'step' . count($rules) . $driver . $listed . '-' . $this->suffix;
+			$raw = $this->buildRaw($alias, $token);
+			$router = $what === 'the lock of the message' ? new HeldRawRouter() : new InboundEmailRouter();
+			if ($router instanceof HeldRawRouter) { $router->other = $this->secondConnection(); }
+			$shadow($rules);
+			$before = $files();
+			$locks = $this->locksHeld();
+			try {
+				$msg = $router->storeMessage($raw, $router->parseEmail($raw), $alias, new InboundEmailDomain($this->domain_id, TRUE),
+					$this->recipientFor($alias), $auth)['message'];
+				$row = new InboundEmailMessage(intval($msg->key), TRUE);
+				$this->ok($row->get('iem_raw_storage_driver') === $driver && (string)$row->getRawMessage() === $raw,
+					$what . ' is refused: the message is stored with its whole original (' . $row->get('iem_raw_storage_driver') . ')');
+				$this->ok(count(new MultiInboundMessageAttachment(array('message_id' => intval($msg->key)))) === $listed, '  its list has ' . $listed);
+				$this->ok($files() === $before + ($driver === 'local' ? 1 : 0), '  and no file is there that no row names');
+				$this->ok($this->locksHeld() === $locks, '  and no lock of the message is kept');
+				if ($driver === 'local') { RawMessageStore::delete(RawMessageStore::descriptorOf($row), intval($msg->key)); }
+			} catch (\Throwable $e) {
+				$this->ok(false, $what . ' is refused: the store failed: ' . $e->getMessage());
+			} finally {
+				if ($router instanceof HeldRawRouter) { $router->other = null; }
+				$clear();
+			}
+		}
+	}
+
+	private function locksHeld(): int {
+		return (int)$this->db->query("SELECT COUNT(*) FROM pg_locks WHERE locktype = 'advisory' AND pid = pg_backend_pid()")->fetchColumn();
+	}
+
+	private function secondConnection(): PDO {
+		$settings = Globalvars::get_instance();
+		return new PDO('pgsql:host=localhost dbname=' . $this->db->query('SELECT current_database()')->fetchColumn(),
+			$settings->get_setting('dbusername'), $settings->get_setting('dbpassword'), array(PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION));
+	}
+
 	private function countRowsForMessageId($msgid) {
 		$stmt = $this->db->prepare(
 			"SELECT COUNT(*) FROM iem_inbound_email_messages WHERE iem_message_id_header = ?");
@@ -371,10 +449,9 @@ class InboundAttachmentStorageTest {
 				try { $f = new File(intval($fid), TRUE); if ($f->key) { $f->permanent_delete(); } }
 				catch (\Throwable $e) {}
 			}
-			if ($this->created_message_ids) {
-				$in = implode(',', array_map('intval', $this->created_message_ids));
-				$this->db->exec("DELETE FROM ima_inbound_message_attachments WHERE ima_iem_inbound_email_message_id IN ($in)");
-				$this->db->exec("DELETE FROM iem_inbound_email_messages WHERE iem_inbound_email_message_id IN ($in)");
+			foreach (array_unique($this->created_message_ids) as $mid) { // through the model: the file of a kept original goes with its row
+				try { $m = new InboundEmailMessage(intval($mid), TRUE); if ($m->key) { $m->permanent_delete(); } }
+				catch (\Throwable $e) { error_log('inbound_email_attachment_storage_test: message ' . $mid . ' stays: ' . $e->getMessage()); }
 			}
 			foreach ($this->created_alias_ids as $aid) {
 				$this->db->exec("DELETE FROM ieg_inbound_email_mailbox_grants WHERE ieg_iea_inbound_email_alias_id = " . intval($aid));

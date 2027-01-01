@@ -20,6 +20,7 @@
  * checkRelayReachable is a pinned ping; the two provider
  * checks are no-ops. The check list always matches the chosen path.
  *
+ * @version 1.37 - mail that waits on the relay, or is kept on this server unread: how many, why, and what ends it
  * @version 1.36 - forwardingCounts(): a forward to a mailbox on this site is not forwarding, so it takes no sending route
  * @version 1.35 - local mail that came back after an uninstall: the check names the two buttons for it
  * @version 1.34 - with no relay enabled, whether the mail still goes to one follows the DNS (mailStillGoesToGoneRelay())
@@ -634,25 +635,19 @@ class InboundEmailHealth {
     }
 
     /**
-     * No recoverable mail is stranded on the relay. The pull HOLDS (does not
-     * delete) blobs whose domain is disabled/unconfigured or whose relay-sealed
-     * owner is not yet resolvable, so an operator needs to see when mail is
-     * waiting — re-enabling the domain (or restoring the grant/vault) drains it
-     * on the next pull; left alone it ages out past the grace window. No-op on
-     * colocated deployments (specs/mailbox_data_loss_fixes.md, Fixes 6/7).
+     * No mail waits on the relay, and none is kept unread on this server. What
+     * cannot be stored yet stays on the relay, and a message that keeps failing
+     * is kept here instead (RelaySpoolConsumer); the operator sees how many, why,
+     * and what ends it. No-op on colocated deployments.
      */
     public static function checkRelaySpoolHeld() {
         $relay = self::activeRelay();
         if ($relay === null) {
             return;
         }
-        $held = intval($relay->get('mrl_last_pull_held'));
-        if ($held > 0) {
-            throw new ProvisioningCheckFailed(
-                $held . ' message(s) are held on the relay — their domain is disabled/unconfigured '
-                . 'or their mailbox owner is not yet resolvable. Re-enable the domain (or restore the '
-                . 'grant/vault) and they store on the next pull; otherwise they age out after the grace window.'
-            );
+        $counts = RelayWaiting::counts(intval($relay->key));
+        if (array_sum($counts) > 0) {
+            throw new ProvisioningCheckFailed(RelayWaiting::sentences($counts));
         }
     }
 

@@ -28,11 +28,12 @@
  * the head of the relay's listing, so they must not use up the run's limit (mail
  * behind them would never be collected), and a run must still end: at its limit
  * of taken entries, at its deadline, and on a listing that does not move on.
- * Entries that fail (they throw, or the relay does not hand them over) step
- * aside the same way, and are not tried again until their wait is over (B435).
+ * Entries that are held, that fail, or that the relay does not hand over step
+ * aside, and are not fetched again until their wait is over (B435).
  *
  * Run: php plugins/mailbox/tests/relay_spool_hold_test.php  (schema synced).
  *
+ * @version 1.5 - what waits stands in RelayWaiting; new mail comes before what waits (the rest of that: relay_steps_aside_test)
  * @version 1.4 - failing entries do not hide the mail behind them
  * @version 1.3 - the pull reads past held entries, and ends
  * @version 1.2 - the stage is harness_scratch_dir(), removed however the run ends
@@ -157,6 +158,7 @@ class RelaySpoolHoldTest {
 				'recipient' => $i < $held ? 'anyone@rsh-off-' . $this->suffix . '.example' : '');
 		}
 		$relay = new HoldStubRelay(NULL);
+		$relay->key = --$this->relay_key; // no relay row has such a number
 		$relay->client = $client;
 		$relay->set('mrl_public_ip', '192.0.2.1');
 		return $relay;
@@ -204,22 +206,15 @@ class RelaySpoolHoldTest {
 	}
 
 	/** Every wait over: the clock moved past it. */
-	private function endWaits(): void {
-		$map = json_decode((string)get_setting_raw('mailbox_relay_pull_failures'), true) ?: array();
-		foreach ($map as $id => $f) { $map[$id]['until'] = time() - 1; }
-		Setting::put('mailbox_relay_pull_failures', json_encode($map));
+	private function endWaits(HoldStubRelay $relay): void {
+		foreach (RelayWaiting::ofRelay($relay->key) as $row) {
+			$row->set('mrw_until', RelayWaiting::stamp(time() - 1));
+			$row->save();
+		}
 	}
 
 	private function testFailingStepAside() {
 		section('Failing entries step aside (B435)');
-		// The remembered failures are one stored setting: put back as it was.
-		$kept = get_setting_raw('mailbox_relay_pull_failures');
-		harness_defer(function () use ($kept) {
-			if ($kept !== null) { Setting::put('mailbox_relay_pull_failures', $kept); return; }
-			DbConnector::get_instance()->get_db_link()->exec("DELETE FROM stg_settings WHERE stg_name = 'mailbox_relay_pull_failures'");
-			Globalvars::get_instance()->forget_setting('mailbox_relay_pull_failures');
-		});
-		Setting::put('mailbox_relay_pull_failures', '');
 
 		// Three that throw every time (a sidecar nothing can read), then two that go.
 		$relay = $this->stubRelay(0, 5);
@@ -240,24 +235,24 @@ class RelaySpoolHoldTest {
 			'and still counts them: they are on the relay', json_encode($r));
 
 		// Their wait over, they are tried again; one is readable by then.
-		$this->endWaits();
+		$this->endWaits($relay);
 		$relay->client->spool[$ids[0]] = array('key_kind' => 'transport', 'recipient' => '', 'received_utc' => gmdate('Y-m-d\TH:i:s\Z'));
 		$relay->client->fetched = array();
 		$r = (new RelaySpoolConsumer($relay))->pull();
-		$map = json_decode((string)get_setting_raw('mailbox_relay_pull_failures'), true);
+		$rows = RelayWaiting::ofRelay($relay->key);
 		check(count($relay->client->fetched) === 3 && $r['acked'] === 1 && $r['errors'] === 2, 'after their wait they are tried again', json_encode($r));
-		check(array_keys($map) === array($ids[1], $ids[2]) && $map[$ids[1]]['failures'] === 2 && $map[$ids[1]]['until'] >= time() + 200,
-			'one that was read is forgotten, the others wait longer', json_encode($map));
+		check(array_map('strval', array_keys($rows)) === array($ids[1], $ids[2]) && (int)$rows[$ids[1]]->get('mrw_tries') === 2
+			&& $rows[$ids[1]]->at('mrw_until') >= time() + 200,
+			'one that was read is forgotten, the others wait longer', json_encode(array_keys($rows)));
 
 		// An entry the relay does not hand over ends that pull, and not the next one.
-		Setting::put('mailbox_relay_pull_failures', '');
 		$relay = $this->stubRelay(0, 3);
 		$relay->client->fail_on = '170000000001-ab';
 		$relay->client->fail_class = RelayClient::FAIL_HTTP;
 		$r = (new RelaySpoolConsumer($relay))->pull();
 		check($r['status'] === 'error' && $r['acked'] === 1, 'an entry the relay does not hand over ends the pull', json_encode($r));
 		$r = (new RelaySpoolConsumer($relay))->pull();
-		check($r['acked'] === 1 && $r['errors'] === 1 && count($relay->client->spool) === 1, 'the next pull reads past it', json_encode($r));
+		check($r['acked'] === 1 && $r['held'] + $r['errors'] === 1 && count($relay->client->spool) === 1, 'the next pull reads past it', json_encode($r));
 	}
 
 	private function testUnroutable() {
@@ -397,11 +392,15 @@ class RelaySpoolHoldTest {
 	}
 
 	private $enabled_domain_id = 0;
+	private $relay_key = -1000000000;
 	private $alias_id = 0;
 	private $direct_spool_id = 0;
 
 	private function tearDown() {
 		try {
+			for ($key = $this->relay_key; $key < -1000000000; $key++) {
+				RelayWaiting::forget(array_map(function ($row) { return $row->key; }, RelayWaiting::ofRelay($key)));
+			}
 			foreach (array($this->disabled_domain_id, $this->enabled_domain_id) as $did) {
 				if ($did) {
 					$this->db->exec("DELETE FROM iem_inbound_email_messages WHERE iem_ied_inbound_email_domain_id = " . intval($did));

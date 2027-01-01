@@ -22,6 +22,7 @@
  * the no-bounce, held-plugin and decline-is-a-local-disposition rules live in one
  * place.
  *
+ * @version 1.3 - heldFor() says what a held delivery waits for
  * @version 1.2 - parts the relay had sealed to the site's own transport key are opened here: nothing did, so mail to a
  *                mailbox without a vault key stayed on the relay and a Fortress mailbox's could never be opened
  * @version 1.1.1 - comment wording: the sealed tier is Private; relay-fronted is a topology
@@ -42,6 +43,24 @@ require_once(PathHelper::getIncludePath('data/direct_spool_parts_class.php'));
 
 class DirectRelayIngest {
 
+	/** What a delivery store() answered 'hold' for waits for. */
+	const HELD_KIND      = 'kind';      // a kind this site does not serve now
+	const HELD_RECIPIENT = 'recipient'; // an address this site does not know now
+	const HELD_KEY       = 'key';       // its sender's key, which DNS does not give now
+
+	/** @var string */
+	private static $held_for = '';
+
+	/** Why the last store() answered 'hold': a HELD_* word, '' when it did not. */
+	public static function heldFor(): string {
+		return self::$held_for;
+	}
+
+	private static function held(string $for): string {
+		self::$held_for = $for;
+		return 'hold';
+	}
+
 	/**
 	 * Store one relayed delivery.
 	 *
@@ -49,13 +68,15 @@ class DirectRelayIngest {
 	 * case: 'pending' (held for the recipient's unlock — the normal answer),
 	 * 'dedup' (already stored, a re-pull), 'hold' (recoverable: the recipient or
 	 * the kind is not resolvable yet, so leave it on the relay), or 'unroutable'
-	 * (genuinely undeliverable, ack and drop with a loud log).
+	 * (genuinely undeliverable, ack and drop with a loud log). heldFor() says
+	 * what a held one waits for.
 	 *
 	 * $open_transport opens bytes sealed to the site's transport key for this
 	 * relay, or throws: the key the relay names to a sender whose recipient has
 	 * no vault key it may name (openTransportParts()).
 	 */
 	public static function store(array $container, ?callable $open_transport = null): string {
+		self::$held_for = '';
 		$recipient = strtolower(trim((string)($container['recipient'] ?? '')));
 		$kind = strtolower(trim((string)($container['kind'] ?? DirectProtocol::KIND_MAIL)));
 		$nonce = (string)($container['nonce'] ?? '');
@@ -75,14 +96,14 @@ class DirectRelayIngest {
 		// A kind this box no longer serves is HELD, not dropped: the plugin may
 		// come back, and nothing is ever returned to the sender either way.
 		if (!DirectKinds::isServed($kind)) {
-			return 'hold';
+			return self::held(self::HELD_KIND);
 		}
 
 		$resolved = DirectRecipients::resolve($recipient);
 		if ($resolved === null || !$resolved['exists']) {
 			// The domain is not configured here yet, or the mailbox has gone. Both
 			// are recoverable — leave it on the relay rather than losing it.
-			return 'hold';
+			return self::held(self::HELD_RECIPIENT);
 		}
 
 		// Re-authenticate independently of the relay. The sender domain is DERIVED
@@ -97,7 +118,7 @@ class DirectRelayIngest {
 		if ($verified === 'hold') {
 			// The sender's key could not be resolved right now — likely transient
 			// DNS. Recoverable, so it stays on the relay for the next pull.
-			return 'hold';
+			return self::held(self::HELD_KEY);
 		}
 		if ($verified !== 'ok') {
 			// A signature that does not verify is not a delivery this box will store,

@@ -1487,7 +1487,7 @@ agent without the platform's untrusted-input markers (see
 
 **Settings:**
 - `mailbox_max_per_window` (default `0`, which disables the cap) — max non-deleted stored messages per domain inside the forwarding rate-limit window. A store above the cap is deferred, not dropped: the delivery is temp-failed (Postfix retry / webhook 503) so the sender redelivers once the window rolls, and it is logged once as `store_capped`.
-- `mailbox_relay_orphan_grace_days` (default `30`) — how long the relay pull *holds* recoverable-but-not-yet-storable mail on the relay before aging it out. A blob whose domain is disabled/unconfigured, or whose relay-sealed mail has no resolvable owner yet, is held (not deleted) so re-enabling the domain or restoring the grant lets the next pull store it; past the grace window it is dropped with a loud log. The held count surfaces on the relay health as "No mail held on relay".
+- `mailbox_relay_orphan_grace_days` (default `30`) — how long the relay pull *holds* recoverable-but-not-yet-storable mail on the relay before aging it out. A blob whose domain is disabled/unconfigured, or whose relay-sealed mail has no resolvable owner yet, is held (not deleted) so re-enabling the domain or restoring the grant lets the next pull store it; past the grace window it is dropped with a line in the mail log. Mail that waits for something of this site's own (the volume cap, a full disk, a mailbox with no key) is held without an end. What waits, and why, surfaces on the relay health as "No mail held on relay".
 
 A `store`-only deployment does not need the outbound forwarding relay
 provisioner — the `outbound_forwarding_relay` check may legitimately
@@ -3517,6 +3517,38 @@ full pipeline (parse, filters, attachment split, seal fields under a fresh
 per-message DEK), and clears the pending state — as background work, with the
 list showing the row sealed until it lands (see [Parsing the backlog](#parsing-the-backlog)).
 
+**No entry stands in the way of the others.** Every entry is written down in
+`mrw_relay_waiting` (`RelayWaiting`) before it is fetched, and its row goes when
+the relay has confirmed it. A row still marked as begun tells the next pull that
+the program ended on that entry. The order of a pull is: entries stored here whose
+confirmation got lost (confirmed again, nothing fetched); new mail, oldest first;
+mail that waited and is due again; then Joinery Direct deliveries, new ones
+before those due again, at most 200 or 30 seconds of them, and only when everything
+stored before was confirmed. Of what is due again, the one due longest comes first.
+Stored entries are confirmed in groups of 50, or every 10 seconds.
+
+| Why an entry is not stored | What happens to it |
+|---|---|
+| **This site**: the volume cap, a full disk or allowance, a protected mailbox with no key, the database away | Stays on the relay, asked for again within ten minutes, without an end |
+| **The name**: the domain is disabled or unknown, the owner does not resolve; for Direct also a kind this site does not serve | Stays on the relay for `mailbox_relay_orphan_grace_days`, then ends with a line in the mail log |
+| **A Direct sender's key is not in its DNS** | Stays for three days from when it was first seen here; then it ends with a line in the mail log, if the sender's DNS answers and still has no such key. When that DNS does not answer, it ends as in the row above |
+| **The message itself**: it cannot be opened, or storing it fails | Tried again after 2 minutes, 4, 8, up to an hour. After a day and six tries it is set aside, if other relay mail was stored meanwhile; otherwise the fault may be this site's, and it is set aside after three days |
+| **The program ended on it**, in the timed pull (work on one entry is limited to 120 seconds of the program's own time) | Tried again the same way; after three times it is set aside without being opened again. A page that ended on it (*Refresh*) is no strike: the timed pull reads it next |
+
+The router says which of these it is beside its answer of 75
+(`InboundEmailRouter::whyLater()`). Text the database refuses does not reach this
+table: the message is stored with its text cut to 60,000 characters a part, a line
+saying so, and its original whole.
+
+**Set aside** means: the sealed file is written to `{site root}/storage/relay_set_aside/`
+(`RelaySetAside`), checked and flushed to the disk, and only then confirmed to the
+relay. The operator is told by `mailbox.relay_mail_set_aside` and the Setup tab. The
+timed pull tries it again every day and after every new release, and deletes it
+after 30 days. The folder holds at most 1 GB; what no longer fits stays on the
+relay.
+
+Tests: `relay_steps_aside_test.php`, `relay_spool_hold_test.php`.
+
 The reader's Refresh button runs the same pull on demand (`mailbox/check_mail`
 API action) before re-reading the list, so a user waiting on a message waits on
 one click, not on the cron interval. A per-relay advisory try-lock inside
@@ -3847,7 +3879,10 @@ announces the outage itself rather than waiting to be found:
 - **`mailbox.relay_pickup_recovered`** is raised once when a pull reaches the
   relay again while the alarm stands — an empty spool counts, because reaching
   the relay is the fact — and the stamp is cleared.
-- `MailboxRelay::pickupTransition()` is the pure rule both come from; a pull
+- **`mailbox.relay_mail_set_aside`** is raised when a pull took a message it could
+  not store off the relay and keeps it on this server. It names the entries, why,
+  and the folder, and goes to every superadmin.
+- `MailboxRelay::pickupTransition()` is the pure rule the first two come from; a pull
   that was *skipped* (another pull running, no address yet) says nothing
   either way.
 
@@ -3895,9 +3930,11 @@ The route depends on what the platform can reach:
 | Hosted fleet slot | Operator-managed. The slot says so and offers no control |
 
 **An update drains before it wipes.** The re-image destroys every byte on the
-machine, so `handleDraining()` pulls the spool until it is empty, and refuses to
-advance if anything is **held** (a blob whose owner is not yet resolvable,
-deliberately left un-acked) or if successive passes stop making progress. An
+machine, so `handleDraining()` pulls the spool until it is empty. Messages that
+fail here, and Joinery Direct deliveries that wait, are set aside on this server
+first (`RelaySpoolConsumer::setRestAside()`) and do not stop the update. It refuses to
+advance while ordinary mail is **held** for this site or for a name, and says what
+it waits for, or when a message could be neither stored nor set aside. An
 upgrade is elective, and losing mail to it is not a trade the platform makes on
 the customer's behalf.
 

@@ -25,6 +25,7 @@
  *     no-bounce, held-plugin and decline-is-local rules live. Two deferred paths
  *     would mean two places to keep them.
  *
+ * @version 1.0.3 - a held delivery says what it waits for
  * @version 1.0.2 - the pull hands out both kinds from one walk of the listing (RelaySpoolConsumer::entries())
  * @version 1.0.1 - comment wording: relay-fronted, not a level
  */
@@ -432,6 +433,7 @@ $no_key = $make_container('signed, but key unresolvable here', DirectProtocol::n
 	array('sender' => 'peer@no-capability.invalid'));
 check(DirectRelayIngest::store($no_key) === 'hold',
 	'an unresolvable sender key is recoverable — the delivery stays on the relay for the next pull');
+check(DirectRelayIngest::heldFor() === DirectRelayIngest::HELD_KEY, 'and it says it waits for the key');
 
 // ---------------------------------------------------------------------------
 section('What the relay path refuses at request level, and how');
@@ -445,22 +447,11 @@ check(DirectRelayIngest::store($missing_recipient) === 'unroutable',
 $unknown_kind = $make_container('x', DirectProtocol::newNonce(), array('kind' => 'no_such_kind'));
 check(DirectRelayIngest::store($unknown_kind) === 'hold',
 	'a kind this box no longer serves is HELD — the plugin may come back, and nothing goes back to the sender');
+check(DirectRelayIngest::heldFor() === DirectRelayIngest::HELD_KIND, 'and it says it waits for the kind');
 
 $gone_mailbox = $make_container('x', DirectProtocol::newNonce(), array('recipient' => 'nobody@' . $TEST_DOMAIN));
 check(DirectRelayIngest::store($gone_mailbox) === 'hold',
 	'and so is a mailbox that does not resolve — recoverable, so it stays on the relay');
-
-// ---------------------------------------------------------------------------
-section('The pull consumer reads both artifacts from one listing');
-// ---------------------------------------------------------------------------
-
-$consumer_source = (string)file_get_contents(
-	PathHelper::getIncludePath('plugins/mailbox/includes/RelaySpoolConsumer.php'));
-check(strpos($consumer_source, "array('seal', 'direct')") !== false,
-	'the pull fetches .direct entries as well as .seal');
-check(strpos($consumer_source, 'ingestDirect') !== false,
-	'and routes them to the Direct ingest rather than the mail router');
-check(strpos($consumer_source, 'yield $id => $kind;') !== false,
-	'both artifact kinds come out of one listing, so neither can be starved by the other');
+check(DirectRelayIngest::heldFor() === DirectRelayIngest::HELD_RECIPIENT, 'and it says it waits for the address');
 
 harness_finish();

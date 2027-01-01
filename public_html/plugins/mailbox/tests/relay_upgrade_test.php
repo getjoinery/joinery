@@ -39,6 +39,7 @@
  *
  * Run: php plugins/mailbox/tests/relay_upgrade_test.php
  *
+ * @version 1.8
  * @version 1.7 - on both routes, a relay that cannot say whether others share it is said to be one that cannot
  * @version 1.6 - an update says how many queued messages it would lose, on the owner's own server too
  * @version 1.5 - what a run under way says: an update that keeps its server never reads as making one
@@ -502,10 +503,10 @@ class RelayUpgradeTest {
 
 		check(preg_match('/function beforeRebuild/', $source) === 1 && preg_match('/function handleDraining/', $runner) === 1,
 			'the draining state exists, and asks the relay payload');
-		check(preg_match('/\$held\s*>\s*0.*?throw new RolloutRefused\(/s', $source) === 1,
+		check(preg_match('/\$left\[.held.\]\s*>\s*0.*?throw new RolloutRefused\(/s', $source) === 1,
 			'a held blob FAILS the run rather than warning — the wipe would destroy it');
-		check(preg_match('/\$remaining\s*>=\s*\$last_remaining.*?throw new RolloutRefused\(/s', $source) === 1,
-			'a drain making no progress fails rather than looping or proceeding');
+		check(preg_match('/\$left\[.stuck.\]\s*>\s*0.*?throw new RolloutRefused\(/s', $source) === 1,
+			'one that can be neither stored nor kept here fails it rather than looping or proceeding (drainOnce(): relay_steps_aside_test)');
 		check(strpos($source, 'DRAIN_MAX_PASSES') !== false,
 			'the drain loop is bounded, so one cron tick cannot be held open indefinitely');
 		$source = $runner;

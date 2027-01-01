@@ -26,7 +26,9 @@
  * so it is not the SSRF surface SafeHttpClient addresses — the concern here is
  * the VOLUME of attacker-driven lookups.
  *
- * @version 1.6
+ * @version 1.7
+ * @changelog 1.7 - isWithoutKey(): a key DNS answers without, told apart from DNS that did not answer; a missing key
+ *   is asked for once in a process, however many deliveries name it
  * @changelog 1.6 - srvTargetAnswers(): whether the target a zone serves is the one planned, for the readers that compare the two
  * @changelog 1.5 - the cache write is a declared content-free write: a request that opened sealed
  *   mail still caches what DNS said instead of being refused by the hot-turn rule
@@ -71,6 +73,15 @@ class DirectCapability {
 
 	/** @var array<string,array|null> request-scoped memo on top of the row cache */
 	private static $memo = array();
+
+	/** @var array<string,bool> domains whose DNS did not answer when it was last asked */
+	private static $unanswered = array();
+
+	/** @var array<string,bool> "domain key-id" asked anew in this process, and not there */
+	private static $absent = array();
+
+	/** @var array<string,bool> domains isWithoutKey() asked anew in this process */
+	private static $asked_anew = array();
 
 	/**
 	 * What $domain publishes, or null when it publishes nothing usable.
@@ -135,17 +146,37 @@ class DirectCapability {
 		}
 
 		$domain = strtolower(trim($domain));
-		unset(self::$memo[$domain]);
+		if (isset(self::$absent[$domain . ' ' . $key_id])) {
+			return null; // many deliveries of one sender ask once
+		}
 		self::expire($domain);
 		$record = self::lookup($domain, $peer_limited);
-		return ($record !== null && isset($record['keys'][$key_id])) ? $record['keys'][$key_id] : null;
+		if ($record !== null && isset($record['keys'][$key_id])) {
+			return $record['keys'][$key_id];
+		}
+		self::$absent[$domain . ' ' . $key_id] = true;
+		return null;
 	}
 
-	/** Read both records for real. Never throws — a resolver failure is "no capability". */
+	/**
+	 * Does $domain's DNS answer, and without this key? Asked anew, once in a
+	 * process, past every cached answer. False when no answer came: a resolver
+	 * that fails shows nothing about the key.
+	 */
+	public static function isWithoutKey(string $domain, string $key_id): bool {
+		$domain = strtolower(trim($domain));
+		$record = self::lookup($domain, false, !isset(self::$asked_anew[$domain]));
+		self::$asked_anew[$domain] = true;
+		return !isset(self::$unanswered[$domain]) && !isset($record['keys'][$key_id]);
+	}
+
+	/** Read both records for real. Never throws — a resolver failure is "no capability" ($unanswered remembers it). */
 	private static function resolve(string $domain): ?array {
+		unset(self::$unanswered[$domain]);
 		try {
 			$srv = DnsResolver::getSrv(DirectProtocol::SRV_PREFIX . $domain);
 		} catch (\Throwable $e) {
+			self::$unanswered[$domain] = true;
 			return null;
 		}
 		if (empty($srv)) {
@@ -165,6 +196,7 @@ class DirectCapability {
 		try {
 			$txt = DnsResolver::getTxt(DirectProtocol::KEY_PREFIX . $domain);
 		} catch (\Throwable $e) {
+			self::$unanswered[$domain] = true;
 			return null;
 		}
 		$keys = self::parseKeyRecords($txt);
@@ -319,7 +351,10 @@ class DirectCapability {
 	/** Force the next lookup for a domain to hit the resolver. */
 	public static function expire(string $domain): void {
 		$domain = strtolower(trim($domain));
-		unset(self::$memo[$domain]);
+		unset(self::$memo[$domain], self::$asked_anew[$domain]);
+		self::$absent = array_filter(self::$absent, function ($key) use ($domain) {
+			return strpos($key, $domain . ' ') !== 0;
+		}, ARRAY_FILTER_USE_KEY);
 		try {
 			$row = DirectCapabilityCache::forDomain($domain);
 			if ($row !== null) {
@@ -337,6 +372,6 @@ class DirectCapability {
 
 	/** Forget the request-scoped memo. Tests only. */
 	public static function resetForTests(): void {
-		self::$memo = array();
+		self::$memo = self::$unanswered = self::$absent = self::$asked_anew = array();
 	}
 }

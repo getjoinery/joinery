@@ -21,6 +21,7 @@
  * that answered something this code cannot read. MailboxRelay::pollHealth
  * records the class so the Setup tab can say which.
  *
+ * @version 1.8 - FAIL_LOCAL: this server could not write down what the relay sent, which says nothing about the relay
  * @version 1.7 - under the test harness a connect gives up after 2 s, not 15: a test relay address nothing
  *                answers made every domain save in a test wait out the full connect timeout
  * @version 1.6 - forTenant(): a tenant's client for a shard named by address and pin
@@ -58,6 +59,7 @@ class RelayClient {
 	const FAIL_SIGNATURE_REFUSED = 'signature_refused'; // 401: key unknown, stale clock, replay
 	const FAIL_HTTP              = 'http_error';        // any other non-2xx
 	const FAIL_UNREADABLE        = 'unreadable';        // 2xx but not the JSON expected
+	const FAIL_LOCAL             = 'local_disk';        // the answer could not be written whole on this server
 
 	/** Timeouts, in seconds: the numbers the ssh commands carried. */
 	const CONNECT_TIMEOUT = 15;
@@ -171,7 +173,7 @@ class RelayClient {
 		}
 		$fh = fopen($dest_path, 'wb');
 		if ($fh === false) {
-			throw new RelayClientException(self::FAIL_UNREADABLE, 'Cannot open ' . $dest_path . ' for the spool fetch.');
+			throw new RelayClientException(self::FAIL_LOCAL, 'Cannot open ' . $dest_path . ' for the spool fetch.');
 		}
 		try {
 			$this->request('GET', '/relay/spool/' . $id . '.' . $kind, '', self::FETCH_TIMEOUT, $fh);
@@ -180,7 +182,10 @@ class RelayClient {
 			@unlink($dest_path);
 			throw $e;
 		}
-		fclose($fh);
+		if (!fclose($fh)) {
+			throw new RelayClientException(self::FAIL_LOCAL, 'Cannot write all of ' . $dest_path . '.');
+		}
+		clearstatcache(true, $dest_path);
 		return (int)filesize($dest_path);
 	}
 
@@ -390,6 +395,8 @@ class RelayClient {
 				return self::FAIL_TIMEOUT;
 			case CURLE_COULDNT_CONNECT:           // 7
 				return self::FAIL_REFUSED;
+			case CURLE_WRITE_ERROR:               // 23
+				return self::FAIL_LOCAL;
 			case CURLE_COULDNT_RESOLVE_HOST:
 			case CURLE_COULDNT_RESOLVE_PROXY:
 			case CURLE_SEND_ERROR:
@@ -424,6 +431,8 @@ class RelayClient {
 				return 'The relay refused this server\'s signature — the relay does not hold this server\'s key, or one of the two clocks is wrong.';
 			case self::FAIL_UNREADABLE:
 				return 'The relay answered something this server cannot read.';
+			case self::FAIL_LOCAL:
+				return 'This server could not write down what the relay sent: its disk may be full.';
 		}
 		return 'The relay answered with an error.';
 	}

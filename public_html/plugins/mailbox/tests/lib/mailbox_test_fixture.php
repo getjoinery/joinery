@@ -80,6 +80,11 @@ function mailbox_purge_domains(string $domain_like, ?string $user_email_like = n
 						// another fixture's file, already gone, or still referenced
 					}
 				}
+				// A stored original is a file of its own, which a row deleted here leaves behind.
+				foreach ($db->query("SELECT iem_raw_storage_key FROM iem_inbound_email_messages
+						WHERE iem_inbound_email_message_id IN ($min) AND iem_raw_storage_driver = 'local'")->fetchAll(PDO::FETCH_COLUMN) as $key) {
+					@unlink(RawMessageStore::localPathForKey((string)$key));
+				}
 			}
 
 			$aids = $db->query("SELECT iea_inbound_email_alias_id FROM iea_inbound_email_aliases

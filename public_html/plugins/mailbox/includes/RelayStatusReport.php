@@ -14,6 +14,7 @@
  * building it can mint a new transport key (MailboxRelay::ensureTransportKeypair),
  * and an observe word writes nothing.
  *
+ * @version 1.3 - pickup.waiting: how many messages wait, by reason, and how many are kept on this server
  * @version 1.2 - transport_key: kind is xwing or none; no retired_kept or replaced_time
  * @version 1.1 - the map's last push attempt: when, its outcome and its reason code (RelayMapSync 2.6)
  * @version 1.0
@@ -72,6 +73,8 @@ class RelayStatusReport {
 				'last_pull_time'    => self::time($relay->get('mrl_last_pull_time')),
 				'last_drained_time' => self::time($relay->get('mrl_last_pull_drained_time')),
 				'held'              => intval($relay->get('mrl_last_pull_held')),
+				// By reason, and set aside on this server (RelayWaiting::counts()).
+				'waiting'           => RelayWaiting::counts(intval($relay->key)),
 				'alarm_time'        => self::time($relay->get('mrl_pickup_alarm_time')),
 			),
 			'transport_key'  => array(
