@@ -2,6 +2,7 @@
 /**
  * API v1 Endpoint
  *
+ * @version 2.57 - a model with no owner column is listed at its read level only, whatever read rule its rows have
  * @version 2.56 - the borrowed session is given back by SessionControl::set_api_user() itself
  * @version 2.55 - a collection's page must be a whole number from 0, or the answer is a 400
  * @version 2.54 - a caller below a model's write level writes it only for the verbs the model gives its owner ($api_owner_writes)
@@ -1202,14 +1203,12 @@ if ($record_class !== null) {
 		$auth_data['current_user_permission'], 'Fetch objects',
 		null, ['model' => $class_name, 'verb' => 'read']);
 
-	// A model with no owner column, not public, keeping SystemBase's own read
-	// rule is read at its read level only: no one below it is shown a row. The list would still
-	// answer num_results for whatever the member filtered on, a yes-or-no on
-	// rows they may not see, so the list is refused before it is counted.
-	$read_rule = (new ReflectionMethod($class_name, 'authenticate_read'))->getDeclaringClass()->getName();
+	// A model with no owner column, not public, is listed at its read level
+	// only: nothing in the query itself could hold the list to the caller's own
+	// rows, so it is refused before it is run. One row by its number keeps the
+	// model's own read rule.
 	if (!api_public_rows($class_name) && api_owner_column($class_name) === null && !api_sandbox_own($class_name)
-			&& !Access::allows($class_name::access_level('read'), (int)$auth_data['current_user_permission'])
-			&& ($read_rule === 'SystemBase' || $read_rule === 'SandboxRecord')) {
+			&& !Access::allows($class_name::access_level('read'), (int)$auth_data['current_user_permission'])) {
 		api_error('Fetch objects: ' . $class_name . ' needs level ' . $class_name::access_level('read'), 'AuthenticationError', 403);
 	}
 
@@ -1319,13 +1318,6 @@ if ($record_class !== null) {
 			&& !Access::allows($class_name::access_level('read'), (int)$auth_data['current_user_permission'])) {
 		$objects->api_owner_scope = [$owner_col, $auth_data['current_user_id']];
 	}
-	// A model with no owner column and its own read rule (a message: anyone in
-	// its conversation) admits a caller below its read level one row at a
-	// time, below. The query counted every row the filter matched, whoever
-	// may see them, so that count is never the answer for such a caller.
-	$count_is_of_all_rows = !$is_public_read && $owner_col === null && !api_sandbox_own($class_name)
-		&& !Access::allows($class_name::access_level('read'), (int)$auth_data['current_user_permission']);
-
 	// An unknown filter key is a caller error, not a server fault: without the
 	// refusal the key would be silently dropped and the collection would
 	// return every row, presented as a filtered result.
@@ -1381,10 +1373,9 @@ if ($record_class !== null) {
 		}
 	}
 
-	// num_results never counts a row the caller was not shown: where the
-	// query's count took in rows of other people (above), or a row on this
-	// page was refused, it is the number of rows in this answer.
-	if ($count_is_of_all_rows || $rows_refused > 0) {
+	// num_results never counts a row the caller was not shown: where a row on
+	// this page was refused, it is the number of rows in this answer.
+	if ($rows_refused > 0) {
 		$numobjects = count($response_array);
 	}
 

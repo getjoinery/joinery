@@ -572,16 +572,14 @@ level sets only those: on `User`, the names, nickname, bio, time zone, organizat
 birth, gender, profile visibility and contact preferences. A row a model's own `CreateNew()` hands back is put to
 `authenticate_write` like any other before it is returned.
 
-A request for a **list** of a model the caller can never read a row of
-(not public, no owner column, keeping SystemBase's own read rule, and the
-caller below its read level) is refused with a 403 before anything is
-counted: the list would show them nothing, but its `num_results` would still
-answer for the rows matching their filter.
+A model with no owner column that is not public is **listed** at its read level
+only: below it the request is refused with a 403 before the query runs. A model
+with its own read rule still answers for **one** row by its number: a member
+reads `GET /Message/{id}` of a conversation they are in, and reads whole
+conversations through the conversation actions.
 
-A model with no owner column and its own read rule (`Message`: anyone in the
-conversation) admits such a caller one row at a time, so its list's
-`num_results` is the number of rows in the answer, never the number the filter
-matched. The same holds for any list in which a row was refused.
+Where a row in a list was refused by the model's own rule, `num_results` is the
+number of rows in the answer, never the number the filter matched.
 
 You override `authenticate_read` in two directions. To make a resource **public** there is a
 declarative flag for the common case:

@@ -285,8 +285,8 @@ try {
 	$staff_count = $r['json']['num_results'] ?? -1;
 	check($staff_count >= 3, 'staff num_results is the unfiltered total (>= 3)', 'got ' . $staff_count);
 
-	// A model with its own read rule and no owner column (Message): the list
-	// admits a member one row at a time, so its count is of what it shows.
+	// A model with its own read rule and no owner column (Message): listed at
+	// its read level only, whatever the order, the page or the filter asked for.
 	$staff_user = new User($staff->key, TRUE);
 	$msgs = array();
 	foreach (array(1, 2) as $n) {
@@ -299,9 +299,15 @@ try {
 		harness_register_row('msg_messages', 'msg_message_id', $msg->key);
 		$msgs[] = $msg;
 	}
-	$r = api_request('GET', '/api/v1/Messages?numperpage=50&user_id_recipient=' . $user_b->key, $ha);
-	check($r['status'] === 200 && ($r['json']['num_results'] ?? -1) === 0 && ($r['json']['data'] ?? null) === array(),
-		'A, in neither message, is shown none and told of none', 'status ' . $r['status'] . ' num_results ' . json_encode($r['json']['num_results'] ?? null));
+	$asked = array('', '?numperpage=50&user_id_recipient=' . $user_b->key, '?numperpage=1&sort=msg_body&sdirection=ASC',
+		'?user_id_sender=' . $user_a->key, '?message_ids[]=' . $msgs[0]->key, '?deleted=true');
+	$answers = array();
+	foreach ($asked as $query) {
+		$r = api_request('GET', '/api/v1/Messages' . $query, $ha);
+		$answers[$r['status'] . ' ' . $r['raw']] = true;
+	}
+	check(count($answers) === 1 && $r['status'] === 403 && !isset($r['json']['num_results']),
+		'A, a member, is refused the list, with one and the same answer whatever was asked', json_encode(array_keys($answers)));
 	$r = api_request('GET', '/api/v1/Messages?numperpage=50&user_id_recipient=' . $user_b->key, $hs);
 	check(($r['json']['num_results'] ?? -1) >= 2, 'staff at the read level get the whole count', 'got ' . json_encode($r['json']['num_results'] ?? null));
 
@@ -321,7 +327,8 @@ try {
 		$list = api_request('GET', '/api/v1/Messages?numperpage=50&conversation_id=' . $room->key . $extra, $h);
 		return array(strpos($one['raw'], 'taken back ' . $suffix) !== false, strpos($list['raw'], 'taken back ' . $suffix) !== false);
 	};
-	check($reads($hb) === array(true, true) && $reads($ha) === array(true, true), 'a message is read by the room it was sent to');
+	check($reads($hb) === array(true, false) && $reads($ha) === array(true, false), 'a message is read by the room it was sent to, by its number');
+	check($reads($hs) === array(true, true), 'staff at the read level read it both ways');
 	$said->set('msg_delete_time', gmdate('Y-m-d H:i:s'));
 	SystemBase::rule_checked_write(function () use ($said) { $said->save(); });
 	check($reads($hb, '&deleted=true') === array(false, false), 'deleted, the others in the room read it no more', json_encode($reads($hb, '&deleted=true')));
@@ -507,7 +514,7 @@ try {
 	check($r['status'] === 403, 'a member cannot make themselves a participant → 403', 'status ' . $r['status'] . ' ' . $r['raw']);
 	check(!(new Conversation($room->key, TRUE))->has_participant((int)$user_a->key), 'and is not in the conversation');
 	$r = api_request('GET', '/api/v1/Messages?numperpage=50&conversation_id=' . $room->key, $ha);
-	check(($r['json']['data'] ?? null) === array() || $r['status'] !== 200, 'nor shown its messages', $r['raw']);
+	check($r['status'] === 403, 'nor shown its messages', $r['raw']);
 	// B's own row: read state and mute are B's; admin and the room are not.
 	$b_row = (new MultiConversationParticipant(array('conversation_id' => $room->key, 'user_id' => $user_b->key)))->first();
 	$other_room = Conversation::create_conversation(array((int)$user_a->key, (int)$staff->key), 'crud standing other ' . $suffix);
