@@ -14,8 +14,9 @@
 # server-side state each leg needs:
 #   1. Regression: Phase 2 auth + account-form suites under the new shell
 #   2. Navigation: tab bar + More list from /api/v1/app/navigation
-#   3. Calendar: native month grid + entry create/delete round-trip, the
-#      soft-deleted row verified in cal_entries
+#   3. Calendar: native month grid + entry create/delete round-trip, and an
+#      entry on a second calendar that is hidden and shown again; the
+#      soft-deleted rows verified in cal_entries
 #   4. Native member screens (JoineryMemberKit): profile dashboard, orders,
 #      subscriptions, events, security — each with a no-webview assertion
 #   5. Webview: the deliberately-web surfaces load through the bridge from
@@ -38,6 +39,7 @@
 # {repo root}/ios/ (synced to the mini build area ~/dev/joinery-ios before
 # building).
 #
+# Version: 1.5.0 (an entry on a second calendar)
 # Version: 1.4.2 (on exit, removes the label its folder leg made)
 # Version: 1.4.1 (Change Plan opens the plans page or the change-tier page, whichever the site names)
 # Version: 1.4.0 (this site, not dev.getjoinery.com; its own simulator; mail through the local sink)
@@ -146,6 +148,7 @@ cleanup() {
     remove_link_probe
     php "$PUBLIC_HTML/tests/functional/ios/menu_probe.php" remove
     DROPPED=$(php "$PUBLIC_HTML/tests/functional/ios/phase3_fixtures.php" drop_labels "$TEST_EMAIL" 2>&1)
+    php "$PUBLIC_HTML/tests/functional/phone_calendar_fixtures.php" drop "$TEST_EMAIL"
     $SETTING_CTL set app_bridge_key_check_seconds "$BRIDGE_CHECK_BEFORE"
     mini_sim_off "$SIM_NAME"
     echo "restored: mail settings, link probe removed, menu probe removed, folder-leg labels $DROPPED, app_bridge_key_check_seconds=$BRIDGE_CHECK_BEFORE"
@@ -196,8 +199,13 @@ run_suite "Navigation shell (tabs + More from server)" \
 # ---- 3. calendar (native) ------------------------------------------------------
 
 CAL_TITLE="NativeCal Probe $(date +%s)"
-run_suite "Calendar: native grid + entry CRUD" "JoineryMemberUITests/CalendarUITests" \
+CAL_OTHER_TITLE="Other $CAL_TITLE"
+CAL_ID=$(php "$PUBLIC_HTML/tests/functional/phone_calendar_fixtures.php" ensure "$TEST_EMAIL" | sed -n 's/^calendar=//p')
+run_suite "Calendar: native grid + entry CRUD" "JoineryMemberUITests/CalendarUITests/testNativeCalendarEntryCrud" \
     "TEST_RUNNER_JOINERY_CAL_TITLE='$CAL_TITLE'"
+run_suite "Calendar: an entry on a second calendar, hidden and shown" \
+    "JoineryMemberUITests/CalendarUITests/testEntryOnAnotherCalendarAndItsCheckbox" \
+    "TEST_RUNNER_JOINERY_CAL_OTHER_TITLE='$CAL_OTHER_TITLE' TEST_RUNNER_JOINERY_CAL_NAME='Gate Work' TEST_RUNNER_JOINERY_CAL_ID='$CAL_ID'"
 
 # Server-side proof the round-trip hit cal_entries: the entry was created,
 # then soft-deleted by the in-app delete.
@@ -208,6 +216,14 @@ if [ -n "$CAL_ROW" ]; then
     echo "-- Calendar entry round-trip (server-side): PASS (cal id $CAL_ROW)"
 else
     record_fail "calendar-entry-roundtrip (no soft-deleted row for probe title)"
+fi
+CAL_ROW=$($PSQL "SELECT cal_entry_id FROM cal_entries WHERE cal_title = '$CAL_OTHER_TITLE'
+                 AND cal_cln_calendar_id = ${CAL_ID:-0} AND cal_delete_time IS NOT NULL LIMIT 1")
+if [ -n "$CAL_ROW" ]; then
+    PASS_COUNT=$((PASS_COUNT+1))
+    echo "-- Entry on the second calendar (server-side): PASS (cal id $CAL_ROW)"
+else
+    record_fail "calendar-entry-other-calendar (no soft-deleted row on calendar ${CAL_ID:-none})"
 fi
 
 # ---- 4. native member screens (JoineryMemberKit) -------------------------------

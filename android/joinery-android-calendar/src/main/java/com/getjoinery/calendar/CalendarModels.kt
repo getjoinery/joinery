@@ -26,6 +26,8 @@ data class CalItem(
     val status: String,         // confirmed | tentative | cancelled
     val entryId: Int?,
     val occurrenceDate: String?, // "yyyy-MM-dd", virtual occurrences only
+    /** Encrypted, and the vault is locked: the title is a stand-in. */
+    val locked: Boolean,
 ) {
     val isCancelled: Boolean get() = status == "cancelled"
     val isTentative: Boolean get() = status == "tentative"
@@ -38,8 +40,17 @@ data class CalItem(
             else -> null
         }
 
-    /** Native entries are the ones this module can edit in place. */
-    val isEditableEntry: Boolean get() = entryId != null
+    /** Native entries are the ones this module can edit in place, unless
+     *  locked: the vault is unlocked on the web page ([webTarget]). */
+    val isEditableEntry: Boolean get() = entryId != null && !locked
+
+    /** The web page a row opens: a locked entry's own form, or what the feed names. */
+    val webTarget: String?
+        get() = when {
+            !locked || entryId == null -> url
+            occurrenceDate != null -> "/profile/calendar/entry/$entryId/occurrence/$occurrenceDate"
+            else -> "/profile/calendar/entry/$entryId"
+        }
     val isRecurringOccurrence: Boolean get() = occurrenceDate != null
 
     companion object {
@@ -60,8 +71,86 @@ data class CalItem(
                 status = json["status"]?.stringValue ?: "confirmed",
                 entryId = json["entry_id"]?.takeUnless { it.isNull }?.intValue,
                 occurrenceDate = json["occurrence_date"]?.takeUnless { it.isNull }?.stringValue,
+                locked = json["locked"]?.boolValue ?: false,
             )
         }
+    }
+}
+
+/** One row of the member's list: a calendar of their own, or another source
+ *  (events, bookings, boards) that can put something on the calendar. */
+data class CalListRow(
+    val which: Which,
+    val name: String,
+    val colorHex: String,
+    val isDefault: Boolean,
+    val hidden: Boolean,
+) {
+    sealed class Which {
+        data class Calendar(val id: Int) : Which()
+        data class Source(val key: String) : Which()
+    }
+
+    val id: String
+        get() = when (which) {
+            is Which.Calendar -> which.id.toString()
+            is Which.Source -> which.key
+        }
+}
+
+/** One of the member's own calendars, as a choice for an entry. */
+data class CalChoice(val id: Int, val name: String, val isDefault: Boolean)
+
+/** The `calendar_list` payload, and every list change's answer. A member always
+ *  has a calendar; a site on a version without the list answers with an error. */
+data class CalList(val rows: List<CalListRow>) {
+
+    /** The same list with one row shown or hidden. */
+    fun with(which: CalListRow.Which, hidden: Boolean): CalList =
+        CalList(rows.map { if (it.which == which) it.copy(hidden = hidden) else it })
+
+    /** The member's own calendars, the choices of an entry. */
+    val calendars: List<CalChoice>
+        get() = rows.mapNotNull { row ->
+            (row.which as? CalListRow.Which.Calendar)?.let { CalChoice(it.id, row.name, row.isDefault) }
+        }
+
+    /** The calendar an entry's form shows: the one picked, else the one the
+     *  entry is on, else (a new entry, [entry] null) the default. null: the
+     *  form has no such field, because there is nothing to choose or the list
+     *  does not have the entry's calendar yet. */
+    fun shown(picked: Int?, entry: CalEntryDetail?): Int? {
+        val calendars = this.calendars
+        if (calendars.size < 2) return null
+        if (calendars.any { it.id == picked }) return picked
+        if (entry == null) return calendars.firstOrNull { it.isDefault }?.id
+        return calendars.firstOrNull { it.id == entry.calendarId }?.id
+    }
+
+    /** The calendar a save names: for a new entry the one shown, for an old one
+     *  only another than it is on. null: the site decides (the default, no change). */
+    fun sent(picked: Int?, entry: CalEntryDetail?): Int? =
+        shown(picked, entry).takeUnless { it == entry?.calendarId }
+
+    companion object {
+        fun from(data: JsonValue?): CalList? {
+            val calendars = (data?.get("calendars")?.arrayValue ?: emptyList()).mapNotNull { json ->
+                json["id"]?.intValue?.let { row(CalListRow.Which.Calendar(it), json) }
+            }
+            if (calendars.isEmpty()) return null
+            val sources = (data?.get("sources")?.arrayValue ?: emptyList()).mapNotNull { json ->
+                json["key"]?.stringValue?.let { row(CalListRow.Which.Source(it), json) }
+            }
+            return CalList(calendars + sources)
+        }
+
+        private fun row(which: CalListRow.Which, json: JsonValue) = CalListRow(
+            which = which,
+            name = json["name"]?.stringValue ?: "",
+            colorHex = json["hex"]?.stringValue ?: "#6b7280",
+            isDefault = json["is_default"]?.boolValue ?: false,
+            hidden = json["hidden"]?.boolValue ?: false,
+        )
     }
 }
 
@@ -116,6 +205,9 @@ data class CalEntryDetail(
     val isRecurringParent: Boolean,
     val recurrenceDescription: String,
     val recurrence: CalRecurrence,
+    val calendarId: Int?,       // null from a site without several calendars
+    /** Encrypted, and the vault is locked: the content is empty. */
+    val locked: Boolean,
 ) {
     companion object {
         fun from(data: JsonValue?): CalEntryDetail? {
@@ -133,6 +225,8 @@ data class CalEntryDetail(
                 isRecurringParent = entry["is_recurring_parent"]?.boolValue ?: false,
                 recurrenceDescription = entry["recurrence_description"]?.stringValue ?: "",
                 recurrence = CalRecurrence.from(entry["recurrence"]),
+                calendarId = entry["calendar_id"]?.takeUnless { it.isNull }?.intValue,
+                locked = entry["locked"]?.boolValue ?: false,
             )
         }
     }

@@ -30,7 +30,9 @@
 #   5. Mailbox read + reply, reply arrival verified in
 #      iem_inbound_email_messages; then the folder picker files its own seeded
 #      thread into a fresh label, verified in ilm_inbound_label_members
-#   6. Revocation (LAST): Sign Out All Devices on the native security screen
+#   6. Calendar: an entry made on a second calendar, hidden and shown with the
+#      calendar's checkbox, deleted; the row verified in cal_entries
+#   7. Revocation (LAST): Sign Out All Devices on the native security screen
 #      kills every session key and signs the app out
 #      (app_bridge_key_check_seconds=0 so bridged web sessions die too)
 #
@@ -42,6 +44,7 @@
 # NOTE: do not run the emulator while the mini's Ollama is serving a
 # generation — they starve each other (16GB box).
 #
+# Version: 1.3.0 (an entry on a second calendar)
 # Version: 1.2.0 (runs the core library's tests on the phone)
 # Version: 1.1.2 (on exit, removes the label its folder leg made)
 # Version: 1.1.1 (Change Plan opens the page the site names)
@@ -142,6 +145,7 @@ cleanup() {
     echo "== restore server state =="
     mail_sink_off
     $SETTING_CTL set app_bridge_key_check_seconds "$BRIDGE_CHECK_BEFORE"
+    php "$PUBLIC_HTML/tests/functional/phone_calendar_fixtures.php" drop "$TEST_EMAIL"
     ssh macmini "source ~/.android-env; adb shell rm -f $DEVICE_CREDS" 2>/dev/null
     DROPPED=$(php "$PUBLIC_HTML/tests/functional/ios/phase3_fixtures.php" drop_labels "$TEST_EMAIL" 2>&1)
     echo "restored: mail settings, app_bridge_key_check_seconds=$BRIDGE_CHECK_BEFORE, device creds removed, folder-leg labels $DROPPED"
@@ -333,7 +337,22 @@ else
     fi
 fi
 
-# ---- 6. revocation (LAST — revokes every session key for the fixture user) --
+# ---- 6. calendar -------------------------------------------------------------
+
+CAL_TITLE="AndroidCal Probe $(date +%s)"
+CAL_ID=$(php "$PUBLIC_HTML/tests/functional/phone_calendar_fixtures.php" ensure "$TEST_EMAIL" | sed -n 's/^calendar=//p')
+run_leg "Calendar: an entry on a second calendar, hidden and shown" \
+    "com.getjoinery.member.CalendarGateTest#entryOnAnotherCalendarAndItsCheckbox" \
+    "-e cal_title '$CAL_TITLE' -e cal_calendar_name 'Gate Work' -e cal_calendar_id '$CAL_ID'"
+CAL_ROW=$($PSQL "SELECT cal_entry_id FROM cal_entries WHERE cal_title = '$CAL_TITLE'
+                 AND cal_cln_calendar_id = ${CAL_ID:-0} AND cal_delete_time IS NOT NULL LIMIT 1")
+if [ -n "$CAL_ROW" ]; then
+    record_pass "Entry on the second calendar (server-side, cal id $CAL_ROW)"
+else
+    record_fail "calendar-entry-other-calendar (no soft-deleted row on calendar ${CAL_ID:-none})"
+fi
+
+# ---- 7. revocation (LAST — revokes every session key for the fixture user) --
 
 $SETTING_CTL set app_bridge_key_check_seconds 0
 run_leg "Revocation: Sign Out All Devices signs the app out" \

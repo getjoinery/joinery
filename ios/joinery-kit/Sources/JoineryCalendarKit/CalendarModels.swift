@@ -18,6 +18,8 @@ public struct CalItem: Identifiable, Equatable, Sendable {
     public let status: String       // confirmed | tentative | cancelled
     public let entryID: Int?
     public let occurrenceDate: String?  // "yyyy-MM-dd", virtual occurrences only
+    /// Encrypted, and the vault is locked: the title is a stand-in.
+    public let locked: Bool
 
     public var id: String { sourceKey }
 
@@ -26,8 +28,15 @@ public struct CalItem: Identifiable, Equatable, Sendable {
     /// The word shown beside an item that is not simply on; nil when it is.
     public var statusWord: String? { isCancelled ? "Cancelled" : isTentative ? "Tentative" : nil }
 
-    /// Native entries are the ones this module can edit in place.
-    public var isEditableEntry: Bool { entryID != nil }
+    /// Native entries are the ones this module can edit in place, unless locked:
+    /// the vault is unlocked on the web page (`webTarget`).
+    public var isEditableEntry: Bool { entryID != nil && !locked }
+    /// The web page a row opens: a locked entry's own form, or what the feed names.
+    public var webTarget: String? {
+        guard locked, let entryID else { return url }
+        if let occurrenceDate { return "/profile/calendar/entry/\(entryID)/occurrence/\(occurrenceDate)" }
+        return "/profile/calendar/entry/\(entryID)"
+    }
     public var isRecurringOccurrence: Bool { occurrenceDate != nil }
 
     init?(json: JSONValue) {
@@ -44,6 +53,83 @@ public struct CalItem: Identifiable, Equatable, Sendable {
         status = json["status"]?.stringValue ?? "confirmed"
         entryID = json["entry_id"]?.intValue
         occurrenceDate = json["occurrence_date"]?.stringValue
+        locked = json["locked"]?.boolValue ?? false
+    }
+}
+
+/// One row of the member's list: a calendar of their own, or another source
+/// (events, bookings, boards) that can put something on the calendar.
+public struct CalListRow: Identifiable, Equatable, Sendable {
+    public enum Which: Equatable, Sendable {
+        case calendar(Int)
+        case source(String)
+    }
+    public let which: Which
+    public let name: String
+    public let colorHex: String
+    public let isDefault: Bool
+    public var hidden: Bool
+
+    public var id: String {
+        switch which {
+        case .calendar(let id): return String(id)
+        case .source(let key): return key
+        }
+    }
+}
+
+/// The `calendar_list` payload, and every list change's answer. A member always
+/// has a calendar; a site on a version without the list answers with an error.
+public struct CalList: Equatable, Sendable {
+    public var rows: [CalListRow]
+
+    public init?(data: JSONValue?) {
+        rows = (data?["calendars"]?.arrayValue ?? []).compactMap { json in
+            json["id"]?.intValue.map { Self.row(.calendar($0), json) }
+        }
+        guard !rows.isEmpty else { return nil }
+        rows += (data?["sources"]?.arrayValue ?? []).compactMap { json in
+            json["key"]?.stringValue.map { Self.row(.source($0), json) }
+        }
+    }
+
+    private static func row(_ which: CalListRow.Which, _ json: JSONValue) -> CalListRow {
+        CalListRow(which: which, name: json["name"]?.stringValue ?? "", colorHex: json["hex"]?.stringValue ?? "#6b7280",
+                   isDefault: json["is_default"]?.boolValue ?? false, hidden: json["hidden"]?.boolValue ?? false)
+    }
+
+    /// The same list with one row shown or hidden.
+    func with(_ which: CalListRow.Which, hidden: Bool) -> CalList {
+        var copy = self
+        for i in copy.rows.indices where copy.rows[i].which == which { copy.rows[i].hidden = hidden }
+        return copy
+    }
+
+    /// The member's own calendars, the choices of an entry.
+    public var calendars: [(id: Int, name: String, isDefault: Bool)] {
+        rows.compactMap { row in
+            if case .calendar(let id) = row.which { return (id, row.name, row.isDefault) }
+            return nil
+        }
+    }
+
+    /// The calendar an entry's form shows: the one picked, else the one the
+    /// entry is on, else (a new entry, `entry` nil) the default. nil: the form
+    /// has no such field, because there is nothing to choose or the list does
+    /// not have the entry's calendar yet.
+    public func shown(picked: Int?, for entry: CalEntryDetail?) -> Int? {
+        let calendars = self.calendars
+        guard calendars.count > 1 else { return nil }
+        if let picked, calendars.contains(where: { $0.id == picked }) { return picked }
+        guard let entry else { return calendars.first(where: \.isDefault)?.id }
+        return calendars.first { $0.id == entry.calendarID }?.id
+    }
+
+    /// The calendar a save names: for a new entry the one shown, for an old one
+    /// only another than it is on. nil: the site decides (the default, no change).
+    public func sent(picked: Int?, for entry: CalEntryDetail?) -> Int? {
+        let shown = shown(picked: picked, for: entry)
+        return shown == entry?.calendarID ? nil : shown
     }
 }
 
@@ -90,6 +176,9 @@ public struct CalEntryDetail: Equatable, Sendable {
     public let isRecurringParent: Bool
     public let recurrenceDescription: String
     public let recurrence: CalRecurrence
+    public let calendarID: Int?     // nil from a site without several calendars
+    /// Encrypted, and the vault is locked: the content is empty.
+    public let locked: Bool
 
     public init?(data: JSONValue?) {
         guard let entry = data?["entry"], let id = entry["entry_id"]?.intValue else { return nil }
@@ -104,6 +193,8 @@ public struct CalEntryDetail: Equatable, Sendable {
         isRecurringParent = entry["is_recurring_parent"]?.boolValue ?? false
         recurrenceDescription = entry["recurrence_description"]?.stringValue ?? ""
         recurrence = CalRecurrence(json: entry["recurrence"])
+        calendarID = entry["calendar_id"]?.intValue
+        locked = entry["locked"]?.boolValue ?? false
     }
 }
 

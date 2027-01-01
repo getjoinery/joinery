@@ -65,19 +65,20 @@ import java.util.TimeZone
 import kotlinx.coroutines.launch
 
 /**
- * Create / edit a native calendar entry: title, date, all-day or timed,
- * availability blocking, and the full recurrence surface (frequency,
+ * Create / edit a native calendar entry: title, which calendar it is on, date,
+ * all-day or timed, availability blocking, and the full recurrence surface (frequency,
  * interval, weekly days, monthly pattern, series end). Recurring edits and
  * deletes ask for scope (this / future / all) exactly like the web form.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun EntryEditorSheet(
-    api: CalendarApi,
+    store: CalendarStore,
     request: EditorRequest,
     onDismiss: () -> Unit,
     onSaved: () -> Unit,
 ) {
+    val api = store.api
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
@@ -87,6 +88,7 @@ internal fun EntryEditorSheet(
 
     // Entry fields
     var title by remember { mutableStateOf("") }
+    var pickedCalendar by remember { mutableStateOf<Int?>(null) }   // null until the member picks one
     var date by remember {
         mutableStateOf(if (request is EditorRequest.Create) request.day else Date())
     }
@@ -109,6 +111,7 @@ internal fun EntryEditorSheet(
 
     // Edit context
     var entryId by remember { mutableStateOf<Int?>(null) }
+    var entry by remember { mutableStateOf<CalEntryDetail?>(null) }
     var occurrenceDate by remember { mutableStateOf<String?>(null) } // set → occurrence edit, scope asked
     var isRecurringParent by remember { mutableStateOf(false) }
     var entryTimezone by remember { mutableStateOf<String?>(null) }
@@ -122,6 +125,7 @@ internal fun EntryEditorSheet(
 
     val dayFormatter = remember { SimpleDateFormat("yyyy-MM-dd", Locale.US) }
 
+    LaunchedEffect(request) { store.loadList() }
     LaunchedEffect(request) {
         val item = (request as? EditorRequest.Edit)?.item
         val id = item?.entryId
@@ -131,6 +135,13 @@ internal fun EntryEditorSheet(
         }
         try {
             val detail = api.entry(id)
+            if (detail.locked) {
+                // Locked since the calendar was drawn: its row now opens the web page.
+                store.reload()
+                loadError = "This entry is encrypted. Close this and open it again to unlock it."
+                return@LaunchedEffect
+            }
+            entry = detail
             entryId = detail.entryId
             occurrenceDate = item.occurrenceDate
             isRecurringParent = detail.isRecurringParent
@@ -214,6 +225,7 @@ internal fun EntryEditorSheet(
                     blocks = blocks,
                     timezone = entryTimezone ?: TimeZone.getDefault().id,
                     recurrence = recurrenceInput(saveScope),
+                    calendarId = store.list?.sent(pickedCalendar, entry),
                 )
                 isSaving = false
                 onSaved()
@@ -290,7 +302,7 @@ internal fun EntryEditorSheet(
         Surface(Modifier.fillMaxSize()) {
             Scaffold(topBar = {
                 TopAppBar(
-                    title = { Text(if (entryId == null) "New Entry" else "Edit Entry") },
+                    title = { Text(if (request is EditorRequest.Edit) "Edit Entry" else "New Entry") },
                     navigationIcon = {
                         IconButton(
                             onClick = onDismiss,
@@ -303,7 +315,8 @@ internal fun EntryEditorSheet(
                     actions = {
                         TextButton(
                             onClick = { saveTapped() },
-                            enabled = !isSaving && !isLoadingDetail,
+                            // An entry that did not load has no id here: a save would make a new one.
+                            enabled = !isSaving && !isLoadingDetail && loadError == null,
                             modifier = Modifier.testTag("cal_entry_save"),
                         ) { Text("Save") }
                     },
@@ -354,6 +367,16 @@ internal fun EntryEditorSheet(
                                 singleLine = true,
                                 modifier = Modifier.fillMaxWidth().testTag("cal_entry_title"),
                             )
+                            store.list?.let { list ->
+                                list.shown(pickedCalendar, entry)?.let { shown ->
+                                    DropdownRow(
+                                        label = "Calendar",
+                                        options = list.calendars.map { it.id.toString() to it.name },
+                                        selected = shown.toString(),
+                                        tag = "cal_entry_calendar",
+                                    ) { pickedCalendar = it.toInt() }
+                                }
+                            }
                             ValueRow(
                                 label = "Date",
                                 value = DateFormat.getDateInstance(DateFormat.MEDIUM).format(date),
@@ -542,6 +565,7 @@ private fun DropdownRow(
     label: String,
     options: List<Pair<String, String>>,
     selected: String,
+    tag: String = "",
     onSelect: (String) -> Unit,
 ) {
     var open by remember { mutableStateOf(false) }
@@ -554,7 +578,7 @@ private fun DropdownRow(
             readOnly = true,
             label = { Text(label) },
             trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = open) },
-            modifier = Modifier.fillMaxWidth().menuAnchor(),
+            modifier = Modifier.fillMaxWidth().menuAnchor().testTag(tag),
         )
         ExposedDropdownMenu(expanded = open, onDismissRequest = { open = false }) {
             options.forEach { (value, text) ->

@@ -45,8 +45,8 @@ data class CalRecurrenceInput(
 
 /**
  * Thin typed face over the core calendar actions (calendar_feed,
- * calendar_entry, calendar_entry_save, calendar_entry_delete). Ownership is
- * enforced server-side; every call rides the app's session key.
+ * calendar_entry, calendar_entry_save, calendar_entry_delete, calendar_list,
+ * calendar_save, calendar_source_save). Ownership is enforced server-side; every call rides the app's session key.
  */
 class CalendarApi(val client: ApiClient) {
 
@@ -66,8 +66,27 @@ class CalendarApi(val client: ApiClient) {
         return CalEntryDetail.from(envelope["data"]) ?: throw JoineryApiError.Malformed
     }
 
+    suspend fun list(): CalList = list("calendar_list", JsonValue.obj())
+
+    /** Show or hide one row of the list. Answers with the new list. */
+    suspend fun setHidden(hidden: Boolean, which: CalListRow.Which): CalList = when (which) {
+        is CalListRow.Which.Calendar -> list(
+            "calendar_save",
+            JsonValue.obj("calendar_id" to JsonValue.Num(which.id.toDouble()), "hidden" to JsonValue.Bool(hidden)),
+        )
+        is CalListRow.Which.Source -> list(
+            "calendar_source_save",
+            JsonValue.obj("source" to JsonValue.Str(which.key), "hidden" to JsonValue.Bool(hidden)),
+        )
+    }
+
+    private suspend fun list(action: String, body: JsonValue): CalList =
+        CalList.from(client.submitAction(action, body)["data"]) ?: throw JoineryApiError.Malformed
+
     /** Create or update. [scope] + [occurrenceDate] drive the recurring
-     *  series semantics exactly as on the web (this / future / all). */
+     *  series semantics exactly as on the web (this / future / all). With no
+     *  [calendarId] a new entry goes on the default calendar and an old one
+     *  stays where it is. */
     suspend fun save(
         entryId: Int?,
         occurrenceDate: String?,
@@ -80,6 +99,7 @@ class CalendarApi(val client: ApiClient) {
         blocks: Boolean,
         timezone: String,
         recurrence: CalRecurrenceInput?,
+        calendarId: Int?,
     ): Int {
         val body = ArrayList<Pair<String, JsonValue>>()
         body.add("date" to JsonValue.Str(date))
@@ -95,6 +115,7 @@ class CalendarApi(val client: ApiClient) {
             body.add("end_time" to JsonValue.Str(endTime ?: ""))
         }
         if (recurrence != null) body.add("recurrence" to recurrence.jsonValue())
+        if (calendarId != null) body.add("calendar_id" to JsonValue.Num(calendarId.toDouble()))
         val envelope = client.submitAction("calendar_entry_save", JsonValue.Obj(body))
         return envelope["data"]?.get("entry_id")?.intValue ?: entryId ?: 0
     }

@@ -354,19 +354,33 @@ every entry is immediately visible on both:
   `tentative` one has a dashed outline, and the row says the word.
   Items have the color the feed gives them, which for an entry is its
   calendar's, and the feed leaves out calendars the member has hidden.
-- **Entry editor** (`EntryEditorSheet`) — title, date, all-day or timed,
+- **List of calendars** (`CalendarListSheet`) — opened by a button on the
+  calendar screen: one row for each calendar, then one for each other kind of
+  item (`calendar_list`), with a checkbox in its color. A tap moves the tick
+  at once and goes to the site (`calendar_save`, `calendar_source_save`); taps
+  go out one at a time, and after the last one the list is what the site
+  answered and the calendar is read again. A refused change puts the tick back
+  and the sheet says why. "Add or change calendars" opens the web calendar in
+  the authenticated webview, and the calendar is read again on the way back. A
+  site without `calendar_list` gives no list: no button, and no calendar
+  field.
+- **Entry editor** (`EntryEditorSheet`) — title, calendar, date, all-day or timed,
   block-availability toggle, and the full recurrence surface (frequency,
   interval, weekly day chips, monthly same-day / ordinal-weekday, ends
   never / on date / after N). Recurring edits and deletes ask for scope
   (this / future / all) exactly like the web modals; a "this occurrence
   only" save sends no recurrence (the series keeps its own). Wall-clock
   values go up with the entry's stored timezone on edit, the device zone on
-  create; the server does all timezone math.
+  create; the server does all timezone math. The calendar field is there when
+  the member has more than one: a new entry starts on the default and sends
+  the one shown, an edit sends one only when the member picked another.
 
 Accessibility ids (`cal_*`) are the stable UI-test API: `cal_loading`,
 `cal_error`, `cal_retry`, `cal_grid`, `cal_month_title`, `cal_prev_month`,
 `cal_next_month`, `cal_today`, `cal_add`, `cal_agenda`, `cal_selected_day`,
-`cal_agenda_empty`, and in the editor `cal_entry_title`, `cal_entry_date`,
+`cal_agenda_empty`, `cal_list` (the button), `cal_list_row_{id or source key}`,
+`cal_list_error`, `cal_list_web`, `cal_list_done`, and in the editor
+`cal_entry_title`, `cal_entry_calendar`, `cal_entry_date`,
 `cal_entry_allday`, `cal_entry_start`, `cal_entry_end`, `cal_entry_blocks`,
 `cal_entry_repeats`, `cal_entry_save`, `cal_entry_cancel`,
 `cal_entry_delete`, `cal_entry_error`. (JoineryMailKit's `mail_*` ids follow
@@ -376,13 +390,16 @@ the same convention.)
 level) a native item read with the vault window closed arrives with
 `locked: true`, its times, the placeholder title and no `url`, `location` or
 `link`; `calendar_entry` for such an entry answers `locked: true` with the
-times and empty content. The flag is the contract: the module renders a
-locked agenda row and runs the native unlock before fetching again.
+times and empty content. The flag is the contract. The apps hold no vault key,
+so both modules draw such a row with a padlock and open the entry's web page
+(`/profile/calendar/entry/{id}`, with `/occurrence/{date}` for one date of a
+series) in the authenticated webview, where the member unlocks it. An entry
+that was locked after the calendar was drawn does not open in the editor: it
+says to open it again, and the calendar is read again.
 
-Not in the module (the web calendar remains for them): the list of calendars
-and choosing one for an entry (a new entry goes to the default calendar, an
-edited one stays where it is), `.ics` import, and the quick-entry popover's
-time-prefix parsing.
+Not in the module (the web calendar remains for them): adding, renaming,
+recoloring and deleting a calendar, changing which one is the default, `.ics`
+import, and the quick-entry popover's time-prefix parsing.
 
 ## JoineryAIChatKit (native AI chat module)
 
@@ -961,7 +978,17 @@ platforms' test suites but no client code is:
   `tentative` one has a dashed outline, and the row says the word.
   Items have the color the feed gives them, which for an entry is its
   calendar's, and the feed leaves out calendars the member has hidden.
-- **Entry editor** (`EntryEditorSheet`) — title, date, all-day or timed
+- **List of calendars** (`CalendarListSheet`) — opened by a button on the
+  calendar screen: one row for each calendar, then one for each other kind of
+  item (`calendar_list`), with a checkbox in its color. A tap moves the tick
+  at once and goes to the site (`calendar_save`, `calendar_source_save`); taps
+  go out one at a time, and after the last one the list is what the site
+  answered and the calendar is read again. A refused change puts the tick back
+  and the sheet says why. "Add or change calendars" opens the web calendar in
+  the authenticated webview, and the calendar is read again on the way back. A
+  site without `calendar_list` gives no list: no button, and no calendar
+  field.
+- **Entry editor** (`EntryEditorSheet`) — title, calendar, date, all-day or timed
   (platform date/time pickers), availability blocking, and the full
   recurrence surface: frequency, interval stepper, weekly day chips
   (turning Repeats on pre-selects the entry date's weekday), monthly
@@ -971,17 +998,23 @@ platforms' test suites but no client code is:
   zone for new entries). Recurring edits and deletes ask for scope
   (this / future / all) exactly like the web form — a "this occurrence
   only" save omits the recurrence payload so the settings stay on the
-  series.
+  series. The calendar field is there when the member has more than one: a
+  new entry starts on the default and sends the one shown, an edit sends one
+  only when the member picked another.
 
-Not in the module (the web calendar remains for them): the list of calendars,
-and choosing one for an entry. A new entry goes to the default calendar, an
-edited one stays where it is.
+A locked entry opens its web page, as on iOS (§ JoineryCalendarKit, Locked
+entries).
+
+Not in the module (the web calendar remains for them): adding, renaming,
+recoloring and deleting a calendar, changing which one is the default, and
+`.ics` import.
 
 Compose `testTag` values (`cal_*`) are the stable UI-test addressing:
 `cal_loading`, `cal_error`, `cal_retry`, `cal_grid`, `cal_month_title`,
 `cal_prev_month`, `cal_next_month`, `cal_today`, `cal_add`, `cal_agenda`,
-`cal_agenda_row`, `cal_agenda_empty`, `cal_selected_day`, and
-`cal_entry_*` (`title`, `date`, `allday`, `start`, `end`, `blocks`,
+`cal_agenda_row`, `cal_agenda_empty`, `cal_selected_day`, `cal_list` (the
+button), `cal_list_sheet`, `cal_list_row_{id or source key}`,
+`cal_list_error`, `cal_list_web`, and `cal_entry_*` (`title`, `calendar`, `date`, `allday`, `start`, `end`, `blocks`,
 `repeats`, `monthly_weekday`, `ends_date`, `save`, `cancel`, `delete`,
 `error`).
 

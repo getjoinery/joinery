@@ -49,7 +49,8 @@ public struct CalRecurrenceInput: Equatable, Sendable {
 }
 
 /// Thin typed face over the core calendar actions (calendar_feed,
-/// calendar_entry, calendar_entry_save, calendar_entry_delete). Ownership is
+/// calendar_entry, calendar_entry_save, calendar_entry_delete, calendar_list,
+/// calendar_save, calendar_source_save). Ownership is
 /// enforced server-side; every call rides the app's session key.
 public struct CalendarAPI: Sendable {
     let client: APIClient
@@ -79,8 +80,34 @@ public struct CalendarAPI: Sendable {
         return detail
     }
 
+    public func list() async throws -> CalList {
+        try await list(from: "calendar_list", body: [])
+    }
+
+    /// Show or hide one row of the list. Answers with the new list.
+    public func setHidden(_ hidden: Bool, _ which: CalListRow.Which) async throws -> CalList {
+        switch which {
+        case .calendar(let id):
+            return try await list(from: "calendar_save", body: [
+                (key: "calendar_id", value: .number(Double(id))), (key: "hidden", value: .bool(hidden))])
+        case .source(let key):
+            return try await list(from: "calendar_source_save", body: [
+                (key: "source", value: .string(key)), (key: "hidden", value: .bool(hidden))])
+        }
+    }
+
+    private func list(from action: String, body: [(key: String, value: JSONValue)]) async throws -> CalList {
+        let envelope = try await client.submitAction(action, body: .object(body))
+        guard let list = CalList(data: envelope["data"]) else {
+            throw JoineryAPIError.malformedResponse
+        }
+        return list
+    }
+
     /// Create or update. `scope` + `occurrenceDate` drive the recurring
-    /// series semantics exactly as on the web (this / future / all).
+    /// series semantics exactly as on the web (this / future / all). With no
+    /// `calendarID` a new entry goes on the default calendar and an old one
+    /// stays where it is.
     @discardableResult
     public func save(
         entryID: Int?,
@@ -93,7 +120,8 @@ public struct CalendarAPI: Sendable {
         endTime: String?,
         blocks: Bool,
         timezone: String,
-        recurrence: CalRecurrenceInput?
+        recurrence: CalRecurrenceInput?,
+        calendarID: Int?
     ) async throws -> Int {
         var body: [(key: String, value: JSONValue)] = [
             (key: "date", value: .string(date)),
@@ -117,6 +145,9 @@ public struct CalendarAPI: Sendable {
         }
         if let recurrence {
             body.append((key: "recurrence", value: recurrence.jsonValue))
+        }
+        if let calendarID {
+            body.append((key: "calendar_id", value: .number(Double(calendarID))))
         }
         let envelope = try await client.submitAction("calendar_entry_save", body: .object(body))
         return envelope["data"]?["entry_id"]?.intValue ?? entryID ?? 0

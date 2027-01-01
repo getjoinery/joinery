@@ -30,12 +30,16 @@ struct EditorRequest: Identifiable {
 
 /// The native personal calendar: a month grid with event dots over a
 /// selected-day agenda. Native entries open the entry editor; projected
-/// items (events, bookings) open their web page in an authenticated webview.
+/// items (events, bookings) and locked entries open their web page in an
+/// authenticated webview. A button opens the list of calendars.
 public struct CalendarScreen: View {
     @StateObject private var store: CalendarStore
     private let client: APIClient
     private let web: WebSessionCoordinator?
     @State private var editorRequest: EditorRequest?
+    @State private var showsList = false
+    @State private var listLeadsToWeb = false
+    @State private var showsWebCalendar = false
 
     public init(client: APIClient, web: WebSessionCoordinator?) {
         self.client = client
@@ -49,11 +53,27 @@ public struct CalendarScreen: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { toolbarContent }
             .task {
-                if case .loading = store.phase { await store.initialLoad() }
+                // Runs again each time the screen comes back: a web page opened
+                // from here may have changed what it shows.
+                if case .loading = store.phase { await store.initialLoad() } else { await store.reload() }
             }
             .sheet(item: $editorRequest) { request in
-                EntryEditorSheet(api: store.api, request: request) {
+                EntryEditorSheet(store: store, request: request) {
                     Task { await store.reload() }
+                }
+            }
+            .sheet(isPresented: $showsList, onDismiss: {
+                showsWebCalendar = listLeadsToWeb
+                listLeadsToWeb = false
+            }) {
+                CalendarListSheet(store: store, onOpenWeb: web == nil ? nil : {
+                    listLeadsToWeb = true
+                    showsList = false
+                })
+            }
+            .navigationDestination(isPresented: $showsWebCalendar) {
+                if let web {
+                    WebScreen(title: "Calendar", target: "/profile/calendar", client: client, web: web)
                 }
             }
     }
@@ -196,7 +216,7 @@ public struct CalendarScreen: View {
                 AgendaRowView(item: item)
             }
             .buttonStyle(.plain)
-        } else if let url = item.url, !url.isEmpty, web != nil {
+        } else if let url = item.webTarget, !url.isEmpty, web != nil {
             ZStack {
                 NavigationLink {
                     WebScreen(title: item.title, target: url, client: client, web: web!)
@@ -218,6 +238,17 @@ public struct CalendarScreen: View {
 
     @ToolbarContentBuilder
     private var toolbarContent: some ToolbarContent {
+        if store.list != nil {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button {
+                    showsList = true
+                } label: {
+                    Image(systemName: "checklist")
+                }
+                .accessibilityLabel("Calendars")
+                .accessibilityIdentifier("cal_list")
+            }
+        }
         ToolbarItem(placement: .topBarTrailing) {
             Button("Today") {
                 Task { await store.goToToday() }
@@ -277,7 +308,7 @@ struct DayCell: View {
 }
 
 /// One agenda row: color bar, title, time label, and the item's kind when
-/// it isn't a personal entry. A cancelled item is struck through and pale, a
+/// it isn't a personal entry. A locked entry has a padlock. A cancelled item is struck through and pale, a
 /// tentative one has a dashed outline, and both say so in words.
 struct AgendaRowView: View {
     let item: CalItem
@@ -289,11 +320,16 @@ struct AgendaRowView: View {
                 .fill(Color(hex: item.colorHex))
                 .frame(width: 4, height: 36)
             VStack(alignment: .leading, spacing: 2) {
-                Text(item.title.isEmpty ? "Busy" : item.title)
-                    .font(.subheadline.weight(.medium))
-                    .strikethrough(item.isCancelled)
-                    .foregroundStyle(item.isCancelled ? Color.secondary : Color.primary)
-                    .lineLimit(1)
+                HStack(spacing: 4) {
+                    if item.locked {
+                        Image(systemName: "lock.fill").font(.caption).accessibilityHidden(true)
+                    }
+                    Text(item.title.isEmpty ? "Busy" : item.title)
+                        .font(.subheadline.weight(.medium))
+                        .strikethrough(item.isCancelled)
+                        .lineLimit(1)
+                }
+                .foregroundStyle(item.isCancelled || item.locked ? Color.secondary : Color.primary)
                 HStack(spacing: 6) {
                     if let word = item.statusWord {
                         Text(word).fontWeight(.semibold)

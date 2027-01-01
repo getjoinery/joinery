@@ -24,6 +24,8 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Checklist
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -91,10 +93,14 @@ sealed class EditorRequest {
     data class Edit(val item: CalItem) : EditorRequest()
 }
 
+/** A web page opened from the calendar. */
+private data class WebPage(val title: String, val url: String)
+
 /**
  * The native personal calendar: a month grid with event dots over a
  * selected-day agenda. Native entries open the entry editor; projected
- * items (events, bookings) open their web page in the authenticated webview.
+ * items (events, bookings) and locked entries open their web page in the
+ * authenticated webview. A button opens the list of calendars.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -102,32 +108,52 @@ fun CalendarScreen(client: ApiClient, web: WebSessionCoordinator?) {
     val store = remember { CalendarStore(CalendarApi(client)) }
     val scope = rememberCoroutineScope()
     var editorRequest by remember { mutableStateOf<EditorRequest?>(null) }
-    var openWeb by remember { mutableStateOf<CalItem?>(null) }
+    var openWeb by remember { mutableStateOf<WebPage?>(null) }
+    var showsList by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
         if (store.phase is CalendarStore.Phase.Loading) store.initialLoad()
     }
 
-    val webItem = openWeb
-    if (webItem != null && web != null && webItem.url != null) {
-        WebItemScreen(webItem, client, web, onBack = { openWeb = null })
+    val webPage = openWeb
+    if (webPage != null && web != null) {
+        WebPageScreen(webPage, client, web, onBack = {
+            openWeb = null
+            // What the page changed shows at once.
+            scope.launch { store.reload() }
+        })
     } else {
         CalendarScaffold(
             store = store,
+            onShowList = { showsList = true },
             onCreate = { editorRequest = EditorRequest.Create(store.selectedDate) },
             onOpenItem = { item ->
+                val target = item.webTarget
                 if (item.isEditableEntry) {
                     editorRequest = EditorRequest.Edit(item)
-                } else if (!item.url.isNullOrEmpty() && web != null) {
-                    openWeb = item
+                } else if (!target.isNullOrEmpty() && web != null) {
+                    openWeb = WebPage(item.title, target)
                 }
             },
         )
     }
 
+    if (showsList) {
+        CalendarListSheet(
+            store = store,
+            // Not in the sheet's own scope: closing it stops nothing.
+            onSetHidden = { hidden, which -> scope.launch { store.setHidden(hidden, which) } },
+            onOpenWeb = if (web == null) null else ({
+                showsList = false
+                openWeb = WebPage("Calendar", "/profile/calendar")
+            }),
+            onDismiss = { showsList = false },
+        )
+    }
+
     editorRequest?.let { request ->
         EntryEditorSheet(
-            api = store.api,
+            store = store,
             request = request,
             onDismiss = { editorRequest = null },
             onSaved = {
@@ -140,17 +166,17 @@ fun CalendarScreen(client: ApiClient, web: WebSessionCoordinator?) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun WebItemScreen(
-    item: CalItem,
+private fun WebPageScreen(
+    page: WebPage,
     client: ApiClient,
     web: WebSessionCoordinator,
     onBack: () -> Unit,
 ) {
     BackHandler(onBack = onBack)
-    val state = remember(item.url) { WebPageState() }
+    val state = remember(page.url) { WebPageState() }
     Scaffold(topBar = {
         TopAppBar(
-            title = { Text(state.pageTitle.ifEmpty { item.title }, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+            title = { Text(state.pageTitle.ifEmpty { page.title }, maxLines = 1, overflow = TextOverflow.Ellipsis) },
             navigationIcon = {
                 IconButton(onClick = onBack) {
                     Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
@@ -158,7 +184,7 @@ private fun WebItemScreen(
             },
         )
     }) { padding ->
-        WebScreen(item.url!!, client, web, state, Modifier.padding(padding))
+        WebScreen(page.url, client, web, state, Modifier.padding(padding))
     }
 }
 
@@ -166,6 +192,7 @@ private fun WebItemScreen(
 @Composable
 private fun CalendarScaffold(
     store: CalendarStore,
+    onShowList: () -> Unit,
     onCreate: () -> Unit,
     onOpenItem: (CalItem) -> Unit,
 ) {
@@ -175,6 +202,11 @@ private fun CalendarScaffold(
         TopAppBar(
             title = { Text("Calendar") },
             actions = {
+                if (store.list != null) {
+                    IconButton(onClick = onShowList, modifier = Modifier.testTag("cal_list")) {
+                        Icon(Icons.Filled.Checklist, contentDescription = "Calendars")
+                    }
+                }
                 TextButton(
                     onClick = { scope.launch { store.goToToday() } },
                     modifier = Modifier.testTag("cal_today"),
@@ -436,12 +468,13 @@ private fun Modifier.dashedOutline(color: Color): Modifier = drawBehind {
 }
 
 /** One agenda row: color bar, title, time label, and the item's kind when
- *  it isn't a personal entry. A cancelled item is struck through and pale, a
+ *  it isn't a personal entry. A locked entry has a padlock. A cancelled item is struck through and pale, a
  *  tentative one has a dashed outline, and both say so in words. */
 @Composable
 private fun AgendaRow(item: CalItem, onOpenItem: (CalItem) -> Unit) {
     val color = parseHexColor(item.colorHex)
-    val tappable = item.isEditableEntry || !item.url.isNullOrEmpty()
+    val tappable = item.isEditableEntry || !item.webTarget.isNullOrEmpty()
+    val pale = item.isCancelled || item.locked
     Row(
         Modifier
             .fillMaxWidth()
@@ -460,15 +493,25 @@ private fun AgendaRow(item: CalItem, onOpenItem: (CalItem) -> Unit) {
                 .background(color, RoundedCornerShape(2.dp)),
         )
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(
-                item.title.ifEmpty { "Busy" },
-                style = MaterialTheme.typography.bodyMedium,
-                fontWeight = FontWeight.Medium,
-                color = if (item.isCancelled) MaterialTheme.colorScheme.onSurfaceVariant else Color.Unspecified,
-                textDecoration = if (item.isCancelled) TextDecoration.LineThrough else null,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                if (item.locked) {
+                    Icon(
+                        Icons.Filled.Lock,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(14.dp),
+                    )
+                }
+                Text(
+                    item.title.ifEmpty { "Busy" },
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.Medium,
+                    color = if (pale) MaterialTheme.colorScheme.onSurfaceVariant else Color.Unspecified,
+                    textDecoration = if (item.isCancelled) TextDecoration.LineThrough else null,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 item.statusWord?.let { word ->
                     Text(
@@ -494,7 +537,7 @@ private fun AgendaRow(item: CalItem, onOpenItem: (CalItem) -> Unit) {
                 }
             }
         }
-        if (!item.isEditableEntry && !item.url.isNullOrEmpty()) {
+        if (!item.isEditableEntry && !item.webTarget.isNullOrEmpty()) {
             Icon(
                 Icons.AutoMirrored.Filled.KeyboardArrowRight,
                 contentDescription = null,

@@ -40,6 +40,14 @@ final class CalendarScreenshotUITests: XCTestCase {
         sleep(2)
         attach(app, "1-calendar")
 
+        // The list of calendars.
+        app.buttons["cal_list"].firstMatch.tap()
+        _ = app.buttons["cal_list_done"].firstMatch.waitForExistence(timeout: 10)
+        sleep(1)
+        attach(app, "4-calendars")
+        app.buttons["cal_list_done"].tap()
+        sleep(1)
+
         // The edit sheet for a recurring occurrence (scope-aware).
         row.tap()
         _ = app.buttons["cal_entry_delete"].firstMatch.waitForExistence(timeout: 15)

@@ -1,12 +1,12 @@
 import SwiftUI
 import JoineryKit
 
-/// Create / edit a native calendar entry: title, date, all-day or timed,
-/// availability blocking, and the full recurrence surface (frequency,
+/// Create / edit a native calendar entry: title, which calendar it is on, date,
+/// all-day or timed, availability blocking, and the full recurrence surface (frequency,
 /// interval, weekly days, monthly pattern, series end). Recurring edits and
 /// deletes ask for scope (this / future / all) exactly like the web form.
 struct EntryEditorSheet: View {
-    let api: CalendarAPI
+    @ObservedObject var store: CalendarStore
     let request: EditorRequest
     let onSaved: () -> Void
 
@@ -18,6 +18,7 @@ struct EntryEditorSheet: View {
 
     // Entry fields
     @State private var title = ""
+    @State private var pickedCalendar: Int?     // nil until the member picks one
     @State private var date = Date()
     @State private var allDay = true
     @State private var startTime = Date()
@@ -38,6 +39,7 @@ struct EntryEditorSheet: View {
 
     // Edit context
     @State private var entryID: Int?
+    @State private var entry: CalEntryDetail?
     @State private var occurrenceDate: String?  // set → occurrence edit, scope asked
     @State private var isRecurringParent = false
     @State private var entryTimezone: String?
@@ -67,7 +69,7 @@ struct EntryEditorSheet: View {
                     form
                 }
             }
-            .navigationTitle(entryID == nil ? "New Entry" : "Edit Entry")
+            .navigationTitle(isEdit ? "Edit Entry" : "New Entry")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -76,11 +78,16 @@ struct EntryEditorSheet: View {
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Save") { saveTapped() }
-                        .disabled(isSaving || isLoadingDetail)
+                        // An entry that did not load has no id here: a save would make a new one.
+                        .disabled(isSaving || isLoadingDetail || loadError != nil)
                         .accessibilityIdentifier("cal_entry_save")
                 }
             }
-            .task { await loadIfNeeded() }
+            .task {
+                async let list: Void = store.loadList()
+                await loadIfNeeded()
+                await list
+            }
             .confirmationDialog("Save recurring entry", isPresented: $showEditScopeDialog, titleVisibility: .visible) {
                 Button("This occurrence only") { Task { await save(scope: "this") } }
                 Button("This and future occurrences") { Task { await save(scope: "future") } }
@@ -123,6 +130,12 @@ struct EntryEditorSheet: View {
             Section {
                 TextField("Title", text: $title)
                     .accessibilityIdentifier("cal_entry_title")
+                if let list = store.list, let shown = list.shown(picked: pickedCalendar, for: entry) {
+                    Picker("Calendar", selection: Binding(get: { shown }, set: { pickedCalendar = $0 })) {
+                        ForEach(list.calendars, id: \.id) { Text($0.name).tag($0.id) }
+                    }
+                    .accessibilityIdentifier("cal_entry_calendar")
+                }
                 DatePicker("Date", selection: $date, displayedComponents: .date)
                     .accessibilityIdentifier("cal_entry_date")
                 Toggle("All day", isOn: $allDay)
@@ -248,6 +261,10 @@ struct EntryEditorSheet: View {
 
     // MARK: Load
 
+    private var isEdit: Bool {
+        if case .edit = request.kind { true } else { false }
+    }
+
     private func loadIfNeeded() async {
         guard case .edit(let item) = request.kind, entryID == nil, let id = item.entryID else {
             if case .create(let day) = request.kind {
@@ -260,7 +277,14 @@ struct EntryEditorSheet: View {
         isLoadingDetail = true
         defer { isLoadingDetail = false }
         do {
-            let detail = try await api.entry(id: id)
+            let detail = try await store.api.entry(id: id)
+            guard !detail.locked else {
+                // Locked since the calendar was drawn: its row now opens the web page.
+                await store.reload()
+                loadError = "This entry is encrypted. Close this and open it again to unlock it."
+                return
+            }
+            entry = detail
             entryID = detail.entryID
             occurrenceDate = item.occurrenceDate
             isRecurringParent = detail.isRecurringParent
@@ -322,7 +346,7 @@ struct EntryEditorSheet: View {
         isSaving = true
         defer { isSaving = false }
         do {
-            _ = try await api.save(
+            _ = try await store.api.save(
                 entryID: entryID,
                 occurrenceDate: occurrenceDate,
                 scope: scope,
@@ -333,7 +357,8 @@ struct EntryEditorSheet: View {
                 endTime: formatTime(endTime),
                 blocks: blocks,
                 timezone: entryTimezone ?? TimeZone.current.identifier,
-                recurrence: recurrenceInput(scope: scope)
+                recurrence: recurrenceInput(scope: scope),
+                calendarID: store.list?.sent(picked: pickedCalendar, for: entry)
             )
             onSaved()
             dismiss()
@@ -347,7 +372,7 @@ struct EntryEditorSheet: View {
         isSaving = true
         defer { isSaving = false }
         do {
-            try await api.delete(entryID: entryID, scope: scope, occurrenceDate: occurrenceDate)
+            try await store.api.delete(entryID: entryID, scope: scope, occurrenceDate: occurrenceDate)
             onSaved()
             dismiss()
         } catch {

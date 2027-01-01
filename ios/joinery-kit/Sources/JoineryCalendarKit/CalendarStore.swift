@@ -2,8 +2,8 @@ import Foundation
 import JoineryKit
 
 /// State for the calendar screen: one month window of aggregated items,
-/// grouped by local day, plus the selected day. All writes go through
-/// CalendarAPI and reload the window — the server (shared with the web
+/// grouped by local day, plus the selected day and the member's list of
+/// calendars. All writes go through CalendarAPI and reload the window — the server (shared with the web
 /// calendar) is the single source of truth.
 @MainActor
 public final class CalendarStore: ObservableObject {
@@ -17,11 +17,22 @@ public final class CalendarStore: ObservableObject {
     @Published public private(set) var itemsByDay: [String: [CalItem]] = [:]
     @Published public private(set) var displayedMonth: Date
     @Published public var selectedDate: Date
+    /// The member's calendars and what else can be on theirs; nil until the
+    /// site has answered, and always from a site without several calendars.
+    @Published public private(set) var list: CalList?
+    /// Why the last change to the list was refused.
+    @Published public private(set) var listError: String?
 
     public let api: CalendarAPI
     public let calendar: Calendar
     /// Ignores stale in-flight loads after the month changes.
     private var loadGeneration = 0
+    /// Ignores a list read that a change has overtaken.
+    private var listGeneration = 0
+    /// The list as the site last answered it, without changes on their way.
+    private var siteList: CalList?
+    private var changesUnderWay = 0
+    private var lastChange: Task<Void, Never>?
 
     public init(api: CalendarAPI, calendar: Calendar = .current, today: Date = Date()) {
         self.api = api
@@ -52,11 +63,50 @@ public final class CalendarStore: ObservableObject {
 
     public func initialLoad() async {
         phase = .loading
-        await loadWindow()
+        await reload()
     }
 
-    /// Re-fetch the current month window (pull-to-refresh, after saves).
+    /// Re-fetch the current month window and the list (pull-to-refresh, after
+    /// saves, back from a web page).
     public func reload() async {
+        async let list: Void = loadList()
+        await loadWindow()
+        await list
+    }
+
+    /// Re-read the list. When it cannot be read, the one shown stays.
+    public func loadList() async {
+        guard changesUnderWay == 0 else { return }
+        listError = nil
+        listGeneration += 1
+        let generation = listGeneration
+        guard let answer = try? await api.list(), generation == listGeneration else { return }
+        siteList = answer
+        list = answer
+    }
+
+    /// Show or hide one row. The tick moves at once. Changes go to the site one
+    /// at a time; after the last, the list is what the site says it is and the
+    /// calendar is read again.
+    public func setHidden(_ hidden: Bool, _ which: CalListRow.Which) async {
+        listGeneration += 1
+        changesUnderWay += 1
+        list = list?.with(which, hidden: hidden)
+        listError = nil
+        let before = lastChange
+        let change = Task {
+            await before?.value
+            do {
+                siteList = try await api.setHidden(hidden, which)
+            } catch {
+                listError = (error as? JoineryAPIError)?.displayMessage ?? error.localizedDescription
+            }
+        }
+        lastChange = change
+        await change.value
+        changesUnderWay -= 1
+        guard changesUnderWay == 0 else { return }
+        list = siteList
         await loadWindow()
     }
 
