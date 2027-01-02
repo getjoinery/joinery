@@ -3,8 +3,8 @@ import XCTest
 @testable import JoineryKit
 
 /// The member's list of calendars: reading it, which calendar an entry's form
-/// shows and a save names, and the checkboxes. The site is a stand-in that
-/// keeps its own list.
+/// shows and a save names, and the checkboxes; and the month the store holds.
+/// The site is a stand-in that keeps its own list.
 @MainActor
 final class CalendarListTests: XCTestCase {
 
@@ -12,6 +12,7 @@ final class CalendarListTests: XCTestCase {
         nonisolated(unsafe) static var hidden: Set<String> = []
         nonisolated(unsafe) static var refuse: Set<String> = []
         nonisolated(unsafe) static var hasList = true
+        nonisolated(unsafe) static var items = ""
         nonisolated(unsafe) static var slowList = 0.0
         nonisolated(unsafe) static var calls: [(action: String, body: JSONValue)] = []
         nonisolated(unsafe) static var changesAtOnce = 0
@@ -19,7 +20,7 @@ final class CalendarListTests: XCTestCase {
         static let turn = NSLock()
 
         static func reset() {
-            hidden = []; refuse = []; hasList = true; slowList = 0; calls = []; changesAtOnce = 0; mostAtOnce = 0
+            hidden = []; refuse = []; hasList = true; items = ""; slowList = 0; calls = []; changesAtOnce = 0; mostAtOnce = 0
         }
         static func count(_ action: String) -> Int { turn.withLock { calls.filter { $0.action == action }.count } }
 
@@ -60,7 +61,7 @@ final class CalendarListTests: XCTestCase {
                 case "calendar_entry_save":
                     return ((200, #"{"data":{"entry_id":9}}"#), 0)
                 default:
-                    return ((200, #"{"data":{"items":[],"timezone":"UTC"}}"#), 0)
+                    return ((200, #"{"data":{"items":[\#(Self.items)],"timezone":"UTC"}}"#), 0)
                 }
             }
             DispatchQueue.global().asyncAfter(deadline: .now() + wait) { [self] in
@@ -158,10 +159,22 @@ final class CalendarListTests: XCTestCase {
     func testASaveNamesTheCalendarOnlyWhenAsked() async throws {
         let api = store().api
         for calendar in [2, nil] {
-            try await api.save(entryID: nil, occurrenceDate: nil, scope: nil, date: "2027-01-12", title: "T", allDay: true,
+            try await api.save(entryID: nil, occurrenceDate: nil, scope: nil, date: "2027-01-12", endDate: "2027-01-14", title: "T", allDay: true,
                                startTime: nil, endTime: nil, blocks: true, timezone: "UTC", recurrence: nil, calendarID: calendar)
         }
         XCTAssertEqual(Site.calls.map { $0.body["calendar_id"]?.intValue }, [2, nil])
+        XCTAssertEqual(Site.calls.map { $0.body["end_date"]?.stringValue }, ["2027-01-14", "2027-01-14"])
+    }
+
+    // MARK: The month
+
+    func testAnItemIsOnEveryDayOfTheMonthItLastsThrough() async throws {
+        let store = store()
+        Site.items = #"{"start":"2001-01-01 00:00:00","end":"2099-01-01 00:00:00","title":"Long","all_day":true}"#
+        await store.initialLoad()
+        let month = CalMonthMath.gridDays(for: store.displayedMonth, calendar: store.calendar).compactMap { $0 }
+        XCTAssertGreaterThan(month.count, 27)
+        XCTAssertEqual(month.filter { store.items(on: $0).map(\.title) == ["Long"] }.count, month.count)
     }
 
     // MARK: The checkboxes

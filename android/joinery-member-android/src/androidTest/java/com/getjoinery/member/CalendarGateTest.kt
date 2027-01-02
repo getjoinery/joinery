@@ -1,8 +1,11 @@
 package com.getjoinery.member
 
+import android.view.View
+import android.widget.DatePicker
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.assertTextContains
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
@@ -12,6 +15,11 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
 import androidx.test.espresso.Espresso
+import androidx.test.espresso.UiController
+import androidx.test.espresso.ViewAction
+import androidx.test.espresso.action.ViewActions.click
+import androidx.test.espresso.matcher.ViewMatchers.isAssignableFrom
+import androidx.test.espresso.matcher.ViewMatchers.withId
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import org.junit.Rule
 import org.junit.Test
@@ -20,8 +28,9 @@ import org.junit.runner.RunWith
 /**
  * The native calendar with more than one calendar: an entry made on the second
  * one leaves the screen when that calendar is unchecked in the list, comes back
- * with it, and is deleted. The gate script makes the calendar
- * (phone_calendar_fixtures.php) and reads the entry's row afterwards.
+ * with it, and is deleted. And an entry over three days, which is on each of them
+ * and is moved a week. The gate script makes the calendar and that entry
+ * (phone_calendar_fixtures.php) and reads the rows afterwards.
  */
 @RunWith(AndroidJUnit4::class)
 class CalendarGateTest {
@@ -31,6 +40,19 @@ class CalendarGateTest {
 
     private fun waitForText(text: String, shown: Boolean) = compose.waitUntil(20_000) {
         compose.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty() == shown
+    }
+
+    /** Picks the day in the date dialog that is open, and closes it. */
+    private fun pickDay(day: Int) {
+        Espresso.onView(isAssignableFrom(DatePicker::class.java)).perform(object : ViewAction {
+            override fun getConstraints() = isAssignableFrom(DatePicker::class.java)
+            override fun getDescription() = "pick day $day of the month shown"
+            override fun perform(ui: UiController, view: View) {
+                val picker = view as DatePicker
+                picker.updateDate(picker.year, picker.month, day)
+            }
+        })
+        Espresso.onView(withId(android.R.id.button1)).perform(click())
     }
 
     /** Opens the list, taps the calendar's checkbox and closes the list. */
@@ -79,5 +101,40 @@ class CalendarGateTest {
         compose.onNodeWithTag("cal_entry_delete").performScrollTo().performClick()
         compose.onNodeWithText("Delete").performClick()
         waitForText(title, shown = false)
+    }
+
+    /** From the 10th of this month, 9:00 AM, until the 12th, 5:00 PM. */
+    @Test
+    fun entryOverThreeDaysMovesWhole() {
+        val title = MemberGate.arg("cal_trip_title")
+        fun says(time: String) = hasTestTag("cal_agenda_row") and hasText(title) and hasText(time, substring = true)
+        fun expect(day: String, time: String) {
+            compose.onNodeWithText(day).performClick()
+            compose.waitUntil(20_000) { compose.onAllNodes(says(time)).fetchSemanticsNodes().size == 1 }
+        }
+
+        MemberGate.launch()
+        compose.signIn()
+        compose.openNavEntry("core-calendar")
+        compose.awaitTag("cal_grid")
+        expect("10", "from 9:00")
+        expect("11", "All day")
+        expect("12", "until 5:00")
+        compose.onNodeWithText("13").performClick()
+        waitForText(title, shown = false)
+
+        // A new start date, a week later, takes the end date along.
+        expect("11", "All day")
+        compose.onNode(says("All day")).performClick()
+        compose.awaitTag("cal_entry_date")
+        compose.onNodeWithTag("cal_entry_date").assertTextContains(" 10,", substring = true)
+        compose.onNodeWithTag("cal_entry_end_date").assertTextContains(" 12,", substring = true)
+        compose.onNodeWithTag("cal_entry_date").performClick()
+        pickDay(17)
+        compose.onNodeWithTag("cal_entry_date").assertTextContains(" 17,", substring = true)
+        compose.onNodeWithTag("cal_entry_end_date").assertTextContains(" 19,", substring = true)
+        compose.onNodeWithTag("cal_entry_save").performClick()
+        waitForText(title, shown = false)
+        expect("19", "until 5:00")
     }
 }

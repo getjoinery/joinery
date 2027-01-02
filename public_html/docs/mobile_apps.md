@@ -344,12 +344,16 @@ every entry is immediately visible on both:
   (leading-blank cells honoring the device's first weekday, colored event
   dots per day, today ring, selected-day fill) over a selected-day agenda;
   chevrons and horizontal swipe change months, "Today" returns; each month
-  fetches its window padded a week per side. Items group onto local days in
-  the device timezone (`CalDisplay.dayKeys`), all-day items first.
+  fetches its window padded a week per side. An item is on each of its days in
+  that window (`CalDisplay.span`, `dayKeys`), by the rule of `docs/calendar.md`:
+  a timed item's days are read in the device timezone, an all-day item's in its
+  own `timezone`, and an item that ends at midnight is not on the day after.
+  All-day items come first.
 - **Agenda rows** — native entries open the entry editor; projected items
   (events, bookings) show their type chip and push their web page in the
   authenticated webview (`WebScreen`) — the calendar never edits what it
-  doesn't own.
+  doesn't own. An item over several days says "from 9:00 AM" on the first,
+  "All day" in between and "until 5:00 PM" on the last (`CalDisplay.timeLabel`).
   An item whose `status` is `cancelled` is struck through and pale, a
   `tentative` one has a dashed outline, and the row says the word.
   Items have the color the feed gives them, which for an entry is its
@@ -364,16 +368,21 @@ every entry is immediately visible on both:
   the authenticated webview, and the calendar is read again on the way back. A
   site without `calendar_list` gives no list: no button, and no calendar
   field.
-- **Entry editor** (`EntryEditorSheet`) — title, calendar, date, all-day or timed,
-  block-availability toggle, and the full recurrence surface (frequency,
-  interval, weekly day chips, monthly same-day / ordinal-weekday, ends
-  never / on date / after N). Recurring edits and deletes ask for scope
-  (this / future / all) exactly like the web modals; a "this occurrence
-  only" save sends no recurrence (the series keeps its own). Wall-clock
-  values go up with the entry's stored timezone on edit, the device zone on
-  create; the server does all timezone math. The calendar field is there when
-  the member has more than one: a new entry starts on the default and sends
-  the one shown, an edit sends one only when the member picked another.
+- **Entry editor** (`EntryEditorSheet`) — title, calendar, start and end date,
+  all-day or timed, block-availability toggle, and the full recurrence surface
+  (frequency, interval, weekly day chips, monthly same-day / ordinal-weekday,
+  ends never / on date / after N). A new start date moves the end date by as
+  many days, so the length stays (`EntryDays`); one occurrence of a series
+  opens with its own two dates. The save sends `end_date`, and the site checks
+  the dates and times: its answer is shown in the form. On a site whose
+  `calendar_entry` gives no `end_date`, the end date shown is the start date.
+  Recurring edits and deletes ask for scope (this / future / all) exactly like
+  the web modals; a "this occurrence only" save sends no recurrence (the
+  series keeps its own). Wall-clock values go up with the entry's stored
+  timezone on edit, the device zone on create; the server does all timezone
+  math. The calendar field is there when the member has more than one: a new
+  entry starts on the default and sends the one shown, an edit sends one only
+  when the member picked another.
 
 Accessibility ids (`cal_*`) are the stable UI-test API: `cal_loading`,
 `cal_error`, `cal_retry`, `cal_grid`, `cal_month_title`, `cal_prev_month`,
@@ -381,10 +390,10 @@ Accessibility ids (`cal_*`) are the stable UI-test API: `cal_loading`,
 `cal_agenda_empty`, `cal_list` (the button), `cal_list_row_{id or source key}`,
 `cal_list_error`, `cal_list_web`, `cal_list_done`, and in the editor
 `cal_entry_title`, `cal_entry_calendar`, `cal_entry_date`,
-`cal_entry_allday`, `cal_entry_start`, `cal_entry_end`, `cal_entry_blocks`,
-`cal_entry_repeats`, `cal_entry_save`, `cal_entry_cancel`,
-`cal_entry_delete`, `cal_entry_error`. (JoineryMailKit's `mail_*` ids follow
-the same convention.)
+`cal_entry_end_date`, `cal_entry_allday`, `cal_entry_start`,
+`cal_entry_end`, `cal_entry_blocks`, `cal_entry_repeats`, `cal_entry_save`,
+`cal_entry_cancel`, `cal_entry_delete`, `cal_entry_error`. (JoineryMailKit's
+`mail_*` ids follow the same convention.)
 
 **Locked entries.** On a Private calendar (`docs/calendar.md` § Protection
 level) a native item read with the vault window closed arrives with
@@ -967,13 +976,16 @@ platforms' test suites but no client code is:
   (leading-blank cells honoring the device's first weekday, colored event
   dots per day, today ring, selected-day fill) over a selected-day agenda;
   chevrons and horizontal swipe change months, "Today" returns; each month
-  fetches its window padded a week per side. Items group onto local days in
-  the device timezone (`CalDisplay.dayKeys`), all-day items first. The
-  agenda pull-refreshes.
+  fetches its window padded a week per side. An item is on each of its days in
+  that window (`CalDisplay.span`, `dayKeys`), by the rule of `docs/calendar.md`:
+  a timed item's days are read in the device timezone, an all-day item's in its
+  own `timezone`, and an item that ends at midnight is not on the day after.
+  All-day items come first. The agenda pull-refreshes.
 - **Agenda rows** — native entries open the entry editor; projected items
   (events, bookings) show their type chip and push their web page in the
   authenticated webview (`WebScreen`) — the calendar never edits what it
-  doesn't own.
+  doesn't own. An item over several days says "from 9:00 AM" on the first,
+  "All day" in between and "until 5:00 PM" on the last (`CalDisplay.timeLabel`).
   An item whose `status` is `cancelled` is struck through and pale, a
   `tentative` one has a dashed outline, and the row says the word.
   Items have the color the feed gives them, which for an entry is its
@@ -988,19 +1000,23 @@ platforms' test suites but no client code is:
   the authenticated webview, and the calendar is read again on the way back. A
   site without `calendar_list` gives no list: no button, and no calendar
   field.
-- **Entry editor** (`EntryEditorSheet`) — title, calendar, date, all-day or timed
-  (platform date/time pickers), availability blocking, and the full
-  recurrence surface: frequency, interval stepper, weekly day chips
-  (turning Repeats on pre-selects the entry date's weekday), monthly
+- **Entry editor** (`EntryEditorSheet`) — title, calendar, start and end date,
+  all-day or timed (platform date/time pickers), availability blocking, and
+  the full recurrence surface: frequency, interval stepper, weekly day chips
+  (turning Repeats on pre-selects the start date's weekday), monthly
   by-weekday (week-of-month + weekday), and series end (never / on date /
-  after N). Editing fetches `calendar_entry` and populates all of it; saves
-  go to `calendar_entry_save` with the entry's stored IANA timezone (device
-  zone for new entries). Recurring edits and deletes ask for scope
-  (this / future / all) exactly like the web form — a "this occurrence
-  only" save omits the recurrence payload so the settings stay on the
-  series. The calendar field is there when the member has more than one: a
-  new entry starts on the default and sends the one shown, an edit sends one
-  only when the member picked another.
+  after N). Editing fetches `calendar_entry` and populates all of it; saves go
+  to `calendar_entry_save` with the entry's stored IANA timezone (device zone
+  for new entries). A new start date moves the end date by as many days, so
+  the length stays (`EntryDays`); one occurrence of a series opens with its
+  own two dates. The save sends `end_date`, and the site checks the dates and
+  times: its answer is shown in the form. On a site whose `calendar_entry`
+  gives no `end_date`, the end date shown is the start date. Recurring edits
+  and deletes ask for scope (this / future / all) exactly like the web form —
+  a "this occurrence only" save omits the recurrence payload so the settings
+  stay on the series. The calendar field is there when the member has more
+  than one: a new entry starts on the default and sends the one shown, an edit
+  sends one only when the member picked another.
 
 A locked entry opens its web page, as on iOS (§ JoineryCalendarKit, Locked
 entries).
@@ -1014,7 +1030,8 @@ Compose `testTag` values (`cal_*`) are the stable UI-test addressing:
 `cal_prev_month`, `cal_next_month`, `cal_today`, `cal_add`, `cal_agenda`,
 `cal_agenda_row`, `cal_agenda_empty`, `cal_selected_day`, `cal_list` (the
 button), `cal_list_sheet`, `cal_list_row_{id or source key}`,
-`cal_list_error`, `cal_list_web`, and `cal_entry_*` (`title`, `calendar`, `date`, `allday`, `start`, `end`, `blocks`,
+`cal_list_error`, `cal_list_web`, and `cal_entry_*` (`title`, `calendar`, `date`,
+`end_date`, `allday`, `start`, `end`, `blocks`,
 `repeats`, `monthly_weekday`, `ends_date`, `save`, `cancel`, `delete`,
 `error`).
 

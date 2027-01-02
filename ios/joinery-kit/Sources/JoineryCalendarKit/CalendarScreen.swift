@@ -209,11 +209,13 @@ public struct CalendarScreen: View {
 
     @ViewBuilder
     private func agendaRow(_ item: CalItem) -> some View {
+        let time = CalDisplay.timeLabel(item, on: CalDisplay.dayKey(store.selectedDate, calendar: store.calendar),
+                                        calendar: store.calendar)
         if item.isEditableEntry {
             Button {
                 editorRequest = EditorRequest(kind: .edit(item))
             } label: {
-                AgendaRowView(item: item)
+                AgendaRowView(item: item, time: time)
             }
             .buttonStyle(.plain)
         } else if let url = item.webTarget, !url.isEmpty, web != nil {
@@ -222,10 +224,10 @@ public struct CalendarScreen: View {
                     WebScreen(title: item.title, target: url, client: client, web: web!)
                 } label: { EmptyView() }
                 .opacity(0)
-                AgendaRowView(item: item, showsChevron: true)
+                AgendaRowView(item: item, time: time, showsChevron: true)
             }
         } else {
-            AgendaRowView(item: item)
+            AgendaRowView(item: item, time: time)
         }
     }
 
@@ -312,6 +314,8 @@ struct DayCell: View {
 /// tentative one has a dashed outline, and both say so in words.
 struct AgendaRowView: View {
     let item: CalItem
+    /// What it says on the day shown (`CalDisplay.timeLabel`).
+    let time: String
     var showsChevron = false
 
     var body: some View {
@@ -334,7 +338,7 @@ struct AgendaRowView: View {
                     if let word = item.statusWord {
                         Text(word).fontWeight(.semibold)
                     }
-                    Text(CalDisplay.timeLabel(item))
+                    Text(time)
                     if item.type != "personal" {
                         Text(item.type.capitalized)
                             .padding(.horizontal, 6)
@@ -352,6 +356,8 @@ struct AgendaRowView: View {
                     .foregroundStyle(.tertiary)
             }
         }
+        // The empty part of the row opens the item too.
+        .contentShape(Rectangle())
         .overlay {
             if item.isTentative {
                 // Drawn outside the row's content, so nothing in it moves.

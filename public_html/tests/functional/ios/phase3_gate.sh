@@ -16,7 +16,8 @@
 #   2. Navigation: tab bar + More list from /api/v1/app/navigation
 #   3. Calendar: native month grid + entry create/delete round-trip, and an
 #      entry on a second calendar that is hidden and shown again; the
-#      soft-deleted rows verified in cal_entries
+#      soft-deleted rows verified in cal_entries; an entry over three days,
+#      shown on each and moved a week, its stored start and end verified
 #   4. Native member screens (JoineryMemberKit): profile dashboard, orders,
 #      subscriptions, events, security — each with a no-webview assertion
 #   5. Webview: the deliberately-web surfaces load through the bridge from
@@ -39,6 +40,7 @@
 # {repo root}/ios/ (synced to the mini build area ~/dev/joinery-ios before
 # building).
 #
+# Version: 1.6.0 (an entry over three days)
 # Version: 1.5.0 (an entry on a second calendar)
 # Version: 1.4.2 (on exit, removes the label its folder leg made)
 # Version: 1.4.1 (Change Plan opens the plans page or the change-tier page, whichever the site names)
@@ -224,6 +226,18 @@ if [ -n "$CAL_ROW" ]; then
     echo "-- Entry on the second calendar (server-side): PASS (cal id $CAL_ROW)"
 else
     record_fail "calendar-entry-other-calendar (no soft-deleted row on calendar ${CAL_ID:-none})"
+fi
+CAL_TRIP_TITLE="Trip $CAL_TITLE"
+php "$PUBLIC_HTML/tests/functional/phone_calendar_fixtures.php" trip "$TEST_EMAIL" "$CAL_TRIP_TITLE"
+run_suite "Calendar: an entry over three days, shown on each and moved" \
+    "JoineryMemberUITests/CalendarUITests/testEntryOverThreeDaysMovesWhole" \
+    "TEST_RUNNER_JOINERY_CAL_TRIP_TITLE='$CAL_TRIP_TITLE'"
+CAL_MOVED=$(php "$PUBLIC_HTML/tests/functional/phone_calendar_fixtures.php" moved "$TEST_EMAIL" "$CAL_TRIP_TITLE")
+if [ "$CAL_MOVED" = "moved=17 09:00 to 19 17:00" ]; then
+    PASS_COUNT=$((PASS_COUNT+1))
+    echo "-- The entry moved a week and kept its length (server-side): PASS"
+else
+    record_fail "calendar-entry-moved ($CAL_MOVED, not 17 09:00 to 19 17:00)"
 fi
 
 # ---- 4. native member screens (JoineryMemberKit) -------------------------------

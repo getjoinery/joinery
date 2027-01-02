@@ -83,11 +83,15 @@ final class CalendarParsingTests: XCTestCase {
 
     // MARK: Day grouping
 
+    private func july(_ calendar: Calendar) -> [String] {
+        CalMonthMath.windowDays(for: CalDisplay.date("2026-07-15 12:00:00")!, calendar: calendar)
+    }
+
     func testDayKeysSingleTimedItem() throws {
         let feed = try XCTUnwrap(CalendarFeed(data: fixture("calendar_feed")))
         let standalone = try XCTUnwrap(feed.items.first { $0.title.contains("standalone") })
         // 2026-07-10 19:00–20:30 UTC stays on one UTC day.
-        XCTAssertEqual(CalDisplay.dayKeys(for: standalone, calendar: utcCalendar), ["2026-07-10"])
+        XCTAssertEqual(CalDisplay.dayKeys(for: standalone, in: july(utcCalendar), calendar: utcCalendar), ["2026-07-10"])
     }
 
     func testDayKeysAllDayStaysOnOneDay() throws {
@@ -97,7 +101,7 @@ final class CalendarParsingTests: XCTestCase {
         nyCal.timeZone = TimeZone(identifier: "America/New_York")!
         let feed = try XCTUnwrap(CalendarFeed(data: fixture("calendar_feed")))
         let occ = try XCTUnwrap(feed.items.first { $0.occurrenceDate == "2026-07-06" })
-        XCTAssertEqual(CalDisplay.dayKeys(for: occ, calendar: nyCal), ["2026-07-06"])
+        XCTAssertEqual(CalDisplay.dayKeys(for: occ, in: july(nyCal), calendar: nyCal), ["2026-07-06"])
     }
 
     func testAgendaSortAllDayFirstThenStart() throws {

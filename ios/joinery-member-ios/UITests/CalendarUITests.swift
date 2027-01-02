@@ -5,9 +5,10 @@ import XCTest
 /// "calendar"}`), month navigation works, and a personal entry round-trips —
 /// created in the editor, visible in the agenda, then deleted. A second one is
 /// made on another calendar, which is then unchecked in the list and checked
-/// again. The runner passes unique titles and that calendar
-/// (phone_calendar_fixtures.php) via the environment and verifies the
-/// soft-deleted rows server-side afterwards.
+/// again. An entry over three days is on each of them and is moved a week. The
+/// runner passes unique titles, that calendar and that entry
+/// (phone_calendar_fixtures.php) via the environment and verifies the rows
+/// server-side afterwards.
 final class CalendarUITests: XCTestCase {
 
     override func setUp() {
@@ -115,6 +116,50 @@ final class CalendarUITests: XCTestCase {
         app.expect(confirm, timeout: 10, "delete confirmation")
         confirm.tap()
         XCTAssertTrue(entry.waitForNonExistence(timeout: 20), "deleted entry should leave the agenda")
+    }
+
+    /// From the 10th of this month, 9:00 AM, until the 12th, 5:00 PM.
+    func testEntryOverThreeDaysMovesWhole() throws {
+        let title = TestEnv.require("JOINERY_CAL_TRIP_TITLE")
+
+        let app = XCUIApplication()
+        app.launchJoinery()
+        app.signIn(email: TestEnv.email, password: TestEnv.password)
+        app.expectSignedIn()
+        app.tabBars.buttons["Calendar"].tap()
+        app.expect(app.staticTexts["cal_month_title"].firstMatch, timeout: 20, "native month title")
+
+        let row = app.buttons.containing(NSPredicate(format: "label CONTAINS %@", title)).firstMatch
+        for (day, time) in [("10", "from 9:00"), ("11", "All day"), ("12", "until 5:00")] {
+            app.staticTexts[day].firstMatch.tap()
+            app.expect(row, timeout: 10, "the entry on the \(day)th")
+            XCTAssertTrue(row.label.contains(time), "the \(day)th says '\(time)', not '\(row.label)'")
+        }
+        app.staticTexts["13"].firstMatch.tap()
+        XCTAssertTrue(row.waitForNonExistence(timeout: 5), "the entry is over on the 13th")
+
+        // A new start date, a week later, takes the end date along.
+        app.staticTexts["11"].firstMatch.tap()
+        row.tap()
+        let start = app.datePickers["cal_entry_date"].firstMatch
+        app.expect(start, timeout: 15, "start date of the entry")
+        XCTAssertTrue(app.datePickers["cal_entry_end_date"].firstMatch.exists, "end date of the entry")
+        start.tap()
+        let month = DateFormatter()
+        month.locale = Locale(identifier: "en_US_POSIX")
+        month.dateFormat = "MMMM"
+        let day = app.buttons.matching(NSPredicate(format: "label ENDSWITH %@", month.string(from: Date()) + " 17")).firstMatch
+        app.expect(day, timeout: 10, "the 17th in the date picker")
+        day.tap()
+        // The open date picker lies over the form: a tap beside it closes it.
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.97)).tap()
+        app.buttons["cal_entry_save"].tap()
+        XCTAssertTrue(app.buttons["cal_entry_save"].waitForNonExistence(timeout: 20), "the entry is saved")
+
+        XCTAssertTrue(row.waitForNonExistence(timeout: 20), "the entry has left the 11th")
+        app.staticTexts["19"].firstMatch.tap()
+        app.expect(row, timeout: 10, "the entry on the 19th")
+        XCTAssertTrue(row.label.contains("until 5:00"), "the 19th is the last day: '\(row.label)'")
     }
 
     /// Opens the list, taps the calendar's checkbox and closes the list.

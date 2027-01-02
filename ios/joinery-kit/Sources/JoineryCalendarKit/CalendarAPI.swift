@@ -107,13 +107,15 @@ public struct CalendarAPI: Sendable {
     /// Create or update. `scope` + `occurrenceDate` drive the recurring
     /// series semantics exactly as on the web (this / future / all). With no
     /// `calendarID` a new entry goes on the default calendar and an old one
-    /// stays where it is.
+    /// stays where it is. `endDate` is the day the end time is on, for an all-day
+    /// entry its last day.
     @discardableResult
     public func save(
         entryID: Int?,
         occurrenceDate: String?,
         scope: String?,
         date: String,
+        endDate: String,
         title: String,
         allDay: Bool,
         startTime: String?,
@@ -125,6 +127,7 @@ public struct CalendarAPI: Sendable {
     ) async throws -> Int {
         var body: [(key: String, value: JSONValue)] = [
             (key: "date", value: .string(date)),
+            (key: "end_date", value: .string(endDate)),
             (key: "title", value: .string(title)),
             (key: "all_day", value: .bool(allDay)),
             (key: "blocks", value: .bool(blocks)),

@@ -26,6 +26,7 @@ class CalendarEntryException extends SystemBaseException {}
  * quick-create popover, the API save and an approved AI proposal all work
  * with the window closed. Editing sealed content needs the window.
  *
+ * @version 1.8.1 - the field the model test changes
  * @version 1.8 - isDay(): the days an entry can be on, asked by everything that writes one
  * @version 1.7 - every entry is saved onto one of its owner's calendars, the default when none is named
  * @version 1.6 - a time zone nobody knows is refused
@@ -143,6 +144,11 @@ class CalendarEntry extends SystemBase {
 	protected static $foreign_key_actions = array(
 		'cal_cln_calendar_id' => array('action' => 'prevent', 'message' => 'entries are still on this calendar'),
 	);
+
+	// The model test changes one field of a saved entry. Not the first one, half of
+	// its owner: an entry does not change owner while it is on a calendar
+	// (settle_calendar()).
+	public static $test_fixture = array('update_field' => 'cal_title');
 
 	// Cleanup when permanent_delete() runs on a row of this model — docs/deletion_system.md
 

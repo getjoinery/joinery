@@ -65,8 +65,8 @@ import java.util.TimeZone
 import kotlinx.coroutines.launch
 
 /**
- * Create / edit a native calendar entry: title, which calendar it is on, date,
- * all-day or timed, availability blocking, and the full recurrence surface (frequency,
+ * Create / edit a native calendar entry: title, which calendar it is on, start
+ * and end date, all-day or timed, availability blocking, and the full recurrence surface (frequency,
  * interval, weekly days, monthly pattern, series end). Recurring edits and
  * deletes ask for scope (this / future / all) exactly like the web form.
  */
@@ -89,8 +89,9 @@ internal fun EntryEditorSheet(
     // Entry fields
     var title by remember { mutableStateOf("") }
     var pickedCalendar by remember { mutableStateOf<Int?>(null) }   // null until the member picks one
-    var date by remember {
-        mutableStateOf(if (request is EditorRequest.Create) request.day else Date())
+    var days by remember {
+        val day = CalDisplay.dayKey((request as? EditorRequest.Create)?.day ?: Date(), store.calendar)
+        mutableStateOf(EntryDays(day, day))
     }
     var allDay by remember { mutableStateOf(true) }
     var startMinutes by remember { mutableStateOf(9 * 60) }   // minutes since midnight
@@ -106,7 +107,7 @@ internal fun EntryEditorSheet(
     var weekOfMonth by remember { mutableStateOf(1) }
     var monthlyDow by remember { mutableStateOf(1) }
     var endsMode by remember { mutableStateOf("never") }      // never | date | count
-    var endsDate by remember { mutableStateOf(Date()) }
+    var endsDate by remember { mutableStateOf(CalDisplay.dayKey(Date(), store.calendar)) }
     var endsCount by remember { mutableStateOf(10) }
 
     // Edit context
@@ -122,8 +123,6 @@ internal fun EntryEditorSheet(
     var showEditScopeDialog by remember { mutableStateOf(false) }
     var showDeleteScopeDialog by remember { mutableStateOf(false) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
-
-    val dayFormatter = remember { SimpleDateFormat("yyyy-MM-dd", Locale.US) }
 
     LaunchedEffect(request) { store.loadList() }
     LaunchedEffect(request) {
@@ -149,14 +148,9 @@ internal fun EntryEditorSheet(
             title = detail.title
             allDay = detail.allDay
             blocks = detail.blocksAvailability
-            // For a single occurrence the date shown is the occurrence's day;
+            // For a single occurrence the dates shown are the occurrence's own;
             // times come from the series' wall clock.
-            val dateString = item.occurrenceDate ?: detail.date
-            date = try {
-                dayFormatter.parse(dateString) ?: Date()
-            } catch (e: Exception) {
-                Date()
-            }
+            days = EntryDays.of(detail, item.occurrenceDate)
             parseMinutes(detail.startTime)?.let { startMinutes = it }
             parseMinutes(detail.endTime)?.let { endMinutes = it }
             val type = detail.recurrence.type
@@ -171,15 +165,9 @@ internal fun EntryEditorSheet(
                     weekOfMonth = detail.recurrence.weekOfMonth
                     monthlyDow = detail.recurrence.daysOfWeek.firstOrNull() ?: 1
                 }
-                val end = detail.recurrence.endDate
-                if (end != null) {
-                    try {
-                        dayFormatter.parse(end)?.let {
-                            endsMode = "date"
-                            endsDate = it
-                        }
-                    } catch (e: Exception) {
-                    }
+                detail.recurrence.endDate?.let {
+                    endsMode = "date"
+                    endsDate = it
                 }
             }
         } catch (e: Exception) {
@@ -193,20 +181,20 @@ internal fun EntryEditorSheet(
         // A 'this occurrence only' save produces a standalone replacement —
         // recurrence settings stay on the series.
         if (!repeats || saveScope == "this") return null
-        var days = emptyList<Int>()
+        var weekdays = emptyList<Int>()
         var week: Int? = null
         if (frequency == "weekly") {
-            days = weeklyDays.sorted()
+            weekdays = weeklyDays.sorted()
         } else if (frequency == "monthly" && monthlyByWeekday) {
-            days = listOf(monthlyDow)
+            weekdays = listOf(monthlyDow)
             week = weekOfMonth
         }
         val ends = when (endsMode) {
-            "date" -> CalRecurrenceInput.Ends.OnDate(dayFormatter.format(endsDate))
+            "date" -> CalRecurrenceInput.Ends.OnDate(endsDate)
             "count" -> CalRecurrenceInput.Ends.AfterCount(endsCount)
             else -> CalRecurrenceInput.Ends.Never
         }
-        return CalRecurrenceInput(frequency, interval, days, week, ends)
+        return CalRecurrenceInput(frequency, interval, weekdays, week, ends)
     }
 
     fun save(saveScope: String?) {
@@ -217,7 +205,8 @@ internal fun EntryEditorSheet(
                     entryId = entryId,
                     occurrenceDate = occurrenceDate,
                     scope = saveScope,
-                    date = dayFormatter.format(date),
+                    date = days.start,
+                    endDate = days.end,
                     title = title.trim(),
                     allDay = allDay,
                     startTime = formatMinutes(startMinutes),
@@ -253,10 +242,6 @@ internal fun EntryEditorSheet(
 
     fun saveTapped() {
         saveError = null
-        if (!allDay && endMinutes <= startMinutes) {
-            saveError = "The end time must be after the start time."
-            return
-        }
         if (entryId != null && (occurrenceDate != null || isRecurringParent)) {
             showEditScopeDialog = true
         } else {
@@ -272,17 +257,12 @@ internal fun EntryEditorSheet(
         }
     }
 
-    fun pickDate(current: Date, onPicked: (Date) -> Unit) {
+    fun pickDate(current: String, onPicked: (String) -> Unit) {
         val c = Calendar.getInstance()
-        c.time = current
+        c.time = dayOf(current)
         DatePickerDialog(
             context,
-            { _, year, month, day ->
-                val n = Calendar.getInstance()
-                n.clear()
-                n.set(year, month, day)
-                onPicked(n.time)
-            },
+            { _, year, month, day -> onPicked(String.format(Locale.US, "%04d-%02d-%02d", year, month + 1, day)) },
             c.get(Calendar.YEAR), c.get(Calendar.MONTH), c.get(Calendar.DAY_OF_MONTH),
         ).show()
     }
@@ -377,17 +357,18 @@ internal fun EntryEditorSheet(
                                     ) { pickedCalendar = it.toInt() }
                                 }
                             }
-                            ValueRow(
-                                label = "Date",
-                                value = DateFormat.getDateInstance(DateFormat.MEDIUM).format(date),
-                                tag = "cal_entry_date",
-                            ) { pickDate(date) { date = it } }
+                            ValueRow("Start date", dateLabel(days.start), "cal_entry_date") {
+                                pickDate(days.start) { days = days.movedTo(it) }
+                            }
+                            ValueRow("End date", dateLabel(days.end), "cal_entry_end_date") {
+                                pickDate(days.end) { days = days.copy(end = it) }
+                            }
                             SwitchRow("All day", allDay, "cal_entry_allday") { allDay = it }
                             if (!allDay) {
-                                ValueRow("Starts", timeLabel(startMinutes), "cal_entry_start") {
+                                ValueRow("Start time", timeLabel(startMinutes), "cal_entry_start") {
                                     pickTime(startMinutes) { startMinutes = it }
                                 }
-                                ValueRow("Ends", timeLabel(endMinutes), "cal_entry_end") {
+                                ValueRow("End time", timeLabel(endMinutes), "cal_entry_end") {
                                     pickTime(endMinutes) { endMinutes = it }
                                 }
                             }
@@ -402,9 +383,9 @@ internal fun EntryEditorSheet(
                             SwitchRow("Repeats", repeats, "cal_entry_repeats") { on ->
                                 repeats = on
                                 if (on && weeklyDays.isEmpty()) {
-                                    // Pre-select the entry date's weekday (0=Sun…6=Sat).
+                                    // Pre-select the start date's weekday (0=Sun…6=Sat).
                                     val c = Calendar.getInstance()
-                                    c.time = date
+                                    c.time = dayOf(days.start)
                                     weeklyDays = setOf(c.get(Calendar.DAY_OF_WEEK) - 1)
                                 }
                             }
@@ -462,11 +443,9 @@ internal fun EntryEditorSheet(
                                     selected = endsMode,
                                 ) { endsMode = it }
                                 if (endsMode == "date") {
-                                    ValueRow(
-                                        label = "End date",
-                                        value = DateFormat.getDateInstance(DateFormat.MEDIUM).format(endsDate),
-                                        tag = "cal_entry_ends_date",
-                                    ) { pickDate(endsDate) { endsDate = it } }
+                                    ValueRow("Repeat until", dateLabel(endsDate), "cal_entry_ends_date") {
+                                        pickDate(endsDate) { endsDate = it }
+                                    }
                                 }
                                 if (endsMode == "count") {
                                     StepperRow(
@@ -685,6 +664,15 @@ private fun parseMinutes(hms: String): Int? {
 
 private fun formatMinutes(minutes: Int): String =
     String.format(Locale.US, "%02d:%02d", minutes / 60, minutes % 60)
+
+/** A "yyyy-MM-dd" day on this phone's calendar; today when it is not one. */
+private fun dayOf(day: String): Date = try {
+    SimpleDateFormat("yyyy-MM-dd", Locale.US).parse(day) ?: Date()
+} catch (e: Exception) {
+    Date()
+}
+
+private fun dateLabel(day: String): String = DateFormat.getDateInstance(DateFormat.MEDIUM).format(dayOf(day))
 
 private fun timeLabel(minutes: Int): String {
     val c = Calendar.getInstance()

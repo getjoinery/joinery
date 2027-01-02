@@ -162,9 +162,10 @@ class CalendarStore(
         try {
             val feed = api.feed(start, end)
             if (generation != loadGeneration) return
+            val days = CalMonthMath.windowDays(displayedMonth, calendar)
             val grouped = HashMap<String, MutableList<CalItem>>()
             for (item in feed.items) {
-                for (key in CalDisplay.dayKeys(item, calendar)) {
+                for (key in CalDisplay.dayKeys(item, days, calendar)) {
                     grouped.getOrPut(key) { ArrayList() }.add(item)
                 }
             }

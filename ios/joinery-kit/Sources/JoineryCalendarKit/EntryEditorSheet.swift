@@ -1,8 +1,8 @@
 import SwiftUI
 import JoineryKit
 
-/// Create / edit a native calendar entry: title, which calendar it is on, date,
-/// all-day or timed, availability blocking, and the full recurrence surface (frequency,
+/// Create / edit a native calendar entry: title, which calendar it is on, start
+/// and end date, all-day or timed, availability blocking, and the full recurrence surface (frequency,
 /// interval, weekly days, monthly pattern, series end). Recurring edits and
 /// deletes ask for scope (this / future / all) exactly like the web form.
 struct EntryEditorSheet: View {
@@ -19,7 +19,7 @@ struct EntryEditorSheet: View {
     // Entry fields
     @State private var title = ""
     @State private var pickedCalendar: Int?     // nil until the member picks one
-    @State private var date = Date()
+    @State private var days = EntryDays(day: "")
     @State private var allDay = true
     @State private var startTime = Date()
     @State private var endTime = Date()
@@ -136,14 +136,20 @@ struct EntryEditorSheet: View {
                     }
                     .accessibilityIdentifier("cal_entry_calendar")
                 }
-                DatePicker("Date", selection: $date, displayedComponents: .date)
+                DatePicker("Start date", selection: Binding(
+                    get: { Self.date(days.start) }, set: { days.move(to: Self.dayFormatter.string(from: $0)) }
+                ), displayedComponents: .date)
                     .accessibilityIdentifier("cal_entry_date")
+                DatePicker("End date", selection: Binding(
+                    get: { Self.date(days.end) }, set: { days.end = Self.dayFormatter.string(from: $0) }
+                ), displayedComponents: .date)
+                    .accessibilityIdentifier("cal_entry_end_date")
                 Toggle("All day", isOn: $allDay)
                     .accessibilityIdentifier("cal_entry_allday")
                 if !allDay {
-                    DatePicker("Starts", selection: $startTime, displayedComponents: .hourAndMinute)
+                    DatePicker("Start time", selection: $startTime, displayedComponents: .hourAndMinute)
                         .accessibilityIdentifier("cal_entry_start")
-                    DatePicker("Ends", selection: $endTime, displayedComponents: .hourAndMinute)
+                    DatePicker("End time", selection: $endTime, displayedComponents: .hourAndMinute)
                         .accessibilityIdentifier("cal_entry_end")
                 }
             }
@@ -164,7 +170,7 @@ struct EntryEditorSheet: View {
         }
     }
 
-    /// Turning Repeats on pre-selects the entry date's weekday — done in the
+    /// Turning Repeats on pre-selects the start date's weekday — done in the
     /// binding (synchronous), because modifiers like onChange attached to a
     /// Form Section are not reliably applied.
     private var repeatsBinding: Binding<Bool> {
@@ -173,7 +179,7 @@ struct EntryEditorSheet: View {
             set: { on in
                 repeats = on
                 if on && weeklyDays.isEmpty {
-                    weeklyDays = [calendar.component(.weekday, from: date) - 1]
+                    weeklyDays = [calendar.component(.weekday, from: Self.date(days.start)) - 1]
                 }
             }
         )
@@ -218,7 +224,7 @@ struct EntryEditorSheet: View {
                     Text("After a number of times").tag("count")
                 }
                 if endsMode == "date" {
-                    DatePicker("End date", selection: $endsDate, displayedComponents: .date)
+                    DatePicker("Repeat until", selection: $endsDate, displayedComponents: .date)
                 }
                 if endsMode == "count" {
                     Stepper("After \(endsCount) occurrences", value: $endsCount, in: 1...999)
@@ -268,7 +274,7 @@ struct EntryEditorSheet: View {
     private func loadIfNeeded() async {
         guard case .edit(let item) = request.kind, entryID == nil, let id = item.entryID else {
             if case .create(let day) = request.kind {
-                date = day
+                days = EntryDays(day: Self.dayFormatter.string(from: day))
                 startTime = defaultTime(hour: 9)
                 endTime = defaultTime(hour: 10)
             }
@@ -292,12 +298,11 @@ struct EntryEditorSheet: View {
             title = detail.title
             allDay = detail.allDay
             blocks = detail.blocksAvailability
-            // For a single occurrence the date shown is the occurrence's day;
+            // For a single occurrence the dates shown are the occurrence's own;
             // times come from the series' wall clock.
-            let dateString = item.occurrenceDate ?? detail.date
-            date = Self.dayFormatter.date(from: dateString) ?? Date()
-            startTime = time(on: date, hms: detail.startTime) ?? defaultTime(hour: 9)
-            endTime = time(on: date, hms: detail.endTime) ?? defaultTime(hour: 10)
+            days = EntryDays(detail, occurrence: item.occurrenceDate)
+            startTime = time(detail.startTime) ?? defaultTime(hour: 9)
+            endTime = time(detail.endTime) ?? defaultTime(hour: 10)
             if let type = detail.recurrence.type {
                 repeats = true
                 frequency = type
@@ -309,9 +314,9 @@ struct EntryEditorSheet: View {
                     weekOfMonth = week
                     monthlyDOW = detail.recurrence.daysOfWeek.first ?? 1
                 }
-                if let end = detail.recurrence.endDate, let endAsDate = Self.dayFormatter.date(from: end) {
+                if let end = detail.recurrence.endDate {
                     endsMode = "date"
-                    endsDate = endAsDate
+                    endsDate = Self.date(end)
                 }
             }
         } catch {
@@ -323,10 +328,6 @@ struct EntryEditorSheet: View {
 
     private func saveTapped() {
         saveError = nil
-        if !allDay, formatTime(endTime) <= formatTime(startTime) {
-            saveError = "The end time must be after the start time."
-            return
-        }
         if entryID != nil && (occurrenceDate != nil || isRecurringParent) {
             showEditScopeDialog = true
         } else {
@@ -350,7 +351,8 @@ struct EntryEditorSheet: View {
                 entryID: entryID,
                 occurrenceDate: occurrenceDate,
                 scope: scope,
-                date: Self.dayFormatter.string(from: date),
+                date: days.start,
+                endDate: days.end,
                 title: title.trimmingCharacters(in: .whitespaces),
                 allDay: allDay,
                 startTime: formatTime(startTime),
@@ -384,12 +386,12 @@ struct EntryEditorSheet: View {
         // A 'this occurrence only' save produces a standalone replacement —
         // recurrence settings stay on the series.
         guard repeats, scope != "this" else { return nil }
-        var days: [Int] = []
+        var weekdays: [Int] = []
         var week: Int?
         if frequency == "weekly" {
-            days = weeklyDays.sorted()
+            weekdays = weeklyDays.sorted()
         } else if frequency == "monthly" && monthlyByWeekday {
-            days = [monthlyDOW]
+            weekdays = [monthlyDOW]
             week = weekOfMonth
         }
         let ends: CalRecurrenceInput.Ends
@@ -398,7 +400,7 @@ struct EntryEditorSheet: View {
         case "count": ends = .afterCount(endsCount)
         default: ends = .never
         }
-        return CalRecurrenceInput(type: frequency, interval: interval, daysOfWeek: days, weekOfMonth: week, ends: ends)
+        return CalRecurrenceInput(type: frequency, interval: interval, daysOfWeek: weekdays, weekOfMonth: week, ends: ends)
     }
 
     // MARK: Helpers
@@ -410,18 +412,31 @@ struct EntryEditorSheet: View {
         return f
     }()
 
+    /// A day for a picker, at noon: where the clocks go forward at midnight, that
+    /// day has no midnight to read.
+    private static func date(_ day: String) -> Date {
+        let f = DateFormatter()
+        f.locale = dayFormatter.locale
+        f.dateFormat = "yyyy-MM-dd HH"
+        return f.date(from: day + " 12") ?? Date()
+    }
+
+    /// The day the time fields stand on. The clocks change nowhere on it, so it
+    /// has every time of day.
+    private static let clockDay = date("2001-01-15")
+
     private func formatTime(_ value: Date) -> String {
         let c = calendar.dateComponents([.hour, .minute], from: value)
         return String(format: "%02d:%02d", c.hour ?? 0, c.minute ?? 0)
     }
 
-    private func time(on day: Date, hms: String) -> Date? {
+    private func time(_ hms: String) -> Date? {
         let parts = hms.split(separator: ":").compactMap { Int($0) }
         guard parts.count >= 2 else { return nil }
-        return calendar.date(bySettingHour: parts[0], minute: parts[1], second: 0, of: day)
+        return calendar.date(bySettingHour: parts[0], minute: parts[1], second: 0, of: Self.clockDay)
     }
 
     private func defaultTime(hour: Int) -> Date {
-        calendar.date(bySettingHour: hour, minute: 0, second: 0, of: date) ?? date
+        calendar.date(bySettingHour: hour, minute: 0, second: 0, of: Self.clockDay) ?? Self.clockDay
     }
 }

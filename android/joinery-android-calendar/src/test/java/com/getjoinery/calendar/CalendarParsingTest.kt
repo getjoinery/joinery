@@ -88,12 +88,15 @@ class CalendarParsingTest {
 
     // MARK: Day grouping
 
+    private fun july(calendar: Calendar): List<String> =
+        CalMonthMath.windowDays(CalDisplay.date("2026-07-15 12:00:00")!!, calendar)
+
     @Test
     fun dayKeysSingleTimedItem() {
         val feed = CalendarFeed.from(fixtureData("calendar_feed"))!!
         val standalone = feed.items.first { it.title.contains("standalone") }
         // 2026-07-10 19:00–20:30 UTC stays on one UTC day.
-        assertEquals(listOf("2026-07-10"), CalDisplay.dayKeys(standalone, utcCalendar()))
+        assertEquals(listOf("2026-07-10"), CalDisplay.dayKeys(standalone, july(utcCalendar()), utcCalendar()))
     }
 
     @Test
@@ -103,7 +106,7 @@ class CalendarParsingTest {
         val nyCal = Calendar.getInstance(TimeZone.getTimeZone("America/New_York"))
         val feed = CalendarFeed.from(fixtureData("calendar_feed"))!!
         val occ = feed.items.first { it.occurrenceDate == "2026-07-06" }
-        assertEquals(listOf("2026-07-06"), CalDisplay.dayKeys(occ, nyCal))
+        assertEquals(listOf("2026-07-06"), CalDisplay.dayKeys(occ, july(nyCal), nyCal))
     }
 
     @Test

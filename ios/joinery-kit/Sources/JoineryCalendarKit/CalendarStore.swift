@@ -141,9 +141,10 @@ public final class CalendarStore: ObservableObject {
         do {
             let feed = try await api.feed(startUTC: window.start, endUTC: window.end)
             guard generation == loadGeneration else { return }
+            let days = CalMonthMath.windowDays(for: displayedMonth, calendar: calendar)
             var grouped: [String: [CalItem]] = [:]
             for item in feed.items {
-                for key in CalDisplay.dayKeys(for: item, calendar: calendar) {
+                for key in CalDisplay.dayKeys(for: item, in: days, calendar: calendar) {
                     grouped[key, default: []].append(item)
                 }
             }

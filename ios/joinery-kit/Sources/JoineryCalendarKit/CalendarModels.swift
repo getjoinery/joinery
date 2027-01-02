@@ -18,6 +18,7 @@ public struct CalItem: Identifiable, Equatable, Sendable {
     public let status: String       // confirmed | tentative | cancelled
     public let entryID: Int?
     public let occurrenceDate: String?  // "yyyy-MM-dd", virtual occurrences only
+    public let timezone: String?    // IANA zone an all-day item's days are in
     /// Encrypted, and the vault is locked: the title is a stand-in.
     public let locked: Bool
 
@@ -53,6 +54,7 @@ public struct CalItem: Identifiable, Equatable, Sendable {
         status = json["status"]?.stringValue ?? "confirmed"
         entryID = json["entry_id"]?.intValue
         occurrenceDate = json["occurrence_date"]?.stringValue
+        timezone = json["timezone"]?.stringValue
         locked = json["locked"]?.boolValue ?? false
     }
 }
@@ -168,6 +170,7 @@ public struct CalEntryDetail: Equatable, Sendable {
     public let entryID: Int
     public let title: String
     public let date: String         // wall-clock "yyyy-MM-dd"
+    public let endDate: String      // the day it ends on; from a site that does not say, the start date
     public let startTime: String    // "HH:mm:ss"
     public let endTime: String
     public let timezone: String     // IANA zone the wall-clock values are in
@@ -185,6 +188,7 @@ public struct CalEntryDetail: Equatable, Sendable {
         entryID = id
         title = entry["title"]?.stringValue ?? ""
         date = entry["date"]?.stringValue ?? ""
+        endDate = entry["end_date"]?.stringValue ?? date
         startTime = entry["start_time"]?.stringValue ?? ""
         endTime = entry["end_time"]?.stringValue ?? ""
         timezone = entry["timezone"]?.stringValue ?? ""
@@ -195,6 +199,32 @@ public struct CalEntryDetail: Equatable, Sendable {
         recurrence = CalRecurrence(json: entry["recurrence"])
         calendarID = entry["calendar_id"]?.intValue
         locked = entry["locked"]?.boolValue ?? false
+    }
+}
+
+/// The two dates of an entry's form, "yyyy-MM-dd".
+struct EntryDays: Equatable, Sendable {
+    private(set) var start: String
+    var end: String
+
+    /// A new entry: on the one day it was opened for.
+    init(day: String) {
+        start = day
+        end = day
+    }
+
+    /// An old entry. For one date of a series the site gives the series' first
+    /// dates; this one's end is as many days after its start.
+    init(_ entry: CalEntryDetail, occurrence: String?) {
+        start = entry.date
+        end = entry.endDate
+        if let occurrence { move(to: occurrence) }
+    }
+
+    /// A new start date takes the end date along, so the length stays.
+    mutating func move(to day: String) {
+        end = CalDisplay.day(day, plus: max(0, CalDisplay.days(from: start, to: end)))
+        start = day
     }
 }
 
@@ -220,21 +250,38 @@ public enum CalDisplay {
         return String(format: "%04d-%02d-%02d", c.year ?? 0, c.month ?? 0, c.day ?? 0)
     }
 
-    /// Every local day an item touches. End instants are exclusive, so an
-    /// all-day entry ending at the next local midnight stays on one day.
-    public static func dayKeys(for item: CalItem, calendar: Calendar) -> [String] {
-        guard let start = date(item.start) else { return [] }
-        let end = date(item.end) ?? start
-        var keys: [String] = []
-        var cursor = calendar.startOfDay(for: start)
-        var guardrail = 0
-        repeat {
-            keys.append(dayKey(cursor, calendar: calendar))
-            guard let next = calendar.date(byAdding: .day, value: 1, to: cursor) else { break }
-            cursor = next
-            guardrail += 1
-        } while cursor < end && guardrail < 62
-        return keys
+    /// The first and last day an item is on: the day it starts and the day of its
+    /// last moment, so one that ends at midnight is not on the day after. A timed
+    /// item is read in the calendar's zone, an all-day one in its own: January 12
+    /// is January 12 wherever the member is.
+    public static func span(of item: CalItem, calendar: Calendar) -> (first: String, last: String)? {
+        guard let start = date(item.start) else { return nil }
+        var own = calendar
+        if item.allDay, let name = item.timezone, !name.isEmpty, let zone = TimeZone(identifier: name) {
+            own.timeZone = zone
+        }
+        let first = dayKey(start, calendar: own)
+        guard let end = date(item.end) else { return (first, first) }
+        // Never before the first: an import can hold an item that ends when it starts.
+        return (first, max(first, dayKey(end.addingTimeInterval(-1), calendar: own)))
+    }
+
+    /// Those of `days` that an item is on.
+    public static func dayKeys(for item: CalItem, in days: [String], calendar: Calendar) -> [String] {
+        guard let span = span(of: item, calendar: calendar) else { return [] }
+        return days.filter { span.first <= $0 && $0 <= span.last }
+    }
+
+    /// How many days `to` is after `from`, both "yyyy-MM-dd".
+    static func days(from: String, to: String) -> Int {
+        guard let a = date(from + " 00:00:00"), let b = date(to + " 00:00:00") else { return 0 }
+        return Int(b.timeIntervalSince(a) / 86400)
+    }
+
+    /// The day `count` days after `day`, both "yyyy-MM-dd".
+    static func day(_ day: String, plus count: Int) -> String {
+        guard let start = date(day + " 00:00:00") else { return day }
+        return String(dbFormatter.string(from: start.addingTimeInterval(Double(count) * 86400)).prefix(10))
     }
 
     /// Agenda ordering: all-day items first, then by start instant.
@@ -244,14 +291,29 @@ public enum CalDisplay {
         return a.sourceKey < b.sourceKey
     }
 
-    /// "2:00 – 3:30 PM" for timed items, "All day" otherwise.
-    public static func timeLabel(_ item: CalItem) -> String {
+    /// What the agenda of `day` says: "2:00 – 3:30 PM", and for an item over
+    /// several days "from 9:00 AM", "All day" and "until 5:00 PM".
+    public static func timeLabel(_ item: CalItem, on day: String, calendar: Calendar) -> String {
         if item.allDay { return "All day" }
-        guard let start = date(item.start), let end = date(item.end) else { return "" }
-        let f = DateIntervalFormatter()
+        guard let start = date(item.start), let end = date(item.end),
+              let span = span(of: item, calendar: calendar) else { return "" }
+        let f = DateFormatter()
+        f.timeZone = calendar.timeZone
         f.dateStyle = .none
         f.timeStyle = .short
-        return f.string(from: start, to: end)
+        if span.first != span.last {
+            if day == span.first { return "from " + f.string(from: start) }
+            return day == span.last ? "until " + f.string(from: end) : "All day"
+        }
+        guard calendar.isDate(start, inSameDayAs: end) else {
+            // To midnight: an interval would be written with both its dates.
+            return f.string(from: start) + " – " + f.string(from: end)
+        }
+        let interval = DateIntervalFormatter()
+        interval.timeZone = calendar.timeZone
+        interval.dateStyle = .none
+        interval.timeStyle = .short
+        return interval.string(from: start, to: end)
     }
 }
 
@@ -283,14 +345,32 @@ public enum CalMonthMath {
         return Array(symbols[shift...] + symbols[..<shift])
     }
 
-    /// The UTC fetch window for a month view: the month padded a week on
-    /// each side, so leading/trailing grid cells have data too.
-    public static func fetchWindow(for anchor: Date, calendar: Calendar) -> (start: String, end: String) {
+    /// What a month view loads: the month padded a week on each side, so
+    /// leading/trailing grid cells have data too.
+    private static func window(for anchor: Date, calendar: Calendar) -> (start: Date, end: Date) {
         let first = monthStart(anchor, calendar: calendar)
-        let start = calendar.date(byAdding: .day, value: -7, to: first) ?? first
         let nextMonth = calendar.date(byAdding: .month, value: 1, to: first) ?? first
-        let end = calendar.date(byAdding: .day, value: 7, to: nextMonth) ?? nextMonth
+        return (calendar.date(byAdding: .day, value: -7, to: first) ?? first,
+                calendar.date(byAdding: .day, value: 7, to: nextMonth) ?? nextMonth)
+    }
+
+    /// That window in UTC, as the feed is asked for it.
+    public static func fetchWindow(for anchor: Date, calendar: Calendar) -> (start: String, end: String) {
+        let window = window(for: anchor, calendar: calendar)
         let f = CalDisplay.dbFormatter
-        return (f.string(from: start), f.string(from: end))
+        return (f.string(from: window.start), f.string(from: window.end))
+    }
+
+    /// The days of that window.
+    public static func windowDays(for anchor: Date, calendar: Calendar) -> [String] {
+        let window = window(for: anchor, calendar: calendar)
+        var days: [String] = []
+        var day = window.start
+        while day < window.end {
+            days.append(CalDisplay.dayKey(day, calendar: calendar))
+            guard let next = calendar.date(byAdding: .day, value: 1, to: day) else { break }
+            day = next
+        }
+        return days
     }
 }

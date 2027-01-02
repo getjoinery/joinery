@@ -86,12 +86,14 @@ class CalendarApi(val client: ApiClient) {
     /** Create or update. [scope] + [occurrenceDate] drive the recurring
      *  series semantics exactly as on the web (this / future / all). With no
      *  [calendarId] a new entry goes on the default calendar and an old one
-     *  stays where it is. */
+     *  stays where it is. [endDate] is the day the end time is on, for an all-day
+     *  entry its last day. */
     suspend fun save(
         entryId: Int?,
         occurrenceDate: String?,
         scope: String?,
         date: String,
+        endDate: String,
         title: String,
         allDay: Boolean,
         startTime: String?,
@@ -103,6 +105,7 @@ class CalendarApi(val client: ApiClient) {
     ): Int {
         val body = ArrayList<Pair<String, JsonValue>>()
         body.add("date" to JsonValue.Str(date))
+        body.add("end_date" to JsonValue.Str(endDate))
         body.add("title" to JsonValue.Str(title))
         body.add("all_day" to JsonValue.Bool(allDay))
         body.add("blocks" to JsonValue.Bool(blocks))

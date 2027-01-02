@@ -26,6 +26,7 @@ data class CalItem(
     val status: String,         // confirmed | tentative | cancelled
     val entryId: Int?,
     val occurrenceDate: String?, // "yyyy-MM-dd", virtual occurrences only
+    val timezone: String?,      // IANA zone an all-day item's days are in
     /** Encrypted, and the vault is locked: the title is a stand-in. */
     val locked: Boolean,
 ) {
@@ -71,6 +72,7 @@ data class CalItem(
                 status = json["status"]?.stringValue ?: "confirmed",
                 entryId = json["entry_id"]?.takeUnless { it.isNull }?.intValue,
                 occurrenceDate = json["occurrence_date"]?.takeUnless { it.isNull }?.stringValue,
+                timezone = json["timezone"]?.takeUnless { it.isNull }?.stringValue,
                 locked = json["locked"]?.boolValue ?: false,
             )
         }
@@ -197,6 +199,7 @@ data class CalEntryDetail(
     val entryId: Int,
     val title: String,
     val date: String,           // wall-clock "yyyy-MM-dd"
+    val endDate: String,        // the day it ends on; from a site that does not say, the start date
     val startTime: String,      // "HH:mm:ss"
     val endTime: String,
     val timezone: String,       // IANA zone the wall-clock values are in
@@ -213,10 +216,12 @@ data class CalEntryDetail(
         fun from(data: JsonValue?): CalEntryDetail? {
             val entry = data?.get("entry") ?: return null
             val id = entry["entry_id"]?.intValue ?: return null
+            val date = entry["date"]?.stringValue ?: ""
             return CalEntryDetail(
                 entryId = id,
                 title = entry["title"]?.stringValue ?: "",
-                date = entry["date"]?.stringValue ?: "",
+                date = date,
+                endDate = entry["end_date"]?.takeUnless { it.isNull }?.stringValue ?: date,
                 startTime = entry["start_time"]?.stringValue ?: "",
                 endTime = entry["end_time"]?.stringValue ?: "",
                 timezone = entry["timezone"]?.stringValue ?: "",
@@ -228,6 +233,23 @@ data class CalEntryDetail(
                 calendarId = entry["calendar_id"]?.takeUnless { it.isNull }?.intValue,
                 locked = entry["locked"]?.boolValue ?: false,
             )
+        }
+    }
+}
+
+/** The two dates of an entry's form, "yyyy-MM-dd". */
+data class EntryDays(val start: String, val end: String) {
+
+    /** A new start date takes the end date along, so the length stays. */
+    fun movedTo(day: String): EntryDays =
+        EntryDays(day, CalDisplay.dayPlus(day, maxOf(0, CalDisplay.daysBetween(start, end))))
+
+    companion object {
+        /** An entry's. For one date of a series the site gives the series' first
+         *  dates; this one's end is as many days after its start. */
+        fun of(entry: CalEntryDetail, occurrence: String?): EntryDays {
+            val days = EntryDays(entry.date, entry.endDate)
+            return if (occurrence == null) days else days.movedTo(occurrence)
         }
     }
 }
@@ -270,36 +292,62 @@ object CalDisplay {
         return c.time
     }
 
-    /** Every local day an item touches. End instants are exclusive, so an
-     *  all-day entry ending at the next local midnight stays on one day. */
-    fun dayKeys(item: CalItem, calendar: Calendar): List<String> {
-        val start = date(item.start) ?: return emptyList()
-        val end = date(item.end) ?: start
-        val keys = ArrayList<String>()
-        var cursor = startOfDay(start, calendar)
-        var guardrail = 0
-        do {
-            keys.add(dayKey(cursor, calendar))
-            val c = calendar.clone() as Calendar
-            c.time = cursor
-            c.add(Calendar.DAY_OF_MONTH, 1)
-            cursor = c.time
-            guardrail += 1
-        } while (cursor.before(end) && guardrail < 62)
-        return keys
+    /** The first and last day an item is on: the day it starts and the day of its
+     *  last moment, so one that ends at midnight is not on the day after. A timed
+     *  item is read in the calendar's zone, an all-day one in its own: January 12
+     *  is January 12 wherever the member is. */
+    fun span(item: CalItem, calendar: Calendar): Pair<String, String>? {
+        val start = date(item.start) ?: return null
+        val own = calendar.clone() as Calendar
+        if (item.allDay && item.timezone != null) {
+            // For a name it does not know, getTimeZone() answers GMT.
+            TimeZone.getTimeZone(item.timezone).takeIf { it.id == item.timezone }?.let { own.timeZone = it }
+        }
+        val first = dayKey(start, own)
+        val end = date(item.end) ?: return first to first
+        // Never before the first: an import can hold an item that ends when it starts.
+        return first to maxOf(first, dayKey(Date(end.time - 1), own))
     }
+
+    /** Those of [days] that an item is on. */
+    fun dayKeys(item: CalItem, days: List<String>, calendar: Calendar): List<String> {
+        val (first, last) = span(item, calendar) ?: return emptyList()
+        return days.filter { it in first..last }
+    }
+
+    /** How many days [to] is after [from], both "yyyy-MM-dd". */
+    fun daysBetween(from: String, to: String): Int {
+        val a = date("$from 00:00:00") ?: return 0
+        val b = date("$to 00:00:00") ?: return 0
+        return ((b.time - a.time) / DAY_MS).toInt()
+    }
+
+    /** The day [count] days after [day], both "yyyy-MM-dd". */
+    fun dayPlus(day: String, count: Int): String {
+        val start = date("$day 00:00:00") ?: return day
+        return dbFormatter().format(Date(start.time + count * DAY_MS)).substringBefore(' ')
+    }
+
+    private const val DAY_MS = 86_400_000L
 
     /** Agenda ordering: all-day items first, then by start instant. */
     val agendaComparator: Comparator<CalItem> =
         compareByDescending<CalItem> { it.allDay }.thenBy { it.start }.thenBy { it.sourceKey }
 
-    /** "2:00 PM – 3:30 PM" for timed items, "All day" otherwise. */
-    fun timeLabel(item: CalItem): String {
+    /** What the agenda of [day] says: "2:00 PM – 3:30 PM", and for an item over
+     *  several days "from 9:00 AM", "All day" and "until 5:00 PM". */
+    fun timeLabel(item: CalItem, day: String, calendar: Calendar): String {
         if (item.allDay) return "All day"
         val start = date(item.start) ?: return ""
         val end = date(item.end) ?: return ""
-        val f = DateFormat.getTimeInstance(DateFormat.SHORT)
-        return "${f.format(start)} – ${f.format(end)}"
+        val (first, last) = span(item, calendar) ?: return ""
+        val f = DateFormat.getTimeInstance(DateFormat.SHORT).apply { timeZone = calendar.timeZone }
+        return when {
+            first == last -> "${f.format(start)} – ${f.format(end)}"
+            day == first -> "from ${f.format(start)}"
+            day == last -> "until ${f.format(end)}"
+            else -> "All day"
+        }
     }
 }
 
@@ -346,18 +394,35 @@ object CalMonthMath {
         }
     }
 
-    /** The UTC fetch window for a month view: the month padded a week on
-     *  each side, so leading/trailing grid cells have data too. */
-    fun fetchWindow(anchor: Date, calendar: Calendar): Pair<String, String> {
+    /** What a month view loads: the month padded a week on each side, so
+     *  leading/trailing grid cells have data too. */
+    private fun window(anchor: Date, calendar: Calendar): Pair<Calendar, Calendar> {
         val first = monthStart(anchor, calendar)
-        val startCal = calendar.clone() as Calendar
-        startCal.time = first
-        startCal.add(Calendar.DAY_OF_MONTH, -7)
-        val endCal = calendar.clone() as Calendar
-        endCal.time = first
-        endCal.add(Calendar.MONTH, 1)
-        endCal.add(Calendar.DAY_OF_MONTH, 7)
+        val start = calendar.clone() as Calendar
+        start.time = first
+        start.add(Calendar.DAY_OF_MONTH, -7)
+        val end = calendar.clone() as Calendar
+        end.time = first
+        end.add(Calendar.MONTH, 1)
+        end.add(Calendar.DAY_OF_MONTH, 7)
+        return start to end
+    }
+
+    /** That window in UTC, as the feed is asked for it. */
+    fun fetchWindow(anchor: Date, calendar: Calendar): Pair<String, String> {
+        val (start, end) = window(anchor, calendar)
         val f = CalDisplay.dbFormatter()
-        return f.format(startCal.time) to f.format(endCal.time)
+        return f.format(start.time) to f.format(end.time)
+    }
+
+    /** The days of that window. */
+    fun windowDays(anchor: Date, calendar: Calendar): List<String> {
+        val (day, end) = window(anchor, calendar)
+        val days = ArrayList<String>()
+        while (day.before(end)) {
+            days.add(CalDisplay.dayKey(day.time, calendar))
+            day.add(Calendar.DAY_OF_MONTH, 1)
+        }
+        return days
     }
 }

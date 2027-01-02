@@ -420,6 +420,7 @@ private fun Agenda(store: CalendarStore, onOpenItem: (CalItem) -> Unit) {
         .apply { timeZone = store.calendar.timeZone }
         .format(store.selectedDate)
     val items = store.items(store.selectedDate)
+    val day = CalDisplay.dayKey(store.selectedDate, store.calendar)
 
     Box(Modifier.fillMaxSize().nestedScroll(refreshState.nestedScrollConnection)) {
         LazyColumn(Modifier.fillMaxSize().testTag("cal_agenda")) {
@@ -445,7 +446,8 @@ private fun Agenda(store: CalendarStore, onOpenItem: (CalItem) -> Unit) {
                 }
             }
             items(items.size, key = { items[it].sourceKey }) { index ->
-                AgendaRow(items[index], onOpenItem)
+                val item = items[index]
+                AgendaRow(item, CalDisplay.timeLabel(item, day, store.calendar), onOpenItem)
             }
         }
         PullToRefreshContainer(
@@ -469,9 +471,10 @@ private fun Modifier.dashedOutline(color: Color): Modifier = drawBehind {
 
 /** One agenda row: color bar, title, time label, and the item's kind when
  *  it isn't a personal entry. A locked entry has a padlock. A cancelled item is struck through and pale, a
- *  tentative one has a dashed outline, and both say so in words. */
+ *  tentative one has a dashed outline, and both say so in words. [time] is what
+ *  it says on the day shown ([CalDisplay.timeLabel]). */
 @Composable
-private fun AgendaRow(item: CalItem, onOpenItem: (CalItem) -> Unit) {
+private fun AgendaRow(item: CalItem, time: String, onOpenItem: (CalItem) -> Unit) {
     val color = parseHexColor(item.colorHex)
     val tappable = item.isEditableEntry || !item.webTarget.isNullOrEmpty()
     val pale = item.isCancelled || item.locked
@@ -522,7 +525,7 @@ private fun AgendaRow(item: CalItem, onOpenItem: (CalItem) -> Unit) {
                     )
                 }
                 Text(
-                    CalDisplay.timeLabel(item),
+                    time,
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

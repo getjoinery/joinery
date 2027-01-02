@@ -31,7 +31,9 @@
 #      iem_inbound_email_messages; then the folder picker files its own seeded
 #      thread into a fresh label, verified in ilm_inbound_label_members
 #   6. Calendar: an entry made on a second calendar, hidden and shown with the
-#      calendar's checkbox, deleted; the row verified in cal_entries
+#      calendar's checkbox, deleted; the row verified in cal_entries. An entry
+#      over three days, shown on each and moved a week; its stored start and end
+#      verified
 #   7. Revocation (LAST): Sign Out All Devices on the native security screen
 #      kills every session key and signs the app out
 #      (app_bridge_key_check_seconds=0 so bridged web sessions die too)
@@ -44,6 +46,7 @@
 # NOTE: do not run the emulator while the mini's Ollama is serving a
 # generation — they starve each other (16GB box).
 #
+# Version: 1.4.0 (an entry over three days)
 # Version: 1.3.0 (an entry on a second calendar)
 # Version: 1.2.0 (runs the core library's tests on the phone)
 # Version: 1.1.2 (on exit, removes the label its folder leg made)
@@ -350,6 +353,17 @@ if [ -n "$CAL_ROW" ]; then
     record_pass "Entry on the second calendar (server-side, cal id $CAL_ROW)"
 else
     record_fail "calendar-entry-other-calendar (no soft-deleted row on calendar ${CAL_ID:-none})"
+fi
+CAL_TRIP_TITLE="Trip $CAL_TITLE"
+php "$PUBLIC_HTML/tests/functional/phone_calendar_fixtures.php" trip "$TEST_EMAIL" "$CAL_TRIP_TITLE"
+run_leg "Calendar: an entry over three days, shown on each and moved" \
+    "com.getjoinery.member.CalendarGateTest#entryOverThreeDaysMovesWhole" \
+    "-e cal_trip_title '$CAL_TRIP_TITLE'"
+CAL_MOVED=$(php "$PUBLIC_HTML/tests/functional/phone_calendar_fixtures.php" moved "$TEST_EMAIL" "$CAL_TRIP_TITLE")
+if [ "$CAL_MOVED" = "moved=17 09:00 to 19 17:00" ]; then
+    record_pass "The entry moved a week and kept its length (server-side)"
+else
+    record_fail "calendar-entry-moved ($CAL_MOVED, not 17 09:00 to 19 17:00)"
 fi
 
 # ---- 7. revocation (LAST — revokes every session key for the fixture user) --

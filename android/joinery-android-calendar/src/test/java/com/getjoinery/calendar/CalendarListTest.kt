@@ -29,6 +29,7 @@ class CalendarListTest {
         val hidden: MutableSet<String> = Collections.synchronizedSet(LinkedHashSet())
         var refuse = emptySet<String>()
         var hasList = true
+        var items = ""
         var slowList = 0L
         val calls: MutableList<Pair<String, JsonValue>> = Collections.synchronizedList(ArrayList())
         private var changesAtOnce = 0
@@ -62,7 +63,7 @@ class CalendarListTest {
                 }
             }
             "calendar_entry_save" -> 200 to """{"data":{"entry_id":9}}"""
-            "calendar_feed" -> 200 to """{"data":{"items":[],"timezone":"UTC"}}"""
+            "calendar_feed" -> 200 to """{"data":{"items":[$items],"timezone":"UTC"}}"""
             else -> error("unexpected action $action")
         }
 
@@ -145,9 +146,24 @@ class CalendarListTest {
     @Test
     fun aSaveNamesTheCalendarOnlyWhenAsked() = with { site ->
         for (calendar in listOf(2, null)) {
-            site.store.api.save(null, null, null, "2027-01-12", "T", true, null, null, true, "UTC", null, calendar)
+            site.store.api.save(null, null, null, "2027-01-12", "2027-01-14", "T", true, null, null, true, "UTC", null, calendar)
         }
-        assertEquals(listOf(2, null), site.calls.filter { it.first == "calendar_entry_save" }.map { it.second["calendar_id"]?.intValue })
+        val saves = site.calls.filter { it.first == "calendar_entry_save" }.map { it.second }
+        assertEquals(listOf(2, null), saves.map { it["calendar_id"]?.intValue })
+        assertEquals(listOf("2027-01-14", "2027-01-14"), saves.map { it["end_date"]?.stringValue })
+    }
+
+    // MARK: The month
+
+    @Test
+    fun anItemIsOnEveryDayOfTheMonthItLastsThrough() {
+        val site = Site()
+        site.items = """{"start":"2001-01-01 00:00:00","end":"2099-01-01 00:00:00","title":"Long","all_day":true}"""
+        with(site) {
+            val month = CalMonthMath.gridDays(site.store.displayedMonth, site.store.calendar).filterNotNull()
+            assertTrue(month.size > 27)
+            assertEquals(month.size, month.count { day -> site.store.items(day).map { it.title } == listOf("Long") })
+        }
     }
 
     // MARK: The checkboxes
