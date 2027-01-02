@@ -7,6 +7,7 @@ import androidx.compose.ui.graphics.Color
 import com.getjoinery.android.EncryptedCredentialStore
 import com.getjoinery.android.JoineryAppRoot
 import com.getjoinery.android.JoineryConfig
+import com.getjoinery.android.testExtras
 import com.getjoinery.dnsfilter.DnsFilterConfig
 import com.getjoinery.billing.JoineryBilling
 import com.getjoinery.dnsfilter.JoineryDnsFilter
@@ -22,12 +23,12 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
 
         // Deterministic instrumented-test startup: wipe stored credentials so a
-        // run can begin signed out.
-        if (intent?.getBooleanExtra(EXTRA_RESET_AUTH, false) == true) {
+        // run can begin signed out. Read by a debug build only.
+        if (testExtras()?.getBoolean(EXTRA_RESET_AUTH) == true) {
             EncryptedCredentialStore(this, STORE_FILE).deleteCredentials()
         }
 
-        val base = intent?.getStringExtra(EXTRA_BASE_URL) ?: "https://dev.getjoinery.com"
+        val base = testExtras()?.getString(EXTRA_BASE_URL) ?: "https://dev.getjoinery.com"
 
         // The DNS-filtering native screens the server's nav entries flip to by
         // name (dns_protection / dns_devices). Skippable so the instrumented gate
@@ -42,7 +43,7 @@ class MainActivity : ComponentActivity() {
             // this build — the protection control offers Standard only (guardrail 3).
             strictModeAvailable = false,
         )
-        if (intent?.getBooleanExtra(EXTRA_DISABLE_DNS, false) == true) {
+        if (testExtras()?.getBoolean(EXTRA_DISABLE_DNS) == true) {
             JoineryDnsFilter.unregisterScreens()
         } else {
             JoineryDnsFilter.registerScreens(dnsConfig)
@@ -60,7 +61,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun buildConfig(base: String): JoineryConfig {
-        val version = intent?.getStringExtra(EXTRA_CLIENT_VERSION)
+        val version = testExtras()?.getString(EXTRA_CLIENT_VERSION)
             ?: packageManager.getPackageInfo(packageName, 0).versionName
             ?: "0.1.0"
         return JoineryConfig(

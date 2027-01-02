@@ -7,6 +7,7 @@ import androidx.fragment.app.FragmentActivity
 import com.getjoinery.android.EncryptedCredentialStore
 import com.getjoinery.android.JoineryAppRoot
 import com.getjoinery.android.JoineryConfig
+import com.getjoinery.android.testExtras
 import com.getjoinery.aichat.JoineryAIChat
 import com.getjoinery.calendar.JoineryCalendar
 import com.getjoinery.mail.JoineryMail
@@ -24,8 +25,9 @@ class MainActivity : FragmentActivity() {
         super.onCreate(savedInstanceState)
 
         // Deterministic instrumented-test startup: wipe stored credentials so a
-        // run can begin signed out. Passed as an intent extra by the test harness.
-        if (intent?.getBooleanExtra(EXTRA_RESET_AUTH, false) == true) {
+        // run can begin signed out. Passed as an intent extra by the test harness,
+        // read by a debug build only.
+        if (testExtras()?.getBoolean(EXTRA_RESET_AUTH) == true) {
             EncryptedCredentialStore(this, STORE_FILE).deleteCredentials()
         }
 
@@ -40,7 +42,7 @@ class MainActivity : FragmentActivity() {
         // Unregistering (not merely skipping) makes the flag authoritative even
         // if an earlier test in the same process registered the screens — the
         // registry is a process-global map.
-        if (intent?.getBooleanExtra(EXTRA_DISABLE_MEMBER, false) == true) {
+        if (testExtras()?.getBoolean(EXTRA_DISABLE_MEMBER) == true) {
             JoineryMember.unregisterScreens()
         } else {
             JoineryMember.registerScreens()
@@ -54,8 +56,8 @@ class MainActivity : FragmentActivity() {
     private fun buildConfig(): JoineryConfig {
         // Instrumented tests may point the app at a different deployment or
         // masquerade as a different build number; production uses the baked-ins.
-        val base = intent?.getStringExtra(EXTRA_BASE_URL) ?: "https://dev.getjoinery.com"
-        val version = intent?.getStringExtra(EXTRA_CLIENT_VERSION)
+        val base = testExtras()?.getString(EXTRA_BASE_URL) ?: "https://dev.getjoinery.com"
+        val version = testExtras()?.getString(EXTRA_CLIENT_VERSION)
             ?: packageManager.getPackageInfo(packageName, 0).versionName
             ?: "0.1.0"
         return JoineryConfig(

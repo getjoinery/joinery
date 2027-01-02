@@ -30,22 +30,24 @@ class EncryptedCredentialStore(context: Context, fileName: String) : CredentialS
     override fun loadCredentials(): ApiCredentials? {
         val publicKey = prefs.getString(KEY_PUBLIC, null) ?: return null
         val secretKey = prefs.getString(KEY_SECRET, null) ?: return null
-        return ApiCredentials(publicKey, secretKey)
+        return ApiCredentials(publicKey, secretKey, prefs.getString(KEY_SITE, null) ?: "")
     }
 
     override fun saveCredentials(credentials: ApiCredentials) {
         prefs.edit()
             .putString(KEY_PUBLIC, credentials.publicKey)
             .putString(KEY_SECRET, credentials.secretKey)
+            .putString(KEY_SITE, credentials.site)
             .apply()
     }
 
     override fun deleteCredentials() {
-        prefs.edit().remove(KEY_PUBLIC).remove(KEY_SECRET).apply()
+        prefs.edit().remove(KEY_PUBLIC).remove(KEY_SECRET).remove(KEY_SITE).apply()
     }
 
     private companion object {
         const val KEY_PUBLIC = "joinery.session.public_key"
         const val KEY_SECRET = "joinery.session.secret_key"
+        const val KEY_SITE = "joinery.session.site"
     }
 }

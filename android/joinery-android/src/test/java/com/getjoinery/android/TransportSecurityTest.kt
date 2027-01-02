@@ -28,7 +28,7 @@ class TransportSecurityTest {
     private fun client(base: String) = ApiClient(
         JoineryConfig(baseUrl = base, clientApp = "test", clientVersion = "1", appName = "t"),
         recordingHttp(),
-    ).apply { credentials = ApiCredentials("pub", "secret") }
+    ).apply { credentials = ApiCredentials("pub", "secret", site) }
 
     private fun refused(block: suspend () -> Unit) {
         try {

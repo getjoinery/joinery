@@ -58,6 +58,9 @@ object NewMailCheck {
 
     enum class OnError { RETRY, STOP }
 
+    /** The stored key is asked with at the site it came from, and nowhere else. */
+    fun mayAsk(key: com.getjoinery.android.ApiCredentials, client: ApiClient): Boolean = key.site.isNotEmpty() && key.site == client.site
+
     /** A revoked or refused key stops the check for good; anything else
      *  (offline, a server hiccup) is tried again later. */
     fun onError(e: Exception): OnError = when (e) {
@@ -121,7 +124,11 @@ class MailPollWorker(context: Context, params: WorkerParameters) : CoroutineWork
         val prefs = PollerPrefs(applicationContext)
         val (config, storeFile, _) = prefs.connection() ?: return Result.success()
         val credentials = EncryptedCredentialStore(applicationContext, storeFile).loadCredentials() ?: return Result.success()
-        val client = ApiClient(config).apply { this.credentials = credentials }
+        val client = ApiClient(config)
+        // The address comes from the app's last start. A key of another site, or one whose site is not written
+        // down, stays where it is: the app puts both right the next time it is opened.
+        if (!NewMailCheck.mayAsk(credentials, client)) return Result.success()
+        client.credentials = credentials
         val api = MailApi(client)
         val home = try {
             api.mailboxes()

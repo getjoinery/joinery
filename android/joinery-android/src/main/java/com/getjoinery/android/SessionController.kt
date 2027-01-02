@@ -85,7 +85,7 @@ class SessionController(
             state = State.UpgradeRequired(message)
         }
         client.sessionInvalidatedHandler = {
-            signOutLocally()
+            if (client.credentials != null) signOutLocally()
         }
         client.accountHoldHandler = { hold ->
             if (client.credentials != null) state = State.Held(hold.owed, hold.settle, hold.text)
@@ -95,10 +95,14 @@ class SessionController(
     // MARK: Lifecycle
 
     /** Call once at launch: restores stored credentials and validates them with
-     *  `auth/session`. */
+     *  `auth/session`. A key of another site is neither sent nor deleted: this
+     *  app is signed out here. One stored without an address is this site's, for
+     *  only a debug build can be started with another ([testExtras]). */
     suspend fun bootstrap() {
-        val stored = store.loadCredentials()
-        if (stored == null) {
+        val stored = store.loadCredentials()?.let { key ->
+            if (key.site.isEmpty()) key.copy(site = client.site).also(store::saveCredentials) else key
+        }
+        if (stored == null || stored.site != client.site) {
             state = State.LoggedOut
             return
         }
@@ -139,10 +143,16 @@ class SessionController(
         val body = JsonValue.obj(*fields.toTypedArray())
         val envelope = client.request("POST", "/api/v1/auth/login", body = body, authenticated = false)
         val result = LoginResult.from(envelope["data"]) ?: throw JoineryApiError.Malformed
-        client.credentials = result.credentials
-        store.saveCredentials(result.credentials)
+        keep(result.credentials)
         // A held person's key still answers auth/session, which says what is owed.
         refreshUser(result.user)
+    }
+
+    /** A key just handed out is used and stored with the site that gave it. */
+    private fun keep(key: ApiCredentials) {
+        val ours = key.copy(site = client.site)
+        client.credentials = ours
+        store.saveCredentials(ours)
     }
 
     /**
@@ -166,8 +176,7 @@ class SessionController(
         )
         val envelope = client.request("POST", "/api/v1/auth/passkey_login", body = body, authenticated = false)
         val result = LoginResult.from(envelope["data"]) ?: throw JoineryApiError.Malformed
-        client.credentials = result.credentials
-        store.saveCredentials(result.credentials)
+        keep(result.credentials)
         refreshUser(result.user)
     }
 

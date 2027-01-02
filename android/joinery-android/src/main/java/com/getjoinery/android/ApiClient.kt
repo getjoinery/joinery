@@ -31,6 +31,11 @@ class ApiClient(
     val config: JoineryConfig,
     private val http: OkHttpClient = defaultHttpClient(),
 ) {
+    /** The address this client talks to, as a stored key names it; empty when it is no https address. */
+    val site: String = try {
+        requireHttps(config.baseUrl).let { "https://${it.host}:${it.port}" }
+    } catch (e: JoineryApiError) { "" }
+
     /** Current session key pair, null when signed out. Written from the caller,
      *  read on request threads. */
     private val credentialsRef = AtomicReference<ApiCredentials?>(null)
@@ -52,6 +57,14 @@ class ApiClient(
     var accountHoldHandler: ((JoineryApiError.AccountHold) -> Unit)? = null
 
     private val jsonMediaType = "application/json".toMediaType()
+
+    /** The session key goes on a request to the site it came from, and to no other. */
+    private fun addKey(builder: Request.Builder) {
+        val key = credentials ?: return
+        if (key.site.isEmpty() || key.site != site) throw JoineryApiError.InsecureUrl(config.baseUrl)
+        builder.header("public-key", key.publicKey)
+        builder.header("secret-key", key.secretKey)
+    }
 
     // MARK: Requests
 
@@ -82,12 +95,7 @@ class ApiClient(
             .header("client-app", config.clientApp)
             .header("client-version", config.clientVersion)
 
-        if (authenticated) {
-            credentials?.let {
-                builder.header("public-key", it.publicKey)
-                builder.header("secret-key", it.secretKey)
-            }
-        }
+        if (authenticated) addKey(builder)
         idempotencyKey?.let { builder.header("Idempotency-Key", it) }
 
         val requestBody = body?.encodedBytes()?.toRequestBody(jsonMediaType)
@@ -133,12 +141,7 @@ class ApiClient(
             .header("client-app", config.clientApp)
             .header("client-version", config.clientVersion)
             .header("Idempotency-Key", idempotencyKey ?: java.util.UUID.randomUUID().toString())
-        if (authenticated) {
-            credentials?.let {
-                builder.header("public-key", it.publicKey)
-                builder.header("secret-key", it.secretKey)
-            }
-        }
+        if (authenticated) addKey(builder)
         builder.post(multipart.build())
 
         // Uploads can be several MB — allow more headroom than a JSON call.

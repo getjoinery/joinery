@@ -52,7 +52,7 @@ class DraftGoneTest {
     }).build()
 
     private val client = ApiClient(JoineryConfig(baseUrl = "https://dev.example.test", clientApp = "t", clientVersion = "1", appName = "t"), http)
-        .apply { credentials = ApiCredentials("pub", "secret") }
+        .apply { credentials = ApiCredentials("pub", "secret", site) }
 
     private val content = ComposeContent(aliasId = 3, mode = ComposeMode.NEW, sourceId = null,
         sender = "me@example.test", to = "you@example.test", subject = "S", body = "What was typed")

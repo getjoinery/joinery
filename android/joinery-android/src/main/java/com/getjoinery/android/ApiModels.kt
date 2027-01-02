@@ -9,7 +9,9 @@ import java.util.TimeZone
  * The session-key pair minted by `auth/login`. The secret is only ever held in
  * memory and Keystore-backed EncryptedSharedPreferences.
  */
-data class ApiCredentials(val publicKey: String, val secretKey: String)
+/** [site] is the address that gave the key out (`https://host:port`, [ApiClient.site]): [ApiClient] sends it nowhere else.
+ *  Empty for a key whose address nobody wrote down. */
+data class ApiCredentials(val publicKey: String, val secretKey: String, val site: String = "")
 
 /** Subscription tier summary from `auth/login` / `auth/session`. Null for users
  *  with no subscription. */

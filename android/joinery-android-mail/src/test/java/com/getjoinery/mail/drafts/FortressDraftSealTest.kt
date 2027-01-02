@@ -57,7 +57,7 @@ class FortressDraftSealTest {
     }).build()
 
     private val client = ApiClient(JoineryConfig(baseUrl = "https://dev.example.test", clientApp = "t", clientVersion = "1", appName = "t"), http)
-        .apply { credentials = ApiCredentials("pub", "secret") }
+        .apply { credentials = ApiCredentials("pub", "secret", site) }
 
     @Test
     fun aFortressDraftIsSealedToTheVaultsXWingKey() = runBlocking {

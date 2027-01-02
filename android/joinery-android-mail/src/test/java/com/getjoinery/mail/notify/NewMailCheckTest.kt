@@ -9,6 +9,14 @@ class NewMailCheckTest {
     private fun box(alias: Int, newest: Int?, level: String = "standard", unread: Int = 1) =
         NewMailCheck.Box(alias, "box$alias@example.test", level, newest, unread)
 
+    /** The check's address is the one of the app's last start: a key of another site, or with none written down, waits. */
+    @Test
+    fun theKeyIsAskedWithAtItsOwnSiteOnly() {
+        val client = com.getjoinery.android.ApiClient(com.getjoinery.android.JoineryConfig(baseUrl = "https://site.test", clientApp = "t", clientVersion = "1", appName = "t"))
+        val may = { site: String -> NewMailCheck.mayAsk(com.getjoinery.android.ApiCredentials("pub", "sec", site), client) }
+        assertEquals(listOf(true, false, false), listOf(may("https://site.test:443"), may("https://other.test:443"), may("")))
+    }
+
     @Test
     fun firstCheckOnlyRecordsMarks() {
         val r = NewMailCheck.decide(listOf(box(1, 50), box(2, 70)), setOf(1, 2), emptyMap(), firstCheck = true)
