@@ -22,6 +22,8 @@
  * incrementals whose full is gone, which is not a smaller backup — it is no
  * backup, and it looks like a restore point right up until someone needs it.
  *
+ * @version 1.22 - prune_objects() takes a time: an offloaded file that landed since stays, for a caller that keeps every
+ *                 backup a number of days
  * @version 1.21 - check_shelf() reads each standalone backup's key file: one without it is named, and so are an archive and
  *                 an index that are gone or not the size it records (compare_archive()); shelf_reader() reads key files
  * @version 1.20 - a chain retention leans on is held against its own manifest: one with a file gone releases nothing
@@ -1044,28 +1046,6 @@ class FleetBackupRetention {
 	}
 
 	/**
-	 * The object family's retention. An object is deleted when no retained
-	 * run's index names its backup storage location AND it landed before the newest
-	 * retained run started — an object uploaded after the newest run has had
-	 * no run to be indexed by. Retained runs are every run of every kept
-	 * chain plus every kept standalone full. The newest index of each kept
-	 * chain is read first (and every standalone's); only a location absent
-	 * from all of those costs a read of the older indexes. Any index that
-	 * cannot be read ends the pass with nothing deleted. An epoch left with
-	 * no objects loses its envelope, except the newest epoch, which is where
-	 * the node's next store goes.
-	 *
-	 * When no kept run carries an index at all, nothing is judged and nothing
-	 * goes: there is no record to judge by.
-	 *
-	 * @param array    $objects    the listing under $base
-	 * @param array    $kept       the kept groups, as group() returns them
-	 * @param callable $read       fn(key): decoded index
-	 * @param callable $delete     fn(key): void, throws on failure
-	 * @return string[] the keys deleted
-	 */
-	/** key => when the provider says it was written (unix time), for the keys a listing dated. */
-	/**
 	 * Whether object lock still holds any of these keys, by the date each
 	 * object carries in backup storage (its retain-until date), with the
 	 * margin held_until() allows for the clocks. Asked newest-written first,
@@ -1089,6 +1069,7 @@ class FleetBackupRetention {
 		return false;
 	}
 
+	/** key => when the provider says it was written (unix time), for the keys a listing dated. */
 	private static function written_times(array $objects): array {
 		$out = array();
 		foreach ($objects as $obj) {
@@ -1100,7 +1081,29 @@ class FleetBackupRetention {
 		return $out;
 	}
 
-	public static function prune_objects(array $objects, $base, array $kept, $read, $delete) {
+	/**
+	 * The object family's retention. An object is deleted when no retained
+	 * run's index names its backup storage location AND it landed before the newest
+	 * retained run started — an object uploaded after the newest run has had
+	 * no run to be indexed by. Retained runs are every run of every kept
+	 * chain plus every kept standalone full. The newest index of each kept
+	 * chain is read first (and every standalone's); only a location absent
+	 * from all of those costs a read of the older indexes. Any index that
+	 * cannot be read ends the pass with nothing deleted. An epoch left with
+	 * no objects loses its envelope, except the newest epoch, which is where
+	 * the node's next store goes.
+	 *
+	 * When no kept run carries an index at all, nothing is judged and nothing
+	 * goes: there is no record to judge by.
+	 *
+	 * @param array    $objects    the listing under $base
+	 * @param array    $kept       the kept groups, as group() returns them
+	 * @param callable $read       fn(key): decoded index
+	 * @param callable $delete     fn(key): void, throws on failure
+	 * @param int|null $before     one that landed at or after this time stays too, whatever the indexes say
+	 * @return string[] the keys deleted
+	 */
+	public static function prune_objects(array $objects, $base, array $kept, $read, $delete, ?int $before = null) {
 		$base = rtrim((string)$base, '/') . '/';
 		$store = self::object_store($objects, $base);
 		if (!$store['objects'] && !$store['envelopes']) {
@@ -1162,7 +1165,7 @@ class FleetBackupRetention {
 		$touched = array();
 		foreach ($candidates as $loc => $o) {
 			$landed = strtotime((string)$o['last_modified']);
-			if ($landed === false || $landed >= $newest_run) { continue; }
+			if ($landed === false || $landed >= $newest_run || ($before !== null && $landed >= $before)) { continue; }
 			if ($delete($o['key']) === false) { continue; }   // object lock still holds it
 			$deleted[] = $o['key'];
 			$touched[substr($loc, 0, strpos($loc, '/'))] = true;

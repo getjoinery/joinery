@@ -37,6 +37,7 @@
  * the URL, which carries only a request id or a staged directory name that
  * is checked against staging.
  *
+ * @version 1.13 - serverPart(): an upload that is not the release's own copy says that its server part will not run
  * @version 1.12 - whatStops(): the warning says what an unsigned copy of a Joinery plugin cannot do
  * @version 1.11 - upload() refuses where a local fork may not be made (AbstractExtensionManager::forkRefusal)
  * @version 1.10 - fork_security_html(): the security fixes a local fork lacks, or that this is not known
@@ -129,7 +130,7 @@ class PackageInstallPage {
 	 * name any more (then it is a plain install: upload it again).
 	 *
 	 * @return array{type:string, name:string, staged_dir:string, installed:array, uploaded:array,
-	 *               older:bool, in_use:string, becomes_fork:bool}|null
+	 *               older:bool, in_use:string, becomes_fork:bool, server_part:string}|null
 	 */
 	public static function pending(string $type, string $staged_dir, string &$why = ''): ?array {
 		$why = '';
@@ -207,6 +208,7 @@ class PackageInstallPage {
 			'uploaded'     => $uploaded,
 			'older'        => $older,
 			'in_use'       => $in_use,
+			'server_part'  => $type === 'plugin' ? self::serverPart($dir, $uploaded_manifest) : '',
 			// An uploaded package is a local fork; this says whether that is new.
 			// A sandboxed plugin is never shipped, so never a fork.
 			'becomes_fork' => !SandboxPlugins::isSandboxedDir($dir) && !$manager->isLocalFork($name),
@@ -340,7 +342,7 @@ class PackageInstallPage {
 			'staged_dir' => $staged_dir,
 			// A refused replacement is still a replacement once acknowledged.
 			'replace'    => (($args['replace'] ?? false) === true),
-			'stops'      => $type === 'plugin' ? self::whatStops($manifest) : '',
+			'stops'      => $type === 'plugin' ? trim(self::whatStops($manifest) . ' ' . self::serverPart($dir, $manifest)) : '',
 			'warning'    => PackageAcknowledgement::warning($verdict),
 			// The machine refuses it outright: the page says why and offers no button.
 			'refusal'    => PackageAcknowledgement::refusal(),
@@ -464,6 +466,23 @@ class PackageInstallPage {
 	}
 
 	/**
+	 * What root will not run out of this copy of a plugin, or '' when it has
+	 * no part that root runs (a host installer, or a tool of RootEntry's
+	 * PLUGIN_PAIRS) or is the copy this site's release holds, the only one
+	 * root runs a file of (_plugin_installers_start.sh, plugin_package_verified).
+	 */
+	public static function serverPart(string $dir, array $manifest): string {
+		if (empty($manifest['host_installer']) && !in_array(basename($dir), RootEntry::PLUGIN_PAIRS, true)) {
+			return '';
+		}
+		if (PackageSignature::publisherBox() || ReleaseProvenance::notInRelease($dir, 'plugin', PathHelper::getRootDir()) === '') {
+			return '';
+		}
+		return 'This plugin has a part that runs with full rights on the server. It will not run from this copy: the server runs only the copy '
+			. 'that came with the Joinery release this site runs. What is set up on the server now stays as it is.';
+	}
+
+	/**
 	 * The warning block, for a page's view: the owner's words, the package's
 	 * facts, the verdict, and the one button. FormWriter mints the token;
 	 * the button is the single-button action form that carries it.
@@ -567,6 +586,9 @@ class PackageInstallPage {
 		if ($pending['in_use'] !== '') {
 			$notes .= '<p class="jy-replace-panel__note">' . $e($pending['in_use'])
 				. ' The site shows the new files as soon as they are in place.</p>';
+		}
+		if (($pending['server_part'] ?? '') !== '') {
+			$notes .= '<p class="jy-replace-panel__note">' . $e($pending['server_part']) . '</p>';
 		}
 		if ($pending['becomes_fork']) {
 			$notes .= '<p class="jy-replace-panel__note">After this, ' . $e($name) . ' is a local fork: deploys leave it alone, '

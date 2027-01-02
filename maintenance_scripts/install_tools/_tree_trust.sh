@@ -2,6 +2,7 @@
 #
 # _tree_trust.sh - who owns this tree, and is this file one root should run?
 #
+# Version: 1.2 - joinery_tree_condition takes the plugin whose file the unit starts
 # Version: 1.1 - joinery_tree_condition: the line that has a root unit ask before it runs a tree
 #
 # Two questions, asked from two places, which is why they live in a file of
@@ -107,8 +108,12 @@ joinery_file_is_trusted() {
 # (_plugin_installers_start.sh --check-tree), and the unit does nothing when it
 # may not, or when that copy is from before it could be asked. Nothing for a
 # tree that is no site (it has no config): a machine's bundle, which is root's.
-joinery_tree_condition() {  # ROOT
+# A unit whose program is a plugin's names the plugin, and the question is then
+# whether root may start a file of it (--check-package).
+joinery_tree_condition() {  # ROOT [PLUGIN]
     local c=/usr/local/sbin/joinery-host-converger
     [[ -f "$1/config/Globalvars_site.php" ]] || return 0
-    printf "ExecCondition=/bin/sh -c 'grep -qs -e \"--check-tree)\" %s && exec /bin/bash %s --check-tree %s %s'\n" "$c" "$c" "$(basename "$1")" "$1"
+    local known='--check-tree)' ask='--check-tree'
+    [[ -z "${2:-}" ]] || { known='--check-package='; ask="--check-package=$2"; }
+    printf "ExecCondition=/bin/sh -c 'grep -qs -e \"%s\" %s && exec /bin/bash %s %s %s %s'\n" "$known" "$c" "$c" "$ask" "$(basename "$1")" "$1"
 }

@@ -18,8 +18,8 @@
  *   - The ledger reconciles against a listing: an object backup storage does not
  *     have is dropped, one the ledger does not have is adopted at its listed
  *     size, and an abandoned run is aborted (its multipart cancelled).
- *   - Retention: chains pruned whole to the keep count, per profile, newest
- *     kept, a chain with an open run untouched; a stopped tenant's whole
+ *   - Retention: a backup stays 28 days after it arrived here, and the newest
+ *     few however old, per profile; chains are pruned whole, a chain with an open run untouched; a stopped tenant's whole
  *     prefix pruned once its day comes, and the row says so.
  *   - What retention counts as a backup: a verified standalone archive
  *     protects like a chain, leftovers of interrupted runs take no kept
@@ -31,6 +31,7 @@
  *
  * Run: php tests/run.php --only=plugins/server_manager/tests/service_tenant_watch_test.php
  *
+ * @version 1.10 - a backup's days and place follow its arrival, not the date in its name
  * @version 1.9 - its chains carry a manifest, without which none is a backup; verified standalone archives, two old
  *                spaces and leftover key files
  * @version 1.8 - a service that comes back is no longer marked pruned, and is pruned again after a later stop
@@ -577,8 +578,15 @@ $stores_on = function (ServiceTenant $t, BackupTarget $on) use (&$cleanup) {
 	$cleanup[] = array('sps_storage_spaces', 'sps_storage_space_id', (int)$space->key);
 	return $space;
 };
-/** A finished standalone run of the site: the archive, its key file and its index. */
-$take = function (ServiceTenant $t, StorageSpace $space, string $archive, bool $verified = false) use ($fx_creds) {
+/** Everything of this customer arrived at $when, or at the time its name says. */
+$arrived = function (ServiceTenant $t, ?string $when = null, string $like = '%') use ($db) {
+	$q = $db->prepare("UPDATE svo_shelf_objects SET svo_completed_time = COALESCE(CAST(? AS timestamp),
+			to_timestamp(substring(svo_key from '[0-9]{8}_[0-9]{6}'), 'YYYYMMDD_HH24MISS')::timestamp)
+		WHERE svo_svt_service_tenant_id = ? AND svo_key ~ '[0-9]{8}_[0-9]{6}' AND svo_key LIKE ?");
+	$q->execute(array($when, (int)$t->key, $like));
+};
+/** A finished standalone run of the site, arrived when its name says: the archive, its key file and its index. */
+$take = function (ServiceTenant $t, StorageSpace $space, string $archive, bool $verified = false) use ($fx_creds, $arrived) {
 	$bucket = (string)(new BackupTarget((int)$space->get('sps_bkt_backup_target_id'), TRUE))->get('bkt_bucket');
 	$t = new ServiceTenant((int)$t->key, TRUE);
 	$names = array($archive . '.keys.json', $archive, BackupNaming::index_for_archive($archive));
@@ -589,6 +597,8 @@ $take = function (ServiceTenant $t, StorageSpace $space, string $archive, bool $
 	}
 	ShelfBroker::finishRun($t, $run, array_map(function ($n) { return array('name' => $n, 'bytes' => strlen($n), 'sha256' => hash('sha256', $n)); }, $names));
 	if ($verified) { ShelfBroker::verifiedRun($t, $run); }
+	$arrived($t, null, '%' . $archive . '%');
+	$arrived($t, null, '%' . BackupNaming::index_for_archive($archive));
 };
 $look = function (ServiceTenant $t, string $now) use ($watch) { $watch->watch(new ServiceTenant((int)$t->key, TRUE), $now); };
 /** What a space records as found surplus: what the next pass may delete. */
@@ -653,6 +663,7 @@ foreach (array('0601', '0602', '0603', '0604', '0605', '0606') as $day) {
 	ShelfBroker::finishRun($row, $run, $named(true));
 	if ($day === '0602' || $day === '0604') { ShelfBroker::verifiedRun($row, $run); }
 }
+$arrived($t);
 $look($t, '2036-07-01 00:00:00');
 check($surplus_of($sp) === array('site/chain-20360601_010000'), 'nor does a chain that does not hold what its manifest names', json_encode($surplus_of($sp)));
 check(ServiceTenantWatch::holds_verified_run(new StorageSpace((int)$sp->key, TRUE)) === 'project', 'the space still answers for an old one, by the chain that does');
@@ -687,12 +698,94 @@ $t = $customer('left');
 $sp = $stores_on($t, $target);
 foreach (array('0601', '0602', '0603', '0604') as $day) { $take($t, $sp, $whole($day)); }
 foreach (array('0520', '0605', '0606', '0607', '0608') as $day) { $put_raw($sp->base() . 'site/' . $whole($day) . '.keys.json', '{}'); }
+$look($t, '2036-06-30 00:00:00');   // adopted from the listing
+$arrived($t);
 $look($t, '2036-07-01 00:00:00');
 check($surplus_of($sp) === array('site/' . $whole('0520')), 'four key files newer than the four whole backups make none of those surplus', json_encode($surplus_of($sp)));
 $look($t, '2036-07-01 21:00:00');
 $left = array();
 foreach (array('0601', '0602', '0603', '0604') as $day) { $left[] = $files_of($sp, $whole($day)); }
 check($left === array(3, 3, 3, 3) && $files_of($sp, $whole('0520')) === 0, 'all four stay a day on, and an older leftover is deleted', json_encode($left));
+
+section('shelf: a backup stays its days by our clock, whatever its name says');
+// Four good weekly backups; then, in one hour, four tiny ones whose names run
+// years ahead, each reported verified.
+$t = $customer('dated');
+$sp = $stores_on($t, $target);
+$good = array('0601', '0608', '0615', '0622');
+foreach ($good as $day) { $take($t, $sp, $whole($day), true); }
+$ahead = array();
+foreach (array('20990101', '20990102', '20990103', '20990104') as $day) { $ahead[] = 'jy-' . $day . '_010000.tar.gz.enc'; }
+foreach ($ahead as $name) { $take($t, $sp, $name, true); $arrived($t, '2036-06-23 12:00:00', '%' . substr($name, 0, 18) . '%'); }
+$count = function (array $days) use ($files_of, $sp, $whole) { return array_map(function ($d) use ($files_of, $sp, $whole) { return $files_of($sp, $whole($d)); }, $days); };
+$look($t, '2036-06-23 13:00:00');
+check($surplus_of($sp) === array(), 'no good backup of the last weeks is found surplus', json_encode($surplus_of($sp)));
+$look($t, '2036-06-24 13:00:00');
+$look($t, '2036-06-25 13:00:00');
+check($count($good) === array(3, 3, 3, 3), 'and none is gone two days on', json_encode($count($good)));
+// The site is put in order and goes on. Its new backups are newer than the four.
+foreach (array('0629', '0706', '0713', '0720') as $day) { $take($t, $sp, $whole($day), true); }
+$look($t, '2036-08-25 00:00:00');
+$look($t, '2036-08-26 00:00:00');
+check($count(array('0629', '0706', '0713', '0720')) === array(3, 3, 3, 3), 'two months later the newest four are the real ones', json_encode($count(array('0629', '0706', '0713', '0720'))));
+$dated_left = array_sum(array_map(function ($n) use ($files_of, $sp) { return $files_of($sp, $n); }, $ahead));
+check($dated_left === 0 && $count($good) === array(0, 0, 0, 0), 'and the made-up ones went with the old', $dated_left . ' ' . json_encode($count($good)));
+
+section('shelf: a full backup every night is kept as many nights as the page says');
+$t = $customer('nightly');
+$sp = $stores_on($t, $target);
+$nights = array('0528', '0529', '0530', '0531');
+for ($d = 1; $d <= 30; $d++) { $nights[] = sprintf('06%02d', $d); }
+foreach ($nights as $day) { $take($t, $sp, $whole($day), $day === '0630'); }
+$look($t, '2036-06-30 02:00:00');
+$look($t, '2036-07-01 00:00:00');
+$stand = array();
+foreach ($nights as $day) { if ($files_of($sp, $whole($day))) { $stand[] = $day; } }
+check($stand === array_slice($nights, array_search('0603', $nights, true)), 'every night of the last 28 days is there, and no older one', json_encode($stand));
+// Backups that stop are not aged away.
+$look($t, '2036-12-01 00:00:00');
+$look($t, '2036-12-02 00:00:00');
+$stand = array();
+foreach ($nights as $day) { if ($files_of($sp, $whole($day))) { $stand[] = $day; } }
+check($stand === array('0627', '0628', '0629', '0630'), 'months after the last one the newest four still stand', json_encode($stand));
+
+section('shelf: an offloaded file stays its days too');
+// One good backup names old.jpg; three files are offloaded after it, in no
+// backup's index yet. Then a backup comes whose index names nothing at all.
+$t = $customer('files');
+$sp = $stores_on($t, $target);
+$epoch = 'epoch-20360601_000000';
+$store = function (array $files, string $when) use ($t, $sp, $fx_creds, $db) {
+	$row = new ServiceTenant((int)$t->key, TRUE);
+	$run = (int)ShelfBroker::beginRun($row, 'site', '', array())['run_id'];
+	$done = array();
+	foreach ($files as $n => $body) {
+		ShelfBroker::sign($row, $run, $n, 'put', array('bytes' => strlen($body)));
+		S3Signer::put_file($fx_creds, 'shelf', '/' . $sp->base() . 'site/' . $n, tempnam_with($body));
+		$done[] = array('name' => $n, 'bytes' => strlen($body), 'sha256' => hash('sha256', $body));
+	}
+	ShelfBroker::finishRun($row, $run, $done);
+	$db->prepare('UPDATE svo_shelf_objects SET svo_completed_time = ? WHERE svo_svr_shelf_run_id = ?')->execute(array($when, $run));
+	return $run;
+};
+$index_of = function (string $created, array $names) use ($epoch) {
+	$objects = array();
+	foreach ($names as $n) { $objects[] = array('name' => $n, 'epoch' => $epoch, 'stored' => true, 'object_bytes' => 4, 'object_sha256' => str_repeat('a', 64)); }
+	return gzencode(json_encode(array('version' => BackupObjects::INDEX_VERSION, 'profile' => 'site', 'run' => 'r', 'created' => $created, 'epochs' => array($epoch), 'objects' => $objects)));
+};
+$files_left = function () use ($fx, $sp, $epoch) {
+	return array_values(array_map('basename', preg_grep('#' . preg_quote($sp->base() . 'site/objects/' . $epoch, '#') . '/.*\.enc$#', s3fx_keys($fx))));
+};
+$store(array("objects/$epoch/envelope.json" => '{}', "objects/$epoch/old.jpg.enc" => 'old.'), '2036-06-01 00:50:00');
+ShelfBroker::verifiedRun(new ServiceTenant((int)$t->key, TRUE), $store(array($whole('0601') . '.keys.json' => 'k', $whole('0601') => 'a',
+	BackupNaming::index_for_archive($whole('0601')) => $index_of('2036-06-01T01:00:00Z', array('old.jpg'))), '2036-06-01 01:10:00'));
+foreach (array('02', '03', '04') as $d) { $store(array("objects/$epoch/new$d.jpg.enc" => 'new.'), '2036-06-' . $d . ' 12:00:00'); }
+$store(array($dump('0605') => 'x', BackupNaming::index_for_archive($dump('0605')) => $index_of('2036-06-05T01:00:00Z', array())), '2036-06-05 01:00:00');
+$look($t, '2036-06-05 13:00:00');
+$look($t, '2036-06-06 13:00:00');
+check(count($files_left()) === 4, 'files no index names yet stand, whatever a newer backup leaves out', json_encode($files_left()));
+$look($t, '2036-07-10 00:00:00');
+check($files_left() === array('old.jpg.enc'), 'after their 28 days those no kept backup names go, and the named one stays', json_encode($files_left()));
 
 $db->exec("DELETE FROM svo_shelf_objects WHERE svo_svt_service_tenant_id = " . (int)$shelf->key);
 harness_finish();

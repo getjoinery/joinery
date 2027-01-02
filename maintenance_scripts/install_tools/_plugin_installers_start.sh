@@ -3,6 +3,9 @@
 # _plugin_installers_start.sh - run the platform's host installers: core's
 # first, then every active plugin's.
 #
+# Version: 2.84 - a plugin's installer and remover run only from the copy the site's own release holds
+#                 (verify_package.php --as-released): an earlier copy is signed too, with the faults it had.
+#                 --check-package=PLUGIN answers that for whatever else starts a plugin's file as root
 # Version: 2.83 - HOST_PLUGIN_INSTALLERS: the DNS server's update timer (specs/dns_servers_update_themselves.md WP3)
 # Version: 2.82 - a site whose code the web user owns or can write to is no longer given back to its owner and
 #                 then run as root: nothing of it runs, before a line of it is read, until a person has taken it back
@@ -449,6 +452,8 @@ MACHINE=0
 REMOVE_SITE=0
 TAKE_BACK=0
 CHECK_TREE=0
+CHECK_PACKAGE_GIVEN=0
+CHECK_PACKAGE=""
 POSITIONAL=()
 # As called, for a run that hands itself to a refreshed copy of this runner.
 CALLED_WITH=("$@")
@@ -462,6 +467,7 @@ for arg in "$@"; do
         --remove-site)  REMOVE_SITE=1 ;;
         --take-tree-back) TAKE_BACK=1 ;;
         --check-tree)   CHECK_TREE=1 ;;
+        --check-package=*) CHECK_PACKAGE_GIVEN=1; CHECK_PACKAGE="${arg#--check-package=}" ;;
         *)              POSITIONAL+=("${arg}") ;;
     esac
 done
@@ -541,6 +547,21 @@ fi
 if [[ "${CHECK_TREE}" == "1" ]]; then
     if [[ "${TAKE_BACK}" == "1" || "${MACHINE}" == "1" || "${WHEN_CHANGED}" == "1" || "${ONLY_GIVEN}" == "1" || "${ONLY_PLUGIN_GIVEN}" == "1" || "${REMOVE_SITE}" == "1" || -z "${1:-}" ]]; then
         echo "host installers: --check-tree runs alone, on the site it is given - refused" >&2
+        exit 2
+    fi
+fi
+
+# --check-package=PLUGIN SITENAME [SITE_ROOT]: may root start a file of this
+# plugin? --check-tree's question first, then plugin_package_verified's. The
+# answer is --check-tree's, and so is who asks: the package fix runner's unit,
+# and the agent before it runs a plugin's script as root.
+if [[ "${CHECK_PACKAGE_GIVEN}" == "1" ]]; then
+    if [[ "${CHECK_TREE}" == "1" || "${TAKE_BACK}" == "1" || "${MACHINE}" == "1" || "${WHEN_CHANGED}" == "1" || "${ONLY_GIVEN}" == "1" || "${ONLY_PLUGIN_GIVEN}" == "1" || "${REMOVE_SITE}" == "1" || -z "${1:-}" ]]; then
+        echo "host installers: --check-package runs alone, on the site it is given - refused" >&2
+        exit 2
+    fi
+    if [[ ! "${CHECK_PACKAGE}" =~ ^[a-z][a-z0-9_]{1,49}$ ]]; then
+        echo "host installers: --check-package=${CHECK_PACKAGE:0:64} is not a plugin name - refused" >&2
         exit 2
     fi
 fi
@@ -839,14 +860,17 @@ if [[ "${TAKE_BACK}" == "1" ]]; then
     take_tree_back
     exit $?
 fi
-if [[ "${CHECK_TREE}" == "1" ]]; then
-    TREE_REFUSAL="$(tree_refusal)"
-    [[ -n "${TREE_REFUSAL}" ]] || exit 0
-    echo "${SITENAME}: ${TREE_REFUSAL}"
-    exit 1
-fi
-hold_folders_above
+# The two questions change nothing. --check-package goes on from here to where
+# the package is asked about.
+[[ "${CHECK_TREE}${CHECK_PACKAGE_GIVEN}" != "00" ]] || hold_folders_above
 TREE_REFUSAL="$(tree_refusal)"
+if [[ "${CHECK_TREE}${CHECK_PACKAGE_GIVEN}" != "00" ]]; then
+    if [[ -n "${TREE_REFUSAL}" ]]; then
+        echo "${SITENAME}: ${TREE_REFUSAL}"
+        exit 1
+    fi
+    [[ "${CHECK_PACKAGE_GIVEN}" == "1" ]] || exit 0
+fi
 if [[ -n "${TREE_REFUSAL}" ]]; then
     # No stamp: the first run after a person has settled it converges in full.
     rm -f -- "${STAMP_FILE}" 2>/dev/null
@@ -896,6 +920,7 @@ else
     # Nothing below this point is safe without it: every installer runs as root,
     # and the check that says which ones may is in that file.
     echo "plugin installers: _tree_trust.sh missing from ${TOOLS_DIR} - refusing to run anything as root" >&2
+    [[ "${CHECK_PACKAGE_GIVEN}" == "0" ]] || exit 1
     exit 0
 fi
 
@@ -931,7 +956,7 @@ installer_is_trusted() {
     joinery_file_is_trusted "$1" "${TREE_OWNER}"
 }
 
-# --- Only a package we built gets its host installer run ---------------------
+# --- Only the release's own copy of a plugin gets a script run as root -------
 # Every script below runs as root, and a plugin's host_installer is a plugin's
 # own file. The ownership refusal above says root PUT it there; this says WE
 # BUILT it: utils/verify_package.php checks the plugin directory against its
@@ -943,6 +968,13 @@ installer_is_trusted() {
 # and active - it simply never has a script run as root out of its directory,
 # and the log says so on every converge. So does a plugin kept from before the
 # log existed that never took an upgrade: it carries no statement.
+#
+# And it asks for THIS copy (--as-released): a package of ours stays signed for
+# good, with every fault closed in it since, so one from an earlier release is
+# refused. The release the site runs names each plugin's copy in its statement,
+# public_html/RELEASE_STATEMENT, which came in with the core and is root's. A
+# plugin whose own update failed waits for it the same way: its files and what
+# its installer set up stay, a new run does not happen.
 #
 # The publishing box is the one exemption: it holds the secret half of the
 # release key, every plugin there is the source the archives are built from,
@@ -987,12 +1019,16 @@ plugin_package_verified() {
     local -a keys_arg=()
     [[ -n "${JOINERY_VERIFY_KEYS:-}" ]] && keys_arg=(--keys="${JOINERY_VERIFY_KEYS}")
     local out
-    if out="$(php "${VERIFY_TOOL}" "${dir}" "${keys_arg[@]+"${keys_arg[@]}"}" 2>&1)"; then
+    if out="$(php "${VERIFY_TOOL}" "${dir}" --as-released "${keys_arg[@]+"${keys_arg[@]}"}" 2>&1)"; then
         return 0
     fi
-    echo "plugin installers: ${plugin}: not a package we built - ${what} skipped (${out##*$'\n'})" >&2
+    echo "plugin installers: ${plugin}: not the copy this site's release holds - ${what} skipped (${out##*$'\n'})" >&2
     return 1
 }
+if [[ "${CHECK_PACKAGE_GIVEN}" == "1" ]]; then
+    plugin_package_verified "${CHECK_PACKAGE}" "what root was to run of it" 2>&1
+    exit $?
+fi
 
 # --- --remove-site: every plugin's declared host remover, and nothing else -----
 # A site removal (remove_account.sh) takes the plugins' machine state off before
@@ -1035,7 +1071,7 @@ plugin_remover_left() {
 
 # One plugin's declared host_remover: resolved through its own plugin.json,
 # refused when the path escapes the plugin directory, when root did not put it
-# there, or when we did not build the package - run_one_plugin_installer's
+# there, or when it is not the release's own copy - run_one_plugin_installer's
 # checks, read the other way, and the one body --remove-site and the
 # run_plugin_remover request share. Told the site name and the site root, as a
 # core installer is. Always returns 0; how it went is REMOVER_OUTCOME: ok,
@@ -1913,7 +1949,7 @@ read_active_plugins() {
 
 # One plugin's declared host_installer: resolved through its own plugin.json,
 # refused when the path escapes the plugin directory, when root did not put it
-# there, or when we did not build the package. The one body the full run and
+# there, or when it is not the release's own copy. The one body the full run and
 # --only-plugin share, so the two cannot drift.
 # Is PLUGIN still active? Asked just before its installer runs, since the list
 # the run works through was read when it began. A gate's fixture tree has no

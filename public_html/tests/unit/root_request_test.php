@@ -228,13 +228,20 @@ check(strpos($installer, "'unsigned_package_installed'") !== false
 // stops being true, this is the check that should stop it.
 check(count(RootRequest::KINDS) === 17, 'there are seventeen kinds', implode(', ', RootRequest::KINDS));
 $dispatcher = (string)file_get_contents(PathHelper::getIncludePath('utils/root_request.php'));
-$publish_case = substr($dispatcher, (int)strpos($dispatcher, "case 'publish_upgrade':"), 1600);
+$publish_case = substr($dispatcher, (int)strpos($dispatcher, "case 'publish_upgrade':"), 2800);
 check(strpos($publish_case, 'if (DeploymentHelper::mayMintReleaseVersion()) {') !== false
 	&& strpos($publish_case, 'exit(2);') < strpos($publish_case, 'proc_open('),
 	'publish_upgrade is refused on a site that may mint a version, before anything runs: a request signs no new code');
 check(strpos($publish_case, 'proc_open(array(PHP_BINARY, $publisher, $version, $notes)') !== false
 	&& strpos($publish_case, 'passthru(') === false,
 	'its version and notes reach the publisher as argv words, with no shell between');
+$asked = array_map(function ($part) use ($publish_case) { return strpos($publish_case, $part); }, array(
+	'if (!PackageSignature::publisherBox()) {',
+	'$verdict = PackageSignature::verify($folder, null, array(\'fresh\' => true));',
+	"\$why = \$verdict->signed() ? ReleaseProvenance::notInRelease(\$folder, 'plugin', PathHelper::getRootDir()) : \$verdict->line();",
+	"if (\$why !== '') {", 'proc_open('));
+check(!in_array(false, $asked, true) && $asked === array_values(array_unique($asked)) && $asked[0] < $asked[1] && $asked[1] < $asked[2] && $asked[2] < $asked[3] && $asked[3] < $asked[4],
+	'the publisher is a plugin\'s file: root starts it only out of the copy this site\'s release holds', json_encode($asked));
 check(!in_array('reconcile_composer', RootRequest::KINDS, true), 'no reconcile_composer: a plugin ships its own vendor/ (plugin_own_vendor)');
 
 // B43: the TPM2 choice. The queue is the web user's to write, so only the

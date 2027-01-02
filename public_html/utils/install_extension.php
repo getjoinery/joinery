@@ -82,6 +82,7 @@
  * Updates from Joinery is turned on. The by-name form writes no mark: the catalog's
  * copy is ours and keeps receiving upgrades.
  *
+ * @version 1.29 - says when a plugin's server part will not run: it is another copy than the one this site's release holds
  * @version 1.28 - an upload keeps the original its fork starts from, and Joinery's copy it replaced, beside the
  *                 packages (ForkOriginal::uploaded(), fork_combine_on_deploy.md D10): after the files are placed
  *                 and before the mark
@@ -966,6 +967,9 @@ try {
 				exit(EXIT_TOO_NEW);
 			}
 			install_extension_persist_keys($verdict);
+		}
+		if ($type === 'plugin' && ($server_part = PackageInstallPage::serverPart($dir, json_decode((string)@file_get_contents($dir . '/plugin.json'), true) ?: array())) !== '') {
+			echo "note: $server_part\n";
 		}
 
 		$target = $dest_parent . '/' . $staged_name;

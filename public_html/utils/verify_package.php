@@ -8,13 +8,18 @@
  * run one out of a directory nobody we know built (specs/package_signing.md
  * WP5). A shell script cannot read an Ed25519 signature; this can.
  *
- *   php utils/verify_package.php <dir> [--fresh] [--keys=<file>]
+ *   php utils/verify_package.php <dir> [--fresh] [--as-released] [--keys=<file>]
  *   php utils/verify_package.php --tree <site root> [--tsv] [--keys=<file>]
  *
  * Prints one line, `verdict: <name>: <why>`, and exits 0 for `signed` and 1
  * for anything else. --fresh is for an archive just unpacked: a file on a path
  * no manifest lists (uploads, cache) is refused, where a live tree may hold
- * one. --keys names a key file other than the node's own
+ * one. --as-released asks one thing more of a signed package in a site's
+ * plugins/ or theme/ folder: is it the very copy the site's own release holds
+ * (ReleaseProvenance::notInRelease())? An earlier copy is signed too, with
+ * whatever was wrong in it; such a one prints `release: <why>` and exits 1.
+ * Root starts a plugin's file only on a yes, so it takes no file beside the
+ * signed ones either, as --fresh. --keys names a key file other than the node's own
  * config/release_verify_keys: install.sh hands it the keys it carries, before
  * there is a site, and the gate a throwaway key. Reads nothing but the
  * directory and the key file.
@@ -29,6 +34,7 @@
  * trusts its own tree) is the converger's decision, not this tool's: this
  * answers the question about bytes and nothing else.
  *
+ * @version 1.8 - --as-released: a signed copy that is not the one the site's release holds is a no
  * @version 1.7 - --fresh, for what install.sh fetches
  * @version 1.6 - --tree judges a sandboxed plugin as any plugin
  * @version 1.5 - --tree, run by root against the node's own keys, writes the trusted set the live core's verdict
@@ -51,6 +57,7 @@ require_once(__DIR__ . '/../includes/PathHelper.php');
 $dir = '';
 $keys_file = null;
 $fresh = false;
+$as_released = false;
 $tree = false;
 $tsv = false;
 foreach (array_slice($argv, 1) as $arg) {
@@ -58,6 +65,8 @@ foreach (array_slice($argv, 1) as $arg) {
 		$keys_file = substr($arg, strlen('--keys='));
 	} elseif ($arg === '--fresh') {
 		$fresh = true;
+	} elseif ($arg === '--as-released') {
+		$as_released = true;
 	} elseif ($arg === '--tree') {
 		$tree = true;
 	} elseif ($arg === '--tsv') {
@@ -67,7 +76,7 @@ foreach (array_slice($argv, 1) as $arg) {
 	}
 }
 if ($dir === '') {
-	fwrite(STDERR, "Usage: verify_package.php <dir> [--fresh] [--keys=<file>]\n"
+	fwrite(STDERR, "Usage: verify_package.php <dir> [--fresh] [--as-released] [--keys=<file>]\n"
 		. "       verify_package.php --tree <site root> [--tsv] [--keys=<file>]\n");
 	exit(2);
 }
@@ -115,8 +124,20 @@ if ($tree) {
 	exit($failures ? 1 : 0);
 }
 
-$verdict = PackageSignature::verify($dir, $keys_file, array('fresh' => $fresh));
+// What root starts a file of is asked as an archive just unpacked is: with no
+// file beside the signed ones, for the class loader would load it too.
+$verdict = PackageSignature::verify($dir, $keys_file, array('fresh' => $fresh || $as_released));
 echo 'verdict: ' . $verdict->line() . "\n";
+if ($verdict->signed() && $as_released) {
+	// The core is the one the package stands in, so the two cannot be of
+	// different sites. Before the keys: an earlier copy records none.
+	$type = array_search('public_html/' . basename(dirname($dir)), PackageSignature::TREE_PACKAGE_DIRS, true);
+	$why = $type === false ? 'it is in no plugins or theme folder of a site' : ReleaseProvenance::notInRelease($dir, $type, dirname($dir, 2));
+	if ($why !== '') {
+		echo 'release: ' . $why . "\n";
+		exit(1);
+	}
+}
 if ($verdict->signed() && $verdict->keys_proven && $keys_file === null
 		&& function_exists('posix_geteuid') && posix_geteuid() === 0) {
 	try {

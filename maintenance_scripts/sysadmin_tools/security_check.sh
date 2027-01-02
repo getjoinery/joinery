@@ -3,6 +3,8 @@
 # security_check.sh - which security fixes this machine is waiting for, looked
 # for every hour (specs/fleet_security_patching.md WP1, Q3).
 #
+# Version: 1.15 - the package fix runner's unit asks for more: whether the Server Manager plugin is the copy this
+#                 site's release holds
 # Version: 1.14 - the two units ask root's copy of the converger before each run whether root may run the tree
 #                 they point into (_tree_trust.sh, joinery_tree_condition): what is checked here is checked
 #                 as they are written, and the tree can change hands after
@@ -178,10 +180,16 @@ if [ "$CMD" = install ]; then
     fi
     # What is checked below is checked as the timers are written. Each run of a
     # site's tree asks again first, of root's copy of the converger.
+    # The package fix runner is a plugin's own file: of it the question is
+    # whether the plugin is the copy this site's release holds.
     CONDITION=""
+    PFA_CONDITION=""
     if [ -f "${HERE}/../install_tools/_tree_trust.sh" ]; then
         CONDITION="$(. "${HERE}/../install_tools/_tree_trust.sh"; joinery_tree_condition "$(cd "${HERE}/../.." && pwd)")"
         [ -z "$CONDITION" ] || CONDITION="${CONDITION}
+"
+        PFA_CONDITION="$(. "${HERE}/../install_tools/_tree_trust.sh"; joinery_tree_condition "$(cd "${HERE}/../.." && pwd)" server_manager)"
+        [ -z "$PFA_CONDITION" ] || PFA_CONDITION="${PFA_CONDITION}
 "
     fi
     refuse_tree() {
@@ -299,7 +307,7 @@ Wants=network-online.target
 
 [Service]
 Type=oneshot
-${CONDITION}ExecStart=${PFA_PHP} ${PACKAGE_FIX_AUTO}
+${PFA_CONDITION}ExecStart=${PFA_PHP} ${PACKAGE_FIX_AUTO}
 CPUWeight=20
 IOSchedulingClass=best-effort
 IOSchedulingPriority=7

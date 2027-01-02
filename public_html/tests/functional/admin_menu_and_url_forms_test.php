@@ -90,6 +90,11 @@ check(strpos($html, 'value="shop.example.com/Sale"') !== false && strpos($html, 
 check(stored_menus() === array(), 'nothing is stored', json_encode(stored_menus()));
 admin_page('admin_public_menu_edit', array(), array('pmu_name' => 'Harness Shop & Co', 'pmu_link' => 'https://shop.example.com/Sale_1?a=b', 'pmu_parent_menu_id' => '', 'pmu_order' => '7'));
 check(stored_menus() === array('https://shop.example.com/Sale_1?a=b'), 'typed as a full address it is stored whole', json_encode(stored_menus()));
+$html = admin_page('admin_public_menu_edit', array(), array('pmu_name' => 'Harness Shop & Co', 'pmu_link' => '', 'pmu_link_choose' => 'javascript:alert(1)', 'pmu_order' => '7'));
+check(strpos($html, 'Type a page on this site, such as /about') !== false && stored_menus() === array('https://shop.example.com/Sale_1?a=b'),
+	'a link sent as chosen from the list is held to the same rule', json_encode(stored_menus()));
+admin_page('admin_public_menu_edit', array(), array('pmu_name' => 'Harness Shop & Co', 'pmu_link' => '', 'pmu_link_choose' => '/page/harness-shop', 'pmu_order' => '8'));
+check(in_array('/page/harness-shop', stored_menus(), true), 'and a page of this site is stored', json_encode(stored_menus()));
 $html = admin_page('admin_public_menu_edit', array(), array('pmu_name' => 'Harness Shop & Co', 'pmu_link' => '', 'pmu_order' => '7'));
 check(strpos($html, 'or type in a link') !== false && strpos($html, 'value="Harness Shop &amp; Co"') !== false, 'a missing link is said on the form, not on an error page');
 

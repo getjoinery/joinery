@@ -222,12 +222,50 @@ foreach (array('utils/install_extension.php' => 'install_extension_persist_keys(
 }
 
 // ---------------------------------------------------------------------------
+section('A plugin with a server part, in another copy than the release holds');
+
+/** The stand-in site's release, as its statement names it: what it holds of the plugin. */
+$holds = function (?string $hash) use ($tree) {
+	file_put_contents($tree . '/RELEASE_STATEMENT', json_encode(array('envelope' => array('payload' => base64_encode(json_encode(
+		array('version' => '0.8.99', 'artifacts' => array('core' => 'x') + ($hash === null ? array() : array('plugin/zznewplug' => $hash)))))))));
+};
+/** The upload, its manifest naming a host installer or not, and the notes the run printed. */
+$notes = function (bool $server_part) use ($site, $tmp, $package, $install, $sh, $release_key): array {
+	$dir = $package($tmp . '/build', 'plugin', 'zznewplug', '0.8.98');
+	if ($server_part) {
+		file_put_contents($dir . '/plugin.json', json_encode(array('name' => 'zznewplug', 'version' => '1.0.0', 'host_installer' => 'includes/new.php')));
+		TreeManifestPublisher::write($dir, $tmp . '/build', $release_key);
+	}
+	$stage = $site . '/uploads/staging/' . bin2hex(random_bytes(4));
+	mkdir($stage, 0755);
+	$sh('cp -a ' . escapeshellarg($dir) . ' ' . escapeshellarg($stage . '/'));
+	list($rc, $said) = $install('plugin', '--staged=' . $stage . '/zznewplug');
+	return array(PackageSignature::statementSubject((string)file_get_contents($dir . '/RELEASE_MANIFEST')), preg_match('/^note: .* will not run from this copy/m', $said), $said);
+};
+$holds(str_repeat('0', 64));
+list($hash, $noted, $said) = $notes(true);
+check($noted === 1 && strpos($said, 'verdict: signed') !== false, 'an older signed copy goes on, and the transcript says its server part will not run', $said);
+check($notes(false)[1] === 0, 'one with no server part has no such note');
+$holds($hash);
+check($notes(true)[1] === 0, 'nor has the copy the release holds');
+$holds(null);
+check($notes(true)[1] === 1, 'one the release does not hold has it');
+unlink($tree . '/RELEASE_STATEMENT');
+check($notes(true)[1] === 0, 'a core with no statement says nothing of it');
+$dir = $package($tmp . '/build', 'plugin', 'server_manager', '0.8.98');
+$holds(str_repeat('0', 64));
+$said = (string)shell_exec(escapeshellarg(PHP_BINARY) . ' -r ' . escapeshellarg('require ' . var_export($tree . '/includes/PathHelper.php', true)
+	. '; echo PackageInstallPage::serverPart(' . var_export($dir, true) . ', array()) === "" ? "silent" : "said";') . ' 2>&1');
+check($said === 'said', 'a plugin whose files root starts without an installer has it too', $said);
+unlink($tree . '/RELEASE_STATEMENT');
+
+// ---------------------------------------------------------------------------
 section('An upgrade whose source publishes while it downloads');
 
 // The upgrade's own functions, taken out of its script: the script runs when loaded.
 $source = (string)file_get_contents(PathHelper::getIncludePath('utils/upgrade.php'));
 $code = '';
-foreach (array('upgrade_staged_core_version', 'upgrade_refuse_newer_than_core', 'download_extension_set') as $function) {
+foreach (array('upgrade_staged_core_version', 'upgrade_refuse_newer_than_core', 'upgrade_refuse_other_copy', 'download_extension_set') as $function) {
 	$found = preg_match('/^\tfunction ' . $function . '\(.*?^\t}$/ms', $source, $m) === 1;
 	check($found, "upgrade.php has $function()");
 	$code .= $found ? $m[0] . "\n" : '';

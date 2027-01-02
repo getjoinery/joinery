@@ -189,8 +189,14 @@ chk "a unit of a site's tree carries the question; one of a bundle, which has no
 ans 'exit 0'; chk "  it runs where root may" "$(unit)|$(cat "$T/asked")" "0|--check-tree site $R"
 ans 'exit 1'; chk "  and does not where root may not" "$(unit)" "1"
 echo 'exit 0' > "$T/answer"; chk "  nor where root's copy is from before it could be asked" "$(unit)" "1"
-chk "the three units that run a script of the tree carry it" \
-    "$(grep -c '^\${CONDITION}ExecStart=' "$ROOT/maintenance_scripts/sysadmin_tools/security_check.sh")|$(grep -c '^\${CONDITION}ExecStart=' "$TOOLS/site_refresh.sh")" "2|1"
+chk "the two units that run a script of the core carry it" \
+    "$(grep -c '^\${CONDITION}ExecStart=' "$ROOT/maintenance_scripts/sysadmin_tools/security_check.sh")|$(grep -c '^\${CONDITION}ExecStart=' "$TOOLS/site_refresh.sh")" "1|1"
+# A plugin's own file: whether root may start a file of that plugin.
+line="$( . "$TOOLS/_tree_trust.sh"; joinery_tree_condition "$R" server_manager )"
+ans 'exit 0'; was="$(unit)"; sed -i 's/# case: .*/# case: --check-package=*)/' "$T/answer"
+chk "the unit that runs a plugin's file asks about the plugin, and not of a copy from before that could be asked" "$was|$(unit)|$(cat "$T/asked")" "1|0|--check-package=server_manager site $R"
+ans 'exit 1'; sed -i 's/# case: .*/# case: --check-package=*)/' "$T/answer"; chk "  and does not run where the answer is no" "$(unit)" "1"
+chk "  the package fix runner's is such a one" "$(grep -c '^\${PFA_CONDITION}ExecStart=\${PFA_PHP} \${PACKAGE_FIX_AUTO}$' "$ROOT/maintenance_scripts/sysadmin_tools/security_check.sh")|$(grep -c 'joinery_tree_condition .* server_manager)"$' "$ROOT/maintenance_scripts/sysadmin_tools/security_check.sh")" "1|1"
 ST="$R/maintenance_scripts/sysadmin_tools"; mkdir -p "$ST" "$T/retry"
 printf '#!/bin/bash\necho ran-ssl >> "%s/ran"\n' "$T" > "$ST/setup_ssl.sh"; printf 'echo ran-install >> "%s/ran"\nname_reaches_here() { return 1; }\n' "$T" > "$RT/install.sh"
 echo "SETUP_SSL=$ST/setup_ssl.sh" > "$T/retry/a.test.conf"

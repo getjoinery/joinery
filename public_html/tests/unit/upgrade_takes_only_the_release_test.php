@@ -42,6 +42,7 @@ $key = array('secret' => sodium_crypto_sign_secretkey($pair), 'public' => sodium
 file_put_contents($tmp . '/keys', base64_encode($key['public']) . "\n");
 $code = '';
 foreach (array('upgrade_read_version', 'upgrade_verify_staged', 'upgrade_refuse_older_core', 'upgrade_verify_whole_stage', 'upgrade_refuse_newer_than_core',
+		'upgrade_refuse_other_copy',
 		'download_extension_set', 'upgrade_make_own_dir', 'upgrade_claim_staging', 'upgrade_clear_staging') as $function) {
 	$found = preg_match('/^\tfunction ' . $function . '\(.*?^\t}$/ms', $source, $m) === 1;
 	check($found, "upgrade.php has $function()");
@@ -146,6 +147,41 @@ check(strpos($said, 'stopped: Upgrade refused: the plugin alpha did not verify')
 $said = $download('open');
 check($said === 'taken' && $sh('find ' . escapeshellarg($stage . '/public_html/plugins/alpha') . ' -perm /7022') === '',
 	'modes that let others write are not taken over', $said);
+
+// ---------------------------------------------------------------------------
+section('A package is taken only as the copy the release holds');
+
+$hash = PackageSignature::statementSubject((string)file_get_contents($plugins . '/alpha/RELEASE_MANIFEST'));
+// The downloaded core's own statement, in staging beside the package's place.
+$holding = function (?array $artifacts) use ($stage, $port, $put): string {
+	harness_remove_tree($stage);
+	mkdir($stage . '/public_html/plugins', 0755, true);
+	if ($artifacts !== null) {
+		$put($stage . '/public_html/RELEASE_STATEMENT', json_encode(array('envelope' => array('payload' => base64_encode(json_encode(
+			array('version' => '0.8.831', 'artifacts' => $artifacts)))))));
+	}
+	$skipped = array();
+	try {
+		$taken = \OnlyTheRelease\download_extension_set(array('alpha'), array('alpha' => "http://127.0.0.1:$port/honest.tar.gz"),
+			'plugin', 'plugins', $stage . '/public_html', '0.8.831', $skipped);
+		return $taken === array('alpha') ? 'taken' : 'left out: ' . implode(' ', $skipped);
+	} catch (\OnlyTheRelease\Stopped $e) {
+		return 'stopped: ' . $e->getMessage();
+	}
+};
+check($holding(array('core' => 'x', 'plugin/alpha' => $hash)) === 'taken', 'the copy it holds is taken');
+$said = $holding(array('core' => 'x', 'plugin/alpha' => str_repeat('0', 64)));
+check(strpos($said, 'stopped: Upgrade stopped: a package of another release') === 0 && strpos($said, 'plugin alpha') !== false
+	&& !file_exists($stage . '/public_html/plugins/alpha'), 'another copy, signed like it, ends the upgrade before anything is deployed', $said);
+$said = $holding(array('core' => 'x', 'plugin/alpha' => ''));
+check(strpos($said, 'stopped: ') === 0, 'so does one the release names without a hash', $said);
+$said = $holding(array('core' => 'x', 'theme/alpha' => $hash));
+check($said === 'left out: Plugin: alpha — release 0.8.831 holds no plugin of this name' && !file_exists($stage . '/public_html/plugins/alpha'),
+	'one the release does not hold is left out, and the upgrade goes on', $said);
+check($holding(null) === 'taken', 'a core with no statement: the signature alone decides');
+$said = $holding(array());
+check(strpos($said, 'stopped: Upgrade stopped: the release could not be read') === 0 && !file_exists($stage . '/public_html/plugins/alpha'),
+	'a core whose statement names nothing it holds ends the upgrade', $said);
 
 // ---------------------------------------------------------------------------
 section('An older release than the one running is refused');

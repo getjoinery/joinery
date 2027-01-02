@@ -54,7 +54,7 @@ Upgrades from the browser are carried out by the host converger, a root timer on
 
 `install.sh` installs the converger on every new server. If it is missing or has been silent for a day, the admin header and the health panel say so, with the command to reinstall it.
 
-See: docs/deploy_and_upgrade.md > A host installer runs only out of a package we built
+See: docs/deploy_and_upgrade.md > Root runs a plugin's file only out of the release's own copy
 
 ## How much free disk space does an upgrade need?
 

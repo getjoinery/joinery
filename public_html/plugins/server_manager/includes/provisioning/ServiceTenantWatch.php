@@ -23,10 +23,11 @@
  *   4. Abandoned runs: a run left open past ShelfBroker::STALE_RUN_HOURS is
  *      aborted on the plane's side (its open multipart cancelled with the
  *      plane's credential, its unfinished ledger rows dropped).
- *   5. Retention. Every active tenant's backup storage is pruned to the newest
- *      server_manager_services_shelf_keep_chains backups per profile (chains
- *      and standalone archives alike, counting only those whose files are all
- *      there), chains whole, a chain with an open run never touched, and only as
+ *   5. Retention. In every active tenant's backup storage a backup is pruned
+ *      only when nothing of it arrived in the last KEEP_DAYS days and it is not
+ *      among the newest server_manager_services_shelf_keep_chains per profile
+ *      (chains and standalone archives alike, counting only those whose files
+ *      are all there), by the time each arrived here, chains whole, a chain with an open run never touched, and only as
  *      BackupSafety allows (the newest verified backup and everything newer
  *      stay, and so does the newest whole site; one goes a day after it was
  *      first found surplus). A suspended or released
@@ -54,6 +55,8 @@
  * and a prune empties the node's prefix — so the broker's ledger, its stale
  * runs and its chain retention do not apply.
  *
+ * @version 1.20 - a tenant's backup stays KEEP_DAYS days after it arrived, beside the newest N, and its age and place
+ *                follow the ledger's clock, not the date in its name; its offloaded files stay as long
  * @version 1.19 - a mail release that did not land is tried again hourly, not at every run
  * @version 1.18 - a chain retention leans on is held against its own manifest, as a node's is (is_whole())
  * @version 1.17 - a backup is let go only by a verified one that could replace it, and that the ledger still holds whole; a
@@ -110,6 +113,12 @@ class ServiceTenantWatch {
 
 	/** How often an unverified node-linked mail row's domain is asked about. */
 	const MAIL_PROBE_SECONDS = 3600;
+
+	/**
+	 * Days every backup of a tenant stays, however many there are: what a
+	 * site's own Backups page promises by default. Fixed: no setting shortens it.
+	 */
+	const KEEP_DAYS = BackupRunner::DEFAULT_KEEP_DAYS;
 
 	/** @var Smtp2GoClient|null|false Resolved once per tick; false = not configured. */
 	public $client = false;
@@ -730,9 +739,13 @@ class ServiceTenantWatch {
 	// ── 5. Retention ─────────────────────────────────────────────────────────
 
 	/**
-	 * The newest N backups per profile stay, chains and standalone archives
-	 * alike, counted across the tenant's spaces; older ones go whole, each from
-	 * its own space's target, and only as BackupSafety allows: the newest
+	 * Every backup stays KEEP_DAYS days after its last file arrived, and the
+	 * newest N per profile stay however old, chains and standalone archives
+	 * alike, counted across the tenant's spaces. What is older and not among
+	 * them goes whole, each from its own space's target. Both are judged by the
+	 * ledger's clock: the site writes the date in a backup's name, so a name can
+	 * make its backup older than it is, never newer than its first file here.
+	 * And they go only as BackupSafety allows: the newest
 	 * verified backup and everything newer stay, the newest and the newest whole
 	 * site stay, and one goes only once a pass CONFIRM_HOURS earlier found it
 	 * surplus too (recorded on its space). The ledger says which are whole
@@ -745,6 +758,7 @@ class ServiceTenantWatch {
 	private function retain_chains(ServiceTenant $row, ?int $now = null): int {
 		$now = $now ?? time();
 		$keep = self::keep_chains();
+		$cutoff = $now - self::KEEP_DAYS * 86400;
 		$spaces = array();
 		$active = null;
 		foreach (StorageSpace::of_owner(StorageSpace::OWNER_TENANT, (int)$row->key) as $space) {
@@ -786,14 +800,23 @@ class ServiceTenantWatch {
 				'last_modified' => $completed_time !== '' ? $completed_time . ' UTC' : '');
 			$rows_by_key[$sid][$key] = $object;
 		}
-		$families = array();   // profile => "point|space" => ['chain' (the point's name), 'space', 'group', 'objects' => [ShelfObject]]
+		// profile => "point|space" => ['chain' (the point's name), 'space', 'group', 'objects' => [ShelfObject],
+		// 'time' (when it was taken, as far as the ledger bears it out), 'landed' (when its last file arrived)]
+		$families = array();
 		foreach ($listing as $sid => $profiles) {
 			foreach ($profiles as $profile => $list) {
 				foreach (FleetBackupRetention::group($list, $spaces[$sid]->base() . $profile . '/') as $name => $group) {
 					$rows = array();
-					foreach ($group['keys'] as $key) { $rows[] = $rows_by_key[$sid][$key]; }
+					$time = FleetBackupRetention::start_time_of($name);
+					$landed = 0;
+					foreach ($group['keys'] as $key) {
+						$rows[] = $rows_by_key[$sid][$key];
+						$arrived = (int)strtotime($rows_by_key[$sid][$key]->get('svo_completed_time') . ' UTC');
+						$time = min($time, $arrived);
+						$landed = max($landed, $arrived);
+					}
 					$families[$profile][$name . '|' . $sid] = array('chain' => (string)$name, 'space' => $spaces[$sid],
-						'group' => $group, 'objects' => $rows);
+						'group' => $group, 'objects' => $rows, 'time' => $time, 'landed' => $landed);
 				}
 			}
 		}
@@ -840,12 +863,10 @@ class ServiceTenantWatch {
 		$listed = array();
 		$deleting = array();   // profile => [id]
 		foreach ($families as $profile => $chains) {
-			// Newest first by the stamp in each point's name: a chain directory
-			// and a standalone archive carry the same stamp, and a name sort
-			// would order them by family instead of by age.
+			// Newest first by when each was taken: a name sort would order
+			// chains and standalone archives by family instead of by age.
 			uksort($chains, function ($a, $b) use ($chains) {
-				return FleetBackupRetention::start_time_of($chains[$b]['chain']) <=> FleetBackupRetention::start_time_of($chains[$a]['chain'])
-					?: strcmp($b, $a);
+				return $chains[$b]['time'] <=> $chains[$a]['time'] ?: strcmp($b, $a);
 			});
 			$families[$profile] = $chains;
 			$points = array();
@@ -855,12 +876,16 @@ class ServiceTenantWatch {
 			foreach ($chains as $id => $family) {
 				$sid = (int)$family['space']->key;
 				$complete = FleetBackupRetention::is_complete($family['group']);
-				$points[] = array('item' => $id, 'time' => FleetBackupRetention::start_time_of($family['chain']),
+				$points[] = array('item' => $id, 'time' => $family['time'],
 					'type' => FleetBackupRetention::type_of($family['chain']), 'complete' => $complete,
 					'verified' => isset($verified[$profile][$id]));
-				// Everything older than the newest N whole backups; what is not
-				// whole takes none of those places.
-				if ($have >= $keep) { $surplus[] = $id; } elseif ($complete) { $have++; }
+				// Everything older than the newest N whole backups that is also
+				// past its days; what is not whole takes none of those places.
+				if ($have < $keep) {
+					if ($complete) { $have++; }
+				} elseif ($family['landed'] < $cutoff) {
+					$surplus[] = $id;
+				}
 				if (isset($listed_before[$sid][$profile . '/' . $family['chain']])) {
 					$before[$id] = $listed_before[$sid][$profile . '/' . $family['chain']];
 				}
@@ -893,12 +918,7 @@ class ServiceTenantWatch {
 					list($target, $creds, $bucket) = $space->reach();
 					// Deleted whole or not at all: while object lock holds any
 					// of it, it stays surplus for a pass after that date (F8).
-					$newest = 0;
-					foreach ($family['objects'] as $object) {
-						$t = trim((string)($object->get('svo_completed_time') ?: $object->get('svo_signed_time')));
-						$newest = max($newest, $t === '' ? $now : (int)strtotime($t . ' UTC'));
-					}
-					if ($target->held_until($newest) > $now) {
+					if ($target->held_until($family['landed']) > $now) {
 						continue;
 					}
 					$stopped = false;
@@ -932,7 +952,9 @@ class ServiceTenantWatch {
 		}
 		// The third family: offloaded files no kept point names any more, judged
 		// per space and profile from the points that are LEFT, by the rule a
-		// node's storage is pruned by (FleetBackupRetention::prune_objects). A
+		// node's storage is pruned by (FleetBackupRetention::prune_objects), and
+		// each of them stays its KEEP_DAYS days like a backup does: until the next
+		// real run has named it, backup storage may hold its only other copy. A
 		// space held while the tenant moves keeps everything.
 		$pruned_objects = 0;
 		foreach ($listing as $sid => $profiles) {
@@ -970,7 +992,7 @@ class ServiceTenantWatch {
 						continue;
 					}
 					$pruned_objects += count(FleetBackupRetention::prune_objects($list, $space->base() . $profile . '/', $kept,
-						FleetBackupRetention::shelf_reader($creds, $bucket), $delete));
+						FleetBackupRetention::shelf_reader($creds, $bucket), $delete, $cutoff));
 				} catch (\Throwable $e) {
 					$this->errors[] = $this->label($row) . ': retention of the offloaded files in ' . $space->describe()
 						. ' failed: ' . $e->getMessage();
@@ -1177,7 +1199,7 @@ class ServiceTenantWatch {
 
 	// ── Helpers ──────────────────────────────────────────────────────────────
 
-	/** The chains kept per profile on every active tenant's backup storage. */
+	/** The backups kept per profile on every active tenant's backup storage, however old. */
 	public static function keep_chains(): int {
 		return LibraryFunctions::whole_number(Globalvars::get_instance()->get_setting('server_manager_services_shelf_keep_chains', false, true), 4, 1);
 	}

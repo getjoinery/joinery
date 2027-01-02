@@ -36,6 +36,8 @@
 	 * staged tree is checked once more as a whole before it goes live. The origin
 	 * (root_node) upgrades from nothing and aborts before any of this.
 	 *
+	 * @version 1.64 - a theme or plugin is taken only as the copy the staged core's statement holds
+	 *                 (upgrade_refuse_other_copy()): an earlier one is signed too, with the holes closed since
 	 * @version 1.63 - staging belongs to the run alone: made new, unpacked with DeploymentHelper::unpackArchive(), removed
 	 *                 whole at every end; the re-run after a self-update unpacks the archive again instead of taking over
 	 *                 its parent's staging. A theme or plugin archive gives the one folder asked for or nothing
@@ -1001,6 +1003,29 @@
 			'The upgrade source published release ' . htmlspecialchars($newer) . ' while this upgrade was downloading (the '
 			. htmlspecialchars($label) . ' is from it, the downloaded core is ' . htmlspecialchars($core_version)
 			. '). Nothing has been deployed. Start the upgrade again.');
+	}
+
+	// The one copy of a theme or plugin that the staged core's own statement
+	// holds, by its hash. Another copy under the name ends the upgrade: the
+	// source is part way through a publish, or serves an earlier copy, signed
+	// and with whatever was closed in it since. One the release does not hold
+	// is left out, with the reason returned. Ask after upgrade_verify_staged().
+	// On a self-update's re-run the site's old includes/ may not have the method.
+	function upgrade_refuse_other_copy($dir, $type, $stage_directory, $label) {
+		if (!method_exists('ReleaseProvenance', 'standing')) {
+			return '';
+		}
+		$standing = ReleaseProvenance::standing($dir, $type, $stage_directory);
+		if ($standing === 'other') {
+			upgrade_abort('Upgrade stopped: a package of another release',
+				'The ' . htmlspecialchars($label) . ' the upgrade source gave is not the copy that the downloaded release holds. '
+				. 'The source may be part way through publishing. Nothing has been deployed. Start the upgrade again in a few minutes.');
+		}
+		if ($standing === 'unreadable') {
+			upgrade_abort('Upgrade stopped: the release could not be read',
+				'The downloaded release does not say which themes and plugins it holds. Nothing has been deployed.');
+		}
+		return $standing === 'unnamed' ? ReleaseProvenance::notInRelease($dir, $type, $stage_directory) : '';
 	}
 
 	// The staged core archive's signed listing, read under the key it verified
@@ -3554,10 +3579,10 @@
 			// Looked at in the folder it was unpacked in, not yet trusted: the
 			// archive's own signed listing has to describe exactly this directory.
 			$result = DeploymentHelper::downloadPackage($url, $stage_directory . '/' . $target_subdir, $name, dirname($stage_directory),
-				function ($dir) use ($target_subdir, $type, $name, $core_version) {
+				function ($dir) use ($target_subdir, $type, $name, $core_version, $stage_directory) {
 					upgrade_verify_staged($dir, 'public_html/' . $target_subdir . '/' . $name, $type . ' ' . $name);
 					upgrade_refuse_newer_than_core($dir, $core_version, $type . ' ' . $name);
-					return '';
+					return upgrade_refuse_other_copy($dir, $type, $stage_directory, $type . ' ' . $name);
 				});
 			if ($result['success']) {
 				upgrade_echo(" ✓<br>");

@@ -2432,7 +2432,7 @@
 				foreach ($pl_on as $pl_name => $pl_v) {
 					if (($pl_v[2] ?? '') === '' || $pl_v[2] === 'installed') { continue; }
 					$pl_say = array('refused' => 'not installed on this server', 'failed' => 'its last run failed', 'not_run' => 'not run here yet',
-						'refused_untrusted' => 'refused: the installer is not a file this server runs as root', 'refused_unsigned' => 'refused: not a package we built',
+						'refused_untrusted' => 'refused: the installer is not a file this server runs as root', 'refused_unsigned' => 'refused: not the copy its release holds',
 						'missing' => 'refused: the declared installer is missing');
 					echo '<div class="small text-muted mt-1">' . htmlspecialchars($pl_name) . ' host setup: ' . htmlspecialchars($pl_say[$pl_v[2]] ?? $pl_v[2])
 						. ($pl_v[3] !== '' ? ' — ' . htmlspecialchars($pl_v[3]) : '') . (!empty($pl_v[4]) ? ' (a run is queued)' : '') . '</div>';

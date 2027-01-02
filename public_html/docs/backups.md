@@ -159,11 +159,14 @@ that starts under it may write past it; the next is refused.
 On getjoinery, a tenant's storage is pruned by `ServiceTenantWatch`, which files
 the ledger into restore points as a node's storage is filed
 (`FleetBackupRetention::group()`): a chain by its directory, a standalone archive
-with its sidecar and index, ordered by the stamp in their names; the newest N
-whole ones stay, and the newest verified one and everything newer (a verified
+with its sidecar and index. Each stays 28 days after its last file arrived at
+getjoinery, by getjoinery's clock; the newest four whole ones stay however old,
+and so do the newest verified one and everything newer (a verified
 run is named by the chain it recorded at finish, or by the archive it stored).
+A name dated ahead of a backup's arrival counts as the arrival.
 The offloaded-file store is no point: its objects go
-once no kept point's index names them (`FleetBackupRetention::prune_objects()`),
+once no kept point's index names them (`FleetBackupRetention::prune_objects()`)
+and they have been there 28 days themselves,
 never while one of the tenant's runs is open in that space, and all at once in a
 space the tenant moved away from once no point is left there, so it can retire. On the Recovery Readiness page the target's item is the
 getjoinery account sign-in, the way back to those backups after the server is

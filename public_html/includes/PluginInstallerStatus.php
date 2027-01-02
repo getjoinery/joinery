@@ -10,6 +10,7 @@
  * root:www-data 640 (_plugin_installers_start.sh,
  * plugin_installer_from_the_browser.md D2). This class only reads them.
  *
+ * @version 1.3 - refused-unsigned covers a signed copy that is not the one this site's release holds
  * @version 1.2 - refused: the installer declined to install here, with its reason (exit 78)
  * @version 1.1 - the records are read from RootState's directories (specs/shell_command_audit.md D1)
  * @version 1.0
@@ -77,7 +78,7 @@ class PluginInstallerStatus {
 			'failed'            => 'failed',
 			'refused'           => 'not installed on this server',
 			'refused-untrusted' => 'refused (the installer is not a file this server runs as root)',
-			'refused-unsigned'  => 'refused (not a package we built)',
+			'refused-unsigned'  => 'refused (not the copy this site\'s release holds)',
 			'missing'           => 'refused (the declared installer is missing)',
 			default             => $record['outcome'],
 		};

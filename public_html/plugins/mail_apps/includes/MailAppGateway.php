@@ -25,6 +25,7 @@
  * asks its Docker host in its own storage, and the host's converge timer
  * serves it (specs/mail_apps_plugin.md § A4).
  *
+ * @version 1.12.1 - the command a person runs by hand is the host converger's, which checks the plugin first
  * @version 1.12.0 - mail apps on when the compatibility check switched the plugin off are turned on again by
  *                keepReachable() once it is back (mail_apps_put_back); they stayed off until an admin pressed Allow
  * @version 1.11.0 - the helper is asked for through root's request queue, not sudo: startChain()/runChain() run a
@@ -1186,7 +1187,7 @@ class MailAppGateway {
 		if (!self::helperInstalled()) {
 			return array('ok' => false, 'message' => 'The mail gateway is not installed on this server yet. The host '
 				. 'installer puts it in place within a few minutes of the plugin being switched on; or run once as '
-				. 'root: sudo bash plugins/mail_apps/provisioning/install_mail_gateway.sh');
+				. 'root: sudo /usr/local/sbin/joinery-host-converger --only-plugin=mail_apps ' . self::siteName());
 		}
 		if ($verb === 'on') {
 			return self::turnOn();
@@ -1220,7 +1221,7 @@ class MailAppGateway {
 		if (!self::helperInstalled()) {
 			return array('ok' => false, 'message' => 'The mail gateway is not installed on this server yet. The host '
 				. 'installer puts it in place within a few minutes of the plugin being switched on; or run once as '
-				. 'root: sudo bash plugins/mail_apps/provisioning/install_mail_gateway.sh');
+				. 'root: sudo /usr/local/sbin/joinery-host-converger --only-plugin=mail_apps ' . self::siteName());
 		}
 		self::noteChain(array('step' => self::STEPS[$args[0] ?? ''] ?? 'Asking the server'));
 		if (self::$helper_stand_in !== null) {

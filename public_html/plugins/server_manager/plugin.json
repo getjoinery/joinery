@@ -1,10 +1,11 @@
 {
   "name": "Server Manager",
-  "version": "1.0.136",
+  "version": "1.0.137",
   "security_fixes": {
     "1.0.121": "Connecting a site sends a one-time code in the page address, not the site's key, which web servers log.",
     "1.0.130": "An administrator in an account through Log in as user can no longer link a services site to it or make a handover code in its name.",
-    "1.0.136": "On the publishing server, what releases and package fixes are made from no longer comes from the database, and a server being set up unpacks its release as root's own files."
+    "1.0.136": "On the publishing server, what releases and package fixes are made from no longer comes from the database, and a server being set up unpacks its release as root's own files.",
+    "1.0.137": "A backup storage customer's backups and the files beside them stay 28 days by this server's own clock, whatever date a name carries."
   },
   "description": "Remote server management for Joinery instances",
   "author": "Joinery",
@@ -911,7 +912,7 @@
       "name": "server_manager_services_shelf_keep_chains",
       "default": "4",
       "group": "services",
-      "label": "Backup storage restore points kept per site",
+      "label": "Backup storage restore points kept per site, however old",
       "type": "number",
       "validation": {
         "number": true,
@@ -920,7 +921,7 @@
           "min": "Must be 1 or more."
         }
       },
-      "helptext": "How many backup chains (restore points) the plane keeps in backup storage for each tenant site, per profile. Older chains are pruned whole by the reconcile; a chain still being written is never touched. Blank means 4."
+      "helptext": "Every restore point (a backup chain, or a standalone backup) stays in backup storage for 28 days after it arrived. This many of the newest stay for each tenant site, per profile, however old they are. Older ones are pruned whole by the reconcile; a chain still being written is never touched. Blank means 4."
     },
     {
       "name": "server_manager_offer_hosting",

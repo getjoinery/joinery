@@ -521,8 +521,9 @@ chk "no file of the machine's own is left to that sweep" "$UNPINNED" ""
 chk "the code check and the disk allowance are root's, 0644" \
     "$(sed -n '/^for LOG_FILE in/,/^done$/p' "$FIXP" | tr -s '\\ \n' ' ' | grep -c 'code_check disk_allowance; do own_one "$SITE_ROOT/config/$LOG_FILE" 644 root:root pin')" "1"
 
-echo "== a host installer runs only out of a package we built (specs/package_signing.md WP5) =="
-# Ownership says root put the plugin there; the signature says we built it. A
+echo "== a host installer runs only out of the copy this site's release holds (specs/package_signing.md WP5) =="
+# Ownership says root put the plugin there; the signature says we built it, and
+# the release's own statement names which copy of it belongs to the release. A
 # plugin installed on the owner's acknowledgement stays installed and never
 # has a script run as root out of its directory. A throwaway key signs the
 # fixture; the real verifier is pointed at from the fixture tree.
@@ -551,7 +552,7 @@ export JOINERY_VERIFY_KEYS="$T/config/release_verify_keys"
 out=$(JOINERY_CONVERGER_ENTRY=/dev/null JOINERY_ACTIVE_PLUGINS=$'signedp\nunsignedp' bash "$T/nogate.sh" --site-root="$T" 2>&1)
 chk "the signed plugin's installer runs" "$(echo "$out" | grep -c '^ran-signedp$')" "1"
 chk "the unsigned plugin's installer does not" "$(echo "$out" | grep -c '^ran-unsignedp$')" "0"
-chk "and the log says why" "$(echo "$out" | grep -c 'unsignedp: not a package we built - host installer skipped (verdict: unsigned')" "1"
+chk "and the log says why" "$(echo "$out" | grep -c 'unsignedp: not the copy this site.s release holds - host installer skipped (verdict: unsigned')" "1"
 # Switched off while the run worked through the installers before it: the
 # list the run began with names it, what is active now does not.
 out=$(JOINERY_CONVERGER_ENTRY=/dev/null JOINERY_ACTIVE_PLUGINS='signedp' JOINERY_ACTIVE_PLUGINS_NOW='otherp' bash "$T/nogate.sh" --site-root="$T" 2>&1)
@@ -559,6 +560,50 @@ chk "a plugin switched off since the run began is not set up again" "$(echo "$ou
 chk "and the log says so" "$(echo "$out" | grep -c '^plugin installers: signedp: switched off since this run began - skipped$')" "1"
 out=$(JOINERY_CONVERGER_ENTRY=/dev/null JOINERY_ACTIVE_PLUGINS='signedp' JOINERY_ACTIVE_PLUGINS_NOW=$'otherp\nsignedp' bash "$T/nogate.sh" --site-root="$T" 2>&1)
 chk "one still active runs" "$(echo "$out" | grep -c '^ran-signedp$')" "1"
+# An earlier copy is signed too. What root runs is the one copy the release's
+# own statement holds, by its hash (--as-released). The statement is the
+# core's and root's; here it is written beside the fixture's plugins.
+state_release() {  # the plugins the release holds: NAME=HASH ...
+    php -r '$a = array("core" => "x"); foreach (array_slice($argv, 2) as $p) { list($n, $h) = explode("=", $p); $a["plugin/$n"] = $h; }
+        file_put_contents($argv[1], json_encode(array("envelope" => array("payload" => base64_encode(json_encode(array("version" => "0.8.700", "artifacts" => $a)))))));' \
+        "$PH/RELEASE_STATEMENT" "$@"
+}
+SIGNED_HASH="$(php -r 'require $argv[1]; echo PackageSignature::statementSubject(file_get_contents($argv[2]));' \
+    "$(dirname "$(dirname "$TOOLS")")/public_html/includes/PathHelper.php" "$PH/plugins/signedp/RELEASE_MANIFEST")"
+installers() { JOINERY_CONVERGER_ENTRY=/dev/null JOINERY_ACTIVE_PLUGINS='signedp' bash "$T/nogate.sh" --site-root="$T" 2>&1; }
+ask() { bash "$T/nogate.sh" --check-package="$1" "$(basename "$T")" "$T" 2>&1; echo "rc=$?"; }
+state_release "signedp=$SIGNED_HASH"
+chk "the copy the release holds runs" "$(installers | grep -c '^ran-signedp$')" "1"
+chk "  and root may start a file of it: exit 0 and not a word" "$(ask signedp)" "rc=0"
+state_release "signedp=$(printf 'another copy' | sha256sum | cut -d' ' -f1)"
+out="$(installers)"
+chk "a signed copy that is another one does not" "$(echo "$out" | grep -c '^ran-signedp$')" "0"
+chk "  and the log says why" "$(echo "$out" | grep -c 'signedp: not the copy this site.s release holds - host installer skipped (release: this plugin is another copy than the one release 0.8.700 holds)')" "1"
+chk "  nor may root start a file of it" "$(ask signedp | tr '\n' ' ' | grep -c 'another copy than the one release 0.8.700 holds.* rc=1 $')" "1"
+# The release's own copy with a file beside it, on each of the paths no listing
+# names: the class loader takes classes from such a folder like from any other.
+state_release "signedp=$SIGNED_HASH"
+beside=""
+for name in $(php -r 'require $argv[1]; echo implode(" ", PackageSignature::EXCLUDED_SEGMENTS);' "$(dirname "$(dirname "$TOOLS")")/public_html/includes/PathHelper.php"); do
+    mkdir -p "$PH/plugins/signedp/includes/$name"; echo '<?php' > "$PH/plugins/signedp/includes/$name/x.php"
+    beside+="$(installers | grep -c '^ran-signedp$')$(ask signedp | tail -1 | tr -d 'rc=') "
+    rm -rf "${PH:?}/plugins/signedp/includes"
+done
+chk "the release's copy with a file beside the signed ones is a no, in every folder a listing leaves out" \
+    "$(echo "$beside" | tr ' ' '\n' | grep -v '^$' | sort | uniq -c | xargs)" "8 01"
+printf 'not a statement' > "$PH/RELEASE_STATEMENT"
+chk "a statement that cannot be read is a no" "$(installers | grep -c '^ran-signedp$')|$(ask signedp | tr '\n' ' ' | grep -c 'RELEASE_STATEMENT) could not be read.* rc=1 $')" "0|1"
+state_release "otherp=$SIGNED_HASH"
+chk "nor does one the release does not hold" "$(installers | grep -c 'skipped (release: release 0.8.700 holds no plugin of this name)')|$(ask signedp | tail -1)" "1|rc=1"
+chk "an unsigned one is a no as well" "$(ask unsignedp | tr '\n' ' ' | grep -c '(verdict: unsigned.* rc=1 $')" "1"
+before="$(find "$T" -printf '%p %m %T@ %s\n' | sort | sha256sum)"; ask signedp > /dev/null
+chk "asking changes nothing" "$(find "$T" -printf '%p %m %T@ %s\n' | sort | sha256sum)" "$before"
+touch "$T/config/agent_signing_key"; chk "the publishing box is its own release" "$(ask signedp)|$(ask unsignedp)" "rc=0|rc=0"; rm -f "$T/config/agent_signing_key"
+for with in "--check-package=../x x $T" "--check-package=signedp --when-changed x $T" "--check-package=signedp --check-tree x $T" "--check-package=signedp"; do
+    bash "$T/nogate.sh" $with > /dev/null 2>&1; chk "'$with' is a caller's mistake" "$?" "2"
+done
+rm -f "$PH/RELEASE_STATEMENT"
+chk "a core with no statement to ask: the signature alone decides" "$(installers | grep -c '^ran-signedp$')|$(ask signedp)" "1|rc=0"
 # One byte changed in a signed plugin, and its installer no longer runs.
 echo '# edited' >> "$PH/plugins/signedp/install/host.sh"
 out=$(JOINERY_CONVERGER_ENTRY=/dev/null JOINERY_ACTIVE_PLUGINS='signedp' bash "$T/nogate.sh" --site-root="$T" 2>&1)
@@ -722,7 +767,7 @@ chk "and is said to have left something behind, with its exit code" "$(echo "$ou
 chk "a remover declared outside its plugin directory is refused, never run" "$(echo "$out" | grep -c '^ran-escapep$')|$(echo "$out" | grep -c '^plugin removers: escapep: left something behind (host_remover escapes plugin directory - refused)$')" "0|1"
 chk "a plugin with no remover is skipped and said" "$(echo "$out" | grep -c '^plugin removers: nonep: declares no host remover - skipped$')|$(echo "$out" | grep -c '^ran-nonep$')" "1|0"
 chk "a plugin the active list does not name runs anyway (every plugin on disk)" "$(echo "$out" | grep -c '^ran-inactivep$')" "1"
-chk "an unsigned plugin's remover is refused and counted as left" "$(echo "$out" | grep -c '^ran-unsignedp$')|$(echo "$out" | grep -c '^plugin removers: unsignedp: left something behind (.*not a package we built - host remover skipped')" "0|1"
+chk "an unsigned plugin's remover is refused and counted as left" "$(echo "$out" | grep -c '^ran-unsignedp$')|$(echo "$out" | grep -c '^plugin removers: unsignedp: left something behind (.*not the copy this site.s release holds - host remover skipped')" "0|1"
 chk "the last line names every plugin that left something" "$(echo "$out" | grep -c '^plugin removers: machine state left behind by: escapep failp unsignedp$')" "1"
 chk "nothing below the lock block ran: no lock taken, no core installer, no record, no stamp" \
     "$(echo "$out" | grep -c 'core installers:\|another run holds the lock\|certificates:\|release key:')|$(test -e "$R/cache/host_converger.last" && echo record || echo none)|$(ls "$R/cache/plugin_installers" 2>/dev/null | wc -l)" "0|none|0"

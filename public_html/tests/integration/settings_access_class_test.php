@@ -18,6 +18,7 @@
  *
  * Run: php tests/run.php test-db --filter=settings_access_class
  *
+ * @version 1.2 - the settings that reach every visitor's browser, or name where releases and help come from
  * @version 1.1 - the settings the sign-in protections hang on need a confirmation as well
  * @version 1.0
  */
@@ -70,6 +71,8 @@ foreach (SettingsDeclarations::active() as $name => $d) {
 $mail = array('smtp_host', 'smtp_port', 'smtp_auth', 'mailgun_eu_api_link', 'email_service', 'email_fallback_service',
 	'email_test_mode', 'email_test_recipient', 'connected_account_id', 'services_url');
 check(array_diff($mail, $marked) === array(), 'so is what decides where the mail goes', implode(', ', array_diff($mail, $marked)));
+$reach = array('tracking_code', 'enable_csp', 'csp_report_only', 'csp_strict_scripts', 'csp_form_hosts', 'upgrade_source', 'support_url');
+check(array_diff($reach, $marked) === array(), 'so is what runs in every visitor\'s browser, and where releases and help come from', implode(', ', array_diff($reach, $marked)));
 $backups = array();
 foreach (SettingsDeclarations::forGroup('backups', 'core') as $d) $backups[] = $d['name'];
 check($backups !== array() && array_diff($backups, $marked) === array(), 'and the backups group, whose own page is level 10', implode(', ', array_diff($backups, $marked)));
@@ -109,6 +112,23 @@ $draw = function (string $name): string {
 $html = $draw('smtp_host');
 check(preg_match('/<input[^>]*name="smtp_host"[^>]*\sdisabled/', $html) === 1 && strpos($html, 'Only a level 10 admin may change this.') !== false,
 	'the field is drawn locked, saying who may', $html);
+
+
+// The Settings page sends every field of its boxes; what a browser sends of a
+// locked one is nothing, and that must not read as switching it off.
+$locked = array();
+foreach ($reach as $name) {
+	$html = $draw($name);
+	if (strpos($html, 'Only a level 10 admin may change this.') === false) $locked[] = $name . ': not said';
+	preg_match_all('/<(?:input|select|textarea)\b[^>]*\bname="' . $name . '"[^>]*>/', $html, $fields);
+	foreach ($fields[0] as $field) {
+		if (!preg_match('/\sdisabled\b/', $field)) $locked[] = $name . ': ' . $field;
+	}
+}
+check($locked === array(), 'every field of these is drawn locked, so a browser sends none of them', implode(' | ', $locked));
+$before = array_map($stored, $reach);
+$r = harness_call_logic('adm/logic/admin_settings_logic.php', 'admin_settings_logic', array('site_description' => 'Set Class page'), 'POST');
+check(empty($r->data['errors']) && array_map($stored, $reach) === $before, 'a level 8 saves the rest of the Settings page, and these stand as they were', json_encode($r->data['errors'] ?? null));
 
 // ---------------------------------------------------------------------------
 section('At level 10 they change');

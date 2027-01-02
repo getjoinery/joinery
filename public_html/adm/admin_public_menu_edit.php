@@ -34,9 +34,10 @@
 		elseif($public_menu->get('pmu_link') === ''){
 			$error = 'Choose a page from the list, or type in a link.';
 		}
-		elseif(empty($_POST['pmu_link_choose'])){
+		else{
+			// A chosen page is checked like a typed one: what is sent need not be on the list.
 			try {
-				$public_menu->set('pmu_link', PublicMenu::clean_link($_POST['pmu_link']));
+				$public_menu->set('pmu_link', PublicMenu::clean_link($public_menu->get('pmu_link')));
 			}
 			catch (PublicMenuException $e) {
 				$error = $e->getMessage();

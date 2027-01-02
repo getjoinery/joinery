@@ -312,7 +312,7 @@ $x->set('svo_sps_storage_space_id', (int)$ta->key);
 $x->set('svo_key', $x_key);
 $x->set('svo_bytes', 11);
 $x->set('svo_chain', 'chain-20260101_000000');
-$x->set('svo_completed_time', gmdate('Y-m-d H:i:s'));
+$x->set('svo_completed_time', gmdate('Y-m-d H:i:s', time() - 40 * 86400));   // past its 28 days
 $x->save();
 harness_register_row('svo_shelf_objects', 'svo_shelf_object_id', $x->key);
 

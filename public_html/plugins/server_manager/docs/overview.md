@@ -2133,10 +2133,13 @@ multipart still open at the provider aborted first; one the ledger lacks is
 adopted at its listed size; a space that cannot be listed is reported and left
 alone); a run open longer than 36 hours is aborted on the plane's side,
 its open multipart cancelled with the plane's credential; every active
-tenant's backup storage is pruned to the newest `server_manager_services_shelf_keep_chains`
-(4) backups per profile across its spaces, chains and standalone archives alike,
+tenant's backup storage keeps each backup 28 days after its last file arrived
+(`ServiceTenantWatch::KEEP_DAYS`) and the newest `server_manager_services_shelf_keep_chains`
+(4) backups per profile, however old, across its spaces, chains and standalone archives alike,
+by the ledger's clock (the date in a backup's name is the site's word, and can only make it older),
 counting only those whose files are all on the ledger (what an interrupted run
-left behind takes no place), chains whole, each from its own
+left behind takes no place), and each offloaded file 28 days after it arrived,
+named by a kept backup or not; chains whole, each from its own
 target, a chain with an open run never touched, and only as `BackupSafety`
 allows (the newest verified backup and everything newer stay, the newest and the
 newest whole-site one stay, and one goes a day after a pass first found it

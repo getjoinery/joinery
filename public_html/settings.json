@@ -993,6 +993,7 @@
     },
     {
       "name": "support_url",
+      "access_class": "keys",
       "default": "",
       "group": "problem_reports",
       "label": "Support desk",
@@ -2100,6 +2101,7 @@
     },
     {
       "name": "tracking_code",
+      "access_class": "keys",
       "default": "",
       "group": "tracking",
       "label": "Tracking code",
@@ -2127,6 +2129,7 @@
     },
     {
       "name": "upgrade_source",
+      "access_class": "keys",
       "default": "https://getjoinery.com",
       "group": "upgrade",
       "label": "Upgrade source",
@@ -2948,6 +2951,7 @@
     },
     {
       "name": "enable_csp",
+      "access_class": "keys",
       "clearsPages": ["/"],
       "default": "1",
       "group": "protocol",
@@ -2957,6 +2961,7 @@
     },
     {
       "name": "csp_strict_scripts",
+      "access_class": "keys",
       "clearsPages": ["/"],
       "default": "enforce",
       "group": "protocol",
@@ -2971,6 +2976,7 @@
     },
     {
       "name": "csp_form_hosts",
+      "access_class": "keys",
       "clearsPages": [
         "/"
       ],
@@ -2988,6 +2994,7 @@
     },
     {
       "name": "csp_report_only",
+      "access_class": "keys",
       "clearsPages": ["/"],
       "default": "0",
       "group": "protocol",

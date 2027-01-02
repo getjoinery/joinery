@@ -132,7 +132,7 @@ chk "plugin installers: alphap: ok" "$(echo "$out" | grep -c '^plugin installers
 chk "the WARNING line for a failure" "$(echo "$out" | grep -c '^plugin installers: WARNING - failp installer failed')" "1"
 chk "the installer's own output still reaches stdout, before its ok line" \
     "$(echo "$out" | grep -n -e '^ran-alphap$' -e '^plugin installers: alphap: ok$' | cut -d: -f2- | tr '\n' '|')" "ran-alphap|plugin installers: alphap: ok|"
-chk "a refusal's line is unchanged" "$(echo "$out" | grep -c '^plugin installers: unsigp: not a package we built - host installer skipped')" "1"
+chk "a refusal's line is unchanged" "$(echo "$out" | grep -c '^plugin installers: unsigp: not the copy this site.s release holds - host installer skipped')" "1"
 
 echo "== a failing installer =="
 chk "its request exits 1" "$(exitcode failed "$N-a0000002")" "1"
@@ -147,7 +147,7 @@ chk "untrusted: and in the transcript" "$(transcript "$N-a0000004" | grep -c 'in
 chk "untrusted: the record" "$(php -r 'echo json_decode(file_get_contents($argv[1]),true)["outcome"];' "$T/cache/plugin_installers/untrustp.json" 2>/dev/null)" "refused-untrusted"
 chk "unsigned: exit 2" "$(exitcode failed "$N-a0000005")" "2"
 chk "unsigned: the reason is in the log and the transcript" \
-    "$(grep -c 'not a package we built' "$T/logs/plugin_installers/unsigp.log" 2>/dev/null)|$(transcript "$N-a0000005" | grep -c 'not a package we built')" "1|1"
+    "$(grep -c 'not the copy this site.s release holds' "$T/logs/plugin_installers/unsigp.log" 2>/dev/null)|$(transcript "$N-a0000005" | grep -c 'not the copy this site.s release holds')" "1|1"
 chk "unsigned: the record" "$(php -r 'echo json_decode(file_get_contents($argv[1]),true)["outcome"];' "$T/cache/plugin_installers/unsigp.json" 2>/dev/null)" "refused-unsigned"
 chk "neither refused installer ran" "$(echo "$out" | grep -c -e '^ran-untrustp$' -e '^ran-unsigp$')" "0"
 
@@ -232,7 +232,8 @@ for _ in $(seq 100); do [ -s "$T/slow.pid" ] && break; sleep 0.1; done
 kill "$run"; wait "$run" 2>/dev/null
 chk "a run killed half way leaves it with the installer that goes on" "$(alive "$T/slow.pid")|$(lock)" "running|held"
 kill "$(cat "$T/slow.pid")"
-for _ in $(seq 50); do [ "$(lock)" = free ] && break; sleep 0.1; done
+# The lock goes a moment before the program does: wait for both.
+for _ in $(seq 50); do [ "$(alive "$T/slow.pid")|$(lock)" = "gone|free" ] && break; sleep 0.1; done
 chk "and it is free when that one ends" "$(alive "$T/slow.pid")|$(lock)" "gone|free"
 
 echo

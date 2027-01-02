@@ -816,6 +816,14 @@ What this rules out in practice:
 a caller that tries finds out at the door rather than half way through an
 extraction.
 
+#### A package from another release
+
+An older package installs, and a plugin of it works on the site. Root runs no
+file of it: a plugin's host installer runs only out of the copy the site's own
+release holds, since an earlier copy is signed too, with whatever was closed in
+it since. The install's transcript and the replace panel say so
+(`PackageInstallPage::serverPart()`).
+
 #### A package from a newer release
 
 An upgrade source offers the plugins and themes of its own release, so a site
@@ -881,7 +889,9 @@ server user, never root; the row records `plg_trust = 'unsigned'` (`thm_trust`
 for a theme) and the page shows an **Unsigned** badge until a copy Joinery
 signed is on disk again; every superadmin is emailed with the name, version, who approved it,
 when and from where; the event log has an `unsigned_package_installed` row;
-and the plugin's `host_installer` is never run. The health panel lists every
+and root never runs a file of it, its `host_installer` included
+([Deploy and Upgrade](deploy_and_upgrade.md#root-runs-a-plugins-file-only-out-of-the-releases-own-copy)).
+The health panel lists every
 unsigned plugin and theme present.
 
 A plugin or theme put into the site's files by hand reaches the registry
@@ -2449,7 +2459,7 @@ The CLI equivalent is `php utils/check_provisioning.php`, which prints the same 
 
 ### Host setup: the last install run, and Run setup again
 
-Every run of a plugin's `host_installer` leaves a record, however it was started (the converger's pass, `--only-plugin`, a managed node's job, or the button): `/var/lib/joinery/sites/{site}/plugin_installers/<plugin>.json` holds `{plugin, installer, started_at, finished_at, outcome, exit_code, release}` and `/var/lib/joinery/sites/{site}/plugin_installer_logs/<plugin>.log` the run's full output, written by root in its own directory and readable by the web user through the group (`RootState::pluginRecordDir()`, `pluginLogDir()`). `outcome` is `ok`, `failed`, `refused-untrusted` (root did not put the installer there, or it is writable by others), `refused-unsigned` (not a package we built) or `missing`; a refusal's one-line reason is the log. `PluginInstallerStatus::forPlugin($name)` reads a record and the last 20 lines of its log, and `statusLine()` renders it.
+Every run of a plugin's `host_installer` leaves a record, however it was started (the converger's pass, `--only-plugin`, a managed node's job, or the button): `/var/lib/joinery/sites/{site}/plugin_installers/<plugin>.json` holds `{plugin, installer, started_at, finished_at, outcome, exit_code, release}` and `/var/lib/joinery/sites/{site}/plugin_installer_logs/<plugin>.log` the run's full output, written by root in its own directory and readable by the web user through the group (`RootState::pluginRecordDir()`, `pluginLogDir()`). `outcome` is `ok`, `failed`, `refused-untrusted` (root did not put the installer there, or it is writable by others), `refused-unsigned` (not the copy this site's release holds) or `missing`; a refusal's one-line reason is the log. `PluginInstallerStatus::forPlugin($name)` reads a record and the last 20 lines of its log, and `statusLine()` renders it.
 
 On the Plugins page every active plugin with a `host_installer` shows one line — `Host setup: installed 2026-10-11 14:02 UTC (release 0.8.484)`, `Host setup: failed …` with the last lines of its output, or `Host setup: not run yet` with what happens next (the server runs it shortly, or why it cannot) — and, for a superadmin, **Run setup again**. The button calls the `plugin_installer_run` API action, which queues a `run_plugin_installer` root request (`{plugin}`); the root-request panel shows it until it finishes, then the installer's output. A second press while one is queued or running returns the same request. The host converger carries the request out in its own request loop: a queued request starts a full converge, whose plugin pass has already run every active installer, so the request copies that run's record and log rather than installing a second time. It exits 0 when the installer succeeded, 1 when it failed, and 2 when nothing ran (a plugin that is not active, declares no installer, or was refused).
 

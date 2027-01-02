@@ -20,6 +20,11 @@
  * (newerThanSite()): a plugin or theme from a newer release is refused before
  * anything is replaced, for it may need what this site's core does not have.
  *
+ * And it says whether a verified package is the very copy a release holds
+ * (notInRelease()): root starts a file of a plugin only when it is the copy
+ * the site's own release holds, and an upgrade takes no other.
+ *
+ * @version 1.5 - standing() and notInRelease(): a package held against the release's own list
  * @version 1.4 - read() returns the plugins and themes the release holds, each with the hash the statement records
  *                for its manifest (specs/republish_checks_packages_first.md D2)
  * @version 1.3 - newerThan() and newerThanSite(): the release a verified package was published with, against the site's
@@ -174,6 +179,54 @@ class ReleaseProvenance {
 			return "This $type is from release $theirs, and the release this site runs could not be read. Update the site first, then install it.";
 		}
 		return "This $type is from release $theirs and this site runs $site. Update the site first, then install it.";
+	}
+
+	/**
+	 * Is the package in $package_dir the copy the release in $core_dir holds?
+	 * 'same', 'other' (the release holds another copy under this name),
+	 * 'unnamed' (it holds none), 'no list' (the core carries no statement to
+	 * ask: a release from before logging, or a developer's own tree), or
+	 * 'unreadable' (it carries one that cannot be read, which is no yes).
+	 *
+	 * By the hash the statement records for the package's listing, which
+	 * stays the same from one release to the next while the package does.
+	 * Never by the package's version number, which its maker may lower.
+	 * It compares the listing and not the files: ask only of a directory
+	 * PackageSignature::verify() has just called `signed`. Before root starts
+	 * a file of it, that is verify() with `fresh`: without it a file on a path
+	 * no listing names (a folder called cache) is passed over, and the class
+	 * loader takes classes from there. $core_dir is a public_html whose files
+	 * came in verified.
+	 *
+	 * @param string $type 'plugin' or 'theme'
+	 */
+	public static function standing(string $package_dir, string $type, string $core_dir): string {
+		$release = self::running($core_dir);
+		if (!is_array($release['packages'] ?? null)) {
+			$statement = rtrim($core_dir, '/') . '/' . PackageSignature::STATEMENT_NAME;
+			return file_exists($statement) || is_link($statement) ? 'unreadable' : 'no list';
+		}
+		$named = $release['packages'][$type][basename($package_dir)] ?? null;
+		if ($named === null) {
+			return 'unnamed';
+		}
+		$body = @file_get_contents(rtrim($package_dir, '/') . '/' . PackageSignature::MANIFEST_NAME);
+		return is_string($body) && $named !== '' && hash_equals($named, PackageSignature::statementSubject($body)) ? 'same' : 'other';
+	}
+
+	/** standing() as the sentence a person reads, or '' where the package is the release's own copy or there is no list. */
+	public static function notInRelease(string $package_dir, string $type, string $core_dir): string {
+		$standing = self::standing($package_dir, $type, $core_dir);
+		if ($standing === 'same' || $standing === 'no list') {
+			return '';
+		}
+		if ($standing === 'unreadable') {
+			return 'the list of what the release holds (' . PackageSignature::STATEMENT_NAME . ') could not be read';
+		}
+		$version = (string)(self::running($core_dir)['version'] ?? '');
+		return $standing === 'other'
+			? "this $type is another copy than the one release $version holds"
+			: "release $version holds no $type of this name";
 	}
 
 	private static function isVersion(string $version): bool {

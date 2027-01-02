@@ -24,6 +24,7 @@
  * Exit 0 = done. Anything else is recorded against the request and shown to
  * whoever submitted it.
  *
+ * @version 1.21 - publish_upgrade starts the publisher only from the copy of the server manager this site's release holds
  * @version 1.20 - set_receives_upgrades refuses to write a fork mark where a fork may not be made
  *                 (AbstractExtensionManager::forkRefusal, specs/republish_checks_packages_first.md D5)
  * @version 1.19 - set_receives_upgrades says what a fork started from (ForkRecord, fork_record.md D7)
@@ -202,6 +203,18 @@ switch ($kind) {
 		if (!DeploymentHelper::isUpgradeServer() || !is_file($publisher)) {
 			fwrite(STDERR, "root_request: publish_upgrade refused: this site does not publish releases\n");
 			exit(2);
+		}
+		// The publisher is a plugin's file, run here as root: only out of the
+		// copy this site's release holds, as a plugin's host installer is
+		// (_plugin_installers_start.sh, plugin_package_verified).
+		if (!PackageSignature::publisherBox()) {
+			$folder = dirname($publisher, 2);
+			$verdict = PackageSignature::verify($folder, null, array('fresh' => true));
+			$why = $verdict->signed() ? ReleaseProvenance::notInRelease($folder, 'plugin', PathHelper::getRootDir()) : $verdict->line();
+			if ($why !== '') {
+				fwrite(STDERR, "root_request: publish_upgrade refused: the Server Manager plugin is not the copy this site's release holds, so this server does not run its publisher (" . $why . ")\n");
+				exit(2);
+			}
 		}
 		$notes = isset($args['notes']) && is_string($args['notes']) ? trim($args['notes']) : '';
 		if ($notes === '' || strlen($notes) > 4000 || !mb_check_encoding($notes, 'UTF-8')) {
