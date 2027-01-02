@@ -14,6 +14,8 @@
  *
  * Run: php tests/run.php --only=plugins/server_manager/tests/package_fix_auto_test.php
  *
+ * @version 1.13 - a new fix and an earlier one that cannot go into one build: it stops, asks, and takes only that answer;
+ *                 a built fix is built while the build on offer names it
  * @version 1.12 - withdrawing a build goes back to the one before it, its line and its recipe
  * @version 1.11 - only entries of the watch that name a package of ours and a CVE are worked on
  * @version 1.10 - named test sites: who holds the soak, who is left out, and the set issued again when the names change
@@ -827,6 +829,311 @@ $person = $rolled;
 $person['automatic'] = array();
 $r = PackageFixAuto::run($opts(array('now' => $now, 'state' => $person, 'watch_state' => $caught, 'tree_lines' => array('php8.5' => $built), 'build' => $no_build)));
 check($issued === array() && !isset($r['state']['retired']['php8.5']), 'a person\'s recipe is never retired by the run', $r['message']);
+
+section('A new fix and an earlier one cannot go into one build: it stops, and asks');
+
+// The real writer under the runner: our build on Ubuntu's 1.6 closes $A; Ubuntu's 1.7 moved the
+// code beside it, so its patch no longer fits; then $B comes, whose patch does.
+$A = 'CVE-2026-115560';
+$B = 'CVE-2026-118888';
+$wj = harness_scratch_dir('package_fix_keep');
+$wj_diff = function (string $rel, string $old, string $new) use ($wj) {
+	file_put_contents($wj . '/old', $old); file_put_contents($wj . '/new', $new);
+	$o = array();
+	exec('diff -u --label ' . ($old === '' ? '/dev/null' : 'a/' . $rel) . ' --label b/' . $rel . ' ' . escapeshellarg($wj . '/old') . ' ' . escapeshellarg($wj . '/new'), $o);
+	return implode("\n", $o) . "\n";
+};
+$a_c = "line1\nline2\nline3\nline4\nline5\n";
+$wj_tree = function (string $name, string $text) use ($wj) {
+	mkdir($wj . '/' . $name . '/src', 0700, true); mkdir($wj . '/' . $name . '/debian', 0700, true);
+	file_put_contents($wj . '/' . $name . '/src/a.c', $text);
+	file_put_contents($wj . '/' . $name . '/debian/control', "Source: php8.5\n\nPackage: php8.5-common\n");
+	return $wj . '/' . $name;
+};
+$trees = array('8.5.4-0ubuntu1.6' => $wj_tree('t6', $a_c), '8.5.4-0ubuntu1.7' => $wj_tree('t7', str_replace('line3', 'line3 moved', $a_c)));
+mkdir($wj . '/fixes', 0700);
+file_put_contents($wj . '/fixes/UPSTREAMS', "source=php8.5 git=https://github.com/php/php-src.git tag=php-{v} line=2 ids=GHSA release_url= sig_url=\n");
+$wj_commit = function (string $c, string $diff) { return array('sha' => str_repeat($c, 40), 'url' => 'https://github.com/php/php-src/commit/' . str_repeat($c, 40), 'subject' => 'Fix ' . $c, 'patch' => $diff); };
+$wj_found = array(
+	$A => array($wj_commit('a', $wj_diff('src/a.c', $a_c, str_replace('line2', 'line2 fixed', $a_c)))),
+	$B => array($wj_commit('b', $wj_diff('src/b.c', '', "int b = 1;\n"))),
+);
+$base_now = '8.5.4-0ubuntu1.6';
+$keeps = array();
+$wj_write = function ($source, $want, $keep) use ($wj, &$trees, &$wj_found, &$base_now, &$keeps) {
+	$keeps[] = $keep;
+	return PackageFixRecipeWriter::write($source, $want, $keep + array('ubuntu_version' => $base_now, 'auto_dir' => $wj . '/auto', 'fixes_dir' => $wj . '/fixes',
+		'source_dir' => $wj . '/source', 'date' => '2026-11-22',
+		'provider' => function ($s, $v) use (&$trees) { return array('dsc_sha256' => hash('sha256', $v), 'tree' => $trees[$v]); },
+		'finder' => function ($s, $cve, $ctx) use (&$wj_found) {
+			return isset($wj_found[$cve]) ? array('commits' => $wj_found[$cve], 'reason' => '', 'fixed_version' => '8.5.13')
+				: array('commits' => array(), 'reason' => 'no upstream commit names ' . $cve, 'fixed_version' => '');
+		}));
+};
+$builds = 0;
+$wj_fail = false;
+// What a build makes is the recipe's: its version, and the holes it names.
+$wj_build = function ($source) use ($wj, $line, &$builds, &$wj_fail) {
+	$builds++;
+	if ($wj_fail) { throw new Exception('the build exited 1'); }
+	preg_match('/^cves=(.*)$/m', (string)file_get_contents($wj . '/auto/php8.5/RECIPE'), $m);
+	return array('cves' => $m[1]) + $line(PackageFixRecipeWriter::versionIn($wj . '/auto/php8.5'));
+};
+$asks = function (array $cves, array $watch_more = array()) use ($watch) {
+	$w = $watch_more + $watch;
+	$one = $w['sources']['php8.5']['unfixed']['CVE-2026-115560'];
+	$w['sources']['php8.5']['unfixed'] = array();
+	foreach ($cves as $c) { $w['sources']['php8.5']['unfixed'][$c] = $one; }
+	return $w;
+};
+$wj_run = function (int $at, array $state, array $cves, array $more = array()) use ($opts, $asks, $wj, $wj_write, $wj_build) {
+	return PackageFixAuto::run($opts($more + array('now' => $at, 'state' => $state, 'watch_state' => $asks($cves), 'auto_dir' => $wj . '/auto', 'write' => $wj_write, 'build' => $wj_build,
+		// No server here takes a build, and none is waited for.
+		'soak_hours' => 10000)));
+};
+$wj_recipe = function () use ($wj) { return (string)file_get_contents($wj . '/auto/php8.5/RECIPE'); };
+
+$sent = array(); $issued = array(); $channel = array(); $nodes = array();
+$day0 = $now;
+$r = $wj_run($day0, array(), array($A));
+$v1 = '8.5.4-0ubuntu1.6+joinery1';
+check(($r['state']['automatic']['php8.5']['version'] ?? '') === $v1 && ($r['state']['attempts']['php8.5 ' . $A]['version'] ?? '') === $v1,
+	'the first fix is built, and the record says in which build', json_encode($r['state']['attempts'] ?? null));
+// Ubuntu puts out 1.7; the finder no longer finds $A's commit; $B comes.
+$base_now = '8.5.4-0ubuntu1.7';
+$wj_kept = $wj_found[$A];
+unset($wj_found[$A]);
+$sent = array(); $n_issued = count($issued); $recipe_before = $wj_recipe();
+$r = $wj_run($day0 + 86400, $r['state'], array($B));
+$st = $r['state'];
+check($builds === 1 && count($issued) === $n_issued && $wj_recipe() === $recipe_before && ($st['automatic']['php8.5']['version'] ?? '') === $v1,
+	'nothing is built and nothing is issued: every server keeps the build that closes the first', json_encode(array($builds, count($issued), $st['automatic'] ?? null)));
+check(end($keeps)['held'] === array($A) && end($keeps)['without'] === array(), 'the writer is told which holes the build on offer closes', json_encode(end($keeps)['held']));
+check(($st['would_lose']['php8.5']['lost'] ?? null) === array($A => 'no upstream commit names ' . $A) && ($st['would_lose']['php8.5']['new'] ?? null) === array($B),
+	'the record holds the question: which would open, which would close', json_encode($st['would_lose'] ?? null));
+check(($st['attempts']['php8.5 ' . $B]['status'] ?? '') === 'needs_person' && $st['attempts']['php8.5 ' . $B]['step'] === PackageFixAuto::STEP_KEEPING
+	&& ($st['attempts']['php8.5 ' . $A]['status'] ?? '') === 'built', 'the new fix waits for a person; the earlier one stands', json_encode($st['attempts']));
+$body = (string)($sent[0][1]['body'] ?? '');
+check(count($sent) === 1 && $sent[0][1]['kind'] === 'needs_person' && strpos($body, 'every server keeps the build it has, with ' . $A . ' closed and ' . $B . ' open') !== false
+	&& strpos($body, '"Build it without the fix for ' . $A . '" closes ' . $B . ' and opens ' . $A) !== false && strpos($body, 'keeps Ubuntu\'s') === false,
+	'one email: what each server has, and what the choice is', $body);
+check(PackageFixAuto::plainReason(PackageFixAuto::STEP_KEEPING, $st['attempts']['php8.5 ' . $B]['reason']) === 'this fix and one in the build the servers have could not go into one build',
+	'the page\'s plain words for it');
+$question = PackageFixAuto::openQuestion($st, 'php8.5');
+$press = PackageFixAuto::withoutRequest($question);
+check($press === 'without ' . $A . ' for ' . $B && PackageFixAuto::openQuestion($st, 'openssl') === array() && PackageFixAuto::withoutRequest(array()) === '', 'what the button asks for spells both out', $press);
+
+$r = $wj_run($day0 + 2 * 86400, $st, array($B));
+check($builds === 1 && count($sent) === 1 && ($r['state']['would_lose']['php8.5']['new'] ?? null) === array($B), 'looked at again the next day: still asked, told once', json_encode(array_column(array_column($sent, 1), 'title')));
+$st = $r['state'];
+// Only for the question that stands.
+foreach (array('without ' . $B . ' for ' . $A => 'the other way about', 'without ' . $A . ' CVE-2026-1 for ' . $B => 'one hole more', 'without ' . $A => 'half of it', 'without ' => 'nothing') as $asked_for => $what) {
+	$r = $wj_run($day0 + 2 * 86400 + 600, $st, array($B), array('retry_requests' => array('php8.5' => $asked_for)));
+	check($builds === 1 && strpos($r['message'], 'ignored a build of php8.5 without an earlier fix') !== false && empty($r['state']['would_lose']['php8.5']['agreed']), 'a request for ' . $what . ' is ignored', $r['message']);
+}
+$r = $wj_run($day0 + 2 * 86400 + 600, array('would_lose' => array()) + $st, array($B), array('retry_requests' => array('php8.5' => $press)));
+check($builds === 1 && strpos($r['message'], 'ignored') !== false, 'and so is one where nothing was asked', $r['message']);
+// A plain Try again asks again, and answers nothing.
+$r = $wj_run($day0 + 2 * 86400 + 600, $st, array($B), array('retry_requests' => array('php8.5' => PackageFixAuto::RETRY_STOPPED)));
+check($builds === 1 && ($r['state']['would_lose']['php8.5']['new'] ?? null) === array($B) && empty($r['state']['would_lose']['php8.5']['agreed']), 'a plain Try again looks again, and asks again', $r['message']);
+
+// Yes, and the build fails: the yes stands for the next try.
+$wj_fail = true;
+$sent = array();
+$r = $wj_run($day0 + 2 * 86400 + 1200, $st, array($B), array('retry_requests' => array('php8.5' => $press)));
+check($builds === 2 && !empty($r['state']['would_lose']['php8.5']['agreed']) && PackageFixAuto::openQuestion($r['state'], 'php8.5') === array() && $wj_recipe() === $recipe_before
+	&& ($r['state']['automatic']['php8.5']['version'] ?? '') === $v1, 'pressed: it is built; that build fails: the earlier one stands, and it is not asked twice', $r['message']);
+$wj_fail = false;
+$later = $wj_run($day0 + 3 * 86400, $r['state'], array($B));
+check($builds === 3 && ($later['state']['automatic']['php8.5']['cves'] ?? '') === $B, 'the next day it is built with that yes', $later['message']);
+// The yes was for this hole: once it is no longer asked for, the next one is a new question.
+$wj_found['CVE-2026-119999'] = array($wj_commit('c', $wj_diff('src/c.c', '', "int c = 1;\n")));
+// Back to where the build that closes the first stands.
+exec('rm -rf ' . escapeshellarg($wj . '/auto/php8.5') . ' && cp -a ' . escapeshellarg($wj . '/auto/.kept/php8.5/' . $v1) . ' ' . escapeshellarg($wj . '/auto/php8.5'));
+$other = $wj_run($day0 + 3 * 86400, $r['state'], array('CVE-2026-119999'));
+check($builds === 3 && ($other['state']['would_lose']['php8.5']['new'] ?? null) === array('CVE-2026-119999') && empty($other['state']['would_lose']['php8.5']['agreed']),
+	'a yes for one new fix is no yes for the next', json_encode($other['state']['would_lose'] ?? null));
+
+// Yes, and it is built.
+$sent = array(); $n_issued = count($issued);
+$r = $wj_run($day0 + 2 * 86400 + 1200, $st, array($B), array('retry_requests' => array('php8.5' => $press)));
+$v2k = '8.5.4-0ubuntu1.7+joinery2';
+check($builds === 4 && ($r['state']['automatic']['php8.5']['version'] ?? '') === $v2k && $r['state']['automatic']['php8.5']['cves'] === $B && !isset($r['state']['would_lose']['php8.5'])
+	&& count($issued) === $n_issued + 1 && end($issued)['wide'] === false, 'pressed: built without the earlier fix, to the test servers first, and the question is over', json_encode($r['state']['automatic'] ?? null));
+check(strpos((string)($sent[0][1]['body'] ?? ''), 'Built without the fix for ' . $A . ', as chosen on the Fleet Security page') !== false && strpos($r['message'], 'without the fix for ' . $A) !== false,
+	'the email says what it lacks', (string)($sent[0][1]['body'] ?? ''));
+// From now on the first is not built: the watch asks for it again, and it is tried again.
+$st = $r['state'];
+$sent = array();
+$r = $wj_run($day0 + 3 * 86400, $st, array($A));
+check($builds === 4 && ($r['state']['attempts']['php8.5 ' . $A]['status'] ?? '') === 'needs_person' && count($sent) === 1 && ($r['state']['automatic']['php8.5']['cves'] ?? '') === $B,
+	'a fix the build on offer no longer names is not counted as built: it is tried again, and a person told', json_encode($r['state']['attempts']));
+$wj_found[$A] = array($wj_commit('a', $wj_diff('src/a.c', str_replace('line3', 'line3 moved', $a_c), str_replace(array('line2', 'line3'), array('line2 fixed', 'line3 moved'), $a_c))));
+$r = $wj_run($day0 + 4 * 86400, $r['state'], array($A));
+check($builds === 5 && ($r['state']['automatic']['php8.5']['cves'] ?? '') === $B . ' ' . $A, 'once its patch is found the next build has both', json_encode($r['state']['automatic'] ?? null));
+$wj_found[$A] = $wj_kept;
+
+// Two new fixes come, and one of them can be carried by nothing: it is no part of the question.
+$standing_again = function () use ($wj, $v1, $line, $A) {
+	exec('rm -rf ' . escapeshellarg($wj . '/auto'));
+	mkdir($wj . '/auto/php8.5/patches', 0700, true);
+	file_put_contents($wj . '/auto/php8.5/RECIPE', "state=active\nubuntu_source=php8.5 8.5.4-0ubuntu1.6\ndsc_sha256=" . hash('sha256', 'x') . "\nrevision=1\ncves={$A}\nchangelog_from=php8.5-common\ndate=2026-11-22\ntest=default\nmade_by=automatic\n");
+	return array('automatic' => array('php8.5' => array('cves' => $A) + $line($v1)), 'wide_lines' => array('php8.5' => array('cves' => $A) + $line($v1)),
+		'attempts' => array('php8.5 ' . $A => array('status' => 'built', 'version' => $v1, 'inputs' => 'then')));
+};
+unset($wj_found[$A]);
+$D = 'CVE-2026-117777';
+$sent = array(); $channel = array(); $n_builds = $builds;
+$r = $wj_run($day0, $standing_again(), array($B, $D));
+$body = (string)($sent[0][1]['body'] ?? '');
+check($builds === $n_builds && $r['state']['would_lose']['php8.5']['new'] === array($B) && $r['state']['attempts']['php8.5 ' . $D]['step'] === 'finding the fix'
+	&& strpos($body, 'In neither: ' . $D . '.') !== false, 'a second new fix that no build can carry is told apart, with its own reason', json_encode($r['state']['attempts']) . $body);
+
+// The new fix is in Ubuntu's own new build, and the earlier one's patch still fits it.
+$wj_found[$A] = $wj_found['CVE-2026-119999'];
+$sent = array(); $channel = array();
+$in_next = function ($source, $want, $keep) use ($wj_write, $B) {
+	$w = call_user_func($wj_write, $source, array_diff_key($want, array($B => 1)), $keep);
+	return array('in_ubuntu' => array($B => 'already carries it (abc Fix)')) + $w;
+};
+$r = $wj_run($day0, $standing_again(), array($B), array('write' => $in_next));
+$body = (string)($sent[0][1]['body'] ?? '');
+check($builds === $n_builds + 1 && ($r['state']['attempts']['php8.5 ' . $B]['status'] ?? '') === 'in_ubuntu' && ($r['state']['automatic']['php8.5']['version'] ?? '') === $v2k
+	&& strpos($body, 'our build was made again on Ubuntu\'s newer one') !== false && strpos($body, 'already has the fix for ' . $B) !== false, 'the new fix is in Ubuntu\'s new build: ours is made again on it, and the email says so', json_encode($r['message']) . $body);
+// That build fails: the servers stay on our older one, so the new hole is open on them, and a person hears why.
+$wj_fail = true;
+$sent = array(); $channel = array();
+$on_old = array('write' => $in_next, 'watch_state' => $asks(array($B), array('nodes' => array(array('name' => 'one', 'reported_at' => $day0, 'fixes' => array(array('source' => 'php8.5', 'installed' => $v1, 'handed_back' => null)))))));
+$r = $wj_run($day0, $standing_again(), array(), $on_old);
+$body = (string)($sent[0][1]['body'] ?? '');
+check(count($sent) === 1 && $sent[0][1]['kind'] === 'needs_person' && $r['state']['automatic']['php8.5']['version'] === $v1 && $r['state']['attempts']['php8.5 ' . $B]['status'] === 'needs_person'
+	&& $r['state']['attempts']['php8.5 ' . $B]['reason'] === 'the build exited 1', 'ours could not be made again on it: told as a failed build, and the page has the reason', json_encode($r['state']['attempts']) . $body);
+check(strpos($body, 'Not done: the build or the package\'s own tests failed.') !== false && strpos($body, 'every server keeps the PHP 8.5 it has, which still has this hole.') !== false
+	&& strpos($body, 'Ubuntu\'s newer PHP 8.5 already has the fix for ' . $B . '. The servers stay on our build') !== false && strpos($body, 'whenever Ubuntu ships one') === false
+	&& strpos($body, '"build the package fix for php8.5, ' . $A . '"') !== false, 'the email says what Ubuntu has, why the servers do not, and what to have built', $body);
+$n_builds = $builds;
+$r = $wj_run($day0 + 600, $r['state'], array(), $on_old);
+check($builds === $n_builds && count($sent) === 1, 'not built again on the next run, and told once', json_encode(array_column(array_column($sent, 1), 'title')));
+$sent = array(); $channel = array();
+$r = $wj_run($day0, $standing_again(), array($B, $D), array('write' => function ($source, $want, $keep) use ($in_next, $D) {
+	$w = call_user_func($in_next, $source, array_diff_key($want, array($D => 1)), $keep);
+	$w['carried'][] = $D;
+	return $w;
+}));
+$body = (string)($sent[0][1]['body'] ?? '');
+check(count($sent) === 1 && strpos($body, 'Ubuntu\'s own update fixes ' . $D . ' whenever Ubuntu ships one.') !== false && strpos($body, '"build the package fix for php8.5, ' . $A . ' ' . $D . '"') !== false,
+	'with one Ubuntu has not fixed beside it: each told for what it is', $body);
+// What the build on offer closes is not open on any server, whatever came of the next one (asked for where the record of its attempt is lost).
+$r = $wj_run($day0, array('attempts' => array()) + $standing_again(), array($A, $B), array('write' => function ($source, $want, $keep) use ($in_next, $A) {
+	$w = call_user_func($in_next, $source, $want, $keep);
+	$w['in_ubuntu'][$A] = 'already carries it (x)';
+	return $w;
+}));
+check($r['state']['attempts']['php8.5 ' . $A]['status'] === 'in_ubuntu' && $r['state']['attempts']['php8.5 ' . $B]['status'] === 'needs_person', 'one the build on offer closes needs nobody', json_encode($r['state']['attempts']));
+// Nothing was built because that would open the earlier one: the question is of the new one Ubuntu has not, and the other is told for what it is.
+$r = $wj_run($day0, $standing_again(), array($B, $D), array('write' => function () use ($A, $B, $D) {
+	return array('status' => 'would_lose', 'carried' => array($D), 'lost' => array($A => 'no upstream commit names it'), 'in_ubuntu' => array($B => 'already carries it (x)'));
+}));
+check($r['state']['attempts']['php8.5 ' . $B]['status'] === 'in_ubuntu' && $r['state']['would_lose']['php8.5']['new'] === array($D), 'a question asks nothing of one Ubuntu has', json_encode(array($r['state']['attempts'], $r['state']['would_lose'])));
+// No build of ours on offer: the servers take Ubuntu's, which closes it.
+$r = $wj_run($day0, array(), array($B, $D), array('write' => function () use ($wj, $B, $D) {
+	return array('status' => 'written', 'dir' => $wj . '/auto/php8.5', 'carried' => array($D), 'in_ubuntu' => array($B => 'already carries it (x)'));
+}));
+check($r['state']['attempts']['php8.5 ' . $B]['status'] === 'in_ubuntu' && $r['state']['attempts']['php8.5 ' . $D]['status'] === 'needs_person', 'nor one Ubuntu closes where no build of ours stands in between', json_encode($r['state']['attempts']));
+$wj_fail = false;
+$wj_found[$A] = $wj_kept;
+
+// Yes for B; its build fails, and the next day B's commit cannot be read while another new fix is there.
+unset($wj_found[$A]);
+$M = 'CVE-2026-119999';
+$sent = array(); $channel = array();
+$r = $wj_run($day0, $standing_again(), array($B));
+$wj_fail = true;
+$r = $wj_run($day0 + 600, $r['state'], array($B), array('retry_requests' => array('php8.5' => $press)));
+$wj_fail = false;
+$wj_b = $wj_found[$B]; unset($wj_found[$B]);
+$n_builds = $builds;
+$r = $wj_run($day0 + 86400, $r['state'], array($B, $M));
+check(end($keeps)['without'] === array($A) && end($keeps)['for'] === array($B), 'the writer is told for which new fix the yes was', json_encode(array_diff_key(end($keeps), array('watch_state' => 1))));
+check($builds === $n_builds && $r['state']['automatic']['php8.5']['cves'] === $A && $r['state']['would_lose']['php8.5']['new'] === array($M) && empty($r['state']['would_lose']['php8.5']['agreed'])
+	&& $r['state']['attempts']['php8.5 ' . $B]['step'] === 'finding the fix', 'a yes for one new fix opens nothing for another: that is a question of its own', json_encode(array($r['message'], $r['state']['would_lose'] ?? null)));
+$wj_found[$B] = $wj_b;
+
+// Ubuntu's new build closes the first itself, and its tracker shows it open for days more.
+$t8 = $wj_tree('t8', str_replace('line2', 'line2 fixed', $a_c));
+file_put_contents($t8 . '/debian/changelog', "php8.5 (8.5.4-0ubuntu1.8) x; urgency=medium\n\n  * SECURITY UPDATE: {$A}\n\nphp8.5 (8.5.4-0ubuntu1.6) x; urgency=medium\n\n  * older\n");
+$trees['8.5.4-0ubuntu1.8'] = $t8;
+$base_now = '8.5.4-0ubuntu1.8';
+$wj_found[$A] = $wj_kept;
+$st = $standing_again();
+file_put_contents($wj . '/auto/php8.5/patches/0001-' . $A . '.patch', 'Origin: ' . $wj_kept[0]['url'] . "\n\n" . $wj_kept[0]['patch']);
+$read = array();
+$recorded = array('fingerprints' => function ($l) use (&$read, $A) { $read[] = $l['version']; return array(array('0001-' . $A . '.patch', "line1\036line2 fixed\036line3")); });
+$sent = array(); $channel = array(); $n_builds = $builds;
+// The watch knows our build closes the first: it does not ask for it, though Ubuntu's tracker has it open.
+$covered = array('recipes' => array('php8.5' => array('version' => $v1, 'ubuntu_base' => '8.5.4-0ubuntu1.6', 'cves' => array($A => array('status' => 'needed', 'version' => '')))));
+$first_day = array('watch_state' => $asks(array($A, $B), $covered)) + $recorded;
+$r = $wj_run($day0, $st, array(), $first_day);
+$v8 = '8.5.4-0ubuntu1.8+joinery2';
+check($r['state']['automatic']['php8.5']['version'] === $v8 && $r['state']['automatic']['php8.5']['cves'] === $B && $read === array($v1) && $r['state']['settled'] === array('php8.5 ' . $A => array('on' => '8.5.4-0ubuntu1.8', 'code' => array("line1\036line2 fixed\036line3"))),
+	'Ubuntu\'s new build closes the earlier one, by what our build recorded of its patch: ours is made without it, and the record says since when', json_encode(array($r['message'], $r['state']['settled'] ?? null, $read)));
+$r = $wj_run($day0 + 300, $r['state'], array(), $first_day);
+check(isset($r['state']['settled']['php8.5 ' . $A]), 'kept while the watch does not ask for it yet', json_encode($r['state']['settled'] ?? null));
+// A server that keeps our new build for the second hole: Ubuntu's lacks that one.
+$on_ours = array('nodes' => array(array('name' => 'one', 'reported_at' => $day0 + 4 * 86400, 'fixes' => array(array('source' => 'php8.5', 'installed' => $v8, 'handed_back' => null, 'ubuntu_lacks' => $B)))));
+foreach (array(600 => 'on the next run', 86400 => 'the next day', 2 * 86400 => 'the day after') as $after => $when) {
+	$sent = array();
+	$r = $wj_run($day0 + $after, $r['state'], array($A), array('watch_state' => $asks(array($A), $on_ours)) + $recorded);
+	check($builds === $n_builds + 1 && $sent === array() && ($r['state']['attempts']['php8.5 ' . $A]['status'] ?? '') === 'in_ubuntu', $when . ' the watch still asks for it: nothing is built, no person is needed, nobody is told', json_encode(array($r['message'], $r['state']['attempts'])));
+}
+check(IncidentSourceFixAheadOfUbuntu::from_state($asks(array($A), $on_ours), $day0 + 2 * 86400, $r['state']['attempts'], array('last_run' => $day0 + 2 * 86400) + $r['state']) === null, 'nor is there an alarm');
+$unread = $asks(array()); $unread['sources']['php8.5']['error'] = 'Ubuntu\'s tracker could not be read';
+$still = $wj_run($day0 + 3 * 86400, $r['state'], array(), array('watch_state' => $unread));
+check(isset($still['state']['settled']['php8.5 ' . $A]), 'a tracker that could not be read takes nothing off the record');
+$r = $wj_run($day0 + 3 * 86400, $r['state'], array());
+check(!isset($r['state']['attempts']['php8.5 ' . $A]) && !isset($r['state']['settled']['php8.5 ' . $A]), 'Ubuntu\'s tracker no longer lists it: off the record, so a fix Ubuntu takes out again is looked for like any other');
+// What a build recorded is read by that build's own line, whichever of the sets holds it.
+$asked_of = array();
+$lines_of = array('automatic' => array('php8.5' => $line('1+joinery3')), 'wide_lines' => array('php8.5' => $line('1+joinery2')), 'before' => array('php8.5' => $line('1+joinery1')));
+PackageFixAuto::run($opts(array('now' => $day0, 'state' => $lines_of, 'watch_state' => $asks(array($B)), 'auto_dir' => $wj . '/auto_lines', 'tree_lines' => array('php8.5' => $line('1+joinery0')),
+	'fingerprints' => function ($l) { return array(array('p', $l['version'])); },
+	'write' => function ($source, $want, $keep) use (&$asked_of) {
+		foreach (array('1+joinery0', '1+joinery1', '1+joinery2', '1+joinery3', '1+joinery4') as $v) { $asked_of[$v] = $keep['fingerprints']($v)[0][1] ?? null; }
+		return array('status' => 'failed', 'failed' => array('x' => 'y'));
+	})));
+check($asked_of === array('1+joinery0' => '1+joinery0', '1+joinery1' => '1+joinery1', '1+joinery2' => '1+joinery2', '1+joinery3' => '1+joinery3', '1+joinery4' => null),
+	'what a build recorded is read by its own line, and nothing for a build no line names', json_encode($asked_of));
+$base_now = '8.5.4-0ubuntu1.7';
+unset($wj_found[$A]);
+
+section('A built fix is built while the build on offer names it');
+
+// A release brings a build of a person's without the fix, on the day ours was made.
+$st = $standing_again();
+$st['attempts']['php8.5 ' . $A]['inputs'] = PackageFixAuto::retryInputs('/nonexistent', 'php8.5', array(), array(array('cve' => $A, 'fixed_in' => '8.5.13')), $asks(array($A)), $day0);
+$persons = array('tree_lines' => array('php8.5' => array('cves' => $B) + $line('8.5.4-0ubuntu1.7+joinery9')));
+$wj_found[$A] = $wj_found[$M];
+$channel = array(); $n_builds = $builds;
+$low = array('build' => function ($source) use ($wj_build, $line, $A) { $wj_build($source); return array('cves' => $A) + $line('8.5.4-0ubuntu1.7+joinery2'); });
+$r = $wj_run($day0, $st, array($A), $persons + $low);
+check($builds === $n_builds + 1, 'one that has just left the set is tried at once, not the next day', $r['message']);
+$r = $wj_run($day0 + 600, $r['state'], array($A), $persons + $low);
+check($builds === $n_builds + 1, 'the set takes the person\'s higher build all the same: not built again every ten minutes', $r['message']);
+$r = $wj_run($day0 + 86400, $r['state'], array($A), $persons + $low);
+check($builds === $n_builds + 2, 'but daily', $r['message']);
+$wj_found[$A] = $wj_kept;
+
+$att = array('status' => 'built', 'version' => 'x+joinery1');
+$named = array('php8.5' => array('cves' => $A));
+check(PackageFixAuto::builtStanding($att, 'php8.5', $A, $named, array()) === 'offered' && PackageFixAuto::builtStanding($att, 'php8.5', $B, $named, array()) === 'lapsed'
+	&& PackageFixAuto::builtStanding($att, 'php8.5', $A, array(), array()) === 'lapsed', 'named by the line on offer, or not');
+check(PackageFixAuto::builtStanding($att, 'php8.5', $B, $named, array('withdrawn' => array('php8.5' => array('x+joinery1')))) === 'pulled'
+	&& PackageFixAuto::builtStanding($att, 'php8.5', $B, $named, array('withdrawn' => array('php8.5' => array('x+joinery2')))) === 'lapsed', 'its own build was withdrawn: a person\'s Try again, and nothing else');
+check(PackageFixAuto::builtStanding(array('status' => 'built'), 'php8.5', $B, $named, array('withdrawn' => array('php8.5' => array('x')))) === 'pulled'
+	&& PackageFixAuto::builtStanding(array('status' => 'needs_person'), 'php8.5', $B, $named, array()) === '' && PackageFixAuto::builtStanding(null, 'php8.5', $B, $named, array()) === '',
+	'a record that does not say which build: a withdrawal of the package counts');
+$g = IncidentSourceFixAheadOfUbuntu::runner_groups(array(array('source' => 'php8.5', 'cve' => $B)), array('php8.5 ' . $B => $att), array('automatic' => $named));
+check($g['untried'] === array('PHP 8.5' => array($B)) && $g['built'] === array(), 'the alarm counts such a one as still to be tried', json_encode($g));
 
 section('Only entries that name a package of ours and a CVE are worked on');
 

@@ -15,6 +15,7 @@
  *
  * Run: php tests/run.php --only=plugins/server_manager/tests/upstream_fix_watch_test.php
  *
+ * @version 1.6 - a hole a build of ours carried is asked for again, however old, when a later one lacks it
  * @version 1.5 - each failed fix is a part of the incident
  * @version 1.4 - the incident says what the runner does about each fix, and is a warning when nothing needs anyone (B9)
  * @version 1.3 - a package no longer watched leaves the stored state
@@ -339,6 +340,18 @@ $state = $look();
 check(count(UpstreamFixWatch::conclusions($state, $now)['build']) === 1, 'day 29: raised');
 $state = $look(array(), array(), $state, $now + 3 * $day);
 check(count(UpstreamFixWatch::conclusions($state, $now + 3 * $day)['build']) === 1, 'day 32, still unfixed and uncovered: still raised');
+$carries = array('php8.5' => array('source' => 'php8.5', 'version' => '8.5.4-0ubuntu1.5+joinery1', 'ubuntu_base' => '8.5.4-0ubuntu1.5', 'cves' => 'CVE-2026-129289'));
+$ours = $look($carries, array(), $state, $now + 40 * $day);
+$ours = $look($carries, array(), $ours, $now + 41 * $day);
+check(UpstreamFixWatch::conclusions($ours, $now + 41 * $day)['build'] === array(), 'a build of ours carries it: not asked for');
+$without = array('php8.5' => array('cves' => 'CVE-2026-115560', 'version' => '8.5.4-0ubuntu1.5+joinery2') + $carries['php8.5']);
+$ours = $look($without, array(), $ours, $now + 42 * $day);
+check(array_column(UpstreamFixWatch::conclusions($ours, $now + 42 * $day)['build'], 'cve') === array('CVE-2026-129289'),
+	'a later build of ours without it: asked for again, however old it is', json_encode($ours['raised']));
+$advised = array('drivers' => array('A' => array('advisories' => array('CVE-2026-1' => array('fixed_in' => '', 'commits' => array(str_repeat('a', 40))))),
+	'B' => array('advisories' => array('CVE-2026-1' => array('fixed_in' => '8.5.13', 'ids' => array('GHSA-x', 7))))));
+check(UpstreamFixWatch::adviceFor($advised, 'CVE-2026-1') === array('fixed_in' => '8.5.13', 'ids' => array('GHSA-x'), 'commits' => array(str_repeat('a', 40)))
+	&& UpstreamFixWatch::adviceFor($advised, 'CVE-2026-2') === array('fixed_in' => '', 'ids' => array(), 'commits' => array()), 'all the stored advisories say of a hole');
 $open['php8.5'] = array();
 $state = $look(array(), array(), $state, $now + 4 * $day);
 $open['php8.5'] = array($cve('CVE-2026-129289', 'needs-triage', 'medium', $iso($now - 29 * $day)));

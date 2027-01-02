@@ -16,6 +16,7 @@
  * (FleetSecurityRunner). The AdvanceFleetSecurityRuns task moves a run;
  * loading this page moves it too.
  *
+ * @version 1.23 - a build that would open a hole the servers' build closes says so, with a button to build it without
  * @version 1.22 - the detail opener sits on its reason's line: its class had no rule
  * @version 1.21 - a fix every server has is not shown as on the test servers while another fix is tried
  * @version 1.20 - a fix found and not built yet has its row: being built, on the test servers next
@@ -97,6 +98,19 @@ if ($_POST) {
 			Setting::put(PackageFixAuto::RETRY_SETTING, json_encode($asked, JSON_UNESCAPED_SLASHES));
 			$flash('Trying ' . IncidentSourceFixAheadOfUbuntu::package_name($source) . ' again: within ten minutes its build starts afresh. '
 				. 'An email says how it went.', 'ok');
+		} elseif (strpos($version, 'without ') === 0) {
+			// Build it without an earlier fix: the question as the page showed it, if it still stands.
+			$question = (array)(PackageFixAuto::state()['would_lose'][$source] ?? array());
+			if ($version === PackageFixAuto::withoutRequest($question)) {
+				$asked = json_decode((string)Globalvars::get_instance()->get_setting(PackageFixAuto::RETRY_SETTING), true);
+				$asked = is_array($asked) ? $asked : array();
+				$asked[$source] = $version;
+				Setting::put(PackageFixAuto::RETRY_SETTING, json_encode($asked, JSON_UNESCAPED_SLASHES));
+				$flash('Building ' . IncidentSourceFixAheadOfUbuntu::package_name($source) . ' without the fix for ' . implode(', ', array_keys((array)$question['lost']))
+					. ': it starts within ten minutes and goes to the test servers first. An email says how it went.', 'ok');
+			} else {
+				$flash('Nothing was asked for: what ' . IncidentSourceFixAheadOfUbuntu::package_name($source) . ' waits for has changed since the page was loaded. Look at its row again.', 'error');
+			}
 		} elseif (preg_match('/^[a-z0-9][a-z0-9.+-]+$/', $source) && preg_match('/^([0-9]+:)?[0-9][A-Za-z0-9.+~-]*\+joinery[0-9]+$/', $version)) {
 			$asked = json_decode((string)Globalvars::get_instance()->get_setting(PackageFixAuto::RETRY_SETTING), true);
 			$asked = is_array($asked) ? $asked : array();
@@ -178,7 +192,8 @@ $pf_found = array();
 if ($pf_role === 'issuer') {
 	$pf_watch = UpstreamFixWatch::state();
 	foreach ($pf_watch ? UpstreamFixWatch::conclusions($pf_watch, time())['build'] : array() as $u) {
-		if (!isset($pf['attempts'][$u['source'] . ' ' . $u['cve']])) {
+		$a = $pf['attempts'][$u['source'] . ' ' . $u['cve']] ?? null;
+		if ($a === null || PackageFixAuto::builtStanding($a, $u['source'], $u['cve'], (array)($pf_channel['lines'] ?? array()), $pf) === 'lapsed') {
 			$pf_found[$u['source']][] = $u['cve'];
 		}
 	}
@@ -365,6 +380,10 @@ if ($pf_role !== 'none' || $pf_channel !== null) {
 					echo ' <details class="svm-inline"><summary class="svm-inline">detail</summary><code class="small d-block">'
 						. $h(implode("\n", array_map(function ($p) { return $p[0] . ': ' . $p[2]; }, $ps))) . '</code></details></div>';
 				}
+				if ($question = PackageFixAuto::openQuestion($pf, $fr['source'])) {
+					echo '<div class="small mt-1">Nothing was built. The build the servers have closes ' . $h(implode(', ', array_keys($question['lost'])))
+						. '; ' . $h(implode(', ', $question['new'])) . ' stays open until you choose.</div>';
+				}
 			}
 			echo '</td><td class="small"><details><summary>' . $n . ' fix' . ($n === 1 ? '' : 'es') . '</summary>' . $h(implode(', ', $fr['cves'])) . '</details></td><td>';
 			if ($fr['line'] && $pf_role === 'issuer') {
@@ -378,9 +397,21 @@ if ($pf_role !== 'none' || $pf_channel !== null) {
 			}
 			if (!empty($fr['people']) && $pf_role === 'issuer') {
 				$pending = json_decode((string)Globalvars::get_instance()->get_setting(PackageFixAuto::RETRY_SETTING), true);
-				if (is_array($pending) && ($pending[$fr['source']] ?? null) === PackageFixAuto::RETRY_STOPPED) {
+				$question = PackageFixAuto::openQuestion($pf, $fr['source']);
+				$without = PackageFixAuto::withoutRequest($question);
+				if (is_array($pending) && in_array($pending[$fr['source']] ?? null, array_filter(array(PackageFixAuto::RETRY_STOPPED, $without)), true)) {
 					echo '<span class="small text-muted">Trying again within ten minutes</span>';
 				} else {
+					if ($without !== '') {
+						$lost = array_keys($question['lost']);
+						$fid = 'without-' . preg_replace('/[^a-z0-9]/', '-', $fr['source']);
+						echo '<form id="' . $fid . '" method="post" action="' . $self_url . '" class="m-0 mb-1">' . SmAdminCsrf::field()
+							. '<input type="hidden" name="action" value="retry_fix"><input type="hidden" name="source" value="' . $h($fr['source']) . '">'
+							. '<input type="hidden" name="version" value="' . $h($without) . '">'
+							. '<button type="button" class="btn btn-sm btn-outline-danger" data-jy-confirm="' . $h(PackageFixAuto::withoutLabel($lost) . '? It closes '
+								. implode(', ', $question['new']) . ' and opens ' . implode(', ', $lost) . ' again on every server, until Ubuntu or a later build of ours closes '
+								. (count($lost) === 1 ? 'it' : 'them') . '.') . '" data-jy-submit="' . $fid . '">' . $h(PackageFixAuto::withoutLabel($lost)) . '</button></form>';
+					}
 					$fid = 'retry-stopped-' . preg_replace('/[^a-z0-9]/', '-', $fr['source']);
 					echo '<form id="' . $fid . '" method="post" action="' . $self_url . '" class="m-0">' . SmAdminCsrf::field()
 						. '<input type="hidden" name="action" value="retry_fix"><input type="hidden" name="source" value="' . $h($fr['source']) . '">'

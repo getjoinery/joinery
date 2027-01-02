@@ -39,6 +39,11 @@
  * withdrawn or stopped one), and the watch's list, of which only entries that
  * name a package we make fixes for count (isOurSource()).
  *
+ * @version 1.27 - a build that would open a hole the one on offer closes is not made (would_lose): every server keeps
+ *                the build it has, a person is told which hole, and may say to build without it (withoutRequest());
+ *                for those new fixes only; a built fix counts as built only while the build on offer names it; one that
+ *                left our build because Ubuntu's has it is kept on record (settled) and not looked for again;
+ *                ours that could not be made again on a newer build of Ubuntu's is told as the failed build it is
  * @version 1.26 - the watch's entries count only when they name a package of ours and a CVE; others are passed over, said,
  *                and one of no shape the watch writes is told (plane:fix_list_malformed). Withdrawing a build goes back
  *                to the one before it, its line and its recipe, in its trial or later; a recipe starts from no
@@ -129,8 +134,12 @@ class PackageFixAuto {
 	const WITHDRAW_SETTING = 'server_manager_package_fix_withdraw';
 	/** A person's Try again of a withdrawn build: source => the withdrawn version. */
 	const RETRY_SETTING = 'server_manager_package_fix_retry';
-	/** In a Try again request, in place of a version: the source's build that stopped for a person. */
+	/** In a Try again request, in place of a version: the source's build that stopped for a person (or withoutRequest()). */
 	const RETRY_STOPPED = 'stopped';
+	/** The step a build stops at that would open a hole the build on offer closes. */
+	const STEP_KEEPING = 'keeping the earlier fixes';
+	/** The step a build itself fails at. */
+	const STEP_BUILDING = 'building and testing it';
 	const SOAK_SETTING = 'server_manager_package_fix_soak_hours';
 	/** Where automatic recipes live: outside the repository, nothing is committed for them. */
 	const AUTO_DIR = '/var/lib/joinery-package-fixes-build/auto';
@@ -248,7 +257,7 @@ class PackageFixAuto {
 	/** The run's steps, folded into $state as they go. */
 	private static function step(array &$state, string $site, int $now, array $opts, array &$said, array $requests, array &$handled,
 			array $retries = array(), array &$handled_retries = array()): void {
-		foreach (array('attempts', 'automatic', 'withdrawn', 'notified', 'cut_short') as $k) {
+		foreach (array('attempts', 'automatic', 'withdrawn', 'notified', 'cut_short', 'would_lose') as $k) {
 			$state[$k] = is_array($state[$k] ?? null) ? $state[$k] : array();
 		}
 		// A build the last run never came back from: counted, so it is not
@@ -314,9 +323,20 @@ class PackageFixAuto {
 		// afresh, at the next revision (the withdrawn one stays withdrawn).
 		foreach ($retries as $source => $version) {
 			$handled_retries[$source] = $version;
+			// Build it without an earlier fix: only for the question that stands
+			// in this record, for these holes. The request itself is a setting,
+			// the web user's to write.
+			$without = is_string($source) && is_string($version) && strpos($version, 'without ') === 0;
+			if ($without && $version !== self::withoutRequest((array)($state['would_lose'][$source] ?? array()))) {
+				$said[] = 'ignored a build of ' . $source . ' without an earlier fix: that is not what it stopped for';
+				continue;
+			}
+			if ($without) {
+				$state['would_lose'][$source]['agreed'] = $now;
+			}
 			// A build that stopped for a person: its stopped fixes are tried
 			// again now, without waiting for the day to change.
-			if (is_string($source) && $version === self::RETRY_STOPPED) {
+			if ($without || (is_string($source) && $version === self::RETRY_STOPPED)) {
 				$stopped = 0;
 				foreach ($state['attempts'] as $k => $a) {
 					if (strpos($k, $source . ' ') === 0 && ($a['status'] ?? '') === 'needs_person') { unset($state['attempts'][$k]); $stopped++; }
@@ -328,7 +348,8 @@ class PackageFixAuto {
 				foreach (array_keys($state['notified']) as $k) {
 					if (strpos($k, 'needs_person ' . $source . ' ') === 0) { unset($state['notified'][$k]); }
 				}
-				$said[] = 'trying ' . $source . ' again (asked from the Fleet Security page)';
+				$said[] = 'trying ' . $source . ' again' . ($without ? ' without the fix for ' . implode(', ', array_keys($state['would_lose'][$source]['lost'])) : '')
+					. ' (asked from the Fleet Security page)';
 				continue;
 			}
 			if (!is_string($source) || !is_string($version) || !in_array($version, (array)($state['withdrawn'][$source] ?? array()), true)) {
@@ -407,6 +428,22 @@ class PackageFixAuto {
 					$said[] = 'dropped ' . $k . ': the watch no longer asks for it';
 				}
 			}
+			// One that Ubuntu's build was seen to have is kept on record until its
+			// tracker says so too: the watch's list of the package, just read, no
+			// longer holds it. (Not once the watch no longer asks: it does not
+			// while it knows of a recipe of ours that carries it.)
+			foreach (array_keys((array)($state['settled'] ?? array())) as $k) {
+				list($source, $cve) = explode(' ', $k, 2);
+				$list = $watch['sources'][$source] ?? null;
+				if (is_array($list) && ($list['error'] ?? '') === '' && !isset($list['unfixed'][$cve])) { unset($state['settled'][$k]); }
+			}
+			// The question, and a person's answer to it, stand only while every
+			// hole the new build was to close is still asked for.
+			foreach ($state['would_lose'] as $source => $q) {
+				foreach ((array)($q['new'] ?? array()) as $cve) {
+					if (!isset($asked[$source . ' ' . $cve])) { unset($state['would_lose'][$source]); }
+				}
+			}
 		}
 		$new = array();
 		foreach ($c['build'] as $u) {
@@ -419,6 +456,11 @@ class PackageFixAuto {
 		// list, the runner (RETRY_GENERATION), what the advisory says of its
 		// CVEs, or the day (a tag upstream publishes later). Not on every release.
 		$release = (string)($opts['release'] ?? trim((string)@file_get_contents($site . '/public_html/VERSION')));
+		// A built fix is one only while the build on offer names it. One that is
+		// gone from it (a person had it built without, a build of the release's
+		// own took its place) is tried again, unless its own build was pulled
+		// back: that waits for a person's Try again.
+		$offered = PackageFixChannel::merge($tree, $state['automatic'], $state['withdrawn']);
 		$by_source = array();
 		$inputs = array();
 		$undated = array();
@@ -433,19 +475,26 @@ class PackageFixAuto {
 			$stale = isset($a['inputs_undated'])
 				? (string)$a['inputs_undated'] !== $undated[$u['source']]
 				: (string)($a['inputs'] ?? '') !== $inputs[$u['source']];
-			if ($a === null || (in_array($a['status'] ?? '', array('needs_person', 'waiting_release', 'in_ubuntu'), true) && $stale)) {
+			$lapsed = self::builtStanding($a, $u['source'], $u['cve'], $offered, $state) === 'lapsed';
+			// One that has just left the set is tried at once, then daily: a build
+			// the set did not take (a person's is higher) is not made every run.
+			$left_set = $lapsed && ($a['offer'] ?? '') !== (string)($offered[$u['source']]['version'] ?? '');
+			if ($a === null || $left_set || (($lapsed || in_array($a['status'] ?? '', array('needs_person', 'waiting_release', 'in_ubuntu'), true)) && $stale)) {
 				$by_source[$u['source']][$u['cve']] = $u;
 			}
 		}
 		$news = array();
 		foreach ($by_source as $source => $cves) {
 			$state = self::attempt($state, $site, $source, $cves, $watch, $now,
-				$opts + array('inputs' => $inputs[$source], 'inputs_undated' => $undated[$source]), $said, $news);
+				array('held' => self::cvesOf($offered, $source), 'offer' => (string)($offered[$source]['version'] ?? ''), 'tree_lines' => $tree)
+					+ $opts + array('inputs' => $inputs[$source], 'inputs_undated' => $undated[$source]), $said, $news);
 		}
 		// In Ubuntu's build, but machines still on an older build of ours,
 		// which lacks it: not settled until they hand it back (reviewer2 B2).
+		// One that build closes itself is closed on them either way.
 		foreach ($c['build'] as $u) {
-			if (($state['attempts'][$u['source'] . ' ' . $u['cve']]['status'] ?? '') !== 'in_ubuntu') { continue; }
+			if (($state['attempts'][$u['source'] . ' ' . $u['cve']]['status'] ?? '') !== 'in_ubuntu'
+					|| isset($state['settled'][$u['source'] . ' ' . $u['cve']])) { continue; }
 			$held = UpstreamFixWatch::heldOnOurs($watch, $u['source'], $now);
 			if (!$held) { continue; }
 			if (!isset($news[$u['source']])) { $news[$u['source']] = array('outcome' => 'in_ubuntu_held', 'cves' => array()); }
@@ -478,7 +527,8 @@ class PackageFixAuto {
 				$state['notified'][$key] = $now;
 			}
 			if (($n['outcome'] ?? '') === 'needs_person') {
-				$key = 'needs_person ' . $source . ' ' . $n['step'] . ' ' . implode(',', self::sorted($n['cves']));
+				$key = 'needs_person ' . $source . ' ' . $n['step'] . ' ' . implode(',', self::sorted($n['cves']))
+					. (!empty($n['lost']) ? ' without ' . implode(',', self::sorted(array_keys($n['lost']))) : '');
 				$has_new = (bool)array_filter($new, function ($u) use ($source) { return $u['source'] === $source; });
 				if (isset($state['notified'][$key]) && !$has_new) {
 					unset($news[$source]);
@@ -665,9 +715,39 @@ class PackageFixAuto {
 		$in_ubuntu = array();
 		// Set when this attempt stops because the machine ended its build.
 		$cut_stop = false;
+		// The earlier holes a person said to go on without, and those this build would open.
+		$question = (array)($state['would_lose'][$source] ?? array());
+		$without = array();
+		$for = array();
+		if (!empty($question['agreed'])) {
+			$without = array_keys((array)$question['lost']);
+			$for = (array)($question['new'] ?? array());
+		} else {
+			unset($state['would_lose'][$source]);
+		}
+		$lost = array();
+		$w = array();
 		$mark = function (array $state, string $status, string $step, string $reason) use ($source, $cves, $now, $inputs, &$in_ubuntu) {
 			foreach (array_keys(array_diff_key($cves, $in_ubuntu)) as $cve) {
 				$state['attempts'][$source . ' ' . $cve] = array('status' => $status, 'step' => $step, 'reason' => $reason, 'at' => $now, 'inputs' => $inputs);
+			}
+			return $state;
+		};
+		// Each hole asked for that the recipe cannot carry, by itself: one whose
+		// release is not out yet waits for it, any other is a person's.
+		$waiting = array();
+		$left = array();
+		$owed = function (array $state, array $w, array $list) use ($source, $now, $inputs, &$waiting, &$left) {
+			foreach ($list as $cve) {
+				$a = array('status' => 'needs_person', 'step' => 'finding the fix', 'reason' => (string)($w['failed'][$cve] ?? 'no upstream commit found'));
+				if (isset($w['waiting'][$cve])) {
+					$waiting[$cve] = (string)$w['waiting'][$cve];
+					$a = array('status' => 'waiting_release', 'step' => 'waiting for upstream\'s release',
+						'reason' => 'upstream fixes it in ' . $waiting[$cve] . ', which it has not released yet', 'release' => $waiting[$cve]);
+				} else {
+					$left[$cve] = $a['reason'];
+				}
+				$state['attempts'][$source . ' ' . $cve] = $a + array('at' => $now, 'inputs' => $inputs);
 			}
 			return $state;
 		};
@@ -700,11 +780,23 @@ class PackageFixAuto {
 		try {
 			$want = array();
 			foreach ($cves as $cve => $u) {
-				$want[$cve] = array('fixed_in' => (string)($u['fixed_in'] ?? ''), 'ids' => self::idsFor($watch, $cve),
-					'commits' => UpstreamFixWatch::commitsFor($watch, $cve));
+				$want[$cve] = array('fixed_in' => (string)($u['fixed_in'] ?? '')) + UpstreamFixWatch::adviceFor($watch, $cve);
 			}
-			$write = $opts['write'] ?? function ($source, $want) use ($state) {
-				return PackageFixRecipeWriter::write($source, $want, array(
+			// What a build of ours recorded of its patches, by its version, from root's own copy of it.
+			$lines = array($state['automatic'][$source] ?? null, $state['wide_lines'][$source] ?? null, $state['before'][$source] ?? null, $opts['tree_lines'][$source] ?? null);
+			$prints = $opts['fingerprints'] ?? array(PackageFixPublisher::class, 'fingerprints');
+			$recorded = function (string $version) use ($lines, $prints) {
+				foreach ($lines as $line) {
+					if (is_array($line) && ($line['version'] ?? '') === $version) { return (array)call_user_func($prints, $line); }
+				}
+				return array();
+			};
+			$settled = array();
+			foreach ((array)($state['settled'] ?? array()) as $k => $was) {
+				if (strtok($k, ' ') === $source) { $settled[substr($k, strlen($source) + 1)] = (array)$was; }
+			}
+			$write = $opts['write'] ?? function ($source, $want, $keep) use ($state) {
+				return PackageFixRecipeWriter::write($source, $want, $keep + array(
 					'ubuntu_version' => PackageFixRecipeWriter::newestUbuntuVersion($source),
 					'min_revision'   => self::maxRevision($state, $source),
 					'withdrawn_revision' => self::withdrawnRevision($state, $source),
@@ -712,12 +804,16 @@ class PackageFixAuto {
 				));
 			};
 			try {
-				$w = call_user_func($write, $source, $want);
+				$w = call_user_func($write, $source, $want, array('held' => (array)($opts['held'] ?? array()), 'without' => $without, 'for' => $for,
+					'settled' => $settled, 'fingerprints' => $recorded, 'watch_state' => $watch));
 			} catch (\Throwable $e) {
 				throw new PackageFixAutoStop('finding the fix', $e->getMessage());
 			}
 			// Already in the upstream release Ubuntu's build is on (Ubuntu's
 			// tracker trails it): nothing to build, nothing to tell, no one needed.
+			// One our build closed and Ubuntu's now does is kept on record with that
+			// build, so it is not looked for again while the tracker trails.
+			foreach ((array)($w['settled'] ?? array()) as $cve => $was) { $state['settled'][$source . ' ' . $cve] = $was; }
 			$in_ubuntu = array_intersect_key((array)($w['in_ubuntu'] ?? array()), $cves);
 			foreach ($in_ubuntu as $cve => $why) {
 				$state['attempts'][$source . ' ' . $cve] = array('status' => 'in_ubuntu', 'step' => 'nothing to build',
@@ -730,18 +826,7 @@ class PackageFixAuto {
 			// Upstream fixes it in a release it has not put out: nothing to build
 			// yet; looked for again daily (retryInputs), built once it is out.
 			if (($w['status'] ?? '') === 'waiting') {
-				$waiting = array_intersect_key((array)($w['waiting'] ?? array()), $cves);
-				$left = array();
-				foreach (array_keys(array_diff_key($cves, $in_ubuntu)) as $cve) {
-					if (isset($waiting[$cve])) {
-						$state['attempts'][$source . ' ' . $cve] = array('status' => 'waiting_release', 'step' => 'waiting for upstream\'s release',
-							'reason' => 'upstream fixes it in ' . $waiting[$cve] . ', which it has not released yet', 'release' => $waiting[$cve], 'at' => $now, 'inputs' => $inputs);
-					} else {
-						$why = (string)($w['failed'][$cve] ?? 'no upstream commit found');
-						$state['attempts'][$source . ' ' . $cve] = array('status' => 'needs_person', 'step' => 'finding the fix', 'reason' => $why, 'at' => $now, 'inputs' => $inputs);
-						$left[$cve] = $why;
-					}
-				}
+				$state = $owed($state, $w, array_keys(array_diff_key($cves, $in_ubuntu)));
 				$news[$source] = array('outcome' => 'waiting', 'cves' => array_keys($waiting), 'waiting' => $waiting, 'left' => $left);
 				$said[] = $source . ': waiting for upstream\'s ' . implode(', ', array_unique(array_values($waiting)));
 				return $state;
@@ -750,6 +835,15 @@ class PackageFixAuto {
 				$reasons = array();
 				foreach ((array)($w['failed'] ?? array()) as $cve => $why) { $reasons[] = $cve . ': ' . $why; }
 				throw new PackageFixAutoStop('finding the fix', implode('; ', $reasons) ?: 'the recipe could not be written');
+			}
+			// A build with this fix would open a hole the one on offer closes:
+			// nothing is built, and a person says which it is to be.
+			if (($w['status'] ?? '') === 'would_lose') {
+				$lost = array_map('strval', (array)($w['lost'] ?? array()));
+				$reasons = array();
+				foreach ($lost as $cve => $why) { $reasons[] = $cve . ': ' . $why; }
+				throw new PackageFixAutoStop(self::STEP_KEEPING, 'the build on offer closes ' . implode(', ', array_keys($lost))
+					. ', and one with this fix would open ' . (count($lost) === 1 ? 'it' : 'them') . ' again. ' . implode('; ', $reasons));
 			}
 			// Nothing written and no automatic recipe: a person's recipe already
 			// carries what was asked (the writer started from it).
@@ -801,43 +895,54 @@ class PackageFixAuto {
 					$why = 'upstream\'s fix commits did not fit (' . implode('; ', array_map(function ($c, $y) { return $c . ': ' . $y; },
 						array_keys((array)$w['failed']), (array)$w['failed'])) . '), so upstream\'s fixed release was tried, and: ' . $why;
 				}
-				throw new PackageFixAutoStop('building and testing it', $why);
+				throw new PackageFixAutoStop(self::STEP_BUILDING, $why);
 			}
 			if (in_array((string)($line['version'] ?? ''), (array)($state['withdrawn'][$source] ?? array()), true)) {
-				throw new PackageFixAutoStop('building and testing it', 'the build came out as ' . $line['version'] . ', a version already withdrawn');
+				throw new PackageFixAutoStop(self::STEP_BUILDING, 'the build came out as ' . $line['version'] . ', a version already withdrawn');
 			}
 			$state['automatic'][$source] = $line;
+			unset($state['would_lose'][$source]);
 			$state = $mark($state, 'built', 'build', ($w['fallback'] ?? null) === 'upstream_release'
 				? 'built on upstream\'s fixed release' : 'built with upstream\'s fix commit');
+			foreach (array_keys(array_diff_key($cves, $in_ubuntu)) as $cve) {
+				$state['attempts'][$source . ' ' . $cve]['version'] = (string)$line['version'];
+				$state['attempts'][$source . ' ' . $cve]['offer'] = (string)($opts['offer'] ?? '');
+			}
 			// A CVE the writer could not carry is still owed; say so. Built on
 			// upstream's fixed release, the release carries every one.
 			// One email for the package, listing each fix it could not carry.
-			$left = array();
-			$waiting = array();
-			foreach (($w['fallback'] ?? null) === 'upstream_release' ? array() : (array)($w['failed'] ?? array()) as $cve => $why) {
-				if (!isset($cves[$cve])) { continue; }
-				if (isset($w['waiting'][$cve])) {
-					$state['attempts'][$source . ' ' . $cve] = array('status' => 'waiting_release', 'step' => 'waiting for upstream\'s release',
-						'reason' => 'upstream fixes it in ' . $w['waiting'][$cve] . ', which it has not released yet', 'release' => (string)$w['waiting'][$cve], 'at' => $now, 'inputs' => $inputs);
-					$waiting[$cve] = (string)$w['waiting'][$cve];
-				} else {
-					$state['attempts'][$source . ' ' . $cve] = array('status' => 'needs_person', 'step' => 'finding the fix', 'reason' => $why, 'at' => $now, 'inputs' => $inputs);
-					$left[$cve] = $why;
-				}
-			}
+			$state = $owed($state, $w, ($w['fallback'] ?? null) === 'upstream_release' ? array()
+				: array_keys(array_intersect_key((array)($w['failed'] ?? array()), $cves)));
 			$news[$source] = array('outcome' => 'built', 'cves' => array_values(array_diff(array_keys($cves), array_keys($left), array_keys($waiting), array_keys($in_ubuntu))),
-				'version' => (string)$line['version'], 'left' => $left, 'waiting' => $waiting);
-			$said[] = 'built ' . $source . ' ' . $line['version'];
+				'version' => (string)$line['version'], 'left' => $left, 'waiting' => $waiting,
+				'in_ubuntu' => array_keys((array)($w['in_ubuntu'] ?? array())), 'without' => array_keys((array)($w['lost'] ?? array())));
+			$said[] = 'built ' . $source . ' ' . $line['version']
+				. (!empty($w['in_ubuntu']) ? ', on Ubuntu\'s build that already carries ' . implode(', ', array_keys($w['in_ubuntu'])) : '')
+				. (!empty($w['lost']) ? ', without the fix for ' . implode(', ', array_keys($w['lost'])) . ' (a person\'s choice)' : '');
 		} catch (PackageFixAutoStop $e) {
+			// The servers stay on our older build, which has other fixes: what
+			// Ubuntu's newer one closes is as open on them as the rest, unless
+			// ours closes it too.
+			$held = (array)($opts['held'] ?? array());
+			if ($e->step === self::STEP_BUILDING && $held) { $in_ubuntu = array_intersect_key($in_ubuntu, array_flip($held)); }
 			$state = $mark($state, 'needs_person', $e->step, $e->getMessage());
 			$stuck = array_keys(array_diff_key($cves, $in_ubuntu));
+			if ($lost) {
+				// What is asked is between the two: a hole the new build could not
+				// carry either is no part of it.
+				$state = $owed($state, $w, array_values(array_diff($stuck, (array)($w['carried'] ?? array()))));
+				$stuck = array_values(array_intersect($stuck, (array)($w['carried'] ?? array())));
+				$state['would_lose'][$source] = array('lost' => $lost, 'new' => $stuck, 'at' => $now);
+			}
 			if ($cut_stop) {
 				foreach ($stuck as $cve) {
 					$state['attempts'][$source . ' ' . $cve]['inputs_undated'] = (string)($opts['inputs_undated'] ?? '');
 				}
 			}
 			if ($stuck) {
-				$news[$source] = array('outcome' => 'needs_person', 'cves' => $stuck, 'step' => $e->step, 'why' => $e->getMessage());
+				$news[$source] = array('outcome' => 'needs_person', 'cves' => $stuck, 'step' => $e->step, 'why' => $e->getMessage(),
+					'lost' => $lost, 'left' => $left, 'waiting' => $waiting, 'in_ubuntu' => array_values(array_intersect($stuck, array_keys((array)($w['in_ubuntu'] ?? array())))),
+					'earlier' => array_values(array_intersect($held, (array)($w['carried'] ?? array()))));
 			}
 			$said[] = $source . ': stopped at ' . $e->step;
 		}
@@ -1109,7 +1214,7 @@ class PackageFixAuto {
 	 *
 	 * @param array $new   the watch's newly found CVEs (source, cve, rating, fixed_in, upstream_fixed)
 	 * @param array $news  source => outcome of this run's attempt: outcome built|needs_person|carried,
-	 *                     cves, and version + left (built) or step + why (needs_person)
+	 *                     cves, and version + left + in_ubuntu + without (built) or step + why + lost + in_ubuntu + earlier (needs_person)
 	 * @param array $state the runner's record (attempts, soak, wide_lines, automatic)
 	 * @param array $all   every CVE the watch says to build
 	 */
@@ -1136,6 +1241,8 @@ class PackageFixAuto {
 				$ids = array_map(function ($u) { return $u['cve']; }, $by[$source]);
 				$lines[] = $name . ': ' . count($ids) . ' new ' . $rating . '-rated security fix' . (count($ids) === 1 ? '' : 'es')
 					. ' (' . self::cveList($ids) . ')' . ($fixed_in !== '' ? ', fixed upstream in ' . $fixed_in : '') . ', not yet shipped by Ubuntu.';
+			} elseif (($news[$source]['outcome'] ?? '') === 'built' && empty($news[$source]['cves'])) {
+				$lines[] = $name . ': our build was made again on Ubuntu\'s newer one.';
 			} elseif (($news[$source]['outcome'] ?? '') !== 'in_ubuntu_held') {
 				$lines[] = $name . ': tried again (' . self::cveList($news[$source]['cves'] ?? array()) . ').';
 			}
@@ -1146,6 +1253,14 @@ class PackageFixAuto {
 				$built[] = $name;
 				$lines[] = 'Done automatically: we built our own ' . $name . ' with the fix' . (isset($n['version']) ? ' (' . $n['version'] . ')' : '')
 					. '. It goes to the test servers now, and to every server once they have stayed healthy for ' . $soak_hours . ' hours. Nothing to do.';
+				if (!empty($n['in_ubuntu'])) {
+					$lines[] = 'Ubuntu\'s own build, which ours stands on, already has the fix for ' . self::cveList($n['in_ubuntu']) . '.';
+				}
+				if (!empty($n['without'])) {
+					$lines[] = 'Built without the fix for ' . self::cveList($n['without']) . ', as chosen on the Fleet Security page: '
+						. (count($n['without']) === 1 ? 'it is' : 'they are') . ' open on each server that takes this build, until Ubuntu or a later build of ours closes '
+						. (count($n['without']) === 1 ? 'it' : 'them') . '.';
+				}
 				if (!empty($n['left'])) {
 					$stuck[] = $name;
 					$left = self::sorted(array_keys($n['left']));
@@ -1158,7 +1273,7 @@ class PackageFixAuto {
 				}
 			} elseif ($outcome === 'waiting') {
 				$waits = (array)($n['waiting'] ?? self::waitingOf($state, $source));
-				$lines[] = self::waitingLine($waits) . ' Until then every server keeps Ubuntu\'s ' . $name . '.';
+				$lines[] = self::waitingLine($waits) . ' Until then every server keeps the ' . $name . ' it has.';
 				if (!empty($n['left'])) {
 					$stuck[] = $name;
 					$left = self::sorted(array_keys($n['left']));
@@ -1180,10 +1295,32 @@ class PackageFixAuto {
 					}
 				}
 				$cves = self::sorted($n['cves'] ?? array_map(function ($u) { return $u['cve']; }, $by[$source] ?? array()));
-				$lines[] = 'Not done: ' . self::plainReason($step, $why) . '.';
-				$lines[] = 'Until someone builds it, every server keeps Ubuntu\'s ' . $name . ', which still has ' . $hole
-					. '. Ubuntu\'s own update fixes ' . ($hole === 'this hole' ? 'it' : 'them') . ' whenever Ubuntu ships one.';
-				$lines[] = 'What to do: ask a Claude session "build the package fix for ' . $source . ', ' . implode(' ', $cves) . '".';
+				$lost = self::sorted(array_keys((array)($n['lost'] ?? ($step === self::STEP_KEEPING ? ($state['would_lose'][$source]['lost'] ?? array()) : array()))));
+				if ($lost) {
+					$this_one = $hole === 'this hole' ? 'it' : 'them';
+					$lines[] = 'Not built: our ' . $name . ' build on the servers closes ' . self::cveList($lost) . ', and one that also closes ' . self::cveList($cves)
+						. ' could not be made. A build for ' . $this_one . ' alone would open ' . self::cveList($lost) . ' again.';
+					$lines[] = 'Nothing has changed: every server keeps the build it has, with ' . self::cveList($lost) . ' closed and ' . self::cveList($cves) . ' open.';
+					$lines[] = 'What to do: choose on the Fleet Security page. "' . self::withoutLabel($lost) . '" closes ' . self::cveList($cves) . ' and opens '
+						. self::cveList($lost) . '. Or ask a Claude session "build the package fix for ' . $source . ', ' . implode(' ', array_merge($lost, $cves)) . '" to get both.';
+					if (!empty($n['left'])) {
+						$lines[] = 'In neither: ' . self::cveList(self::sorted(array_keys($n['left']))) . '. ' . ucfirst(self::plainReason('finding the fix', implode('; ', $n['left']))) . '.';
+					}
+					if (!empty($n['waiting'])) { $lines[] = self::waitingLine($n['waiting']); }
+				} else {
+					$lines[] = 'Not done: ' . self::plainReason($step, $why) . '.';
+					$there = self::sorted((array)($n['in_ubuntu'] ?? array()));
+					$rest = array_values(array_diff($cves, $there));
+					$lines[] = 'Until someone builds it, every server keeps the ' . $name . ' it has, which still has ' . $hole . '.'
+						. ($rest ? ' Ubuntu\'s own update fixes ' . ($there ? self::cveList($rest) : ($hole === 'this hole' ? 'it' : 'them')) . ' whenever Ubuntu ships one.' : '');
+					if ($there) {
+						$lines[] = 'Ubuntu\'s newer ' . $name . ' already has the fix for ' . self::cveList($there)
+							. '. The servers stay on our build, for the other fixes it has, until ours is made again on top of that one.';
+					}
+					// A build by hand has to close what ours closes too.
+					$lines[] = 'What to do: ask a Claude session "build the package fix for ' . $source . ', '
+						. implode(' ', array_unique(array_merge(self::sorted((array)($n['earlier'] ?? array())), $rest))) . '".';
+				}
 			} elseif ($outcome !== 'in_ubuntu_held') {
 				$lines[] = 'Being built now; the next email says how it went.';
 			}
@@ -1282,6 +1419,9 @@ class PackageFixAuto {
 	 * build log lines) stays on the Fleet Security page. Pure.
 	 */
 	public static function plainReason(string $step, string $raw): string {
+		if ($step === self::STEP_KEEPING) {
+			return 'this fix and one in the build the servers have could not go into one build';
+		}
 		if (preg_match('/no signing key (is committed )?for /', $raw)) {
 			return 'upstream\'s signing key is not on file yet, so its release could not be checked';
 		}
@@ -1312,7 +1452,7 @@ class PackageFixAuto {
 		if (strpos($raw, 'the build was ended before it finished') !== false) {
 			return 'the machine ended the build before it finished, more than once: most likely it ran out of memory';
 		}
-		if ($step === 'building and testing it') {
+		if ($step === self::STEP_BUILDING) {
 			return 'the build or the package\'s own tests failed';
 		}
 		$plain = trim((string)preg_replace('/^(CVE-\d{4}-\d+: )+/', '', trim((string)preg_split('/[|\n;]/', $raw)[0])));
@@ -1426,15 +1566,41 @@ class PackageFixAuto {
 		return (string)($tree[$source]['version'] ?? '') !== $version;
 	}
 
-	/** The project's own ids for a CVE (PHP's GHSA), from the watch's stored driver answers. */
-	private static function idsFor(array $watch, string $cve): array {
-		$ids = array();
-		foreach ($watch['drivers'] ?? array() as $d) {
-			foreach ((array)($d['advisories'][$cve]['ids'] ?? array()) as $id) {
-				if (is_string($id)) { $ids[] = $id; }
-			}
-		}
-		return array_values(array_unique($ids));
+	/**
+	 * A 'built' attempt against the set on offer ($offered: source => line):
+	 * 'offered' (its line names the hole), 'pulled' (the build was withdrawn: a
+	 * person's Try again builds it afresh) or 'lapsed' (another build without it
+	 * took its place). '' for an attempt that is not 'built'. Pure.
+	 */
+	public static function builtStanding(?array $attempt, string $source, string $cve, array $offered, array $state): string {
+		if (($attempt['status'] ?? '') !== 'built') { return ''; }
+		if (in_array($cve, self::cvesOf($offered, $source), true)) { return 'offered'; }
+		$withdrawn = (array)($state['withdrawn'][$source] ?? array());
+		$pulled = isset($attempt['version']) ? in_array($attempt['version'], $withdrawn, true) : (bool)$withdrawn;
+		return $pulled ? 'pulled' : 'lapsed';
+	}
+
+	/**
+	 * What the page's button asks the runner for, in RETRY_SETTING in place of a
+	 * version: build $question's new fixes without the earlier ones it would
+	 * lose. It spells both out, so it answers that question and no other. ''
+	 * where there is none. $question: the record's would_lose entry.
+	 */
+	public static function withoutRequest(array $question): string {
+		$lost = self::sorted(array_keys((array)($question['lost'] ?? array())));
+		$new = self::sorted((array)($question['new'] ?? array()));
+		return $lost && $new ? 'without ' . implode(' ', $lost) . ' for ' . implode(' ', $new) : '';
+	}
+
+	/** The question that stands for $source, not answered yet: the record's would_lose entry, or an empty array. */
+	public static function openQuestion(array $state, string $source): array {
+		$q = (array)($state['would_lose'][$source] ?? array());
+		return empty($q['agreed']) && self::withoutRequest($q) !== '' ? $q : array();
+	}
+
+	/** The words on that button. */
+	public static function withoutLabel(array $lost): string {
+		return 'Build it without the fix for ' . self::cveList(self::sorted($lost));
 	}
 
 	private static function cvesOf(array $set, string $source): array {

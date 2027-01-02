@@ -46,6 +46,7 @@
  * the origin's, so it fetches each archive ACTIVE names from its upstream (the
  * upgrade_source setting), keeps it only when the hash is ACTIVE's, and serves
  * it from its own static_files/fixes/.
+ * @version 1.7 - fingerprints(): what a build recorded of its patches' code
  * @version 1.6 - writes in static_files/ as the web user, whose folder it is (WebFolder)
  * @version 1.5 - buildRecipe(): one recipe from a folder outside the tree (the automatic runner's,
  *                specs/package_fixes_automatic.md WP9) built with this tree's build scripts, the same cache
@@ -204,6 +205,29 @@ class PackageFixPublisher {
 		}
 		$builder = $opts['builder'] ?? function ($recipe_dir, $dir) use ($tree) { self::buildInRoot($tree, $recipe_dir, $dir); };
 		return self::build($recipes_root, $source, $recipe, $hash, $cache_dir, $static_dir, $builder);
+	}
+
+	/**
+	 * What a build of ours recorded of its patches' code (the fingerprint=
+	 * lines of its FIXINFO, see fixes/build.sh): array(patch file name, text)
+	 * each, read from the archive in the build cache, whose SHA-256 must be
+	 * $line's. An empty array where there is none to read.
+	 *
+	 * @param array $line an ACTIVE line
+	 * @return list<array{0:string, 1:string}>
+	 */
+	public static function fingerprints(array $line, string $cache_dir = self::CACHE_DIR): array {
+		$name = (string)($line['archive'] ?? '');
+		$archive = rtrim($cache_dir, '/') . '/' . $name;
+		if (!preg_match(self::ARCHIVE_PATTERN, $name) || !self::fileHas($archive, (string)($line['sha256'] ?? ''))) {
+			return array();
+		}
+		exec('tar -xJOf ' . escapeshellarg($archive) . ' ' . escapeshellarg(substr($name, 0, -strlen('.tar.xz')) . '/FIXINFO') . ' 2>/dev/null', $info, $code);
+		$out = array();
+		foreach ($code === 0 ? $info : array() as $l) {
+			if (preg_match('/^fingerprint=(\S+) (\S+)$/', $l, $m)) { $out[] = array($m[1], (string)base64_decode($m[2])); }
+		}
+		return $out;
 	}
 
 	/**

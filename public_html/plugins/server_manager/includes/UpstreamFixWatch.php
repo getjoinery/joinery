@@ -25,6 +25,8 @@
  * A source the tracker could not be read for keeps its last answer, and says
  * since when.
  *
+ * @version 1.13 - adviceFor(): all the stored advisories say of a hole; one a build of ours carries stays raised past the
+ *                30 days, so it is asked for again should that build stop carrying it
  * @version 1.12 - node_summary() carries host, the node's site address
  * @version 1.11 - node_summary() carries channel_role and own: another box that takes only its own copy of the fix
  *                channel is for the soak to leave out
@@ -101,6 +103,25 @@ class UpstreamFixWatch {
 			}
 		}
 		return array_values(array_unique($out));
+	}
+
+	/**
+	 * What the stored advisories say of $cve: the releases that fix it, the
+	 * project's own ids for it (PHP's GHSA), and its fix commits. What an
+	 * attempt is given of a hole the watch no longer asks for.
+	 *
+	 * @return array{fixed_in:string, ids:list<string>, commits:list<string>}
+	 */
+	public static function adviceFor(array $state, string $cve): array {
+		$out = array('fixed_in' => '', 'ids' => array(), 'commits' => self::commitsFor($state, $cve));
+		foreach ($state['drivers'] ?? array() as $d) {
+			$a = (array)($d['advisories'][$cve] ?? array());
+			if ($out['fixed_in'] === '' && is_string($a['fixed_in'] ?? null)) { $out['fixed_in'] = $a['fixed_in']; }
+			foreach ((array)($a['ids'] ?? array()) as $id) {
+				if (is_string($id) && !in_array($id, $out['ids'], true)) { $out['ids'][] = $id; }
+			}
+		}
+		return $out;
 	}
 
 	/**
@@ -245,9 +266,16 @@ class UpstreamFixWatch {
 		ksort($verified);
 		$state['verified'] = $verified;
 		// What is raised now stays raised past the recent window, until it is
-		// released, not affected, or carried by a recipe.
+		// released or not affected. One a recipe carries is not asked for, and
+		// stays raised too: a later build without it has it asked for again.
 		$c = self::conclusions($state, $now);
 		$raised = array();
+		foreach ($state['recipes'] as $source => $r) {
+			foreach (array_keys($r['cves']) as $cve) {
+				$key = $source . ' ' . $cve;
+				if (isset($state['sources'][$source]['unfixed'][$cve])) { $raised[$key] = (int)($state['raised'][$key] ?? $now); }
+			}
+		}
 		foreach (array_merge($c['build'], $c['unrated']) as $u) {
 			$key = $u['source'] . ' ' . $u['cve'];
 			$raised[$key] = (int)($state['raised'][$key] ?? $now);

@@ -25,6 +25,7 @@
  * Runs as root under the automatic runner (WP9); nothing here writes outside
  * the clone directory.
  *
+ * @version 1.8 - stands_on(): whether a version is a release, or a later one of its line
  * @version 1.7 - folder_files(): a few files of one folder, without a clone (glibc's advisories)
  * @version 1.6 - owner 2026-12-12: for a trust=unsigned project, a fix commit its advisory names that this line has
  *                no copy of is taken from the branch that holds it (glibc: its main branch); a copy cherry-picked
@@ -596,6 +597,13 @@ class UpstreamFixFinder {
 	/** An extended regex matching $id as a whole word: CVE-2026-1 never matches CVE-2026-12. */
 	private static function id_pattern(string $id): string {
 		return '(^|[^0-9A-Za-z])' . str_replace('.', '\\.', $id) . '([^0-9A-Za-z]|$)';
+	}
+
+	/** Whether upstream version $version is release $release of the same line, or a later one of it. */
+	public static function stands_on(string $version, string $release, int $line): bool {
+		$a = self::parts($version);
+		$b = self::parts($release);
+		return $b && self::same_line($a, $b, $line) && self::compare_parts($a, $b) >= 0;
 	}
 
 	/** A version's numbers: 10.2p1 is 10, 2, 1. */

@@ -107,6 +107,23 @@ check(($lines['php8.5']['cves'] ?? '') === 'CVE-2026-129289 CVE-2026-115560' && 
 check(($lines['php8.5']['recipe_sha256'] ?? '') === PackageFixPublisher::recipeHash($src, 'php8.5'), 'ACTIVE names the recipe hash it was built from');
 check(is_file($cache . '/' . $name) && count(glob($cache . '/.build-*') ?: array()) === 0, 'the build cache keeps the archive; no build folder is left');
 
+section('What a build recorded of its patches is read from root\'s own copy, by the hash its line names');
+
+$rec_dir = $work . '/recorded';
+$rec_name = 'joinery-fix-php8.5-8.5.4-0ubuntu1.9+joinery1-amd64.tar.xz';
+$rec_top = basename($rec_name, '.tar.xz');
+mkdir($rec_dir . '/' . $rec_top, 0755, true);
+mkdir($rec_dir . '/x', 0755);
+$run_of_three = "if (!x)\036return;\036y = 1;";
+file_put_contents($rec_dir . '/' . $rec_top . '/FIXINFO', "source=php8.5\ncves=CVE-2026-1\nfingerprint=0001-helper.patch " . base64_encode('a line of the fix') . "\nfingerprint=0002-CVE-2026-1000.patch " . base64_encode($run_of_three) . "\n");
+exec('tar -C ' . escapeshellarg($rec_dir) . ' -cJf ' . escapeshellarg($rec_dir . '/' . $rec_name) . ' ' . escapeshellarg($rec_top));
+$rec_line = array('archive' => $rec_name, 'sha256' => hash_file('sha256', $rec_dir . '/' . $rec_name));
+check(PackageFixPublisher::fingerprints($rec_line, $rec_dir) === array(array('0001-helper.patch', 'a line of the fix'), array('0002-CVE-2026-1000.patch', $run_of_three)),
+	'each patch\'s recorded code, as build.sh writes it', json_encode(PackageFixPublisher::fingerprints($rec_line, $rec_dir)));
+check(PackageFixPublisher::fingerprints(array('sha256' => str_repeat('0', 64)) + $rec_line, $rec_dir) === array(), 'an archive of another hash says nothing');
+check(PackageFixPublisher::fingerprints($rec_line, $rec_dir . '/none') === array() && PackageFixPublisher::fingerprints(array('archive' => '../' . $rec_name) + $rec_line, $rec_dir . '/x') === array()
+	&& PackageFixPublisher::fingerprints(array(), $rec_dir) === array(), 'nor one that is not there, or is no archive name');
+
 section('Unchanged recipes are not built again');
 
 $built = array();

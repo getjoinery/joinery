@@ -1,13 +1,14 @@
 {
   "name": "Server Manager",
-  "version": "1.0.141",
+  "version": "1.0.142",
   "security_fixes": {
     "1.0.121": "Connecting a site sends a one-time code in the page address, not the site's key, which web servers log.",
     "1.0.130": "An administrator in an account through Log in as user can no longer link a services site to it or make a handover code in its name.",
     "1.0.136": "On the publishing server, what releases and package fixes are made from no longer comes from the database, and a server being set up unpacks its release as root's own files.",
     "1.0.137": "A backup storage customer's backups and the files beside them stay 28 days by this server's own clock, whatever date a name carries.",
     "1.0.138": "A management server no longer encrypts the disk of a server in use, nor can anyone ask it to: that is decided when a server is installed.",
-    "1.0.140": "A copied site sends visitors only to a server its owner approved, and a host deletes a moved site only after keeping it stopped for 14 days."
+    "1.0.140": "A copied site sends visitors only to a server its owner approved, and a host deletes a moved site only after keeping it stopped for 14 days.",
+    "1.0.142": "Our own build of an Ubuntu security fix never leaves out a fix the servers' build already has: it stops, keeps that build on every server, and asks a person."
   },
   "description": "Remote server management for Joinery instances",
   "author": "Joinery",
@@ -841,7 +842,7 @@
       "name": "server_manager_package_fix_retry",
       "default": "",
       "managed": true,
-      "helptext": "Withdrawn fix builds a person asked to try again, from the Fleet Security page, as JSON (source => the withdrawn version). The automatic runner builds the package afresh at the next revision on its next run and sends it to the test machines first."
+      "helptext": "Withdrawn fix builds a person asked to try again, from the Fleet Security page, as JSON (source => the withdrawn version). The automatic runner builds the package afresh at the next revision on its next run and sends it to the test machines first. In place of a version: stopped (a build that stopped for a person), or without CVE-... for CVE-... (build the new fix without an earlier one it cannot be built with)."
     },
     {
       "name": "server_manager_package_fix_soak_hours",

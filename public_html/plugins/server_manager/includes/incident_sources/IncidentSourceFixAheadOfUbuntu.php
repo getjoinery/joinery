@@ -26,6 +26,7 @@
  * Clears when Ubuntu's tracker shows every CVE it named released on 26.04,
  * an active recipe carries it, or the build is on its way again.
  *
+ * @version 1.10 - a fix whose build another took the place of, and that the build on offer lacks, is one still to be tried
  * @version 1.9 - a pulled back fix stays raised while the build on offer does not carry it, as when the build before
  *                it is offered again
  * @version 1.8 - 'parts': each failed fix by name, so one that fails later is news on an incident someone ignored or
@@ -143,10 +144,11 @@ class IncidentSourceFixAheadOfUbuntu implements IncidentSourceQuiet, IncidentSou
 				$g['held'][self::package_name($u['source'])][] = $u['cve'];
 			} elseif ($st === 'built' || $st === 'carried') {
 				// On its way only while the build on offer names it: after a
-				// withdrawal that is the build before, or none.
-				$offered = preg_split('/\s+/', (string)($runner['automatic'][$u['source']]['cves'] ?? ''), -1, PREG_SPLIT_NO_EMPTY);
-				$pulled = $st === 'built' && !empty($runner['withdrawn'][$u['source']]) && !in_array($u['cve'], $offered, true);
-				$g[$pulled ? 'pulled' : 'built'][self::package_name($u['source'])][] = $u['cve'];
+				// withdrawal that is the build before, or none. One another
+				// build took the place of is to be tried again.
+				$standing = $runner ? PackageFixAuto::builtStanding($a, $u['source'], $u['cve'], (array)($runner['automatic'] ?? array()), $runner) : '';
+				$group = array('pulled' => 'pulled', 'lapsed' => 'untried')[$standing] ?? 'built';
+				$g[$group][self::package_name($u['source'])][] = $u['cve'];
 			} else {
 				$g['untried'][self::package_name($u['source'])][] = $u['cve'];
 			}
@@ -177,10 +179,12 @@ class IncidentSourceFixAheadOfUbuntu implements IncidentSourceQuiet, IncidentSou
 		// A fix the upstream release Ubuntu's build is on already carries is
 		// shipped, whatever Ubuntu's tracker says yet (the runner found it
 		// there): settled once no machine is still on an older build of ours,
-		// which lacks it (reviewer2 B2); listed until then.
-		$c['build'] = array_values(array_filter($c['build'], function ($u) use ($attempts, $state, $now) {
-			return (string)($attempts[$u['source'] . ' ' . $u['cve']]['status'] ?? '') !== 'in_ubuntu'
-				|| UpstreamFixWatch::heldOnOurs($state, $u['source'], $now);
+		// which lacks it (reviewer2 B2); listed until then. One that build of ours
+		// closed itself (the record's 'settled') is closed on them either way.
+		$c['build'] = array_values(array_filter($c['build'], function ($u) use ($attempts, $state, $now, $runner) {
+			$key = $u['source'] . ' ' . $u['cve'];
+			return (string)($attempts[$key]['status'] ?? '') !== 'in_ubuntu'
+				|| (!isset($runner['settled'][$key]) && UpstreamFixWatch::heldOnOurs($state, $u['source'], $now));
 		}));
 		$line = function ($u) {
 			return $u['cve'] . ': ' . self::package_name($u['source']) . ', '
