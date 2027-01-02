@@ -585,6 +585,96 @@ succeeded in 7 days: "N files (X GB) are waiting for the management node's
 backup, which last succeeded D days ago. They stay on this server until it
 does." It clears itself when nothing waits.
 
+## What a restore brings back
+
+A restore over a site brings back its **data** and keeps the server's own **code**:
+
+| | Comes from |
+|---|---|
+| The database | the backup |
+| `uploads/`, `static_files/`, `storage/` | the backup |
+| `public_html/`, `maintenance_scripts/`, the rest of the site root | this server's own release |
+| `config/` | this server |
+| Plugins and themes changed or made for this site | the backup, kept aside until the owner answers (below) |
+
+So a break-in that changed code does not come back with the data. Data is a
+different matter: an account an intruder added to the database comes back with it.
+
+It needs a site to come back to: install first, then restore. A backup taken on a
+newer release than the server runs is refused before anything is touched, because
+a database is only ever brought forward to the code; upgrade the site first. For
+the same reason no restore takes a site back to an older release.
+
+**With the code.** Three restores take the backup's code, `config/` and the rest of
+its site root too:
+
+- `--with-code`, for somebody at a shell who knows that the backup is clean;
+- `restore_chain.sh --target-dir` at any folder but the site's own: a rehearsal;
+- a restore on a dormant copy being made of another site, which is how moving a
+  site brings its code.
+
+`--adopt-secret-key` is none of them.
+
+**After the database is loaded** the restore brings the site up on it
+(`restore_bring_up()` in `_restore_guard.sh`), the site's own code only as the web
+user:
+
+1. Joinery's copy of a plugin or theme makes way where the backup holds a changed
+   one (below).
+2. `update_database.php --upgrade` brings the database up to the code, and its sync
+   switches off every plugin that has no files here.
+3. Plugins and themes the data names and this server has none of are fetched from
+   the upgrade source, each verified (`_reconcile_upgradable_assets.sh`).
+4. What waits for the owner (`WAITING:`) and what has no files here (`MISSING:`) is
+   printed.
+
+When step 2 fails, or a plugin is still on that has no files here
+(`NOT FINISHED:`), the restore ends as failed. The data is in place, and the restore
+prints the one command that does these steps again once the cause is fixed:
+`finish_restore.sh SITE [plugin:NAME | theme:NAME ...]`.
+
+`restore_project.sh` loads the database before the files. When the uploaded files fail
+after that, the restore ends as failed too, but the site is brought up on its database
+first. Joinery's copy of a fork makes way only once the backup's copy is kept.
+
+### Plugins and themes of your own
+
+A plugin or theme changed on the site (a local fork) or made for it is in no
+release, so the restore takes the backup's copy and keeps it in
+`uploads/restored_packages/`, where nothing runs it. The Plugins and Themes pages
+show each one under **From your backup**, and Needs You counts them until they are
+answered:
+
+| Button | What it does |
+|---|---|
+| **Put back my version** | Installs the backup's copy, the way an uploaded package that Joinery did not sign is installed: with its warning and a confirmation. |
+| **Use Joinery's version** | Installs Joinery's, where there is one. The records are kept; the changes stop working. |
+| **Discard** | Deletes the kept copy. It is still in the backup. |
+
+A fork's plugin is **off until you answer**, and its records stay where they are.
+Joinery's version is never put in its place without asking: the server's copy is
+moved aside (`plugins/.original/{name}.next`) and comes back with **Use Joinery's
+version**. Either answer switches the plugin on again, with any plugin that requires
+it. Do not uninstall a plugin that waits: Uninstall deletes its records.
+
+The server's copy goes on running while the question waits for a plugin with a part
+that runs on the server outside the site (Mailbox, whose mail would be refused
+meanwhile), for one whose files are the same as the backup's, and for one that is
+changed but carries no fork mark. That last kind is worth a look before it is put
+back: files changed by hand look like this, and so do files changed in a break-in.
+The page lists what differs from the version Joinery shipped where the copy carries
+the list. Nothing in a backup can prove such code clean.
+
+A package as Joinery shipped it is not kept: the server's own is used, or a fresh one
+is fetched. Only when this server has none and the upgrade source sends none is the
+backup's copy listed too. Copies kept by an earlier restore and not yet answered stay
+through the next one, also when that one fails or is stopped part way (a stop takes
+effect when the step under way has ended). Where it cannot put them back, or is killed,
+they stay in `{site}-kept-by-a-restore-*.tar`, in the folder the backup was unpacked in.
+The next restore that unpacks there puts them back, and so does the command a failed one
+prints. `RestoredPackages` decides all this; root reads the unpacked packages and runs
+nothing of them.
+
 ## What a restore reconciles
 
 Both restore paths — the archive and the chain — end in
@@ -608,8 +698,8 @@ backup on the same box wants opposite answers. The dashboard pre-fills the field
 from the node's recorded URL.
 
 **Some files in a backup are the machine's, not the backup's**, and the
-target's own copies survive every restore. Both restore scripts read the one
-list, `MACHINE_CONFIG_FILES` in `install_tools/_restore_guard.sh`:
+target's own copies survive every restore, one that takes the code (`--with-code`)
+too. Both restore scripts read the one list, `MACHINE_CONFIG_FILES` in `install_tools/_restore_guard.sh`:
 
 - `config/Globalvars_site.php` holds this machine's database password and its
   `secret_box_key`. Restoring the source's copy is what turns a clean-looking
@@ -625,8 +715,9 @@ list, `MACHINE_CONFIG_FILES` in `install_tools/_restore_guard.sh`:
   `agent_signing_key`, `release_statement_key`, `disk_allowance` and
   `code_check`. A backup's copy would make its maker's signature count as ours,
   hand the code tree to the web user, or opt the machine out of the public log.
-  Where the machine has none of its own, the backup's copy is used, which is how
-  a management node rebuilt from its own backup gets its signing key back.
+  Where the machine has none of its own, a restore with the code uses the backup's
+  copy. The two signing keys are in no backup (below): a publishing box that is
+  rebuilt gets them from their owner's offline copy.
   On a host that runs only signed code it never is: the host converger writes
   what belongs there.
 
@@ -646,7 +737,7 @@ a path (`_restore_guard.sh`):
   `www-data`, which reaches nothing through a link there that it could not reach
   anyway. It is handed neither the key nor the restore's lock. Everything in
   them is `www-data`'s afterwards.
-- **The rest is laid down by root.** A chain's `public_html`,
+- **The rest is laid down by root**, in a restore with the code. A chain's `public_html`,
   `maintenance_scripts` and `config/` take the place of the live ones whole, so
   what the backup does not hold is gone; a whole-site archive is copied over
   what is there. Nothing is written through a link, and the files of
@@ -675,8 +766,10 @@ holds whether the cache is on (`RECONCILE_PAGE_CACHE cleared`).
 
 A host whose restrictions refuse unsigned code (`unsigned_packages=refuse`,
 written by `install.sh docker --multi-tenant`; see
-[Installation](installation.md)) carries sites for other people. A copy or
-restore there brings the source's whole code tree and its `config/`, so both
+[Installation](installation.md)) carries sites for other people. A restore that
+brings only the data lays down no code there, and a copy it keeps for the owner
+cannot be put back on such a host; the page says so. A copy or a restore with the
+code brings the source's whole code tree and its `config/`, so for those both
 restore scripts check the archive **before anything is written or the database
 is loaded**, and refuse it whole if any check fails:
 
@@ -781,7 +874,7 @@ from a full **inside the chain** (its artifact records
 `rebased_because: tree_changed`). The other part carries on incrementing, so
 the night after a release uploads a code full (about 0.1 GB) and only what
 changed in the data, not every upload again. A tree laid down fresh by a
-restore re-bases the same way; an in-place restore keeps the data's inodes and
+restore with the code re-bases the same way; an in-place restore keeps the data's inodes and
 the data increments. A directory the data archive leaves out (`vendor/`,
 `cache/`, …) can be recreated without re-basing anything.
 
@@ -872,7 +965,9 @@ answer to; without it the site keeps the domain this machine's config already
 names. `--skip-ssl` is passed to the reconcile, which then arms no certificate
 retry.
 
-Extraction replays the chain the way it was taken: anything in the target that
+Only the data folders are filled, and the database; `--with-code` takes the rest
+(*What a restore brings back*, above). Extraction replays the chain the way it was
+taken: anything in a restored folder that
 the archive does not list is removed, at any depth, including a directory the
 files engine never archives (`vendor/`, say) when the source had none of that
 name. A directory the source had but the archive left out (`logs/`) is kept.
@@ -912,7 +1007,7 @@ it fills, so that account has to be able to read the chain folder, the objects
 folder and any epoch key. The script says so when it cannot.
 
 The step runs after the database is loaded, because the blob row is what says
-where each file belongs and how big it is. It runs the restored tree's own
+where each file belongs and how big it is. It runs the site's own
 `utils/restore_objects.php`: each object is checked against the index's size
 and hash before it is decrypted, decrypted into its placement, checked against
 its row (size, and `fbb_sha256` where the row records one), put in place, and
@@ -1898,6 +1993,10 @@ its key is used (*Tamper tags*, above): `open` is given the archive as
 `--archive`, and an archive that is not the one the sidecar names stops the
 restore.
 
+It brings back the database and writes the archive's uploaded files over the site's;
+a file uploaded since stays. `--with-code` takes the archive's code too (*What a
+restore brings back*, above).
+
 `restore_project.sh` decides whether an archive is encrypted by reading the
 openssl magic bytes, not the filename, so a renamed archive still restores. It
 takes `--domain` to name the domain the restored site is to answer to; without
@@ -2121,7 +2220,7 @@ database left by a restore that was killed is the one replaced when nothing has
 the site's name; with both present the restore refuses (`RESTORE_DB_BUSY`) and
 touches nothing.
 
-**A chain restore finishes with its own release's tools.** It puts back the `maintenance_scripts/` the backup carried, which for an older run are
+**A chain restore finishes with its own release's tools.** With `--with-code` it puts back the `maintenance_scripts/` the backup carried, which for an older run are
 older tools. `restore_chain.sh` copies this release's `sysadmin_tools/` and the
 `install_tools/` scripts aside first, and runs the database restore
 and `reconcile_site.sh` from that copy.
@@ -2137,8 +2236,9 @@ re-keyed, the restore says so once and goes on. It does nothing in a
 site container, on a host without a data root, or where the data root is a device
 the provider grows.
 
-**What a database restore leaves behind, and what it does not roll back.** A
-database restore replaces the database and nothing else, so a dump taken before
+**What a database restore leaves behind, and what it does not roll back.**
+`restore_database.sh` on its own replaces the database and nothing else (a chain or
+whole-site restore goes on to bring it up to the code, above), so a dump taken before
 an upgrade lands under files that are still on the newer release: the site's
 recorded `system_version` and its settings go back to the older value while the
 code on disk stays put. This is self-correcting — the next upgrade re-runs the

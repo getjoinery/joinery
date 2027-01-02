@@ -4,6 +4,7 @@ require_once(__DIR__ . '/../../includes/PathHelper.php');
 /**
  * admin_themes_logic — the Themes page.
  *
+ * @version 1.13 - restored: the themes a restore kept from its backup, and the three answers about one
  * @version 1.12 - a site that serves releases makes no local fork of a package its release holds: mark_preserved is
  *                 refused there (AbstractExtensionManager::forkRefusal), and fork_refusals tells the page not to offer it
  * @version 1.11 - fork_security: the security fixes each local fork lacks (ForkRecord::lacksFromSource)
@@ -193,6 +194,16 @@ function admin_themes_logic(array $input): LogicResult {
 						}
 						break;
 
+					case 'restored_put_back':
+					case 'restored_use_shipped':
+					case 'restored_discard':
+						// The answers about a theme a restore kept from its backup.
+						$answer = PackageInstallPage::answerRestored('theme', $input, (int)$session->get_user_id());
+						$replace_panel = $answer['replace_panel'];
+						$root_request_id = $answer['request_id'];
+						$message = $answer['message'];
+						break;
+
 					case 'install_anyway':
 						// The owner has read the warning. Behind the
 						// second-factor step-up; then the acknowledgement is
@@ -376,6 +387,7 @@ function admin_themes_logic(array $input): LogicResult {
 		'error' => $error,
 		'themes' => $themes,
 		'replace_panel' => $replace_panel,
+		'restored' => PackageInstallPage::restored('theme'),
 		'fork_versions' => $fork_versions,
 		'fork_records' => $fork_records,
 		'fork_security' => $fork_security,

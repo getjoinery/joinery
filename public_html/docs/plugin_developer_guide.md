@@ -1906,7 +1906,7 @@ A plugin whose `plugin.json` says `"is_system": true` cannot be uninstalled: it 
 Sync is the recommended way to apply schema changes after code deploys. It is also available as an admin UI action on the Plugins page and the Themes page.
 
 **Deactivate** (`PluginManager::deactivate($name)`)
-1. Runs `deactivate.php` hook (`{plugin_name}_deactivate($by_check)`; `$by_check` is true when the compatibility check does it)
+1. Runs `deactivate.php` hook (`{plugin_name}_deactivate($by_check)`; `$by_check` is true when the system does it and will put it back: the compatibility check, or sync for a plugin whose files are missing, or one that requires it)
 2. Removes deletion rules for this plugin
 3. Suspends active scheduled tasks (`sct_is_active = false`) and notes which on the plugin's row (`plg_metadata._suspended_tasks`): those resume on reactivation
 4. Sets `plg_active = 0`
@@ -1934,13 +1934,14 @@ Root does not trust the request (the queue is web-writable). Before deleting, `P
 
 **Hook failure is fatal.** If step 6 throws or returns false, steps 6b to 9 do NOT run — tables, shared rows and the row remain intact. Steps 0–5 are idempotent, so the operator fixes the hook and re-runs uninstall. Use this to guard external work: if you can't revoke an API key, don't let the plugin's local state be destroyed.
 
-**A plugin whose folder is missing keeps its records.** A folder can be gone because the upgrade source did not answer when a container started, or offered [a newer release](#a-package-from-a-newer-release) than the site runs, so sync never deletes a plugin's records for it (`PluginManager::pluginsWithFilesGone()`):
+**A plugin whose folder is missing keeps its records.** A folder can be gone because the upgrade source did not answer when a container started, or offered [a newer release](#a-package-from-a-newer-release) than the site runs, or because a restore keeps [a changed copy from the backup](backups.md#plugins-and-themes-of-your-own) for its owner to answer about, so sync never deletes a plugin's records for it (`PluginManager::pluginsWithFilesGone()`):
 
 - One that is on is switched off, for its code cannot run, and its row is marked (`plg_metadata._files_missing_since`, read by `Plugin::files_missing_since()`). The first sync that finds its files back switches it on again, after any plugin it requires; one that cannot be switched on is tried by every later sync, and the reason is a sync warning.
+- One that is on and requires it goes off first, with the same mark and the plugin it waits for (`Plugin::files_missing_of()`), and comes back with it.
 - One that a person switched off stays off, and its records stay.
 - A row sync made for a folder it found, and nobody ever installed, holds nothing and is uninstalled.
 
-The files come back by a container's start (`_reconcile_upgradable_assets.sh`, which runs `update_database` once more when it fetched something), by the next upgrade, which downloads every plugin the site has, takes upgrades for and has no folder of, or by hand. The Plugins page says which plugins are missing their files. **Uninstall** there is what deletes the records; with no `plugin.json` to read, the settings and menus come from the manifest the row stored.
+The files come back by a container's start (`_reconcile_upgradable_assets.sh`, which runs `update_database` once more when it fetched something), by the next upgrade, which downloads every plugin the site has, takes upgrades for and has no folder of, or by hand; installing the plugin by name or from a package switches it on again at once. The Plugins page says which plugins are missing their files. **Uninstall** there is what deletes the records; with no `plugin.json` to read, the settings and menus come from the manifest the row stored.
 
 #### Kinds of record in shared tables
 

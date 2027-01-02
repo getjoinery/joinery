@@ -68,7 +68,15 @@ From the bucket, with your recovery key: download the backup, unlock it with `ba
 
 A restore drops the database and loads the backup in its place. Nothing is saved first, so anything written since the backup was taken is lost.
 
-See: docs/backups.md > Restoring
+The uploaded files come back too. The code does not: your server keeps the version of Joinery it runs, so changed or harmful code in an old backup does not return with your data. Add `--with-code` to take the backup's code as well.
+
+See: docs/backups.md > What a restore brings back
+
+## What happens to my own plugins and themes when I restore a backup?
+
+They are taken out of the backup and wait for you on the Plugins and Themes pages, under **From your backup**. You need no copy of your own. Choose **Put back my version**, or **Use Joinery's version** for one of Joinery's that you had changed. Until you choose, a plugin you changed is off and its data is kept. Do not uninstall it: that deletes the data.
+
+See: docs/backups.md > Plugins and themes of your own
 
 ## How do I move my site to a new server using a backup?
 
@@ -81,7 +89,7 @@ bash maintenance_scripts/sysadmin_tools/restore_chain.sh <site> \
      --artifacts <chain dir> --key-file /tmp/k --domain <domain> --adopt-secret-key --force
 ```
 
-The restore adjusts the domain, paths and web server configuration to the new machine. Use `--adopt-secret-key` so stored credentials (the backup target, OAuth client secrets, IMAP passwords, cloud accounts) keep working; without it they must be entered again. `restore_project.sh` has no such option. The new server's PostgreSQL must be at least as new as the old one's.
+The restore brings your data and adjusts the domain, paths and web server configuration to the new machine. Plugins and themes you changed or had made wait for you on the Plugins and Themes pages. Use `--adopt-secret-key` so stored credentials (the backup target, OAuth client secrets, IMAP passwords, cloud accounts) keep working; without it they must be entered again. `restore_project.sh` has no such option. The new server's PostgreSQL must be at least as new as the old one's.
 
 See: docs/deploy_and_upgrade.md > Rebuilding a site on new hardware
 

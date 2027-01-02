@@ -10,7 +10,7 @@ Class: `Tracking` (`includes/Tracking.php`). Links: `TrackingLink` / `trl_tracki
 |---|---|---|
 | Has | Things that may need following | A place work is followed |
 | Offers | Each thing as a title, text, a link and a **ticket** | A page that starts following a ticket, and the word "finished" |
-| First ones | `core.fork_security` (core), `bug_reports.fault`, `bug_reports.report` (Bug Reports), `server_manager.incident` (Server Manager) | `boards.card` (Boards) |
+| First ones | `core.fork_security`, `core.restored_packages` (core), `bug_reports.fault`, `bug_reports.report` (Bug Reports), `server_manager.incident` (Server Manager) | `boards.card` (Boards) |
 
 A ticket is a source key and a ref. The ref means something only to the source that issued it (a fault's group key, an incident's id); a tracker stores it and hands it back, and never learns what it is.
 
@@ -29,7 +29,7 @@ Each is a class the plugin declares in its `plugin.json`. Keys are `plugin.thing
 
 A source class implements `TrackingSource` (`includes/TrackingSource.php`) and a tracker class `TrackingTracker` (`includes/TrackingTracker.php`). Each takes no constructor arguments, and `key()` answers the declared key.
 
-Core's own sources are not declared: they are listed in `Tracking::CORE_SOURCES` (key => class) and read before the declared ones. `contracts.json` reserves their keys under `tracking_source`, so a plugin that declares one is refused when it is switched on. `core.fork_security` (`ForkSecurityTrackingSource`) is the security fixes this site's local forks lack: one ticket a fix of a fork in use (ref `plugin/store/1.4.2`), shown to whoever may open the Plugins page (`config:read`). It offers no triage choice. A ticket ends when the copy's manifest lists the fix, when the plugin is switched off, or when Updates from Joinery is turned on; following one on a card takes it out of the inbox while the card is open. It reads what the site recorded within the last hour (`ForkSecurity::recorded()`) and shows what of that still stands (`ForkSecurity::standing()`), so the header line asks nothing of the upgrade source.
+Core's own sources are not declared: they are listed in `Tracking::CORE_SOURCES` (key => class) and read before the declared ones. `contracts.json` reserves their keys under `tracking_source`, so a plugin that declares one is refused when it is switched on. `core.fork_security` (`ForkSecurityTrackingSource`) is the security fixes this site's local forks lack: one ticket a fix of a fork in use (ref `plugin/store/1.4.2`), shown to whoever may open the Plugins page (`config:read`). It offers no triage choice. A ticket ends when the copy's manifest lists the fix, when the plugin is switched off, or when Updates from Joinery is turned on; following one on a card takes it out of the inbox while the card is open. It reads what the site recorded within the last hour (`ForkSecurity::recorded()`) and shows what of that still stands (`ForkSecurity::standing()`), so the header line asks nothing of the upgrade source. `core.restored_packages` (`RestoredPackagesTrackingSource`) is the plugins and themes a restore kept out of its backup: one ticket a package (ref `plugin/store`), shown to the same people, with no triage choice; it ends when the owner has answered on the Plugins or Themes page ([Backups](backups.md#plugins-and-themes-of-your-own)).
 
 ```php
 class BugReportFaultSource implements TrackingSource {

@@ -13,6 +13,8 @@ require_once(PathHelper::getIncludePath('data/settings_class.php'));
  * This consolidated class replaces the previous multi-class structure with
  * a single cohesive manager that extends AbstractExtensionManager
  *
+ * @version 1.56 - a plugin whose folder is missing is switched off whatever needs it: a plugin that requires it goes off
+ *                first and comes back on with it, and the theme holds neither on
  * @version 1.55 - uninstall asks first whose the settings, tables and credential purposes in a plugin's files are, and
  *                leaves what core or another plugin holds; a refused install leaves the row's installed stamp as it was
  * @version 1.54 - what a backup cannot bring back (a view, a trigger, a function) is refused when a plugin's migration makes it at
@@ -140,6 +142,9 @@ class PluginManager extends AbstractExtensionManager {
 
     /** @var array<string,bool> plugins being switched off without their deactivate.php (see switchOffByCheck()) */
     private $hookless_deactivation = array();
+
+    /** @var array<string,bool> plugins being switched off over missing files: the theme holds none of them on (see switchOffWithoutFiles()) */
+    private $without_files = array();
 
     /** @var array<string,array> plugin => the state its row gets when the compatibility check switches it off, written in the same transaction */
     private $check_deactivation = array();
@@ -1418,7 +1423,7 @@ class PluginManager extends AbstractExtensionManager {
         // Block if this plugin provides the active theme, or the active
         // theme requires it.
         $theme_hold = $this->themeHold($name);
-        if ($theme_hold !== '') {
+        if ($theme_hold !== '' && empty($this->without_files[$name])) {
             throw new Exception($theme_hold);
         }
 
@@ -1434,9 +1439,10 @@ class PluginManager extends AbstractExtensionManager {
             require_once($deactivate_file);
             $deactivate_fn = $name . '_deactivate';
             if (function_exists($deactivate_fn)) {
-                // TRUE when the compatibility check switches it off, which
-                // puts the plugin back by itself; false when a person does.
-                $deactivate_fn(isset($this->check_deactivation[$name]));
+                // TRUE when the compatibility check or a folder that is missing
+                // switches it off, and it comes back on by itself; false when a
+                // person does.
+                $deactivate_fn(isset($this->check_deactivation[$name]) || !empty($this->without_files[$name]));
             }
         }
 
@@ -1711,7 +1717,7 @@ class PluginManager extends AbstractExtensionManager {
                 // What a switch-off noted on the row of an installed plugin outlives
                 // new files; an uninstall ended it.
                 $noted = $plugin->is_uninstalled() ? array() : array_intersect_key((array)json_decode((string)$plugin->get('plg_metadata'), true),
-                    array('_files_missing_since' => 1, '_suspended_tasks' => 1));
+                    array('_files_missing_since' => 1, '_files_missing_of' => 1, '_suspended_tasks' => 1));
                 // Load metadata
                 $this->loadMetadataIntoModel($plugin, $name);
 
@@ -2143,7 +2149,7 @@ class PluginManager extends AbstractExtensionManager {
         if (!is_array($meta)) {
             $meta = array();
         }
-        unset($meta['_removal_finished'], $meta['_files_missing_since'], $meta['_suspended_tasks']);
+        unset($meta['_removal_finished'], $meta['_files_missing_since'], $meta['_files_missing_of'], $meta['_suspended_tasks']);
         if ($request_id === '') {
             unset($meta['_remove_request_id']);
         } else {
@@ -2188,39 +2194,64 @@ class PluginManager extends AbstractExtensionManager {
     }
 
     /**
-     * Mark the row of each plugin sync() has just switched off because its
-     * folder is missing (plg_metadata._files_missing_since), so filesCameBack()
-     * switches it on again. Switching it on, by whoever, and uninstalling it
+     * Switch off each plugin that is on and has no folder, and with it every
+     * plugin that is on and requires it, those that require others first.
+     * Nothing holds one on: its code is not there to run, whatever the theme
+     * or another plugin asks for. Each row is marked
+     * (plg_metadata._files_missing_since), so filesCameBack() switches it on
+     * again; one that has its own files is marked with the plugin it waits for
+     * (_files_missing_of). Switching it on, by whoever, and uninstalling it
      * end the mark.
      *
-     * @param string[] $names the plugins that were on
+     * @param string[] $names the plugins that are on and have no folder
      * @return string[] a line for each, for the sync's result
      */
-    private function markFilesMissing(array $names): array {
+    private function switchOffWithoutFiles(array $names): array {
         $lines = array();
-        foreach ($names as $name) {
-            $plugin = Plugin::get_by_plugin_name($name);
-            if (!$plugin) {
-                continue;
+        foreach ($names as $gone) {
+            foreach (array_merge($this->activeDependentsDeepestFirst($gone), array($gone)) as $name) {
+                $plugin = Plugin::get_by_plugin_name($name);
+                if (!$plugin || !$plugin->is_active()) {
+                    continue;
+                }
+                $has_files = is_dir($this->getExtensionPath($name));
+                $why = $has_files ? "it requires '$gone', whose files are missing" : 'its files are missing';
+                $this->without_files[$name] = true;
+                try {
+                    try {
+                        $this->deactivate($name);
+                    } catch (Throwable $e) {
+                        // Its deactivate.php may need the code that is gone.
+                        error_log("PluginManager sync: '$name' is switched off without its deactivate.php, which failed: " . $e->getMessage());
+                        $this->hookless_deactivation[$name] = true;
+                        $this->deactivate($name);
+                    }
+                } catch (Throwable $e) {
+                    $lines[] = "Plugin '$name': $why, and it could not be switched off - " . $e->getMessage();
+                    continue;
+                } finally {
+                    unset($this->without_files[$name], $this->hookless_deactivation[$name]);
+                }
+                $plugin = Plugin::get_by_plugin_name($name);
+                $this->setFilesMissing($plugin, gmdate('Y-m-d H:i:s'), $has_files ? $gone : '');
+                $plugin->save();
+                $lines[] = "Plugin '$name': $why, so it was switched off. Its records are kept, and it comes back on once "
+                    . ($has_files ? 'those' : 'its') . ' files are back.';
             }
-            if ($plugin->is_active()) {
-                $lines[] = "Plugin '$name': its files are missing, and it could not be switched off.";
-                continue;
-            }
-            $this->setFilesMissing($plugin, gmdate('Y-m-d H:i:s'));
-            $plugin->save();
-            $lines[] = "Plugin '$name': its files are missing, so it was switched off. Its records are kept, and it comes back on once its files are back.";
         }
         return $lines;
     }
 
     /** Write (or, with '', end) the mark of a plugin switched off because its files were missing. The caller saves the row. */
-    private function setFilesMissing($plugin, string $since): void {
+    private function setFilesMissing($plugin, string $since, string $of = ''): void {
         $meta = json_decode((string)$plugin->get('plg_metadata'), true);
         $meta = is_array($meta) ? $meta : array();
-        unset($meta['_files_missing_since']);
+        unset($meta['_files_missing_since'], $meta['_files_missing_of']);
         if ($since !== '') {
             $meta['_files_missing_since'] = $since;
+        }
+        if ($of !== '') {
+            $meta['_files_missing_of'] = $of;
         }
         $plugin->set('plg_metadata', json_encode($meta));
     }
@@ -2238,8 +2269,9 @@ class PluginManager extends AbstractExtensionManager {
         $waiting = array();
         foreach (new MultiPlugin(array(), array('plg_name' => 'ASC')) as $plugin) {
             $name = (string)$plugin->get('plg_name');
+            $of = $plugin->files_missing_of();
             if ($plugin->files_missing_since() !== '' && !$plugin->is_active() && !$plugin->is_uninstalled()
-                    && is_dir($this->getExtensionPath($name))) {
+                    && is_dir($this->getExtensionPath($name)) && ($of === '' || is_dir($this->getExtensionPath($of)))) {
                 $waiting[$name] = '';
             }
         }
@@ -2379,13 +2411,14 @@ class PluginManager extends AbstractExtensionManager {
     }
 
     public function sync(array $options = array()) {
-        // Taken before the parent's pass, which switches off a plugin that is
-        // on and has no folder.
+        // Before the parent's pass, which would switch one off without what
+        // needs it, or leave it on where something does.
         $gone = $this->pluginsWithFilesGone();
+        $off_lines = $this->switchOffWithoutFiles($gone['on']);
 
         $result = parent::sync($options);
 
-        foreach ($this->markFilesMissing($gone['on']) as $line) {
+        foreach ($off_lines as $line) {
             error_log("PluginManager sync: {$line}");
             $result['warnings'][] = $line;
         }

@@ -36,6 +36,7 @@
  * link. Where root has no directory for the site (a scratch site, a box no
  * converger has run on) nothing is written.
  *
+ * @version 1.7 - ROOT_TOOLS takes restored_packages.php: a restore's judge of the packages in a backup
  * @version 1.6 - the note of a run with no script names what started it (startedBy()): the parent's program
  *                and its script file, never another argument
  * @version 1.5 - a listed tool loads core's classes alone (ClassAutoloader::restrictToCore()), and the
@@ -81,6 +82,9 @@ final class RootEntry {
 		// cannot touch. As root it also writes the node's trusted key files.
 		'public_html/utils/verify_package.php',
 		'public_html/utils/verify_backup.php',
+		// A restore's judge of the plugins and themes in a backup: the unpacked
+		// backup is root's, and so is the tree a copy steps out of.
+		'public_html/utils/restored_packages.php',
 		// Starts each suite as the web user, and a needs: [root] suite as root.
 		'public_html/tests/run.php',
 		'public_html/utils/create_install_sql.php',

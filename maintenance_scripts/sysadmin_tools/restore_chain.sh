@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
 
 # restore_chain.sh - Restore a project from an incremental backup chain
+# Version: 1.19.0 - a restore over a site brings back the data and keeps this server's own code: the database and
+#   the web user's folders, nothing of the backup's public_html, maintenance_scripts or config/. Plugins and themes in
+#   the backup that are the owner's own are kept for the owner to answer about; the database is brought up to this
+#   server's code. --with-code takes the backup's code too; so do --target-dir and a dormant copy
 # Version: 1.18.0 - root unpacks the chain only in a folder nobody else can write to, before anything is
 #   replaced, and lays the code and config/ down from there: no link, device or pipe of a backup's comes along,
 #   and this machine's own files in config/ are never written over. The web user's folders (uploads,
@@ -131,6 +135,14 @@
 #                     machine's identity alone" is the right default. A restore
 #                     run as a job requires the value.
 #   --skip-database   Files only
+#   --with-code       Take the backup's code, config/ and the rest of the site
+#                     root too. Without it a restore over a site brings back the
+#                     database and the uploaded files (uploads, static_files,
+#                     storage) and leaves the code as this server's release has
+#                     it, so a break-in that changed code does not come back
+#                     with the data. Implied by a --target-dir that is not the
+#                     site's own folder, and on a server that is a dormant copy
+#                     being made of another site.
 #   --objects DIR     Bring the run's offloaded files home after the database is
 #                     loaded: DIR is the shelf's objects/ tree ({epoch}/envelope.json
 #                     and {epoch}/{name}.enc), downloaded with the site's own
@@ -153,7 +165,12 @@
 #   --force           Skip the confirmation prompt
 #   --help
 #
-# Files that are the MACHINE's, not the chain's, survive the extraction
+# Without the backup's code, its plugins and themes that are not Joinery's own (a
+# local fork, one made for this site) are kept in uploads/restored_packages and
+# listed on the Plugins and Themes pages, where the owner puts them back or takes
+# Joinery's version. None of them runs until then.
+#
+# With it, files that are the MACHINE's, not the chain's, survive the extraction
 # (MACHINE_CONFIG_FILES in ../install_tools/_restore_guard.sh):
 # config/Globalvars_site.php (this machine's database password and secret_box_key),
 # config/backup_site_key (one machine's identity as a recipient of its own
@@ -188,6 +205,7 @@ TARGET_DIR_OVERRIDE=""
 DRY_RUN=false
 FORCE=false
 SKIP_DATABASE=false
+WITH_CODE=false
 DOMAIN=""
 SKIP_RECONCILE=false
 SKIP_SSL=false
@@ -211,6 +229,7 @@ while [[ $# -gt 0 ]]; do
         --skip-ssl)       SKIP_SSL=true; shift ;;
         --adopt-secret-key) ADOPT_SECRET_KEY=true; shift ;;
         --skip-database)  SKIP_DATABASE=true; shift ;;
+        --with-code)      WITH_CODE=true; shift ;;
         --objects)        OBJECTS_DIR="$2"; shift 2 ;;
         --objects-mode)   OBJECTS_MODE="$2"; shift 2 ;;
         --epoch-key)      EPOCH_KEYS+=("$2"); shift 2 ;;
@@ -476,7 +495,18 @@ if [ "${#PGDATA_ARCHIVES[@]}" -gt 0 ] && [ "$SKIP_DATABASE" = false ]; then
     exit 1
 fi
 
+# A rehearsal elsewhere takes everything. A --target-dir that is the site's own
+# folder is no rehearsal: it asks for a restore over the site, and is one.
+if [ -n "$TARGET_DIR_OVERRIDE" ]; then
+    if [ "$(realpath -m -- "$TARGET_DIR_OVERRIDE")" = "$(realpath -m -- "/var/www/html/${PROJECT_NAME}")" ]; then
+        TARGET_DIR_OVERRIDE=""
+    else
+        WITH_CODE=true
+    fi
+fi
+
 if [ "$DRY_RUN" = true ]; then
+    [ "$WITH_CODE" = true ] || print_dry "Data only: this server's own code and config/ stay (--with-code takes the backup's)"
     print_dry "Would apply, in order:"
     for a in "${FILES_ARCHIVES[@]}"; do print_dry "  $(basename "$a")"; done
     for a in ${CODE_ARCHIVES[@]+"${CODE_ARCHIVES[@]}"}; do print_dry "  $(basename "$a") (into the site directory)"; done
@@ -552,19 +582,36 @@ if [ "$ADOPT_SECRET_KEY" = true ] && [ ! -e "${PROJECT_DIR}/config/Globalvars_si
     exit 1
 fi
 
-if [ "$FORCE" != true ]; then
-    echo "About to restore ${PROJECT_DIR} from chain ${CHAIN_ID} at run ${RESTORE_SEQ}." >&2
-    echo "Files deleted since the full backup will be deleted here too." >&2
-    read -p "Continue? (y/N): " -n 1 -r; echo >&2
-    [[ $REPLY =~ ^[Yy]$ ]] || { print_info "Cancelled."; exit 0; }
-fi
-
 # Lists the rules and requires NOPASSWD: ALL — an account holding one narrow
 # NOPASSWD rule validates with -v and is then refused the real command; see
 # backup_files.sh 1.1.2. Listing sends none of the mail an attempt would.
 SUDO=""
 if [ "$(id -u)" -ne 0 ]; then
     if command -v sudo >/dev/null 2>&1 && grep -Eq 'NOPASSWD:([[:space:]]*[A-Z]+:)*[[:space:]]*ALL([[:space:]]|$)' < <(sudo -n -l 2>/dev/null); then SUDO="sudo"; fi
+fi
+
+LIVE_PUBLIC_HTML="$(cd "${SCRIPT_DIR}/../../public_html" 2>/dev/null && pwd || true)"
+RESTORE_GUARD="${SCRIPT_DIR}/../install_tools/_restore_guard.sh"
+if [ ! -f "$RESTORE_GUARD" ]; then
+    print_error "${RESTORE_GUARD}, which says what a restore may write and where, is missing. Nothing was restored."
+    exit 1
+fi
+# shellcheck source=../install_tools/_restore_guard.sh
+. "$RESTORE_GUARD"
+if [ "$WITH_CODE" != true ] && restore_is_copy "$PROJECT_NAME"; then
+    WITH_CODE=true
+    print_info "This server is a copy being made of another site: the backup's code comes along"
+fi
+
+if [ "$FORCE" != true ]; then
+    echo "About to restore ${PROJECT_DIR} from chain ${CHAIN_ID} at run ${RESTORE_SEQ}." >&2
+    if [ "$WITH_CODE" = true ]; then
+        echo "Files deleted since the full backup will be deleted here too." >&2
+    else
+        echo "Its database and uploaded files are replaced with the backup's. Its code stays." >&2
+    fi
+    read -p "Continue? (y/N): " -n 1 -r; echo >&2
+    [[ $REPLY =~ ^[Yy]$ ]] || { print_info "Cancelled."; exit 0; }
 fi
 
 # One runner at a time: the host converger runs the plugin installers and
@@ -600,14 +647,6 @@ mkdir -p "$PARENT"
 # this machine's record of what IT uploaded. Each is named with its contents:
 # an exclude without recursion matches one entry, not what is under it.
 RESTORE_RESTRICTED=false
-LIVE_PUBLIC_HTML="$(cd "${SCRIPT_DIR}/../../public_html" 2>/dev/null && pwd || true)"
-RESTORE_GUARD="${SCRIPT_DIR}/../install_tools/_restore_guard.sh"
-if [ ! -f "$RESTORE_GUARD" ]; then
-    print_error "${RESTORE_GUARD}, which says what a restore may write and where, is missing. Nothing was restored."
-    exit 1
-fi
-# shellcheck source=../install_tools/_restore_guard.sh
-. "$RESTORE_GUARD"
 
 # What the site root held at a run, as "D name" for a folder and "Y name" or
 # "N name" for anything else (an excluded folder among them), one per line: its
@@ -622,11 +661,18 @@ STAGE=""
 KEEP_TMP=""
 META_TMP=""
 cleanup_restore() {
+    trap '' HUP INT TERM   # a second stop must not end the way out half done
+    restore_release_waiting "$PROJECT_DIR" || true
     [ -z "$STAGE" ] || ${SUDO} rm -rf "${STAGE:?}"
     [ -z "$KEEP_TMP" ] || rm -rf "${KEEP_TMP:?}"
     [ -z "$META_TMP" ] || rm -rf "${META_TMP:?}"
 }
 trap cleanup_restore EXIT
+# A stop waits for the step under way: a tar that was left running would go on
+# replacing the uploads while the way out puts the kept packages back in them.
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
 if [ -n "$TARGET_DIR_OVERRIDE" ]; then
     STAGE="$(restore_stage_dir "" "$PARENT")" || STAGE=""
 else
@@ -697,7 +743,18 @@ if ! restore_guard_strip "$STAGED"; then
     print_error "The unpacked chain could not be checked; nothing was restored."
     exit 1
 fi
-if restore_guard_restricted "$LIVE_PUBLIC_HTML"; then
+if [ "$WITH_CODE" != true ]; then
+    # Nothing of the unpacked site is laid down: it is read for the plugins and
+    # themes that are the owner's own, by this server's code.
+    if ! restore_data_only_ready "$STAGED" "$PROJECT_DIR"; then
+        print_error "Nothing was restored."
+        exit 1
+    fi
+    if ! restore_judge_packages "$STAGED" "$PROJECT_DIR"; then
+        print_error "The backup's plugins and themes could not be read; nothing was restored."
+        exit 1
+    fi
+elif restore_guard_restricted "$LIVE_PUBLIC_HTML"; then
     RESTORE_RESTRICTED=true
     if ! restore_guard_check "$STAGED" "$LIVE_PUBLIC_HTML"; then
         print_error "Refused: this host runs only signed code (see above)."
@@ -774,7 +831,9 @@ if [ "$ADOPT_SECRET_KEY" = true ] && ${SUDO} test -f "${STAGED}/config/Globalvar
     CHAIN_CONFIG="${KEEP_TMP}/chain_Globalvars_site.php"
     ( umask 077; ${SUDO} cat "${STAGED}/config/Globalvars_site.php" > "$CHAIN_CONFIG" ) || CHAIN_CONFIG=""
 fi
+# Without the backup's code none of config/ is laid down at all.
 for rel in "${MACHINE_CONFIG_FILES[@]}"; do
+    [ "$WITH_CODE" = true ] || break
     if ${SUDO} test -f "${PROJECT_DIR}/${rel}"; then
         KEPT_FILES+=("$rel")
         CONFIG_KEEP+=("${rel#config/}")
@@ -809,12 +868,20 @@ if ! restore_web_user "$PROJECT_DIR"; then
     print_error "The web user (www-data), who fills the site's uploads, cannot be asked to run anything here. Nothing was restored."
     exit 1
 fi
+WEB_TOP=("${RESTORE_WEB_TOP[@]}")
+if [ "$WITH_CODE" != true ]; then
+    WEB_TOP=("${RESTORE_DATA_TOP[@]}")
+    if ! restore_hold_waiting "$PROJECT_DIR" "$(dirname "$STAGE")"; then
+        print_error "The plugins and themes an earlier restore kept here could not be set aside. Nothing was restored."
+        exit 1
+    fi
+fi
 i=0
 for archive in "${FILES_ARCHIVES[@]}"; do
     i=$((i+1))
     print_info "Applying $(basename "$archive") ($i/${#FILES_ARCHIVES[@]})"
     WEB_HERE=()
-    for name in "${RESTORE_WEB_TOP[@]}"; do
+    for name in "${WEB_TOP[@]}"; do
         case $'\n'"${LISTINGS[i-1]}"$'\n' in *$'\n'"D ${name}"$'\n'*) WEB_HERE+=("$name") ;; esac
     done
     [ "${#WEB_HERE[@]}" -gt 0 ] || continue
@@ -830,29 +897,39 @@ for archive in "${FILES_ARCHIVES[@]}"; do
     fi
 done
 
-# Then the site root's deletions, from the newest run's listing of it: what it
-# does not name goes, but for what is the machine's (a mount, an upgrade's
-# trees, config/, whose own deletions come with it below).
-while IFS= read -r -d '' entry; do
-    name="${entry##*/}"
-    listed_at_root "$name" && continue
-    case "$name" in deploy|upgrades|upgrade_archives|public_html_*|config) continue ;; esac
-    if command -v mountpoint >/dev/null 2>&1; then
-        mountpoint -q "$entry" 2>/dev/null && continue
-    elif awk -v p="$entry" '$5 == p { found = 1 } END { exit !found }' /proc/self/mountinfo 2>/dev/null; then
-        continue
-    fi
-    ${SUDO} rm -rf -- "${entry:?}"
-done < <(${SUDO} find "$PROJECT_DIR" -mindepth 1 -maxdepth 1 -print0)
+if [ "$WITH_CODE" = true ]; then
+    # Then the site root's deletions, from the newest run's listing of it: what it
+    # does not name goes, but for what is the machine's (a mount, an upgrade's
+    # trees, config/, whose own deletions come with it below).
+    while IFS= read -r -d '' entry; do
+        name="${entry##*/}"
+        listed_at_root "$name" && continue
+        case "$name" in deploy|upgrades|upgrade_archives|public_html_*|config) continue ;; esac
+        if command -v mountpoint >/dev/null 2>&1; then
+            mountpoint -q "$entry" 2>/dev/null && continue
+        elif awk -v p="$entry" '$5 == p { found = 1 } END { exit !found }' /proc/self/mountinfo 2>/dev/null; then
+            continue
+        fi
+        ${SUDO} rm -rf -- "${entry:?}"
+    done < <(${SUDO} find "$PROJECT_DIR" -mindepth 1 -maxdepth 1 -print0)
 
-# Last the unpacked rest, each entry in the place of this machine's.
-while IFS= read -r -d '' entry; do
-    name="${entry##*/}"
-    KEEP_HERE=()
-    [ "$name" != "config" ] || KEEP_HERE=("${CONFIG_KEEP[@]}")
-    restore_lay_down "$entry" "${PROJECT_DIR}/${name}" ${KEEP_HERE[@]+"${KEEP_HERE[@]}"} \
-        || stop_part_restored "Could not put ${name} in its place."
-done < <(find "$STAGED" -mindepth 1 -maxdepth 1 -print0)
+    # Last the unpacked rest, each entry in the place of this machine's.
+    while IFS= read -r -d '' entry; do
+        name="${entry##*/}"
+        KEEP_HERE=()
+        [ "$name" != "config" ] || KEEP_HERE=("${CONFIG_KEEP[@]}")
+        restore_lay_down "$entry" "${PROJECT_DIR}/${name}" ${KEEP_HERE[@]+"${KEEP_HERE[@]}"} \
+            || stop_part_restored "Could not put ${name} in its place."
+    done < <(find "$STAGED" -mindepth 1 -maxdepth 1 -print0)
+else
+    restore_return_waiting "$PROJECT_DIR" \
+        || stop_part_restored "Could not put back the plugins and themes an earlier restore kept here."
+    restore_keep_packages "$STAGED" "$PROJECT_DIR" \
+        || stop_part_restored "Could not keep the backup's own plugins and themes."
+    NOT_TAKEN="$(find "$STAGED" -mindepth 1 -maxdepth 1 ! -name public_html ! -name maintenance_scripts ! -name config ! -name 'RELEASE_MANIFEST*' -printf '%f ' | tr -c 'A-Za-z0-9._ -' '?')"
+    print_info "This server's own code and config/ stay as they are"
+    [ -z "$NOT_TAKEN" ] || print_info "Not restored, for a site's data is in no such place: ${NOT_TAKEN% }"
+fi
 ${SUDO} rm -rf -- "${STAGE:?}"
 STAGE=""
 print_success "Files restored to ${PROJECT_DIR}"
@@ -942,6 +1019,7 @@ fi
 # installed: it is unpacked so the reconcile step can say what shape this backup
 # came off, and keep a differing virtualhost beside the live one for review.
 META_TMP=""
+DATABASE_LOADED=false
 if [ -n "$META_ARCHIVE" ]; then
     META_TMP=$(mktemp -d)
     ( set -o pipefail
@@ -962,6 +1040,7 @@ if [ "$SKIP_DATABASE" = false ] && [ -n "$DB_ARCHIVE" ]; then
         [ -n "$DB_USER" ] && RUN_ARGS+=(--db-user "$DB_USER")
         if bash "$ENGINE" "$PROJECT_NAME" "$DB_ARCHIVE" --non-interactive --key-file "$KEY_FILE" ${RUN_ARGS[@]+"${RUN_ARGS[@]}"}; then
             print_success "Database restored"
+            DATABASE_LOADED=true
         else
             print_error "Database restore failed. The files are restored; the database is not."
             exit 1
@@ -971,13 +1050,22 @@ if [ "$SKIP_DATABASE" = false ] && [ -n "$DB_ARCHIVE" ]; then
     fi
 fi
 
+# The restored data meets this server's own code: what has to make way for a fork
+# does, and the database is brought up to the code (restore_bring_up).
+# One that fails stops neither step below: each can be run again on its own.
+NOT_BROUGHT_UP=false
+if [ "$WITH_CODE" != true ] && [ "$DATABASE_LOADED" = true ]; then
+    print_info "Bringing the database up to this server's code"
+    restore_bring_up "$PROJECT_NAME" "$PROJECT_DIR" || NOT_BROUGHT_UP=true
+fi
+
 # ── Offloaded files ─────────────────────────────────────────────────────────
 #
 # The archives carry no offloaded file: those are on the shelf under objects/,
-# named by the run's index. Now that the database is back, the restored tree's
+# named by the run's index. Now that the database is back, the site's
 # own restore_objects.php puts them where the site expects them — only the
 # ones the file store cannot serve, unless --objects-mode all. It runs as the web
-# user, whose folders it fills: it is the restored tree's own code, and what
+# user, whose folders it fills: it is the site's own code, and what
 # lands there is the web user's and not root's. A failure here does not stop the
 # reconcile below: a site that disagrees with its machine is broken in ways
 # nobody would trace to a missing photo, and this step can be run again on its
@@ -1000,7 +1088,7 @@ if [ -n "$OBJECTS_DIR" ]; then
         print_warning "Run ${RESTORE_SEQ} carries no offloaded-files index (${INDEX_NAME} is not in ${ARTIFACT_DIR}),"
         print_warning "so there is nothing to bring home from ${OBJECTS_DIR}."
     elif [ ! -f "$OBJECTS_ENGINE" ]; then
-        print_error "The restored tree has no utils/restore_objects.php, so its offloaded files cannot be brought home here."
+        print_error "The site has no utils/restore_objects.php, so its offloaded files cannot be brought home here."
         print_error "Once the site is upgraded, run: ${RUN_IT} public_html/utils/restore_objects.php --index ${INDEX_FILE} --objects ${OBJECTS_DIR} --mode ${OBJECTS_MODE}"
         OBJECTS_FAILED=true
     else
@@ -1076,6 +1164,10 @@ else
 fi
 
 echo "=========================================" >&2
+if [ "$NOT_BROUGHT_UP" = true ]; then
+    print_error "Files and database restored from chain ${CHAIN_ID} at run ${RESTORE_SEQ}, but the site is not brought up on them: run the finish_restore.sh command above."
+    exit 1
+fi
 if [ "$OBJECTS_FAILED" = true ]; then
     print_error "Files and database restored from chain ${CHAIN_ID} at run ${RESTORE_SEQ}, but its offloaded files are not all home (see above)."
     exit 1

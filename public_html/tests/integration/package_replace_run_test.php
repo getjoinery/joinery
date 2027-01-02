@@ -5,7 +5,7 @@
  * env: dev-only
  * slow: true
  * needs: []
- * covers: [public_html/utils/install_extension.php, public_html/includes/DeploymentHelper.php, public_html/includes/PluginManager.php, public_html/includes/ForkOriginal.php]
+ * covers: [public_html/utils/install_extension.php, public_html/includes/DeploymentHelper.php, public_html/includes/PluginManager.php, public_html/includes/ForkOriginal.php, public_html/includes/RestoredPackages.php, public_html/utils/restored_packages.php]
  */
 /**
  * A plugin that has a table is replaced by an upload: the whole of
@@ -23,6 +23,7 @@
  *
  * Run: php tests/run.php --slow --only=tests/integration/package_replace_run_test.php
  *
+ * @version 1.2 - a plugin whose fork a restore kept: Joinery's copy makes way, and either answer puts the plugin on again
  * @version 1.1 - the original a fork starts from is kept beside the plugins, and Joinery's copy as shipped, replaced
  *                by an upload, is kept as .next (fork_combine_on_deploy.md D10)
  * @version 1.0
@@ -235,5 +236,87 @@ list($rc_clean, $said_clean) = $sweep();
 file_put_contents("$original.next/views/index.php", "<?php if (\n");
 list($rc, $said) = $sweep();
 check($rc_clean === 0 && $rc === 0, 'a parse error in a kept original does not fail the check a deploy ends with', "exit $rc_clean, $rc\n" . substr($said, -600));
+
+// ---------------------------------------------------------------------------
+section('After a restore the backup\'s fork waits, and either answer puts the plugin on again');
+// A restored database, this server's own code, and a fork in the backup
+// (RestoredPackages). The stand-in site has the code of every other plugin the
+// test database knows, so that a sync finds nothing of theirs missing.
+harness_remove_tree("$parent/.replaced");
+$sh('cd ' . escapeshellarg(PathHelper::getAbsolutePath('plugins')) . ' && tar --exclude=vendor --exclude=tests --exclude=assets --exclude=docs --exclude=agent_dist --exclude=.original --exclude=.replaced -cf ' . escapeshellarg("$tmp/plugins.tar") . ' . && tar -C ' . escapeshellarg($parent) . ' -xf ' . escapeshellarg("$tmp/plugins.tar"));
+$others = function () use ($db): array {
+	$q = $db->prepare("SELECT plg_name || ' ' || coalesce(plg_active, 0) FROM plg_plugins WHERE plg_name <> ? ORDER BY 1");
+	$q->execute(array(REPLACE_RUN_PLUGIN));
+	return $q->fetchAll(PDO::FETCH_COLUMN);
+};
+$others_before = $others();
+$waits = "$site/uploads/restored_packages/plugin/" . REPLACE_RUN_PLUGIN;
+$php = function (string $script, string ...$args) use ($tree, $tmp): array {
+	$out = array();
+	exec('TMPDIR=' . escapeshellarg("$tmp/work") . ' ' . escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg("$tree/utils/$script") . ' ' . implode(' ', array_map('escapeshellarg', $args)) . ' 2>&1', $out, $rc);
+	return array($rc, implode("\n", $out));
+};
+file_put_contents("$tree/utils/zz_sync.php", "<?php\nrequire_once(__DIR__ . '/../includes/PathHelper.php');\nPluginManager::getInstance()->sync();\n");
+$state = function () use ($db): string {
+	$q = $db->prepare("SELECT CASE WHEN plg_active = 1 THEN 'on' ELSE 'off' END || CASE WHEN plg_receives_upgrades THEN ', updates' ELSE ', no updates' END FROM plg_plugins WHERE plg_name = ?");
+	$q->execute(array(REPLACE_RUN_PLUGIN));
+	return (string)$q->fetchColumn();
+};
+/** As it is once a restore has loaded the database: on, Joinery's 1.0.8 here as shipped, a changed 1.0.7 kept from the backup. */
+$restored = function () use ($package, $sh, $parent, $live, $waits, $db) {
+	harness_remove_tree("$parent/" . PackageSignature::ORIGINAL_DIR);
+	harness_remove_tree($live);
+	harness_remove_tree(dirname($waits));
+	mkdir(dirname($waits), 0755, true);
+	$sh('cp -a ' . escapeshellarg($package('1.0.7', true)) . ' ' . escapeshellarg($waits));
+	file_put_contents("$waits/views/index.php", "<?php // the owner's\n");
+	file_put_contents("$waits/plugin.json", json_encode(array('receives_upgrades' => false) + json_decode((string)file_get_contents("$waits/plugin.json"), true)));
+	$sh('cp -a ' . escapeshellarg($package('1.0.8', true)) . ' ' . escapeshellarg($live));
+	$db->prepare("UPDATE plg_plugins SET plg_active = 1, plg_status = 'active', plg_receives_upgrades = true, plg_metadata = NULL WHERE plg_name = ?")->execute(array(REPLACE_RUN_PLUGIN));
+	clearstatcache();
+};
+$restored();
+list($rc, $said) = $php('restored_packages.php', '--step-out', 'plugin:' . REPLACE_RUN_PLUGIN);
+clearstatcache();
+check($rc === 0 && !file_exists($live) && $version_of("$original.next") === '1.0.8', 'Joinery\'s copy makes way, and is kept as the copy the fork has not taken', "exit $rc\n$said");
+list($rc, $said) = $php('restored_packages.php', '--say');
+check($rc === 1 && strpos($said, 'NOT FINISHED: plugin ' . REPLACE_RUN_PLUGIN . ' is on') !== false, 'while the plugin is on with no files the restore is not finished, and says so', "exit $rc\n$said");
+list(, $synced) = $php('zz_sync.php');
+list($rc_hold, $said_hold) = $php('restored_packages.php', '--hold');
+list($rc, $said) = $php('restored_packages.php', '--say');
+check($rc_hold === 0 && $state() === 'off, no updates', 'once synced it is off, and no upgrade fetches Joinery\'s copy', $state() . "\n$synced\n$said_hold");
+check($rc === 0 && strpos($said, 'WAITING: plugin ' . REPLACE_RUN_PLUGIN . ' 1.0.7 from the backup is kept and is off until you answer') !== false, 'and what waits is said', "exit $rc\n$said");
+
+// Use Joinery's version: the upgrade source does not answer, and is not asked.
+file_put_contents("$waits.shipped", '');
+list($rc, $said) = $php('install_extension.php', 'plugin', REPLACE_RUN_PLUGIN);
+clearstatcache();
+check($rc === 0 && $version_of($live) === '1.0.8' && !file_exists("$original.next"), 'Joinery\'s version comes from the copy kept here', "exit $rc\n$said");
+check($state() === 'on, updates', 'the plugin is on again and takes updates', $state() . "\n$said");
+check(!file_exists($waits) && !file_exists("$waits.shipped"), 'and the backup\'s copy is gone');
+
+// Put back: as an upload, with the owner's yes.
+$restored();
+$php('restored_packages.php', '--step-out', 'plugin:' . REPLACE_RUN_PLUGIN);
+$php('zz_sync.php');
+$php('restored_packages.php', '--hold');
+list($rc, $said) = $install($waits);
+clearstatcache();
+check($rc === 3 && !file_exists($live) && is_dir($waits), 'without the owner\'s yes the changed copy is refused and goes on waiting', "exit $rc\n$said");
+list($rc, $said) = $install($waits, array('--acknowledged'));
+clearstatcache();
+check($rc === 0 && $version_of($live) === '1.0.7' && file_get_contents("$live/views/index.php") === "<?php // the owner's\n" && $state() === 'on, no updates',
+	'with it the fork is back, on, and a local fork', "exit $rc " . $state() . "\n$said");
+check(!file_exists($waits) && $version_of("$original.next") === '1.0.8', 'nothing waits, and Joinery\'s copy is still kept beside it');
+
+// Joinery's copy changed since it stepped out is not Joinery's.
+$restored();
+$php('restored_packages.php', '--step-out', 'plugin:' . REPLACE_RUN_PLUGIN);
+file_put_contents("$original.next/views/index.php", "<?php // changed\n");
+list($rc, $said) = $php('install_extension.php', 'plugin', REPLACE_RUN_PLUGIN);
+clearstatcache();
+check($rc !== 0 && !file_exists($live), 'a kept copy somebody changed is not put back', "exit $rc\n$said");
+check((int)$db->query('SELECT count(*) FROM zkx_kept_things')->fetchColumn() === 1, 'through all of it the plugin\'s rows are kept');
+check($others() === $others_before, 'and no other plugin was touched', json_encode(array_merge(array_diff($others(), $others_before), array_diff($others_before, $others()))));
 
 harness_finish();

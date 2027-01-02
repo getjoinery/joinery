@@ -1,5 +1,6 @@
 <?php
 /** @joinery-admin class=config */
+// @version 1.15 - the themes a restore kept from its backup, each with its three answers
 // @version 1.14 - where a local fork may not be made (the site releases come from, a site that passes releases on) the Updates switch and Keep my changes are not offered
 // @version 1.13 - a local fork lists the security fixes its source lists and its own manifest does not, or says that is not known
 // @version 1.12 - a local fork says what it started from and which files differ; its hover no longer says it was uploaded
@@ -112,6 +113,7 @@ $page->begin_box(array('altlinks' => $altlinks));
             <?php if ($replace_panel): ?>
                 <?= PackageInstallPage::replace_html($replace_panel, '/admin/admin_themes', $page) ?>
             <?php endif; ?>
+            <?= PackageInstallPage::restored_html($page_vars['restored'] ?? array(), '/admin/admin_themes', $page) ?>
             <?php if ($root_request_id): ?>
                 <?= AdminPage::root_request_panel($root_request_id,
                     '/admin/admin_themes?unsigned=' . rawurlencode($root_request_id)) ?>

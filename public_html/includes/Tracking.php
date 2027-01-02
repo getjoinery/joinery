@@ -58,6 +58,7 @@
  *
  * See docs/tracking.md.
  *
+ * @version 1.3.1 - core's source of what a restore kept (RestoredPackagesTrackingSource)
  * @version 1.3.0 - core's own sources (CORE_SOURCES), read with the declared ones and first
  * @version 1.2.1 - same_site() asks SessionControl::is_local_path()
  * @version 1.2.0 - release_finished(): a release ships what the tracker holds finished
@@ -79,7 +80,7 @@ class Tracking {
 	 * before them, so each holds its key over a plugin's; contracts.json
 	 * reserves the keys, so a plugin that declares one is refused.
 	 */
-	const CORE_SOURCES = array('core.fork_security' => 'ForkSecurityTrackingSource');
+	const CORE_SOURCES = array('core.fork_security' => 'ForkSecurityTrackingSource', 'core.restored_packages' => 'RestoredPackagesTrackingSource');
 
 	/** @var array<string, array> */
 	private static $sources = array();

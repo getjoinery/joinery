@@ -609,7 +609,8 @@ Joinery site backup {$name} (the date and time are UTC).
 Files moved to the cloud file store are not in this archive unless a copy was
 still on the server; they stay in the file store.
 
-Restoring onto a Joinery site (install the site first, then, as root):
+Restoring onto a Joinery site (install the site first, then, as root). It brings
+back the database and the uploaded files; --with-code takes the code too:
 
   php maintenance_scripts/sysadmin_tools/backup_envelope.php open \\
       --sidecar {$keys} --archive {$archive} \\

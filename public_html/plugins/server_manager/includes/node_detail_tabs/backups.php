@@ -9,6 +9,7 @@
  * In scope: $node, $page, $session, $base_url, $node_name, $page_regex,
  * $skip_joinery, $tab.
  *
+ * @version 1.33 - a restore brings back the data and the node keeps its own code: both dialogs say so
  * @version 1.32 - standalone backups are rows of the Backups box, each with Verify and its file buttons
  *                 (BackupListHelper::backup_rows(), file_buttons()); Other backup files lists the rest
  * @version 1.31 - the recent runs list asks for the skipped runs too
@@ -723,8 +724,9 @@ $sm_do = function (string $fn, array $args = array(), bool $btn_last = false): s
 			<button type="button" aria-label="Close" data-sm-do="closeRestoreModal" class="svm-modal-close">&times;</button>
 		</div>
 		<p class="text-muted small">
-			<strong>Nothing is saved first.</strong> The current site files and database are
-			replaced, and what is there now is not kept anywhere.
+			<strong>Nothing is saved first.</strong> The current database is replaced, and the
+			backup's uploaded files are written over the current ones. The node keeps its own code.
+			Plugins and themes changed or made for the site wait on its Plugins and Themes pages.
 		</p>
 		<?php
 		// Asked, never assumed. This is the one thing a restore cannot work out
@@ -748,7 +750,7 @@ $sm_do = function (string $fn, array $args = array(), bool $btn_last = false): s
 		<label class="form-label">What to restore</label>
 		<?php
 		echo '<div id="rm_files_wrap">';
-		$fw_restore->checkboxinput('restore_files', 'Project files (' . $node->get('mgn_web_root') . ')', ['checked' => true, 'id' => 'rm_files']);
+		$fw_restore->checkboxinput('restore_files', 'Uploaded files', ['checked' => true, 'id' => 'rm_files']);
 		echo '</div>';
 		$fw_restore->checkboxinput('restore_database', 'Database', ['checked' => true, 'id' => 'rm_database']);
 		?>
@@ -780,7 +782,9 @@ $sm_do = function (string $fn, array $args = array(), bool $btn_last = false): s
 		</div>
 		<p class="text-muted small">
 			Every artifact is checked against its recorded size and hash before anything is written.
-			<strong>Nothing is saved first</strong> — what is on this node now is not kept.
+			<strong>Nothing is saved first</strong> — the database and uploaded files on this node now are not kept.
+			The node keeps its own code. Plugins and themes changed or made for the site wait on its Plugins
+			and Themes pages.
 		</p>
 		<?php
 		// The run picker is filled in by openChainRestoreModal from the manifest —

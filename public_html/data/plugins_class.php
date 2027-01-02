@@ -11,6 +11,7 @@ class PluginNotSentException extends PluginException {};
 /**
  * Plugin — a plugin's database row.
  *
+ * @version 1.18 - files_missing_of(): the plugin whose files one that requires it waits for
  * @version 1.17 - was_installed(): whether the plugin made anything here
  * @version 1.16 - files_missing_since(): a plugin sync() switched off because its files were missing
  * @version 1.15 - plg_last_ids: the highest numbers an uninstalled plugin's records had, for its next install to go on from
@@ -189,6 +190,12 @@ class Plugin extends SystemBase {
 	public function files_missing_since(): string {
 		$meta = json_decode((string)$this->get('plg_metadata'), true);
 		return is_array($meta) ? (string)($meta['_files_missing_since'] ?? '') : '';
+	}
+
+	/** The plugin whose files are missing, when this one has its own and is off because it requires that one; or ''. */
+	public function files_missing_of(): string {
+		$meta = json_decode((string)$this->get('plg_metadata'), true);
+		return is_array($meta) ? (string)($meta['_files_missing_of'] ?? '') : '';
 	}
 
 	/**

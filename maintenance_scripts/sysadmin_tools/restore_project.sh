@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 
 # restore_project.sh - Complete project restore script
+# Version: 1.12.0 - a restore brings back the data and keeps this server's own code, as restore_chain.sh 1.19.0 does:
+#                  the database and the web user's folders, and the backup's own plugins and themes are kept for the
+#                  owner to answer about. --with-code takes the backup's code and config/ too
 # Version: 1.11.0 - the archive is unpacked only in a folder nobody else can write to; the web user's folders
 #                  (uploads, static_files, storage) are filled by the web user itself, the rest is never copied
 #                  through a link, and no link at the site root or in config/, device or pipe comes along
@@ -160,6 +163,10 @@ show_help() {
     echo "                           Defaults to the domain the TARGET's config already names."
     echo "  --skip-database          Skip database restoration"
     echo "  --skip-files             Skip project files restoration"
+    echo "  --with-code              Take the backup's code and the rest of its site root too. Without it the"
+    echo "                           database and the uploaded files (uploads, static_files, storage) come back,"
+    echo "                           this server's own code stays, and plugins and themes in the backup that are"
+    echo "                           not Joinery's own are kept for you on the Plugins and Themes pages."
     echo "  --skip-apache            Do not regenerate the serving config or arm SSL"
     echo "  --help, -h               Show this help message"
     echo ""
@@ -171,8 +178,9 @@ show_help() {
     echo "The script will:"
     echo "  1. Extract the backup archive to a temporary location"
     echo "  2. Verify all required components are present"
-    echo "  3. Backup existing project (if present)"
-    echo "  4. Restore database, files, and Apache configuration"
+    echo "  3. Restore the database and the uploaded files (with --with-code, all files:"
+    echo "     an existing project is set aside first, unless --force is given)"
+    echo "  4. Bring the database up to this server's code and regenerate the serving configuration"
     echo "  5. Set proper permissions and reload services"
 }
 
@@ -183,6 +191,8 @@ DRY_RUN=false
 FORCE=false
 SKIP_DATABASE=false
 SKIP_FILES=false
+WITH_CODE=false
+DATABASE_LOADED=false
 SKIP_APACHE=false
 KEY_FILE=""
 DB_USER=""
@@ -220,6 +230,10 @@ while [[ $# -gt 0 ]]; do
             ;;
         --skip-files)
             SKIP_FILES=true
+            shift
+            ;;
+        --with-code)
+            WITH_CODE=true
             shift
             ;;
         --skip-apache)
@@ -310,6 +324,10 @@ if [ ! -f "$RESTORE_GUARD" ]; then
 fi
 # shellcheck source=../install_tools/_restore_guard.sh
 . "$RESTORE_GUARD"
+if [ "$WITH_CODE" != true ] && restore_is_copy "$PROJECT_NAME"; then
+    WITH_CODE=true
+    print_info "This server is a copy being made of another site: the backup's code comes along"
+fi
 
 # The folder the whole site is unpacked in before anything is copied into place:
 # on real disk, and where nobody but this restore can write, since root copies
@@ -326,6 +344,8 @@ fi
 
 # Cleanup function
 cleanup() {
+    trap '' HUP INT TERM   # a second stop must not end the way out half done
+    restore_release_waiting "$PROJECT_DIR" || true
     if [ -d "$TEMP_DIR" ]; then
         print_info "Cleaning up temporary files..."
         rm -rf "${TEMP_DIR:?}"
@@ -334,6 +354,11 @@ cleanup() {
 
 # Set trap to cleanup on exit
 trap cleanup EXIT
+# A stop waits for the step under way: a tar that was left running would go on
+# replacing the uploads while the way out puts the kept packages back in them.
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 # The archive key, once resolved. Encrypted archives and the database dump
 # inside them share one key, so whatever opens the outer archive is also what
@@ -522,9 +547,83 @@ verify_archive() {
     return 0
 }
 
+# The web user's folders of the unpacked archive, filled by the web user itself
+# (restore_as_web): a name in them can become a link at any moment, and only
+# what the web user may write is then written through it.
+fill_web_folders() {  # STAGED NAME...
+    local staged="$1"
+    shift
+    if ! restore_web_user "$PROJECT_DIR"; then
+        print_error "The web user (www-data), who fills the site's uploads, cannot be asked to run anything here."
+        return 1
+    fi
+    if ! restore_web_folders "$PROJECT_DIR" "$@" \
+        || ! ( set -o pipefail; cd "$PROJECT_DIR" && tar -C "$staged" -cf - -- "$@" | restore_as_web tar -xf - ); then
+        print_error "Failed to copy $* to: $PROJECT_DIR"
+        return 1
+    fi
+}
+
+# Is every file below these names of the unpacked archive on the site?
+every_file_landed() {  # STAGED NAME...
+    local staged="$1" missing_list missing_count
+    shift
+    print_info "Verifying restored files..."
+    missing_list=$(cd "$staged" && find "$@" -type f | while IFS= read -r f; do
+        if [ ! -e "$PROJECT_DIR/${f#./}" ]; then printf '%s\n' "${f#./}"; fi
+    done)
+    if [ -n "$missing_list" ]; then
+        missing_count=$(printf '%s\n' "$missing_list" | grep -c .)
+        print_error "Restore verification failed: $missing_count file(s) did not land in $PROJECT_DIR"
+        head -20 <<< "$missing_list" | sed 's/^/    /'
+        return 1
+    fi
+}
+
+# Without the backup's code: its uploaded files, over this site's, and its own
+# plugins and themes, kept for the owner. Joinery's copy of a fork makes way
+# (RESTORE_STEP_OUT) only once the fork is kept.
+restore_uploaded_files() {  # STAGED
+    local staged="$1" name here=() step_out=(${RESTORE_STEP_OUT[@]+"${RESTORE_STEP_OUT[@]}"})
+    RESTORE_STEP_OUT=()
+    if [ "$FORCE" = false ]; then
+        read -p "Write the backup's uploaded files over this site's? (y/N): " -n 1 -r
+        echo
+        if [[ ! $REPLY =~ ^[Yy]$ ]]; then
+            print_info "Skipping the uploaded files"
+            return 0
+        fi
+    fi
+    for name in "${RESTORE_DATA_TOP[@]}"; do
+        if [ -d "$staged/$name" ]; then here+=("$name"); fi
+    done
+    if ! restore_web_user "$PROJECT_DIR" || ! restore_hold_waiting "$PROJECT_DIR" "$(dirname "$TEMP_DIR")"; then
+        print_error "The plugins and themes an earlier restore kept here could not be set aside."
+        return 1
+    fi
+    if [ "${#here[@]}" -gt 0 ]; then
+        fill_web_folders "$staged" "${here[@]}" || return 1
+        every_file_landed "$staged" "${here[@]}" || return 1
+    fi
+    if ! restore_return_waiting "$PROJECT_DIR"; then
+        print_error "Could not put back the plugins and themes an earlier restore kept here."
+        return 1
+    fi
+    if ! restore_keep_packages "$staged" "$PROJECT_DIR"; then
+        print_error "Could not keep the backup's own plugins and themes."
+        return 1
+    fi
+    RESTORE_STEP_OUT=(${step_out[@]+"${step_out[@]}"})
+    if ! $SUDO "$SCRIPT_DIR/../install_tools/fix_permissions.sh" "$PROJECT_NAME" --production; then
+        print_error "fix_permissions.sh failed — restored files may have wrong ownership/modes"
+        return 1
+    fi
+    print_success "Uploaded files restored: $PROJECT_DIR. This server's own code and config/ stay as they are"
+}
+
 # Function to perform restore
 perform_restore() {
-    local backup_dir="$1"
+    local backup_dir="$1" files_failed=false not_brought_up=false
 
     print_info "Starting restore process..."
 
@@ -589,6 +688,7 @@ perform_restore() {
                 fi
                 if bash "$RESTORE_DB_SCRIPT" "$PROJECT_NAME" "$db_file" ${db_flags[@]+"${db_flags[@]}"}; then
                     print_success "Database restored successfully"
+                    DATABASE_LOADED=true
                 else
                     print_error "Database restoration failed"
                     return 1
@@ -599,8 +699,22 @@ perform_restore() {
         fi
     fi
 
-    # Step 2: Restore project files
-    if [ "$SKIP_FILES" = false ] && [ -d "$backup_dir/project_files" ]; then
+    # Step 2: the uploaded files, and with --with-code every other file
+    if [ "$WITH_CODE" != true ]; then
+        if [ "$SKIP_FILES" = false ] && [ -d "$backup_dir/project_files" ]; then
+            # With the database loaded the site is brought up on it all the same.
+            if ! restore_uploaded_files "$backup_dir/project_files"; then
+                [ "$DATABASE_LOADED" = true ] || return 1
+                files_failed=true
+            fi
+        fi
+        # The restored data meets this server's own code.
+        if [ "$DATABASE_LOADED" = true ]; then
+            print_info "Bringing the database up to this server's code"
+            # One that fails does not stop the reconcile below, which can be run again on its own too.
+            restore_bring_up "$PROJECT_NAME" "$PROJECT_DIR" || not_brought_up=true
+        fi
+    elif [ "$SKIP_FILES" = false ] && [ -d "$backup_dir/project_files" ]; then
         print_info "Restoring project files..."
 
         # Check if project directory exists
@@ -747,15 +861,7 @@ perform_restore() {
             esac
         done < <(find "$staged" -mindepth 1 -maxdepth 1 -print0)
         if [ "${#web_entries[@]}" -gt 0 ]; then
-            if ! restore_web_user "$PROJECT_DIR"; then
-                print_error "The web user (www-data), who fills the site's uploads, cannot be asked to run anything here."
-                return 1
-            fi
-            if ! restore_web_folders "$PROJECT_DIR" "${web_entries[@]}" \
-                || ! ( set -o pipefail; cd "$PROJECT_DIR" && tar -C "$staged" -cf - -- "${web_entries[@]}" | restore_as_web tar -xf - ); then
-                print_error "Failed to copy ${web_entries[*]} to: $PROJECT_DIR"
-                return 1
-            fi
+            fill_web_folders "$staged" "${web_entries[@]}" || return 1
         fi
         if [ -d "$staged/config" ]; then
             while IFS= read -r -d '' entry; do
@@ -774,17 +880,7 @@ perform_restore() {
         # produces a site that serves pages perfectly well while uploaded files are
         # missing from where the restored database says they live, so this is a
         # gate rather than a report.
-        print_info "Verifying restored files..."
-        missing_list=$(cd "$backup_dir/project_files" && find . -type f | while IFS= read -r f; do
-            if [ ! -e "$PROJECT_DIR/${f#./}" ]; then printf '%s\n' "${f#./}"; fi
-        done)
-
-        if [ -n "$missing_list" ]; then
-            missing_count=$(printf '%s\n' "$missing_list" | grep -c .)
-            print_error "Restore verification failed: $missing_count file(s) did not land in $PROJECT_DIR"
-            head -20 <<< "$missing_list" | sed 's/^/    /'
-            return 1
-        fi
+        every_file_landed "$backup_dir/project_files" . || return 1
 
         restored_count=$(find "$backup_dir/project_files" -type f | wc -l)
 
@@ -847,7 +943,13 @@ perform_restore() {
         return 1
     fi
 
-    return 0
+    if [ "$not_brought_up" = true ]; then
+        print_error "The database is restored, but the site is not brought up on it: run the finish_restore.sh command above."
+    fi
+    if [ "$files_failed" = true ]; then
+        print_error "The database is restored, but not all of the uploaded files are, for the cause said above. Once it is fixed, run this restore again."
+    fi
+    [ "$not_brought_up" = false ] && [ "$files_failed" = false ]
 }
 
 # Main execution
@@ -882,9 +984,19 @@ if [ "$SKIP_FILES" = false ] && [ -d "$BACKUP_DIR/project_files" ]; then
     restore_guard_strip "$BACKUP_DIR/project_files" \
         || { print_error "The unpacked archive could not be checked; nothing was restored."; exit 1; }
 fi
+if [ "$WITH_CODE" != true ] && [ -d "$BACKUP_DIR/project_files" ]; then
+    # Nothing of the archive's code is written: it is read for the plugins and
+    # themes that are the owner's own, by this server's code.
+    restore_data_only_ready "$BACKUP_DIR/project_files" "$PROJECT_DIR" \
+        || { print_error "Nothing was restored."; exit 1; }
+    if [ "$SKIP_FILES" = false ]; then
+        restore_judge_packages "$BACKUP_DIR/project_files" "$PROJECT_DIR" \
+            || { print_error "The backup's plugins and themes could not be read; nothing was restored."; exit 1; }
+    fi
+fi
 # This machine's own verifier: the tree this script runs from, never the archive's.
 LIVE_PUBLIC_HTML="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../public_html" 2>/dev/null && pwd || true)"
-if restore_guard_restricted "$LIVE_PUBLIC_HTML"; then
+if [ "$WITH_CODE" = true ] && restore_guard_restricted "$LIVE_PUBLIC_HTML"; then
     RESTORE_RESTRICTED=true
     if [ "$SKIP_FILES" = false ] && [ -d "$BACKUP_DIR/project_files" ]; then
         if ! restore_guard_check "$BACKUP_DIR/project_files" "$LIVE_PUBLIC_HTML"; then

@@ -14,6 +14,7 @@
  * because the upgrade source did not answer when a container started:
  *   - one that is on is switched off by sync() and marked, and comes back on
  *     by itself once its files are back, whatever it requires comes first
+ *   - one that requires it goes off with it, and comes back with it
  *   - one a person switched off stays off, and its records stay too
  *   - only a row nobody ever installed is uninstalled by sync()
  *   - the Plugins page says what becomes of it, and Uninstall there is what
@@ -28,6 +29,7 @@
  *
  * Run: php tests/functional/plugins/plugin_files_missing_test.php
  *
+ * @version 1.1 - one whose files are here and that requires one whose files are gone
  * @version 1.0
  */
 
@@ -176,6 +178,42 @@ check(!$on($NEEDS) && $said($lines, $NEEDS, 'the next sync tries again') && $row
 $write($BASE);
 $lines = $sync();
 check($on($BASE) && $on($NEEDS) && $records() === 1, 'one sync brings both back', implode(' | ', $lines));
+
+// ---------------------------------------------------------------------------
+section('One whose own files are here, requiring one whose files are gone');
+
+// Its deactivate.php is told who switches it off: true for the system, which puts it back itself.
+$told = harness_scratch_dir('plugin_files_missing') . '/told';
+file_put_contents($dir_of($NEEDS) . '/deactivate.php', '<?php function ' . $NEEDS . '_deactivate($by_itself = false) { file_put_contents(' . var_export($told, true) . ', var_export($by_itself, true)); }');
+harness_remove_tree($dir_of($BASE));
+$lines = $sync();
+check(!$on($BASE) && !$on($NEEDS) && $said($lines, $NEEDS, "it requires '$BASE', whose files are missing"), 'both go off in one sync, and it says why', implode(' | ', $lines));
+check($row($NEEDS)->files_missing_of() === $BASE && $row($BASE)->files_missing_of() === '', 'the one that is here is marked with the one it waits for');
+check((string)@file_get_contents($told) === 'true', 'its deactivate.php is told that it comes back by itself', (string)@file_get_contents($told));
+$lines = $sync();
+check(!$on($NEEDS) && $lines === array(), 'it stays off, and is not tried again, while that one is gone', implode(' | ', $lines));
+list($text) = $shown($NEEDS);
+check(strpos($text, "It requires $BASE, whose files are missing, so it was switched off. It comes back on with it.") !== false, 'the Plugins page says so', $text);
+$write($BASE);
+$lines = $sync();
+check($on($BASE) && $on($NEEDS) && $row($NEEDS)->files_missing_of() === '' && $records() === 1, 'one sync brings both back', implode(' | ', $lines));
+
+// A theme that needs a plugin keeps a person from switching it off, and not this.
+$look = PathHelper::getIncludePath('theme/zzmissinglook');
+mkdir($look, 0755);
+harness_defer(function () use ($look) { harness_remove_tree($look); });
+file_put_contents($look . '/theme.json', json_encode(array('name' => 'zzmissinglook', 'version' => '1.0.0', 'requires_plugins' => array($NEEDS))));
+$was = (string)Globalvars::get_instance()->get_setting('theme_template');
+harness_set_setting_mem('theme_template', 'zzmissinglook');
+$holds = (string)$manager->themeHold($NEEDS);
+harness_remove_tree($dir_of($BASE));
+$lines = $sync();
+check($holds !== '' && !$on($NEEDS) && !$on($BASE), 'a theme that requires it does not hold it on', $holds . ' | ' . implode(' | ', $lines));
+harness_set_setting_mem('theme_template', $was);
+harness_remove_tree($look);
+$write($BASE);
+$sync();
+unlink($dir_of($NEEDS) . '/deactivate.php');
 
 // ---------------------------------------------------------------------------
 section('Its scheduled tasks');

@@ -11,7 +11,8 @@
 # What a restore writes as root, and where (_restore_guard.sh): root unpacks an
 # archive only in a folder nobody else can write to, the web user's folders are
 # filled by the web user itself, nothing is written through a link, and this
-# machine's own files in config/ are never replaced.
+# machine's own files in config/ are never replaced. The restores here take the
+# backup's code too (--with-code); restore_data_only_gate.sh is the other kind.
 #
 # Both scripts run whole, on copies whose /var/www/html and /run/joinery are
 # scratch folders, by a made-up root: id says 0, and runuser notes what it was
@@ -40,6 +41,9 @@ for f in install_tools/fix_permissions.sh sysadmin_tools/reconcile_site.sh; do
     printf '#!/bin/bash\necho "%s $*" >> "%s/called"\n' "${f##*/}" "$W" > "$T/$f"; chmod 755 "$T/$f"
 done
 
+# Notes every folder the scripts make, for "nothing is left behind": another restore's are not this one's.
+printf '#!/bin/bash\nmade="$(/usr/bin/mktemp "$@")" || exit 1\nprintf "%%s\\n" "$made" >> "%s/made"\nprintf "%%s\\n" "$made"\n' "$W" > "$W/bin/mktemp"; : > "$W/made"
+left_behind() { while IFS= read -r f; do [ ! -d "$f" ] || echo "$f"; done < "$W/made" | wc -l; }
 cat > "$W/bin/id" <<E2
 #!/bin/bash
 [ "\$*" = "-u" ] && { echo 0; exit 0; }
@@ -111,7 +115,7 @@ judge() {  # WHAT
         "$(readlink "$H/site/public_html/kept_link")|$(find "$H/site" -perm /6000 | wc -l)" "index.php|0"
     chk "$1: the web user filled its own folders and no others, handed no key, lock or setting" \
         "$(grep -c '^tar ' "$W/web")|$(grep '^tar ' "$W/web" | grep -c 'config\|public_html')|$(grep '^tar ' "$W/web" | grep -vc 'fds=\[\] secret=\[\]')" "$2|0|0"
-    chk "$1: nothing is left behind" "$(ls -d /var/tmp/.restore_* "$H"/.restore_* "$W"/arts/.restore_* "$H"/site/*/.restore_incoming 2>/dev/null | wc -l)" "0"
+    chk "$1: nothing is left behind" "$(left_behind)|$(ls -d "$H"/site/*/.restore_incoming 2>/dev/null | wc -l)" "0|0"
 }
 
 echo "== restore_chain.sh =="
@@ -137,7 +141,7 @@ json.dump({'version': 1, 'chain_id': 'chain-20260802_120000', 'slug': 'site', 'c
            'updated': '2026-08-02T12:01:00Z', 'runs': runs}, open(w + '/arts/manifest.json', 'w'))
 PY
 live_site "$H/site"; ln -s "$AWAY/dir" "$H/site/uploads/a"; echo "old" > "$H/site/uploads/gone.jpg"
-CHAIN=(bash "$T/sysadmin_tools/restore_chain.sh" site --artifacts "$W/arts" --key-file "$W/key" --force --skip-database --skip-reconcile)
+CHAIN=(bash "$T/sysadmin_tools/restore_chain.sh" site --artifacts "$W/arts" --key-file "$W/key" --with-code --force --skip-database --skip-reconcile)
 : > "$W/web"; as_root "${CHAIN[@]}" > "$W/said" 2>&1; rc=$?
 chk "a chain of two runs is restored" "$rc" "0"
 judge "chain" 2
@@ -172,7 +176,7 @@ m = json.load(open(d + '/manifest.json')); p = os.path.join(d, name)
 m['runs'][1]['artifacts']['files'].update(bytes=os.path.getsize(p), sha256=hashlib.sha256(open(p, 'rb').read()).hexdigest())
 json.dump(m, open(d + '/manifest.json', 'w'))
 PY
-as_root bash "$T/sysadmin_tools/restore_chain.sh" site --artifacts "$W/arts_short" --key-file "$W/key" --force --skip-database --skip-reconcile > "$W/said" 2>&1; rc=$?
+as_root bash "$T/sysadmin_tools/restore_chain.sh" site --artifacts "$W/arts_short" --key-file "$W/key" --with-code --force --skip-database --skip-reconcile > "$W/said" 2>&1; rc=$?
 chk "an archive that cannot be unpacked whole stops it with nothing changed" \
     "$rc|$(cat "$H/site/public_html/index.php")|$(ls "$H/site/uploads" | wc -l)|$(grep -c 'nothing was restored' "$W/said")" "1|old|0|1"
 
@@ -182,7 +186,7 @@ site_from "$W/whole/site-20260101_000000/project_files"; echo x > "$W/whole/site
 mkdir -p "$W/whole/site-20260101_000000/project_files/config/backup-ledger"; echo "the backup's" > "$W/whole/site-20260101_000000/project_files/config/backup-ledger/site.json"
 mkdir -p "$W/backups"; chmod 777 "$W/backups"; tar -C "$W/whole" -czf "$W/backups/site.tar.gz" site-20260101_000000
 live_site "$H/site"; ln -s "$AWAY/dir" "$H/site/uploads/a"; echo "newer" > "$H/site/uploads/newer.jpg"
-: > "$W/web"; as_root bash "$T/sysadmin_tools/restore_project.sh" site "$W/backups/site.tar.gz" --force --domain x.example > "$W/said" 2>&1; rc=$?
+: > "$W/web"; as_root bash "$T/sysadmin_tools/restore_project.sh" site "$W/backups/site.tar.gz" --with-code --force --domain x.example > "$W/said" 2>&1; rc=$?
 chk "a whole-site archive is restored" "$rc" "0"
 judge "archive" 1
 chk "archive: what is newer than the backup stays" "$(cat "$H/site/uploads/newer.jpg")|$(cat "$H/site/public_html/gone.php")" "newer|old"

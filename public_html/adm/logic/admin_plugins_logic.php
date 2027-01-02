@@ -4,6 +4,7 @@ require_once(__DIR__ . '/../../includes/PathHelper.php');
 /**
  * admin_plugins_logic — the Plugins page.
  *
+ * @version 1.18 - restored: the plugins a restore kept from its backup, and the three answers about one
  * @version 1.17 - the message after an uninstall names what stayed because it belongs to core or another plugin
  * @version 1.16 - a site that serves releases makes no local fork of a package its release holds: mark_preserved is
  *                 refused there (AbstractExtensionManager::forkRefusal), and fork_refusals tells the page not to offer it
@@ -184,6 +185,18 @@ function admin_plugins_logic(array $input): LogicResult {
 					$message = htmlspecialchars($e->getMessage());
 					$message_type = 'danger';
 				}
+			}
+		} elseif (strpos($action, 'restored_') === 0) {
+			// The answers about a plugin a restore kept from its backup.
+			try {
+				$answer = PackageInstallPage::answerRestored('plugin', $input, (int)$session->get_user_id());
+				$replace_panel = $answer['replace_panel'];
+				$root_request_id = $answer['request_id'];
+				$message = htmlspecialchars($answer['message']);
+				$message_type = 'success';
+			} catch (Exception $e) {
+				$message = htmlspecialchars($e->getMessage());
+				$message_type = 'danger';
 			}
 		} elseif (isset($input['unsigned'])) {
 			// Root refused an upload as not ours: show the warning for it.
@@ -540,6 +553,7 @@ function admin_plugins_logic(array $input): LogicResult {
 		'root_request_id' => $root_request_id,
 		'unsigned_warning' => $unsigned_warning,
 		'replace_panel' => $replace_panel,
+		'restored' => PackageInstallPage::restored('plugin'),
 		'fork_versions' => $fork_versions,
 		'fork_records' => $fork_records,
 		'fork_security' => $fork_security,

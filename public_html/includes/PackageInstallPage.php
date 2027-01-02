@@ -37,6 +37,12 @@
  * the URL, which carries only a request id or a staged directory name that
  * is checked against staging.
  *
+ * FROM YOUR BACKUP. A restore keeps the plugins and themes of a backup that
+ * are not Joinery's own (RestoredPackages). restored_html() lists them with the
+ * three answers: put the backup's copy back, which goes the way of an upload
+ * from there on (putBack()); use Joinery's version; discard the copy.
+ *
+ * @version 1.14 - the plugins and themes a restore kept: restored(), restored_html(), putBack()
  * @version 1.13 - serverPart(): an upload that is not the release's own copy says that its server part will not run
  * @version 1.12 - whatStops(): the warning says what an unsigned copy of a Joinery plugin cannot do
  * @version 1.11 - upload() refuses where a local fork may not be made (AbstractExtensionManager::forkRefusal)
@@ -69,6 +75,9 @@ class PackageInstallPage {
 	/** The form whose token the Replace and Discard buttons carry. */
 	const REPLACE_FORM_ID = 'package_replace';
 
+	/** The form whose token the answers about a backup's copy carry. */
+	const RESTORED_FORM_ID = 'package_restored';
+
 	/** A staged upload nobody confirmed or discarded is removed after this long. */
 	const STAGING_MAX_AGE = 86400;
 
@@ -95,7 +104,49 @@ class PackageInstallPage {
 			self::discard($type, $staged_dir);
 			throw new Exception("That ZIP holds '$name', not '$expect_name'. Nothing was changed.");
 		}
+		return self::take($type, $name, $staged_dir, $manager, $user_id);
+	}
 
+	/**
+	 * The Put back answer: the copy a restore kept is staged as an upload is,
+	 * and goes the same way from here on, the warning and its confirmation
+	 * included. What is kept stays until it is installed (RestoredPackages::settle()).
+	 *
+	 * @return array as upload()'s
+	 * @throws Exception with the sentence for the operator
+	 */
+	public static function putBack(string $type, string $name, int $user_id): array {
+		self::sweepStaging();
+		if (RestoredPackages::find($type, $name) === null) {
+			throw new Exception("There is no $type '$name' from a backup here. Nothing was changed.");
+		}
+		$from = RestoredPackages::path($type, $name);
+		$staged = PathHelper::getSiteRoot() . '/uploads/staging/' . $type . '_' . bin2hex(random_bytes(6)) . '/' . $name;
+		$staged_dir = self::stagedRelative($staged);
+		try {
+			if (!mkdir($staged, 0770, true)) {
+				throw new Exception("The copy of '$name' could not be made ready. Nothing was changed.");
+			}
+			foreach (new RecursiveIteratorIterator(new RecursiveDirectoryIterator($from, FilesystemIterator::SKIP_DOTS),
+					RecursiveIteratorIterator::SELF_FIRST) as $file) {
+				$to = $staged . substr($file->getPathname(), strlen($from));
+				if ($file->isLink() || (!$file->isDir() && !$file->isFile())) {
+					throw new Exception("The copy of '$name' from the backup holds a link (" . substr($to, strlen($staged) + 1)
+						. '), which no package may. It is in ' . RestoredPackages::DIR . "/$type/$name. Nothing was changed.");
+				}
+				if (!($file->isDir() ? mkdir($to, 0770) : copy($file->getPathname(), $to))) {
+					throw new Exception("The copy of '$name' could not be made ready. Nothing was changed.");
+				}
+			}
+		} catch (Throwable $e) {
+			PathHelper::deleteTree(dirname($staged));
+			throw $e;
+		}
+		return self::take($type, $name, $staged_dir, $type === 'theme' ? new ThemeManager() : new PluginManager(), $user_id);
+	}
+
+	/** A staged package of the owner's, to root or to the replace panel. */
+	private static function take(string $type, string $name, string $staged_dir, $manager, int $user_id): array {
 		// An upload is a local fork, and the site releases come from, and a
 		// site that passes releases on, make none of a package their release
 		// holds (AbstractExtensionManager::forkRefusal()). Asked whether or
@@ -627,6 +678,164 @@ class PackageInstallPage {
 			. $notes
 			. '<div class="jy-replace-panel__buttons">' . $replace . ' ' . $discard . '</div>'
 			. '</div>';
+	}
+
+	/**
+	 * What a restore kept of this kind and waits for an answer, for the
+	 * panel: each of RestoredPackages::waiting() with whether it is as
+	 * Joinery shipped it, whether it carries a list of its files and what
+	 * differs from that, whether Joinery's version can be had here, and why
+	 * the copy cannot be put back here, if it cannot.
+	 *
+	 * @return array<int, array>
+	 */
+	public static function restored(string $type): array {
+		$out = array();
+		$published = false;   // not asked yet; null when the source's list is not known, and the button is offered
+		foreach (RestoredPackages::waiting($type) as $w) {
+			$at_hand = ForkOriginal::standing(dirname(self::livePath($type, $w['name'])), $w['name'], ForkOriginal::NEXT) !== null;
+			if (!$w['here'] && !$at_hand && $published === false) {
+				try {
+					$published = MarketplaceClient::published_names($type === 'theme' ? 'themes' : 'plugins');
+				} catch (Throwable $e) {
+					$published = null;
+				}
+			}
+			$at = RestoredPackages::path($type, $w['name']);
+			$listed = ForkRecord::hasList($at);
+			$shipped = $listed && RestoredPackages::isShipped($type, $w['name']);
+			$refusal = $shipped ? '' : PackageAcknowledgement::refusal();
+			$manager = $type === 'theme' ? new ThemeManager() : new PluginManager();
+			$out[] = $w + array(
+				'shipped'   => $shipped,
+				'record'    => $listed && !$shipped ? ForkRecord::of($at) : null,
+				'available' => !$w['here'] && ($at_hand || (is_array($published) ? in_array($w['name'], $published, true) : $listed)),
+				'refusal'   => $refusal !== '' ? $refusal . ' It cannot be put back here.' : str_replace(' Nothing was changed.', '', $manager->forkRefusal($w['name'])),
+			);
+		}
+		return $out;
+	}
+
+	/**
+	 * The panel of what a restore kept, for a page's view, or '' when nothing
+	 * waits. Every button is a single-button action form with the panel's token.
+	 *
+	 * @param array  $waiting  From restored()
+	 * @param string $post_url Where the buttons post (this page)
+	 * @param object $page     The AdminPage, for its FormWriter
+	 */
+	public static function restored_html(array $waiting, string $post_url, $page): string {
+		if ($waiting === array()) {
+			return '';
+		}
+		$token = (string)$page->getFormWriter(self::RESTORED_FORM_ID)->getCSRFToken();
+		$e = function ($v) { return htmlspecialchars((string)$v, ENT_QUOTES, 'UTF-8'); };
+		$type = $waiting[0]['type'];
+		$rows = '';
+		foreach ($waiting as $w) {
+			$name = $w['name'];
+			if ($w['chosen']) {
+				$state = "You chose Joinery's version, and it is not installed yet. This copy goes once it is.";
+			} elseif ($w['here']) {
+				$state = 'The copy on this server goes on running.';
+			} else {
+				$state = $type === 'plugin' ? 'It is off until you answer, and its data is kept. Do not uninstall it: that deletes the data.'
+					: 'It is on no page until you answer.';
+			}
+			if ($w['shipped']) {
+				$what = 'As Joinery shipped it. It is kept because this server has none, and the upgrade source has sent none.';
+			} elseif ($w['record'] === null) {
+				$what = 'Not made by Joinery, so there is nothing to compare it with.';
+			} elseif ($w['fork']) {
+				$what = '<strong>A local fork of Joinery\'s ' . $e($type) . '.</strong>' . self::fork_record_html($w['record']);
+			} else {
+				$what = '<strong>Not as Joinery shipped it, and not marked as a local fork.</strong> Files changed by hand look like this, and so do files changed in a break-in.'
+					. self::fork_record_html($w['record']);
+			}
+			$button = function (string $label, string $action, array $more = array()) use ($post_url, $token, $name): string {
+				return AdminPage::action_button($label, $post_url, $more + array(
+					'hidden' => array('action' => $action, '_csrf_token' => $token, 'package' => $name),
+					'class'  => 'btn btn-soft-default',
+				));
+			};
+			$buttons = array();
+			if ($w['refusal'] === '') {
+				$buttons[] = $button($w['fork'] ? 'Put back my version' : "Put back the backup's copy", 'restored_put_back', array('class' => 'btn btn-primary'));
+			}
+			if ($w['available']) {
+				$buttons[] = $button("Use Joinery's version", 'restored_use_shipped', array(
+					'confirm' => "Install Joinery's version of $name and delete the backup's copy? " . ($type === 'plugin' ? 'The records stay. ' : '')
+						. 'What was changed in the files of the copy stops working.',
+					'confirm_label' => "Use Joinery's version",
+				));
+			}
+			$buttons[] = $button('Discard', 'restored_discard', array(
+				'confirm' => "Delete the copy of $name that the restore kept? After that it is only in the backup itself."
+					. ($w['here'] ? '' : " The next upgrade installs Joinery's version, where there is one."),
+				'confirm_label' => 'Discard',
+			));
+			$rows .= '<div class="jy-restored-panel__one"><h5>' . $e($name . ($w['version'] !== '' ? ' ' . $w['version'] : '')) . '</h5>'
+				. '<div>' . $what . '</div><p>' . $e($state) . ' <span class="jy-restored-panel__when">Restored '
+				. $e(LibraryFunctions::convert_time(gmdate('Y-m-d H:i:s', $w['since']), 'UTC', SessionControl::get_instance()->get_timezone(), 'M j, Y g:i A')) . '</span></p>'
+				. ($w['refusal'] !== '' ? '<p>' . $e($w['refusal']) . '</p>' : '')
+				. '<div class="jy-restored-panel__buttons">' . implode(' ', $buttons) . '</div></div>';
+		}
+		return '<div class="jy-restored-panel" role="status">'
+			. '<style>'
+			. '.jy-restored-panel{margin:1rem 0;padding:1rem 1.2rem;border:2px solid #2563eb;border-radius:6px;background:#eff6ff;color:#1e3a8a}'
+			. '.jy-restored-panel h4{margin:0 0 .5rem;color:#1e40af}'
+			. '.jy-restored-panel h5{margin:0 0 .25rem;font-size:1rem;color:#1e40af}'
+			. '.jy-restored-panel p{margin:.25rem 0}'
+			. '.jy-restored-panel__one{margin-top:.9rem;padding-top:.9rem;border-top:1px solid #bfdbfe}'
+			. '.jy-restored-panel__when{white-space:nowrap}'
+			. '.jy-restored-panel__buttons{margin-top:.5rem;display:flex;flex-wrap:wrap;gap:.5rem}'
+			. '</style>'
+			. '<h4>From your backup</h4>'
+			. '<p>A restore brings back your data and keeps this server\'s own code. It kept ' . ($type === 'theme' ? 'these themes' : 'these plugins')
+			. ' from the backup for you to decide about. Nothing in them runs until you put one back.</p>'
+			. '<p>Nobody can tell from a backup whether files in it are as you left them. If you are restoring after a break-in, '
+			. 'put back only what you have looked at, or install it again from your own copy.</p>'
+			. $rows . '</div>';
+	}
+
+	/**
+	 * The three answers, for the pages' logic.
+	 *
+	 * @param array $input The POST: action, package, _csrf_token
+	 * @return array{message:string, request_id:string, replace_panel:?array}
+	 * @throws Exception with the sentence for the operator
+	 */
+	public static function answerRestored(string $type, array $input, int $user_id): array {
+		if (!(new FormWriterV2HTML5(self::RESTORED_FORM_ID))->validateCSRF($input)) {
+			throw new Exception('Invalid or expired request token. Please try again.');
+		}
+		$name = (string)($input['package'] ?? '');
+		$out = array('message' => '', 'request_id' => '', 'replace_panel' => null);
+		switch ((string)($input['action'] ?? '')) {
+			case 'restored_put_back':
+				$put = self::putBack($type, $name, $user_id);
+				if ($put['outcome'] === 'pending_replace') {
+					$why = '';
+					$out['replace_panel'] = self::pending($type, $put['staged_dir'], $why);
+					if ($out['replace_panel'] === null) {
+						throw new Exception($why);
+					}
+				} else {
+					$out['request_id'] = $put['request_id'];
+					$out['message'] = "Root is asked to check the copy of '$name' from your backup and install it.";
+				}
+				return $out;
+			case 'restored_use_shipped':
+				RestoredPackages::choose($type, $name);
+				$out['request_id'] = RootRequest::submit($type === 'theme' ? 'install_theme' : 'install_plugin', array('name' => $name), $user_id);
+				$out['message'] = "Joinery's version of '$name' is queued for installation. The backup's copy goes once it is in place.";
+				return $out;
+			case 'restored_discard':
+				RestoredPackages::discard($type, $name);
+				$out['message'] = "The copy of '$name' that the restore kept is deleted.";
+				return $out;
+		}
+		throw new Exception('Invalid action.');
 	}
 
 	/**

@@ -22,6 +22,7 @@
  * answer per folder for the whole process, and the installer asks about the
  * copy it replaces and then the new copy at the same path.
  *
+ * @version 1.4 - hasList(), matchesOwnList(): whether a folder carries a list of its files, and whether a folder is, file for file, what the list in it names
  * @version 1.3 - lacks(), lacksFromSource(), lacksSummary(): the security fixes a fork's source lists that the fork's own
  *                manifest does not (package_security_fixes.md D4)
  * @version 1.2 - transcript(): the line after a mark, which says when the record could not be written; a folder
@@ -308,6 +309,21 @@ class ForkRecord {
 			}
 		}
 		return $parts === array() ? 'no files changed' : implode(', ', $parts);
+	}
+
+	/** Whether a package's folder carries a list of its files, whoever signed it: one shipped by a release does. */
+	public static function hasList(string $dir): bool {
+		return self::listOnDisk(rtrim($dir, '/')) !== null;
+	}
+
+	/**
+	 * Whether a package's folder is, file for file, what the list in it names
+	 * (but for the fork mark). Says nothing about who signed the list: it
+	 * answers "did anybody change this copy", not "is it ours".
+	 */
+	public static function matchesOwnList(string $dir): bool {
+		$list = self::listOnDisk(rtrim($dir, '/'));
+		return $list !== null && !array_filter(self::differences(rtrim($dir, '/'), $list));
 	}
 
 	/** of()'s answer before anything is known. */

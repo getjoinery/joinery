@@ -82,6 +82,9 @@
  * Updates from Joinery is turned on. The by-name form writes no mark: the catalog's
  * copy is ours and keeps receiving upgrades.
  *
+ * @version 1.30 - by name, a package whose copy of this release is kept on the site for a fork (ForkOriginal::NEXT) is put back
+ *                 from there; the database half switches a plugin on again whose files were missing, and ends the
+ *                 question about a copy a restore kept (RestoredPackages::settle())
  * @version 1.29 - says when a plugin's server part will not run: it is another copy than the one this site's release holds
  * @version 1.28 - an upload keeps the original its fork starts from, and Joinery's copy it replaced, beside the
  *                 packages (ForkOriginal::uploaded(), fork_combine_on_deploy.md D10): after the files are placed
@@ -370,6 +373,14 @@ function install_extension_register(string $type, string $name, $manager): void 
 		// A theme is registered by the sync that reads theme.json off disk.
 		$manager->sync();
 	}
+	// A plugin that was switched off over its missing folder has one again: the
+	// sync switches it on, and what waited for it (PluginManager::filesCameBack()).
+	$row = $type === 'plugin' ? Plugin::get_by_plugin_name($name) : null;
+	if ($row && $row->files_missing_since() !== '') {
+		$manager->sync();
+		echo "plugin $name " . (Plugin::get_by_plugin_name($name)->is_active() ? 'is on again' : 'could not be switched on again; the next sync tries again') . "\n";
+	}
+	RestoredPackages::settle($type, $name);
 }
 
 /**
@@ -1153,8 +1164,19 @@ try {
 			// directory, verifies there, and only then replaces the live
 			// directory. It throws on anything but `signed`; the on-disk copy
 			// is untouched. Themes and plugins alike.
+			// Joinery's copy of the release this site runs may be here already,
+			// moved out of the way for a fork (RestoredPackages::stepOut()).
+			$here_already = is_dir($dest_parent . '/' . $name) ? null : ForkOriginal::standing($dest_parent, $name, ForkOriginal::NEXT);
+			if ($here_already !== null
+					&& PackageSignature::verify($here_already, null, array('fresh' => true, 'name' => $name))->signed()
+					&& @rename($here_already, $dest_parent . '/' . $name)) {
+				echo "Joinery's copy that was kept on this site is put back\n";
+				ClassAutoloader::flush();
+			} else {
+				$here_already = null;
+			}
 			try {
-				$refreshed = $manager->refreshFromUpstream($name);
+				$refreshed = $here_already === null && $manager->refreshFromUpstream($name);
 			} catch (PackageUnverifiedException $e) {
 				echo 'verdict: ' . $e->verdict->line() . "\n";
 				fwrite(STDERR, "install_extension: refusing to install an unverified $type (" . $e->getMessage() . ")\n");

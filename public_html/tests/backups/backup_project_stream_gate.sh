@@ -213,7 +213,7 @@ chk "a plaintext backup's database line brings the rows back" "$RC|$(rows_of)" "
 # ── restore_project.sh accepts it ───────────────────────────────────────────
 echo "== restore_project.sh reads the streamed archive =="
 cp "$W/stream/out.enc" "$W/x/$PROJ-stream.tar.gz.enc"
-OUT=$(bash "$RESTORE" "$PROJ" "$W/x/$PROJ-stream.tar.gz.enc" --dry-run --key-file "$W/key" 2>&1); RC=$?
+OUT=$(bash "$RESTORE" "$PROJ" "$W/x/$PROJ-stream.tar.gz.enc" --dry-run --with-code --key-file "$W/key" 2>&1); RC=$?
 chk "--dry-run verification passes" "$RC" "0"
 chk "it found the database backup" "$(echo "$OUT" | grep -c 'Database backup found')" "1"
 chk "it found the project files" "$(echo "$OUT" | grep -c 'Project files found')" "1"

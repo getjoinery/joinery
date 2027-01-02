@@ -110,7 +110,7 @@ chk "an upgrade's own trees are dropped from a staged archive, each said, and no
 STUB_VERIFY=pass restore_guard_check "$S" "$LIVE" 2> "$T/err"; rc=$?
 chk "and what is left goes ahead" "$rc" "0"
 chk "restore_project drops them before it asks, on every host" \
-    "$([ "$(grep -n 'restore_guard_drop_upgrade_trees "$BACKUP_DIR/project_files"' "$SYSADMIN/restore_project.sh" | cut -d: -f1)" -lt "$(grep -n 'if restore_guard_restricted "$LIVE_PUBLIC_HTML"' "$SYSADMIN/restore_project.sh" | cut -d: -f1)" ] && echo yes)" "yes"
+    "$([ "$(grep -n 'restore_guard_drop_upgrade_trees "$BACKUP_DIR/project_files"' "$SYSADMIN/restore_project.sh" | cut -d: -f1)" -lt "$(grep -n 'restore_guard_restricted "$LIVE_PUBLIC_HTML"; then' "$SYSADMIN/restore_project.sh" | cut -d: -f1)" ] && echo yes)" "yes"
 chk "backup_project leaves the same trees, and the site root's vendor/, out in both modes, anchored" \
     "$(grep -c "^UPGRADE_TREES=(deploy upgrades upgrade_archives 'public_html_\*')" "$SYSADMIN/backup_project.sh")|$(grep -c '^ROOT_ONLY_EXCLUDES=("${UPGRADE_TREES\[@\]}" vendor)' "$SYSADMIN/backup_project.sh")|$(grep -c 'for x in "${ROOT_ONLY_EXCLUDES\[@\]}"; do RSYNC_EXCLUDES+=(--exclude="/${x}/"); done' "$SYSADMIN/backup_project.sh")|$(grep -c 'for x in "${ROOT_ONLY_EXCLUDES\[@\]}"; do TAR_EXCLUDES+=(--exclude="./${x}"); done' "$SYSADMIN/backup_project.sh")|$(grep -c '^TREE_EXCLUDES=.*vendor' "$SYSADMIN/backup_project.sh")" "1|1|1|1|0"
 

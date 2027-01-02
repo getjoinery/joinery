@@ -91,7 +91,7 @@ check(RootEntry::listed($site . '/public_html/tests/unit/root_entry_report_test.
 	'a suite is not the runner: it is still noted, by its own path, so an old tests/* line hides nothing');
 check(in_array('public_html/utils/create_install_sql.php', RootEntry::ROOT_TOOLS, true), 'the publish\'s own child, noted on the publishing box, is listed');
 check(in_array('public_html/utils/verify_backup.php', RootEntry::ROOT_TOOLS, true), 'the operator\'s backup check, which reads root\'s key file, is listed');
-check(count(RootEntry::ROOT_TOOLS) === 17, 'the list is seventeen tools; a new one is a decision', (string)count(RootEntry::ROOT_TOOLS));
+check(count(RootEntry::ROOT_TOOLS) === 18, 'the list is eighteen tools; a new one is a decision', (string)count(RootEntry::ROOT_TOOLS));
 check(RootEntry::entryScript() === realpath(__FILE__) || RootEntry::entryScript() === __FILE__, 'the entry script is the file PHP opened, as an absolute path', RootEntry::entryScript());
 $from_elsewhere = trim((string)shell_exec('cd ' . escapeshellarg(dirname(__DIR__)) . ' && php -r ' . escapeshellarg('require "lib/../../includes/PathHelper.php"; echo "[" . RootEntry::entryScript() . "]";') . ' 2>/dev/null'));
 check($from_elsewhere === '[]', 'php -r has no entry script', $from_elsewhere);

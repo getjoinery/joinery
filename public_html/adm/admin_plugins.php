@@ -1,5 +1,6 @@
 <?php
 /** @joinery-admin class=config */
+// @version 1.34 - the plugins a restore kept from its backup, each with its three answers; a plugin switched off because one it requires has no files says so
 // @version 1.33 - the question before an uninstall says when a plugin was never installed, so nothing but its files goes
 // @version 1.32 - where a local fork may not be made (the site releases come from, a site that passes releases on) the Updates switch and Keep my changes are not offered
 // @version 1.31 - a local fork lists the security fixes its source lists and its own manifest does not, or says that is not known
@@ -197,6 +198,7 @@ $page->begin_box(array('altlinks' => $altlinks));
         <?php if ($replace_panel): ?>
             <?= PackageInstallPage::replace_html($replace_panel, '/admin/admin_plugins', $page) ?>
         <?php endif; ?>
+        <?= PackageInstallPage::restored_html($page_vars['restored'] ?? array(), '/admin/admin_plugins', $page) ?>
         <?php if ($root_request_id): ?>
             <?php echo AdminPage::root_request_panel($root_request_id,
                 '/admin/admin_plugins?unsigned=' . rawurlencode($root_request_id)); ?>
@@ -575,11 +577,16 @@ $page->begin_box(array('altlinks' => $altlinks));
                         $plugin['plugin'] && $plugin['plugin']->files_missing_since() !== ''
                             ? 'Its files are missing, so it was switched off. Its records are kept, and it comes back on once its files are back.'
                             : 'Its files are missing. Its records are kept.');
-                    $status_parts[] = Markup::format('<br><small class="text-muted">%s</small>', $plugin['plugin'] && $plugin['plugin']->receives_upgrades()
+                    $status_parts[] = Markup::format('<br><small class="text-muted">%s</small>', in_array($plugin['name'], array_column($page_vars['restored'] ?? array(), 'name'), true)
+                        ? 'The copy from your backup waits for your answer above.'
+                        : ($plugin['plugin'] && $plugin['plugin']->receives_upgrades()
                         ? 'The next upgrade fetches them, if the upgrade source has this plugin.'
-                        : 'Deploys leave this plugin alone, so put them back by hand.');
+                        : 'Deploys leave this plugin alone, so put them back by hand.'));
                 } elseif ($plugin['plugin'] && !$plugin['plugin']->is_active() && $plugin['plugin']->files_missing_since() !== '') {
-                    $status_parts[] = Markup::of('<br><small class="text-muted">It was switched off while its files were missing. They are back, and the next sync switches it on again.</small>');
+                    $waits_for = $plugin['plugin']->files_missing_of();
+                    $status_parts[] = Markup::format('<br><small class="text-muted">%s</small>', $waits_for !== '' && !is_dir(PathHelper::getAbsolutePath('plugins/' . $waits_for))
+                        ? "It requires $waits_for, whose files are missing, so it was switched off. It comes back on with it."
+                        : 'It was switched off while its files were missing. They are back, and the next sync switches it on again.');
                 }
 
                 // Show install error if any

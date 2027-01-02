@@ -1129,7 +1129,8 @@ Located in `maintenance_scripts/sysadmin_tools/`:
 | `backup_database.sh`    | Backup PostgreSQL database                               |
 | `restore_database.sh`   | Restore PostgreSQL database                              |
 | `backup_project.sh`     | Full site backup (files + database)                      |
-| `restore_project.sh`    | Full site restore                                        |
+| `restore_project.sh`    | Restore a site's data (`--with-code`: its code too)      |
+| `finish_restore.sh`     | Finish a restore that could not bring the site up        |
 | `copy_database.sh`      | Copy database between sites                              |
 | `remove_account.sh`     | Remove a site completely                                 |
 | `recreate_site.sh`      | Replace a site's container on the current base image     |

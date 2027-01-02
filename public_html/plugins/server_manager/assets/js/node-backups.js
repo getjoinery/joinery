@@ -5,6 +5,7 @@
  * whether it failed, the storage space of each listed chain, and
  * the runs prepared on the node.
  *
+ * @version 1.4 - a restore brings back the data: the two confirmations say so
  * @version 1.3 - a standalone backup is verified by its archive's name (openArchiveVerifyModal); deleting one says that
  *                its key file and index go with it; Bring back to node names whose folder the file is in; what a button
  *                answers can be seen: the line it is written on starts hidden, and only its hidden attribute shows it
@@ -173,7 +174,7 @@ function submitChainRestoreModal() {
 	var chosen = document.getElementById('cm_seq');
 	var label  = chosen.options[chosen.selectedIndex] ? chosen.options[chosen.selectedIndex].textContent : ('run ' + seq);
 	JoineryModal.confirm('Restore the backup of ' + label + ', serving ' + domain
-		+ '? Files deleted since the full backup are deleted here too, and nothing is saved first.',
+		+ '? Uploaded files added since are deleted, and nothing is saved first.',
 		function() {
 			document.getElementById('chainRestoreForm').submit();
 		});
@@ -197,10 +198,10 @@ function submitRestoreModal() {
 			return;
 		}
 		var parts = [];
-		if (document.getElementById('rm_files').checked)    parts.push('project files');
+		if (document.getElementById('rm_files').checked)    parts.push('uploaded files');
 		if (document.getElementById('rm_database').checked) parts.push('database');
 		JoineryModal.confirm('Restore ' + parts.join(', ') + ' from ' + fn + ', serving ' + domain
-			+ '? This will overwrite the current site, and nothing is saved first.', function() {
+			+ '? This will overwrite what the site holds now, and nothing is saved first.', function() {
 			document.getElementById('restoreForm').submit();
 		});
 		return;
