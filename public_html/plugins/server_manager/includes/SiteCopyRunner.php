@@ -105,6 +105,8 @@
  * that keeps advancing the copy until it waits on an agent job or stops, so a
  * machine's reboot is followed in seconds rather than at the next task tick.
  *
+ * @version 1.55 - a running site forwards its visitors only where its owner agreed in the copy's approval, for 90 days;
+ *                 where it cannot, the switch goes ahead without, and no_forward() says so before the press
  * @version 1.54 - owner_command: a release download that is cut or goes silent is tried again, and unpacked only when whole
  * @version 1.53 - a switch by DNS or by hand whose old server forwards starts the copy first: it is issued its
  *                 certificate through the old server, and only then does the address move, by this management node
@@ -2909,21 +2911,7 @@ class SiteCopyRunner {
 				$record['hold'] = $hold;
 			}
 			if (in_array($method, array(self::METHOD_DNS, self::METHOD_MANUAL), true)) {
-				$record = array_merge($record, self::forward_plan($source, $node, $hold));
-				// A machine whose agent cannot forward, or two machines with no
-				// address family in common: the move goes ahead without, and
-				// visitors whose resolvers still name the old server get its
-				// maintenance page until their caches let go.
-				$why = $copy->source_alive() ? self::forward_refusals($copy, $source, $node) : array();
-				if ($copy->source_alive() && !$why && ($record['forward_to'] === '' || $record['forward_from'] === '')) {
-					$why[] = 'The old server and the copy have no public address of the same family (IPv4 or IPv6) on record, so '
-						. 'the old one cannot forward to the copy.';
-				}
-				if ($why) {
-					$record['forward_to'] = '';
-					$record['forward_from'] = '';
-					$record['no_forward'] = implode(' ', $why);
-				}
+				$record = array_merge($record, self::forward_record($copy, $source, $node, $hold));
 				$record['start_first'] = self::can_start_first($copy, $record);
 				// The old server is powered off once the move settles, when this
 				// management node created it.
@@ -3063,12 +3051,53 @@ class SiteCopyRunner {
 	}
 
 	/**
+	 * The forward's part of a switch's record: forward_plan(), and where a
+	 * running site cannot forward, its addresses emptied and why (no_forward).
+	 * A machine whose agent cannot, an address its owner has not agreed to, or
+	 * two machines with no address family in common: the move goes ahead
+	 * without, and visitors whose resolvers still name the old server get its
+	 * maintenance page until their caches let go.
+	 */
+	private static function forward_record(SiteCopy $copy, ManagedNode $source, ManagedNode $node, ?array $hold): array {
+		$record = self::forward_plan($source, $node, $hold);
+		if (!$copy->source_alive()) {
+			return $record;
+		}
+		$why = self::forward_refusals($copy, $source, $node, $record['forward_to']);
+		if (!$why && ($record['forward_to'] === '' || $record['forward_from'] === '')) {
+			$why[] = 'The old server and the copy have no public address of the same family (IPv4 or IPv6) on record, so '
+				. 'the old one cannot forward to the copy.';
+		}
+		if ($why) {
+			$record['forward_to'] = '';
+			$record['forward_from'] = '';
+			$record['no_forward'] = implode(' ', $why);
+		}
+		return $record;
+	}
+
+	/**
+	 * Why this running site would not forward its visitors to the copy if it
+	 * switched over now, or '' when it would: for the page, before the press.
+	 */
+	public static function no_forward(SiteCopy $copy): string {
+		try {
+			$source = self::source_row($copy);
+			$node = self::copy_row($copy);
+			return $node ? (string)(self::forward_record($copy, $source, $node, self::old_container_hold($source))['no_forward'] ?? '') : '';
+		} catch (Exception $e) {
+			return $e->getMessage();
+		}
+	}
+
+	/**
 	 * What stops a running site forwarding to its copy while a DNS move
 	 * settles: the old site (and a container's host) forwards, and the
 	 * machine answering the copy (its own, or its host) believes it, each
-	 * needing an agent with the forward.
+	 * needing an agent with the forward; and the site's owner agreed to the
+	 * address, which its own agent asks for (unapproved_forward()).
 	 */
-	private static function forward_refusals(SiteCopy $copy, ManagedNode $source, ?ManagedNode $node): array {
+	private static function forward_refusals(SiteCopy $copy, ManagedNode $source, ?ManagedNode $node, string $to): array {
 		$machines = array('The site' => $source);
 		try {
 			$hold = self::old_container_hold($source);
@@ -3086,12 +3115,51 @@ class SiteCopyRunner {
 				continue;
 			}
 			$agent = (string)AgentVocabulary::version($m);
-			if ($agent === '' || version_compare($agent, JobCommandBuilder::FORWARD_MIN_AGENT_VERSION, '<')) {
+			$needs = $m === $source ? JobCommandBuilder::FORWARD_APPROVED_MIN_AGENT_VERSION : JobCommandBuilder::FORWARD_MIN_AGENT_VERSION;
+			if ($agent === '' || version_compare($agent, $needs, '<')) {
 				$why[] = $who . ' runs agent ' . ($agent !== '' ? $agent : 'of an unknown version') . '; forwarding visitors while the '
-					. 'records move needs ' . JobCommandBuilder::FORWARD_MIN_AGENT_VERSION . ' or newer.';
+					. 'records move needs ' . $needs . ' or newer.';
+			}
+		}
+		if (!$why && $to !== '') {
+			$unapproved = self::unapproved_forward($copy, $source, $to);
+			if ($unapproved !== null) {
+				$why[] = $unapproved;
 			}
 		}
 		return $why;
+	}
+
+	/**
+	 * Why the site's own agent would not forward to this address, or null. It
+	 * forwards only where its operator agreed in the newest export, and for
+	 * FORWARD_APPROVED_DAYS: the same reading of the same answer, here before
+	 * anything is frozen, so a switch never stops at the forward.
+	 */
+	private static function unapproved_forward(SiteCopy $copy, ManagedNode $source, string $to): ?string {
+		if ($copy->runs_from_backups()) {
+			return 'This copy was made onto a host from the site\'s backups, so the site\'s owner was never asked to agree to the new '
+				. 'server\'s address.';
+		}
+		$job = (new MultiManagementJob(array('node_id' => (int)$source->key, 'job_type' => 'copy_export', 'status' => 'completed'),
+			array('mjb_management_job_id' => 'DESC'), 1))->first();
+		$said = $job ? $job->get('mjb_result') : null;
+		$said = is_string($said) ? json_decode($said, true) : $said;
+		$agreed = is_array($said) && !empty($said['exported']) ? (array)($said['forward_to'] ?? array()) : array();
+		if (!$agreed) {
+			return 'The site\'s owner approved this copy before the new server\'s address was part of the approval. Press Copy again '
+				. 'first to have it approved.';
+		}
+		if (!array_filter($agreed, function ($a) use ($to) { return IpAddress::same((string)$a, $to); })) {
+			return 'The site\'s owner agreed to forward visitors to ' . implode(' and ', $agreed) . ', and the copy is at ' . $to
+				. '. Press Copy again first to have that address approved.';
+		}
+		$at = strtotime((string)($said['issued'] ?? ''));
+		if (!$at || time() - $at >= JobCommandBuilder::FORWARD_APPROVED_DAYS * 86400) {
+			return 'The site\'s owner agreed to forward visitors to ' . $to . ($at ? ' on ' . gmdate('Y-m-d', $at) : '') . ', more than '
+				. JobCommandBuilder::FORWARD_APPROVED_DAYS . ' days ago. Press Copy again first to have it approved once more.';
+		}
+		return null;
 	}
 
 	/** Does this switch-over forward the frozen site's visitors while its DNS moves? */

@@ -8,6 +8,8 @@
  * the two bootstrap jobs, which the plane runs itself before the machine has an
  * agent to dispatch to.
  *
+ * @version 1.216 - a copy's export names the new server's addresses for the owner to agree to (agent 1.156.19), and a
+ *                  switch-over's old container is removed only once its host has held it stopped for 14 days
  * @version 1.215 - no job encrypts a data root, nor tells a machine its provider's disk encryption
  * @version 1.214 - build_build_own_agent(): the site that writes new release numbers has its own agent build
  *                  itself from the agent's source and restart into it, with no release
@@ -945,6 +947,16 @@ class JobCommandBuilder {
 	const FORWARD_MIN_AGENT_VERSION = '1.84.0';
 
 	/**
+	 * The first agent whose site forwards only where its own operator agreed:
+	 * copy_export takes the copy's addresses (forward_to), shows them in the
+	 * approval and keeps them as root's own record, and site_quiet forward is
+	 * refused to any other address, or to one approved longer ago than
+	 * FORWARD_APPROVED_DAYS. An older agent refuses the parameter.
+	 */
+	const FORWARD_APPROVED_MIN_AGENT_VERSION = '1.156.19';
+	const FORWARD_APPROVED_DAYS = 90;
+
+	/**
 	 * The first release whose forwarding site passes on the test file a
 	 * server fetches to see that a name reaches it (_site_state.sh 1.16), so
 	 * a copy with no certificate can be issued one through it. Under an older
@@ -991,12 +1003,14 @@ class JobCommandBuilder {
 	const BACKUP_RUN_MISSING_MAX = 2000;
 
 	/**
-	 * The first agent whose decommission_moved_site proves a container held
-	 * stopped has left its host (site_container_engine B29). A switch-over
-	 * holds the old container stopped, and an older agent's proof needs the
-	 * container to serve a token, so it refuses every such removal.
+	 * The first agent whose decommission_moved_site asks for the host's own
+	 * hold on the old container, MOVED_SITE_MIN_DAYS long, before it proves the
+	 * domain has left, and whose moved_site_check says since when it is held.
 	 */
-	const MOVED_SITE_HELD_MIN_AGENT_VERSION = '1.80.0';
+	const MOVED_SITE_HELD_MIN_AGENT_VERSION = '1.156.19';
+
+	/** How long a host must have held a switch-over's old container stopped before it removes it (the agent's MovedSiteMinAge). */
+	const MOVED_SITE_MIN_DAYS = 14;
 
 	/**
 	 * The oldest release a site can be copied from (specs/site_copy.md WP8). A
@@ -3778,6 +3792,8 @@ class JobCommandBuilder {
 	 * source's own Backups page, against a statement that names the copy by
 	 * its key fingerprint. The key sent here is the one this plane recorded
 	 * when the copy joined; the owner checks it against the copy's own page.
+	 * The same statement names the copy's public addresses, the only ones the
+	 * source will forward its visitors to if it switches over.
 	 *
 	 * $copy is the copy's row: in state `copy`, recorded as a copy of $node.
 	 *
@@ -3804,6 +3820,15 @@ class JobCommandBuilder {
 		// switch restore on the copy, when both agents read it.
 		if (self::copy_takes_history($node, $copy)) {
 			$built['params']['history'] = true;
+		}
+		// Where the site would send its visitors after a switch-over, for its
+		// owner to approve with the rest: the copy's IPv4 and IPv6 address.
+		if (version_compare($v, self::FORWARD_APPROVED_MIN_AGENT_VERSION, '>=')) {
+			$addresses = ProxiedOriginMove::machine_addresses($copy);
+			$to = array_merge(array_slice($addresses[4], 0, 1), array_slice($addresses[6], 0, 1));
+			if ($to) {
+				$built['params']['forward_to'] = $to;
+			}
 		}
 		return $built;
 	}
@@ -6305,11 +6330,12 @@ class JobCommandBuilder {
 	 * THE OLD MACHINE OF A SWITCH-OVER (state retired) takes
 	 * decommission_moved_site instead (site_copy.md WP14). Its domain points at
 	 * the new server, so its own Backups page, where the approval is answered,
-	 * cannot be reached. The HOST proves the domain left — a one-time token in
-	 * the container that no name in the host's vhost brings back — and that
-	 * proof stands in for the approval. This plane only chooses the word; it
-	 * cannot make the proof pass. The victim needs the routing-probe route
-	 * (ProvisionPendingSsl::PROBE_MIN_CORE_VERSION) rather than the panel.
+	 * cannot be reached. What stands in for the approval is the HOST's own: it
+	 * has held the container stopped for MOVED_SITE_MIN_DAYS, and every name in
+	 * its vhost answers from another Joinery server. This plane only chooses the
+	 * word; it can make neither. It refuses before the host would, with the
+	 * date (MovedSiteCheck::hold_refusal). The victim needs the routing-probe
+	 * route (ProvisionPendingSsl::PROBE_MIN_CORE_VERSION) rather than the panel.
 	 * The host's proof passes for any other server answering, so this plane
 	 * also requires its own fresh proof that the domain reaches the site's
 	 * NEW server (MovedSiteCheck::new_server_refusal).
@@ -6383,12 +6409,12 @@ class JobCommandBuilder {
 			if ($hv === '' || version_compare($hv, self::MOVED_SITE_HELD_MIN_AGENT_VERSION, '<')) {
 				throw new Exception(
 					"The host agent '{$host_node->get('mgn_slug')}' runs agent " . ($hv ?: 'of an unknown version')
-					. ", which cannot prove that a switch-over's old container, held stopped, has left its host. Update its agent to "
+					. ", which does not say how long it has held a switch-over's old container stopped. Update its agent to "
 					. self::MOVED_SITE_HELD_MIN_AGENT_VERSION . " or newer."
 				);
 			}
-			// The host's proof asks the container for a token through the
-			// site's own routing-probe view.
+			// moved_site_check, whose answer the removal needs, asks the
+			// container for a token through the site's own routing-probe view.
 			if ($core === '' || version_compare($core, ProvisionPendingSsl::PROBE_MIN_CORE_VERSION, '<')) {
 				throw new Exception(
 					"Node '{$node->get('mgn_slug')}' runs core " . ($core === '' ? '(unknown)' : $core)
@@ -6399,7 +6425,7 @@ class JobCommandBuilder {
 			// reaches the site's new server is this management node's own
 			// fresh probe, which can refuse a removal but never allow one the
 			// host's proof refuses.
-			$why_not = MovedSiteCheck::new_server_refusal($node);
+			$why_not = MovedSiteCheck::new_server_refusal($node) ?? MovedSiteCheck::hold_refusal($node);
 			if ($why_not !== null) {
 				throw new Exception($why_not);
 			}

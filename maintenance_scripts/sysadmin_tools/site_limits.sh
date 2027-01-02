@@ -4,6 +4,8 @@
 # rebuilding it: its memory, its CPU ceiling and its disk allowance, and say
 # what is now in force, as ONE JSON object on stdout.
 #
+# Version: 1.6 - a site held stopped (hold_container) is refused, as restart_container.sh refuses it: the
+#                restart a memory change makes would have started it, with the host still calling it held
 # Version: 1.5 - a restart may take 120 seconds, as restart_container.sh's may, and the host's outbound
 #                limits are put back after it
 # Version: 1.4 - a restart that failed lets the site's agent go on
@@ -28,6 +30,8 @@
 #     refused (exit 2), and so is a value install.sh site would refuse: a
 #     memory size or CPU ceiling Docker would not take, a CPU ceiling above
 #     the host's, a disk allowance on a host that cannot cap a site's disk.
+#     So is a site held stopped (hold_container), whatever the change: only
+#     hold_container starts it.
 #   - Memory and CPU change on the running container (the engine's update), and the
 #     run spec records them, so a rebuild keeps them. Neither can be lifted on
 #     a running container: Docker keeps a CPU ceiling in the container's
@@ -77,6 +81,8 @@ site_env="$(run "$ENGINE" inspect -f '{{range .Config.Env}}{{if eq (index (split
     || refuse "${NAME} is not a container on this host"
 [[ "$site_env" == "SITENAME=${NAME}" ]] || refuse "${NAME} is not a site container install.sh made"
 run_spec_exists "$NAME" || refuse "${NAME} has no run spec on this host (install.sh site writes one)"
+[[ ! -f "${SITE_LIMITS_ETC:-/etc}/joinery/sites/${NAME}/held" ]] \
+    || refuse "${NAME} is held stopped (hold_container); start it with hold_container, then change its limits"
 
 # Each value: keep is the spec's, none lifts it, anything else is checked the
 # way install.sh site checks it.

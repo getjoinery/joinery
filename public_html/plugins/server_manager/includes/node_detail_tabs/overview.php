@@ -9,6 +9,7 @@
  * In scope: $node, $page, $session, $base_url, $node_name, $page_regex,
  * $skip_joinery, $tab.
  *
+ * @version 1.152 - an old container is said to be removable once its host has held it stopped for 14 days
  * @version 1.151 - the Service box says what a DNS server runs and how its own updates went
  * @version 1.150 - the security fixes line says how long the package lists it is read from have not all been refreshed
  * @version 1.149 - the Backups row says a backup waits while its machine is busy, and when it is tried again
@@ -834,7 +835,8 @@
 		echo '<div class="alert svm-alert-plain"><div><strong>' . htmlspecialchars($node->install_state_label()) . '.</strong> '
 			. (trim((string)$node->get('mgn_container_name')) !== ''
 				? 'This is the old container of a site that has moved. Its host keeps it stopped, with its data, for the way back. '
-					. 'Permanently Delete Site removes the container and its data from its host; Remove Permanently then takes it off the dashboard.'
+					. 'Permanently Delete Site removes the container and its data from its host, once the host has held it stopped for '
+					. JobCommandBuilder::MOVED_SITE_MIN_DAYS . ' days; Remove Permanently then takes it off the dashboard.'
 				: 'This is the old server of a site that has moved. It is kept, quiet, for the way back. Removing it from the dashboard '
 					. 'does not delete the server; delete that at its provider.')
 			. '</div></div>';

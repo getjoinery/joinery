@@ -5,6 +5,8 @@
  * Called when a job transitions to 'completed'. Extracts meaningful data
  * from raw command output and updates related records.
  *
+ * @version 1.219 - an export keeps where the owner agreed to forward, and a moved-site check since when the host holds
+ *                  the container stopped
  * @version 1.218 - no data_root_encrypt or data_root_provider_layer job, and a host report's data_root_provider_layer is
  *                  dropped as any key it does not know
  * @version 1.217 - build_own_agent is listed: its answer is the job's own output and status
@@ -3254,7 +3256,8 @@ HTML;
 	 * A copy_export job: the bundle a source sealed to its copy's key and
 	 * signed (specs/site_copy.md WP4), kept in mjb_result for the copy's
 	 * copy_import, with what it says it holds. This plane cannot open it and
-	 * passes it on as it came; the copy refuses it if a byte changed.
+	 * passes it on as it came; the copy refuses it if a byte changed. And where
+	 * the source's owner agreed the site may forward its visitors (forward_to).
 	 *
 	 * An answer with no bundle (a refusal, a decline on the source's own
 	 * page, an expired approval) records that none was made.
@@ -3282,6 +3285,9 @@ HTML;
 			'certificates'       => array_slice($certificates, 0, 50),
 			'dkim_keys'          => max(0, (int)($data['dkim_keys'] ?? 0)),
 			'issued'             => substr((string)($data['issued'] ?? ''), 0, 40),
+			'forward_to'         => array_slice(array_values(array_filter((array)($data['forward_to'] ?? array()), function ($a) {
+				return is_string($a) && filter_var($a, FILTER_VALIDATE_IP) !== false;
+			})), 0, 2),
 		]));
 		$job->save();
 	}
@@ -8596,7 +8602,14 @@ HTML;
 			$detail = trim((string)$job->get('mjb_error_message')) ?: 'The check did not finish.';
 			$names = [];
 		}
+		$result = ['state' => $state, 'detail' => '', 'names' => $names];
+		// Since when the host holds the container stopped; '' when it does not.
+		// An agent that does not say leaves it out.
+		if ($state !== 'failed' && is_string($data['held_since'] ?? null)) {
+			$result['held_since'] = preg_match('/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/', $data['held_since']) ? $data['held_since'] : '';
+		}
 		$detail = substr(preg_replace('/[\x00-\x1f]/', ' ', $detail), 0, 500);
+		$result['detail'] = $detail;
 
 		if ($victim_id) {
 			try {
@@ -8608,7 +8621,7 @@ HTML;
 				// The row is gone; the job keeps the answer.
 			}
 		}
-		$job->set('mjb_result', json_encode(['state' => $state, 'detail' => $detail, 'names' => $names]));
+		$job->set('mjb_result', json_encode($result));
 		$job->save();
 	}
 

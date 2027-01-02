@@ -115,8 +115,26 @@ fresh; printf '    ServerName a.example.org\n    ServerAlias www.a.example.org s
 chk "another site's ServerAlias: refused" "$(run 'new_site_begin st5 shop.example.org')" "1"
 fresh; printf '    ServerName myshop.example.org\n    ServerAlias shop.example.org.evil.test\n' > "$T/etc/apache2/sites-available/other.conf"
 chk "a look-alike name is not a clash" "$(run 'new_site_begin st5 shop.example.org')" "0"
+fresh; printf '    ServerName www.shop.example.org\n' > "$T/etc/apache2/sites-available/other.conf"
+chk "another site served under its www name: refused" "$(run 'new_site_begin st5 shop.example.org')" "1"
+chk "and the refusal names that name" "$(said 'Another site on this host (other) already serves www.shop.example.org')" "1"
 fresh; printf '    ServerName shop.example.org\n' > "$T/etc/apache2/sites-available/st5.conf"
 chk "the site's own proxy file is not a clash" "$(run 'new_site_begin st5 shop.example.org')" "0"
+
+echo "=== a dormant copy takes no address of another site either ==="
+# The block of do_site_create that judges a dormant copy, as it stands there,
+# with the engine and the host's own quiet tool stood in for.
+awk '/^        # A copy is a new site: a site of that name already here/ { on = 1 } /^        export JOINERY_DORMANT_COPY_OF=/ { on = 0 } on' \
+    "$TOOLS/install.sh" | sed 's/^        local /        /' > "$T/copy_checks.sh"
+copy_of() { run "SITENAME=st5; DOMAIN_NAME='$1'; . '$T/copy_checks.sh'; echo goes-on"; }
+fresh; printf '    ServerName Shop.Example.org\n' > "$T/etc/apache2/sites-available/other.conf"
+chk "another site's address: refused" "$(copy_of shop.example.org)" "1"
+chk "and the refusal says what a copy is" "$(said 'Another site on this host (other) already serves shop.example.org. A copy is a new site; nothing was changed.')" "1"
+chk "its www name: refused" "$(printf '    ServerAlias www.shop.example.org\n' > "$T/etc/apache2/sites-available/other.conf"; copy_of shop.example.org)" "1"
+chk "an address nobody here serves: it goes on" "$(copy_of other.example.net)$(said '^goes-on$')" "01"
+chk "a copy with no address yet: it goes on" "$(copy_of '')$(said '^goes-on$')" "01"
+echo st5 > "$T/engine/containers"
+chk "a name already here: still refused first" "$(copy_of other.example.net)$(said 'already has a site named st5')" "11"
 
 echo "=== how an install ends ==="
 fresh; run 'new_site_begin st5 new.example.org' > /dev/null

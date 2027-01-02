@@ -18,6 +18,8 @@
  * In scope: $node, $page, $session, $base_url, $node_name, $page_regex,
  * $skip_joinery, $tab.
  *
+ * @version 1.51 - the approval the copy waits for names the new server's address; the switch-over says before the press
+ *                 whether the old server will forward
  * @version 1.50 - a switch-over whose copy starts first says so: its stage, its press, the records its owner changes
  *                 once it has started, and a start tried again before the address has moved; another DNS token can be
  *                 entered in place of the held one
@@ -136,7 +138,8 @@ if (in_array(trim((string)$node->get('mgn_install_state')), array('copy', 'retir
 		. $copy_h($src_name !== '' ? $src_name : 'the site') . '</a>.</p>';
 	if (trim((string)$node->get('mgn_install_state')) === 'retired' && trim((string)$node->get('mgn_container_name')) !== '') {
 		echo '<p>Once the switch-over is kept, remove this old container with <strong>Permanently Delete Site</strong> in '
-			. 'the Actions menu. Its host checks first that the domain reaches the new server, and removes nothing if it does not.</p>';
+			. 'the Actions menu. Its host removes it once it has held it stopped for ' . JobCommandBuilder::MOVED_SITE_MIN_DAYS
+			. ' days and the domain reaches the new server, and removes nothing before.</p>';
 	}
 	$page->end_box();
 	return;
@@ -157,7 +160,8 @@ if (!$site_copy) {
 		$old_link = '<a href="' . $copy_h($old_url) . '">its old record</a>';
 		if (!$left['removed']) {
 			echo '<div class="alert alert-warning border">This site\'s old container is still on its host. Open ' . $old_link
-				. ' and choose <strong>Permanently Delete Site</strong>. Its host checks first that the domain reaches this server.'
+				. ' and choose <strong>Permanently Delete Site</strong>. Its host removes it once it has held it stopped for '
+				. JobCommandBuilder::MOVED_SITE_MIN_DAYS . ' days and the domain reaches this server.'
 				. ($left['hold_owed'] ? '<br>' . $copy_owed_note($left['hold_owed']) : '') . '</div>';
 			continue;
 		}
@@ -706,9 +710,21 @@ if ($copy_steps) {
 		}
 		if ($s['op'] === 'copy_export' && $s['verdict'] === 'running') {
 			$approve_url = rtrim((string)$node->get('mgn_site_url'), '/') . '/admin/admin_backups';
+			// The addresses the site would forward its visitors to, as the job asks for them.
+			$asked_to = array();
+			if (!empty($s['job_id'])) {
+				try {
+					$asked = json_decode((string)(new ManagementJob((int)$s['job_id'], TRUE))->get('mjb_parameters'), true);
+					$asked_to = is_array($asked) ? array_filter((array)($asked['forward_to'] ?? array()), 'is_string') : array();
+				} catch (Exception $e) {
+					// The sentence goes without them.
+				}
+			}
 			echo '<tr><td colspan="4" class="svm-cell-info">Waiting for this site\'s owner to approve the export at '
 				. '<a href="' . $copy_h($approve_url) . '" target="_blank" rel="noopener">' . $copy_h($approve_url) . '</a>'
-				. '. The statement there names the copy by its key fingerprint; it must match the one above.</td></tr>';
+				. '. The statement there names the copy by its key fingerprint; it must match the one above.'
+				. ($asked_to ? ' It also names the new server\'s address, ' . $copy_h(implode(' and ', $asked_to))
+					. ': the only place this site will send its visitors if you switch over.' : '') . '</td></tr>';
 		}
 	}
 	echo '</tbody></table>';
@@ -961,6 +977,15 @@ if ($copy_status === SiteCopy::STATUS_DORMANT && !$in_switch) {
 					? 'Switch over, then stop the old container. Anything written to it after the backup is lost.'
 					: 'I have turned the old server off. Switch over: anything written to it after the backup is lost.'))
 			: 'Freeze this site now. Visitors see the maintenance page until the switch-over finishes or I go back.';
+		// What a visitor gets whose resolver still names the old server.
+		$copy_until_dns = function () use ($site_copy, $copy_dead_source) {
+			if ($copy_dead_source) {
+				return 'Visitors still sent to the old server fail until DNS catches up.';
+			}
+			$why_not = SiteCopyRunner::no_forward($site_copy);
+			return $why_not === '' ? 'Visitors still sent to the old server are forwarded to the copy.'
+				: 'Visitors still sent to the old server see its maintenance page until DNS catches up. ' . $why_not;
+		};
 		$any = false;
 		$copy_facts_row = SiteCopyRunner::copy_row($site_copy, false);
 		$copy_ways_closed = array();
@@ -978,9 +1003,7 @@ if ($copy_status === SiteCopy::STATUS_DORMANT && !$in_switch) {
 					array('copy_method' => $method), true);
 			} elseif ($method === SiteCopyRunner::METHOD_DNS) {
 				echo '<p class="small">This management node changes the site\'s A and AAAA records. '
-					. ($copy_dead_source ? 'Visitors still sent to the old server fail until DNS catches up.'
-						: 'Visitors still sent to the old server are forwarded to the copy.')
-					. ' Needs a DNS token for <strong>' . $copy_h($copy_domain) . '</strong>, entered once and erased when the switch-over ends.</p>';
+					. $copy_h($copy_until_dns()) . ' Needs a DNS token for <strong>' . $copy_h($copy_domain) . '</strong>, entered once and erased when the switch-over ends.</p>';
 				$copy_press_form('copy_switch', 'Check the records and start', 'btn-warning', $confirm,
 					array('copy_method' => $method), 'records');
 			} elseif ($method === SiteCopyRunner::METHOD_IP_SWAP) {
@@ -989,8 +1012,7 @@ if ($copy_status === SiteCopy::STATUS_DORMANT && !$in_switch) {
 				$copy_press_form('copy_switch', 'Check the servers and start', 'btn-warning', $confirm, array('copy_method' => $method));
 			} else {
 				echo '<p class="small">You change ' . $copy_h($copy_domain) . '\'s DNS records yourself; this page says when to, and when the '
-					. 'move has settled. ' . ($copy_dead_source ? 'Visitors still sent to the old server fail until DNS catches up.'
-						: 'Visitors still sent to the old server are forwarded to the copy.') . '</p>';
+					. 'move has settled. ' . $copy_h($copy_until_dns()) . '</p>';
 				$copy_press_form('copy_switch', 'Start, and I will change DNS', 'btn-warning', $confirm, array('copy_method' => $method));
 			}
 			$copy_way_facts = SiteCopyAddressFacts::for_switch($node, $copy_domain, $method, $copy_facts_row, $site_copy->on_host());

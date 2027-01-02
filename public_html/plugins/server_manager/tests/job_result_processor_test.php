@@ -1467,6 +1467,15 @@ check(empty($mhost->get('mgn_moved_check_state')), 'and never on the host that r
 check((json_decode((string)$mj->get('mjb_result'), true)['names'] ?? null) === array('moved.example.com'),
 	'the job keeps the names it checked');
 
+check(MovedSiteCheck::held_since($mvictim) === null, 'an agent that does not say since when the host holds it: not known');
+jrp_moved_check($mhost, $mvictim, array('state' => 'moved', 'detail' => 'x.', 'names' => array(), 'held_since' => '2026-12-20T10:11:12Z'));
+check(MovedSiteCheck::held_since($mvictim) === '2026-12-20 10:11:12' && MovedSiteCheck::removable_from('2026-12-20 10:11:12') === '2027-01-03 10:11:12',
+	'since when the host holds it stopped is kept, and it is removable fourteen days later', (string)MovedSiteCheck::held_since($mvictim));
+jrp_moved_check($mhost, $mvictim, null, 'failed', 'no answer');
+check(MovedSiteCheck::held_since($mvictim) === '2026-12-20 10:11:12', 'a check that could not run does not unsay it');
+jrp_moved_check($mhost, $mvictim, array('state' => 'moved', 'detail' => 'x.', 'held_since' => 'yesterday'));
+check(MovedSiteCheck::held_since($mvictim) === '', 'what is no time counts as not held');
+
 jrp_moved_check($mhost, $mvictim, array('state' => 'here', 'detail' => 'https://moved.example.com still reaches this site.'));
 check($mvictim->get('mgn_moved_check_state') === 'here', 'a later answer replaces the earlier one');
 

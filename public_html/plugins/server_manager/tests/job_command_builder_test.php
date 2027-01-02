@@ -1405,11 +1405,43 @@ function jcb_moved_new_server($victim, $reach_state = 'reached', $age = 0, array
 	return $new;
 }
 
+/** The host's finished moved_site_check, saying it has held the container stopped for $days; '' not held, null not said. */
+function jcb_held_for($victim, $days) {
+	$host = JobCommandBuilder::decommission_host_node_for($victim);
+	$job = ManagementJob::createFromBuild($host->key, 'moved_site_check',
+		array('primitive' => 'moved_site_check', 'params' => array('site' => JobCommandBuilder::decommission_site_name($victim))),
+		array('victim_node_id' => (int)$victim->key), 1);
+	harness_register_row('mjb_management_jobs', 'mjb_management_job_id', $job->key);
+	$data = array('state' => 'moved', 'detail' => 'x.', 'names' => array());
+	if ($days !== null) { $data['held_since'] = $days === '' ? '' : gmdate('Y-m-d\TH:i:s\Z', time() - (int)($days * 86400)); }
+	$job->set('mjb_status', 'completed');
+	$job->set('mjb_output', json_encode(array('api_version' => 1, 'data' => $data)));
+	$job->save();
+	JobResultProcessor::process($job);
+	$victim->load();
+}
+
 list($host_m) = jcb_host_with_agent(array('mgn_agent_version' => JobCommandBuilder::MOVED_SITE_HELD_MIN_AGENT_VERSION,
 	'mgn_agent_primitives' => 'check_status,decommission_site,decommission_moved_site'));
 $decom_retired = jcb_decom_victim($host_m, array('mgn_container_name' => 'decomsite10',
 	'mgn_install_state' => 'retired', 'mgn_joinery_version' => ProvisionPendingSsl::PROBE_MIN_CORE_VERSION));
 $decom_retired_new = jcb_moved_new_server($decom_retired);
+// The host removes it only once it has itself held it stopped for fourteen
+// days, whatever this management node says: the page says so, with the day.
+foreach (array(
+		'nothing said yet'   => array(false, 'has not said since when'),
+		'an agent that does not say' => array(null, 'has not said since when'),
+		'not held stopped'   => array('', 'press Hold stopped on the host\'s own page'),
+		'held for 13 days'   => array(13, 'removes it only after 14 days: from ' . gmdate('Y-m-d', time() + 86400)),
+	) as $what => list($days, $say)) {
+	if ($days !== false) { jcb_held_for($decom_retired, $days); }
+	$h_msg = '';
+	try { JobCommandBuilder::build_decommission_node($decom_retired); } catch (Exception $e) { $h_msg = $e->getMessage(); }
+	check(strpos($h_msg, $say) !== false, 'the old machine of a switch-over, ' . $what . ': not yet, and why', $h_msg);
+}
+check(strpos(MovedSiteCheck::label_html($decom_retired, false, 'UTC'), 'it can be deleted from ' . gmdate('M j, Y', time() + 86400) . ' on') !== false,
+	'and the line beside its site names the day', MovedSiteCheck::label_html($decom_retired, false, 'UTC'));
+jcb_held_for($decom_retired, 14.01);
 $menv = JobCommandBuilder::build_decommission_node($decom_retired);
 check(($menv['primitive'] ?? '') === 'decommission_moved_site' && ($menv['params'] ?? null) === array('site' => 'decomsite10'),
 	'a retired container routes as decommission_moved_site with only the site name', json_encode($menv));
@@ -1429,17 +1461,17 @@ $probe_msg = '';
 try { JobCommandBuilder::build_decommission_node($decom_retired3); } catch (Exception $e) { $probe_msg = $e->getMessage(); }
 check(strpos($probe_msg, 'routing-probe') !== false,
 	'an old machine below the routing-probe release refuses: its host could not prove anything', $probe_msg);
-// A switch-over holds the old container stopped; only an agent from 1.80.0 can
-// prove such a container's domain left (site_container_engine B29).
-list($host_old) = jcb_host_with_agent(array('mgn_agent_version' => '1.79.0',
+// Only an agent from 1.156.19 asks for the host's own hold first and says how
+// long it has stood.
+list($host_old) = jcb_host_with_agent(array('mgn_agent_version' => '1.156.18',
 	'mgn_agent_primitives' => 'check_status,decommission_site,decommission_moved_site'));
 $decom_retired4 = jcb_decom_victim($host_old, array('mgn_container_name' => 'decomsite19',
 	'mgn_install_state' => 'retired', 'mgn_joinery_version' => ProvisionPendingSsl::PROBE_MIN_CORE_VERSION));
 jcb_moved_new_server($decom_retired4);
 $held_msg = '';
 try { JobCommandBuilder::build_decommission_node($decom_retired4); } catch (Exception $e) { $held_msg = $e->getMessage(); }
-check(strpos($held_msg, 'runs agent 1.79.0') !== false && strpos($held_msg, 'Update its agent to 1.80.0') !== false,
-	'a host agent below 1.80.0 refuses the old machine of a switch-over, naming the update', $held_msg);
+check(strpos($held_msg, 'runs agent 1.156.18') !== false && strpos($held_msg, 'Update its agent to 1.156.19') !== false,
+	'a host agent below 1.156.19 refuses the old machine of a switch-over, naming the update', $held_msg);
 
 // The host's proof passes for ANY other server answering. The removal also
 // needs this plane's fresh proof that the domain reaches the NEW server.
@@ -1717,6 +1749,7 @@ $mc_msg = '';
 try { JobCommandBuilder::build_moved_site_check($mc_old); } catch (Exception $e) { $mc_msg = $e->getMessage(); }
 check(strpos($mc_msg, 'routing-probe') !== false, 'an old machine below the routing-probe release cannot be checked', $mc_msg);
 // A removal open on the host writes the same probe file: no check alongside it.
+jcb_held_for($mc_victim, 15);
 $mc_busy = ManagementJob::createFromBuild($host_mc_node->key, 'decommission_node',
 	JobCommandBuilder::build_decommission_node($mc_victim),
 	array('victim_node_id' => (int)$mc_victim->key, 'site' => 'decomsite14'), 1);
@@ -3263,6 +3296,21 @@ foreach (array(array(true, true), array(false, false)) as list($copy_new, $want)
 	check(!empty($cp_h['params']['history']) === $want,
 		'copy ' . ($copy_new ? 'new' : 'old') . ': the history is ' . ($want ? 'asked for' : 'not asked for'), json_encode($cp_h['params']));
 }
+// Where the site would send its visitors is part of the owner's approval: the
+// copy's IPv4 and IPv6 address, from the agent that asks for it on.
+$cp_copy->set('mgn_host', '203.0.113.7');
+foreach (array('1.156.18' => null, JobCommandBuilder::FORWARD_APPROVED_MIN_AGENT_VERSION => array('203.0.113.7')) as $cp_v => $cp_want) {
+	$cp_source->set('mgn_agent_version', $cp_v);
+	$cp_f = JobCommandBuilder::build_copy_export($cp_source, $cp_copy, array('chain_id' => 'chain-20260930_010203'));
+	check(($cp_f['params']['forward_to'] ?? null) === $cp_want,
+		"a source on agent {$cp_v}: " . ($cp_want ? 'the copy\'s address goes with the export, for its owner to agree to' : 'the address is not sent to an agent that would refuse it'),
+		json_encode($cp_f['params']));
+}
+$cp_copy->set('mgn_host', '10.1.2.3');
+$cp_f = JobCommandBuilder::build_copy_export($cp_source, $cp_copy, array('chain_id' => 'chain-20260930_010203'));
+check(!isset($cp_f['params']['forward_to']), 'a copy at no public address: none is named', json_encode($cp_f['params']));
+check(!isset(JobCommandBuilder::build_copy_vouch($cp_source, $cp_copy, array('chain_id' => 'chain-20260930_010203'))['params']['forward_to']),
+	'a vouch names none: nobody is asked');
 // A source whose agent cannot seal to the copy's X-Wing key is refused before
 // anything is sent, naming the agent it needs (reviewer2 WP3 B1).
 $cp_source->set('mgn_agent_version', '1.98.0');
@@ -3378,7 +3426,7 @@ $cp_job->set('mjb_status', 'completed');
 $cp_job->set('mjb_commands', array());
 $cp_job->set('mjb_output', $cp_envelope(array('bundle' => '{"body":"b","signature":"s"}', 'chain_id' => 'chain-20260930_010203',
 	'manifest_sha256' => str_repeat('d', 64), 'target_fingerprint' => str_repeat('e', 16), 'certificates' => array('example.org', '../x'),
-	'dkim_keys' => 2, 'issued' => '2026-10-01T00:00:00Z')));
+	'dkim_keys' => 2, 'issued' => '2026-10-01T00:00:00Z', 'forward_to' => array('203.0.113.7', 'evil.example', '2001:db8::7'))));
 $cp_job->save();
 harness_register_row('mjb_management_jobs', 'mjb_management_job_id', $cp_job->key);
 JobResultProcessor::process($cp_job);
@@ -3388,6 +3436,7 @@ $cp_r = $cp_job->get('mjb_result');
 $cp_r = is_string($cp_r) ? json_decode($cp_r, true) : $cp_r;
 check(($cp_r['certificates'] ?? null) === array('example.org') && ($cp_r['dkim_keys'] ?? null) === 2,
 	'with what it says it holds, a name that is not a lineage dropped', var_export($cp_r, true));
+check(($cp_r['forward_to'] ?? null) === array('203.0.113.7', '2001:db8::7'), 'and where its owner agreed to forward, addresses only', json_encode($cp_r['forward_to'] ?? null));
 
 $cp_none = new ManagementJob(NULL);
 $cp_none->set('mjb_mgn_managed_node_id', $cp_source->key);

@@ -122,6 +122,12 @@ refused "a CPU ceiling above the host's" sitea keep 64 keep
 refused "a disk size that is not one" sitea keep keep 4
 refused "lifting a running container's memory" sitea none keep keep
 refused "lifting a running container's CPU ceiling" sitea keep none keep
+mkdir -p "$T/etc/joinery/sites/sitea"; : > "$T/etc/joinery/sites/sitea/held"
+refused "a site held stopped: a new memory figure would start it" sitea 768m keep keep
+refused "nor its CPU ceiling or disk" sitea keep 1.0 2G
+reset; o="$(run sitea 768m keep keep 2>&1)"
+chk "and it says so, with how to start it" "$(grep -c 'sitea is held stopped (hold_container); start it with hold_container' <<< "$o")" "1"
+rm -f "$T/etc/joinery/sites/sitea/held"
 reset; rm -f "$T/pool"
 o="$(run sitea keep keep 2G 2>&1)"; r=$?
 chk "refused: an allowance on a host with no disk pool" "$r|$(grep -c 'no disk pool' <<< "$o")|$(key disk)" "2|1|1G"

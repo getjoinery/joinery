@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+#VERSION 3.87 - a dormant copy in a container is refused when another site on its host already serves its address (or
+#               its www name), as a new site is; both ask the www name too. A core archive older than the tree the
+#               install runs from is not laid over it
 #VERSION 3.86 - server and docker asked for --encrypted-data-root stop where the data root cannot be made encrypted: one that
 #               stands already without it, a host that holds data, one with Docker on it, or a container. They said so at most, and went on.
 #               A data root is encrypted with the install or never
@@ -3015,6 +3018,17 @@ download_core_archive() {
         return 0
     fi
 
+    # Signed is not newest: an older release carries our signature too, with
+    # the holes fixed since. The tree this install runs from is the floor.
+    local have got
+    have="$(head -1 "$target_dir/VERSION" 2>/dev/null | tr -d '[:space:]')"
+    got="$(head -1 "$tmp_extract/public_html/VERSION" 2>/dev/null | tr -d '[:space:]')"
+    if [ -n "$have" ] && { [ -z "$got" ] || [ "$(printf '%s\n%s\n' "$have" "$got" | sort -V | head -1)" != "$have" ]; }; then
+        print_warning "$(basename "$core_location") holds core ${got:-of no version}, older than the ${have} this install runs from: building with archive copy as-is"
+        rm -f "$tmp_archive"; rm -rf "${tmp_extract:?}"
+        return 0
+    fi
+
     # Overlay core files, skipping theme/ and plugins/ (already downloaded fresh)
     # .claude is a development artifact (Claude Code config) that must never ship to containers.
     if [[ -d "$tmp_extract/public_html" ]]; then
@@ -5781,6 +5795,10 @@ do_site_create() {
             print_error "This host already has a site named ${SITENAME} (${copy_clash}). A copy is a new site; nothing was changed."
             exit 1
         fi
+        # Nor an address of one: the copy's proxy file would name it too, and
+        # the web server serves whichever file loads first, so a copy could
+        # answer for a site of this host that never moved.
+        refuse_served_domain "$SITENAME" "$DOMAIN_NAME" "A copy is a new site"
         export JOINERY_DORMANT_COPY_OF="$COPY_OF"
         export JOINERY_DORMANT_COPY_OF_KEY="$COPY_OF_KEY"
     elif [ "$DORMANT" = true ]; then
@@ -5971,6 +5989,20 @@ site_domain_owner() {  # NAME DOMAIN
     return 0
 }
 
+# Exits 1, saying WHAT, when another site on this host already serves DOMAIN or
+# its www name, which the new site's own proxy file would name as well.
+refuse_served_domain() {  # NAME DOMAIN WHAT
+    local d owner
+    [ -n "$2" ] || return 0
+    for d in "$2" "www.$2"; do
+        owner="$(site_domain_owner "$1" "$d")"
+        if [ -n "$owner" ]; then
+            print_error "Another site on this host (${owner}) already serves ${d}. $3; nothing was changed."
+            exit 1
+        fi
+    done
+}
+
 # The mark of a new-site install that has not finished (--new-site-only): made
 # once the name is proved free, gone when the install finishes or its failure
 # has been cleaned up. A run killed outright (the host agent's time limit, a
@@ -5996,7 +6028,7 @@ new_site_remove() {  # NAME
 # host already has, clear what an earlier unfinished run of the same install
 # left, and mark this one unfinished. Exits 1 on a refusal, nothing changed.
 new_site_begin() {  # NAME DOMAIN
-    local name="$1" domain="$2" mark clash owner
+    local name="$1" domain="$2" mark clash
     mark="$(new_site_mark "$name")"
     clash="$(site_name_remains "$name")" || {
         print_error "The container engine did not answer, so whether this host already has a site named ${name} cannot be told. Nothing was changed."
@@ -6017,11 +6049,7 @@ new_site_begin() {  # NAME DOMAIN
         print_error "This host already has a site named ${name} (${clash}). This install makes a new site only; nothing was changed."
         exit 1
     fi
-    owner="$(site_domain_owner "$name" "$domain")"
-    if [ -n "$owner" ]; then
-        print_error "Another site on this host (${owner}) already serves ${domain}. This install makes a new site only; nothing was changed."
-        exit 1
-    fi
+    refuse_served_domain "$name" "$domain" "This install makes a new site only"
     mkdir -p "$(dirname "$mark")"
     date -u '+%Y-%m-%dT%H:%M:%SZ' > "$mark"
 }

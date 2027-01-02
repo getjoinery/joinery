@@ -703,8 +703,9 @@ outgrown its disk).
    `customer.subscription.updated` webhook moves the order line to the
    Managed product.
 5. Remove the old container: **Permanently Delete Site** on the old
-   container's row, once the domain reaches the new server. Its place on the
-   starter host comes back.
+   container's row, once the domain reaches the new server and the starter
+   host has held the old container stopped for 14 days; the row names the day.
+   Its place on the starter host comes back then.
 6. Mail: a copy onto a new server is installed bare metal, and a bare-metal
    site receives its own mail, as a Managed site does, where the Starter site
    received through a relay slot (`FleetService::site_plan_grants_slot`).
@@ -719,8 +720,9 @@ outgrown its disk).
    nothing billed.
 3. Point the site's name at the new host if its DNS names the old host's
    address.
-4. Remove the old container with **Permanently Delete Site** on its row. Its
-   place comes back.
+4. Remove the old container with **Permanently Delete Site** on its row, from
+   the day the row names: its host holds it stopped for 14 days first. Its
+   place comes back then.
 5. Check, a day later, that the site still receives mail: its relay slot and
    fleet key are the same ones.
 

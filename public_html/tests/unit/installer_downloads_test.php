@@ -179,6 +179,14 @@ foreach (array('changed' => array($secret, array('public_html/serve.php' => 'evi
 	check(file_get_contents($site . '/serve.php') === 'the installer\'s own copy' && !is_file(dirname($site) . '/RELEASE_MANIFEST')
 		&& strpos($said, 'Refused a download') !== false, 'one ' . $how . ' is not: the installer\'s own copy stays, and it says so', $said);
 }
+// A signature says whose, not how old: the copy the install runs from is the floor.
+foreach (array('0.10.2' => true, '0.10.10' => true, '0.9.11' => false, '' => false) as $version => $taken) {
+	$serve('core', '', array('public_html/VERSION' => $version . "\n") + $core, $secret, $template);
+	list($site, $said) = $run('echo 0.10.2 > TARGET/VERSION; download_core_archive TARGET');
+	check((file_get_contents($site . '/serve.php') === 'the newest') === $taken && is_file(dirname($site) . '/RELEASE_MANIFEST') === $taken
+		&& (strpos($said, 'older than the 0.10.2 this install runs from') === false) === $taken,
+		($version !== '' ? 'core ' . $version : 'one of no version') . ' over a copy of 0.10.2: ' . ($taken ? 'taken' : 'not, and it says so'), $said);
+}
 
 section('A container host has no PHP: the release\'s own agent is asked');
 // A stand-in agent that knows one word. The real one's check is tested where it is built.

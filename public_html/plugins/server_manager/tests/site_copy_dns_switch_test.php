@@ -217,15 +217,30 @@ JobCommandBuilder::set_shelf_listing_for_tests(array());
 
 $words = 'copy_export,copy_vouch,site_census,site_quiet,backup_run,check_status';
 $copy_words = 'host_report,copy_import,copy_take_vouch,copy_stage,copy_restore,site_census,take_node_id,site_quiet,trust_forwarder,provision_certificate';
-$pair = function (string $n) use ($mk_node, $domain, $S4, $S6, $T4, $T6, $words, $copy_words, $chain_id, $look, $tag) {
+// The source's newest finished export, answered as its agent answers: made, and
+// where its owner agreed the site may forward (null: an agent that did not ask).
+$agree = function (ManagedNode $src, ?array $to, string $issued = '') {
+	$job = new ManagementJob(NULL);
+	$data = array('bundle' => '{"body":"b","signature":"s"}', 'issued' => $issued !== '' ? $issued : gmdate('Y-m-d\TH:i:s.123456789\Z', time() - 3600));
+	if ($to !== null) { $data['forward_to'] = $to; }
+	foreach (array('mjb_mgn_managed_node_id' => (int)$src->key, 'mjb_job_type' => 'copy_export', 'mjb_status' => 'completed', 'mjb_commands' => array(),
+			'mjb_output' => "=== [Step 1/1] copy_export ===\n" . json_encode(array('api_version' => '1.0', 'data' => $data))) as $k => $v) {
+		$job->set($k, $v);
+	}
+	$job->save();
+	harness_register_row('mjb_management_jobs', 'mjb_management_job_id', $job->key);
+	JobResultProcessor::process($job);
+};
+$pair = function (string $n) use ($mk_node, $domain, $S4, $S6, $T4, $T6, $words, $copy_words, $chain_id, $look, $tag, $agree) {
 	$src = $mk_node('src' . $n, array('mgn_web_root' => '/var/www/html/scd' . $n . '/public_html', 'mgn_site_url' => 'https://' . $domain,
-		'mgn_host' => $S4, 'mgn_agent_public_key' => base64_encode(random_bytes(32)), 'mgn_agent_version' => JobCommandBuilder::QUIET_TRANSFER_MIN_AGENT_VERSION,
+		'mgn_host' => $S4, 'mgn_agent_public_key' => base64_encode(random_bytes(32)), 'mgn_agent_version' => JobCommandBuilder::FORWARD_APPROVED_MIN_AGENT_VERSION,
 		'mgn_agent_primitives' => $words, 'mgn_agent_last_poll' => gmdate('Y-m-d H:i:s'),
 		'mgn_joinery_version' => JobCommandBuilder::COPY_SOURCE_MIN_VERSION,
 		'mgn_last_status_data' => json_encode(array('backup_recovery_state' => 'proven')),
 		'mgn_backup_recovery_fpr' => str_repeat('ab', 32), 'mgn_agent_server_manager' => 'inactive',
 		'mgn_last_host_report' => json_encode(array('sites' => array('scd' . $n)))));
 	sm_test_node_space($src);
+	$agree($src, array($T4, $T6));
 	$sp = new CustomerCloudProvision(NULL);
 	foreach (array('cvp_origin' => 'admin', 'cvp_usr_user_id' => 1, 'cvp_domain' => $domain, 'cvp_slug' => 'harnessscd-sp' . $n . '-' . $tag,
 			'cvp_status' => 'done', 'cvp_docker_mode' => 'bare-metal', 'cvp_provider' => 'linode', 'cvp_hosting_mode' => 'operator',
@@ -659,6 +674,63 @@ $copy->load();
 check($ops === array('site_quiet:off@source'),
 	'nothing asks the copy to stop believing a server it was never told to believe (a dormant copy refuses it): the site just starts',
 	json_encode(array($ops, $copy->status(), $copy->get('scp_halt_reason'))));
+
+// ---------------------------------------------------------------------------
+section('A site forwards only where its owner agreed, known before anything is frozen');
+
+$retire($src, $cnode);
+list($src, $cnode, $copy) = $pair('f');
+check(SiteCopyRunner::no_forward($copy) === '', 'the address the owner approved with the copy: it will forward', SiteCopyRunner::no_forward($copy));
+$agree($src, array('::ffff:' . $T4));
+check(SiteCopyRunner::no_forward($copy) === '', 'compared as addresses, whatever their spelling', SiteCopyRunner::no_forward($copy));
+foreach (array(
+		'an export approved before the address was part of it' => array(null, '', 'before the new server\'s address was part of the approval'),
+		'an export that named none'                            => array(array(), '', 'before the new server\'s address was part of the approval'),
+		'another address'                                      => array(array('198.51.100.9'), '', 'agreed to forward visitors to 198.51.100.9, and the copy is at ' . $T4),
+		'an approval of a hundred days ago'                    => array(array($T4), gmdate('Y-m-d\TH:i:s\Z', time() - 100 * 86400), 'more than 90 days ago'),
+	) as $what => list($to, $issued, $say)) {
+	$agree($src, $to, $issued);
+	$why = SiteCopyRunner::no_forward($copy);
+	check(strpos($why, $say) !== false && strpos($why, 'Press Copy again first') !== false, $what . ': said, with what to press', $why);
+}
+$src->set('mgn_agent_version', '1.156.18');
+$src->save();
+$agree($src, array($T4));
+check(strpos(SiteCopyRunner::no_forward($copy), 'The site runs agent 1.156.18') !== false
+	&& strpos(SiteCopyRunner::no_forward($copy), 'needs ' . JobCommandBuilder::FORWARD_APPROVED_MIN_AGENT_VERSION) !== false,
+	'an agent that keeps no such approval: said, naming the update', SiteCopyRunner::no_forward($copy));
+$src->set('mgn_agent_version', JobCommandBuilder::FORWARD_APPROVED_MIN_AGENT_VERSION);
+$src->save();
+// The Copy tab as its page includes it: what it says of visitors before the press.
+$draw = function (ManagedNode $node): string {
+	$page = new AdminPage();
+	$session = SessionControl::get_instance();
+	$base_url = '/admin/server_manager/node_detail?mgn_managed_node_id=' . (int)$node->key;
+	ob_start();
+	include PathHelper::getIncludePath('plugins/server_manager/includes/node_detail_tabs/copy.php');
+	return html_entity_decode(strip_tags((string)ob_get_clean()), ENT_QUOTES);
+};
+$agree($src, array($T4));
+$said = $draw($src);
+check(substr_count($said, 'Visitors still sent to the old server are forwarded to the copy.') === 2, 'the tab says so for both ways by DNS', substr($said, 0, 3000));
+$agree($src, array('198.51.100.9'));
+$said = $draw($src);
+check(substr_count($said, 'see its maintenance page until DNS catches up. The site\'s owner agreed to forward visitors to 198.51.100.9') === 2
+	&& strpos($said, 'are forwarded to the copy') === false && strpos($said, 'Copy again') !== false,
+	'and where it cannot, that visitors wait, why, and the button to press is there', substr($said, 0, 3000));
+// The switch goes ahead without, and nothing in it is asked to forward.
+$agree($src, array('198.51.100.9'));
+$reset_zone();
+SiteCopyRunner::begin_switch($copy, SiteCopyRunner::METHOD_DNS, $dns(), 1);
+$copy->load();
+$sw = $copy->switch_record();
+check($sw['forward_to'] === '' && $sw['forward_from'] === '' && empty($sw['start_first']) && strpos((string)($sw['no_forward'] ?? ''), '198.51.100.9') !== false
+	&& ($sw['probe_at'] ?? '') === $T4, 'the switch records why, and moves the address before the copy starts', json_encode($sw));
+$drive($copy, SiteCopy::STATUS_FREEZING);
+SiteCopyRunner::move_address($copy, $dns(), 1);
+$copy->load();
+list($ops, ) = $drive($copy, SiteCopy::STATUS_STARTING);
+check($copy->status() === SiteCopy::STATUS_SWITCHED && !preg_grep('/forward/', $ops), 'and finishes, with no forward in it', json_encode(array($ops, $copy->status())));
 
 // ---------------------------------------------------------------------------
 section('An old agent: no forward, and the copy is still proven at its own address');

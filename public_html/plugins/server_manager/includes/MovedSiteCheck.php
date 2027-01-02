@@ -15,15 +15,19 @@
  *
  * The page shows the site as moved only when both pass, and Permanently
  * Delete Site needs a fresh pass of the second (new_server_refusal) as well
- * as the host's proof at removal time. The second can refuse a removal but
- * never allow one the host's proof refuses, so this management node alone
- * still cannot destroy a site.
+ * as what the host itself asks at removal time: its own hold on the container,
+ * JobCommandBuilder::MOVED_SITE_MIN_DAYS long, and its own proof. The host says
+ * with the first check since when it holds the container (held_since), so the
+ * page can name the day. This management node can refuse a removal but never
+ * allow one the host refuses, so it alone still cannot destroy a site.
  *
  * Both are jobs (seconds), so they are not run on every page view. The row
  * keeps the last answers (mgn_moved_check_*, mgn_moved_reach_*); the page
  * shows them at once and asks again when they are older than STALE_SECONDS,
  * or when the operator presses Check again.
  *
+ * @version 1.4 - held_since(), hold_refusal(): the host removes an old container only once it has held it stopped for
+ *                fourteen days, and the page names the day
  * @version 1.3 - text is cut between characters, never inside one: the database refuses half a character, and the save recording a failure failed itself.
  * @version 1.2 - leftover_certificates: what the host still holds for a removed container's domain
  * @version 1.1 - the second proof: the domain reaches the new server (moved_site_reach); the site reads as
@@ -287,6 +291,55 @@ class MovedSiteCheck {
 	}
 
 	/**
+	 * Since when the host holds this row's container stopped, as its newest
+	 * finished check said: a UTC time, '' when it does not hold it, null when
+	 * no check has said.
+	 */
+	public static function held_since($node): ?string {
+		$q = DbConnector::get_instance()->get_db_link()->prepare(
+			"SELECT mjb_result->>'held_since' FROM mjb_management_jobs
+			 WHERE mjb_job_type = ? AND (mjb_parameters->>'victim_node_id')::bigint = ? AND jsonb_exists(mjb_result, 'held_since')
+			 ORDER BY mjb_management_job_id DESC LIMIT 1");
+		$q->execute([self::JOB_TYPE, (int)$node->key]);
+		$since = $q->fetchColumn();
+		if ($since === false || $since === null) {
+			return null;
+		}
+		return $since === '' ? '' : gmdate('Y-m-d H:i:s', strtotime((string)$since));
+	}
+
+	/** When the host removes this row's container at the earliest (UTC), or '' while it does not hold it stopped. */
+	public static function removable_from(string $held_since): string {
+		return $held_since === '' ? '' : gmdate('Y-m-d H:i:s',
+			strtotime($held_since . ' UTC') + JobCommandBuilder::MOVED_SITE_MIN_DAYS * 86400);
+	}
+
+	/**
+	 * Why the host would refuse to remove the old container yet, or null: it
+	 * must have held it stopped itself for MOVED_SITE_MIN_DAYS. The host decides;
+	 * this says the same before it is asked, with the day.
+	 */
+	public static function hold_refusal($node): ?string {
+		$days = JobCommandBuilder::MOVED_SITE_MIN_DAYS;
+		$since = self::held_since($node);
+		if ($since === null) {
+			return "The host of '{$node->get('mgn_slug')}' has not said since when it holds the container stopped. "
+				. 'Open its Overview, wait for the check beside its site, then remove it.';
+		}
+		if ($since === '') {
+			return "The container of '{$node->get('mgn_slug')}' is not held stopped. Its host removes it only after holding it "
+				. "stopped for {$days} days: press Hold stopped on the host's own page, under Site containers (Start first, where it "
+				. "shows as held), and the {$days} days start.";
+		}
+		$from = self::removable_from($since);
+		if (strtotime($from . ' UTC') > time()) {
+			return "The host of '{$node->get('mgn_slug')}' has held its container stopped since " . substr($since, 0, 16)
+				. " UTC and removes it only after {$days} days: from " . substr($from, 0, 16) . ' UTC on.';
+		}
+		return null;
+	}
+
+	/**
 	 * The HTTPS certificates the host still reports for this row's domain
 	 * once its container is gone: a lineage named after the domain, or
 	 * certbot's second one (-NNNN). Removing the container took its vhost;
@@ -385,6 +438,17 @@ class MovedSiteCheck {
 			}
 		} else {
 			$out = '<span class="text-muted">Not checked yet</span>';
+		}
+		// How long the host must still hold the container before it removes it.
+		$since = $state === 'absent' ? null : self::held_since($node);
+		if ($since === '') {
+			$out .= '<div class="text-muted">Not held stopped: its host removes it only after holding it stopped for '
+				. JobCommandBuilder::MOVED_SITE_MIN_DAYS . ' days</div>';
+		} elseif ($since !== null) {
+			$from = self::removable_from($since);
+			$local = function ($t) use ($timezone) { return LibraryFunctions::convert_time($t, 'UTC', $timezone, 'M j, Y'); };
+			$out .= '<div class="text-muted">' . $h('Held stopped since ' . $local($since) . (strtotime($from . ' UTC') > time()
+				? '; it can be deleted from ' . $local($from) . ' on' : '; it can be deleted')) . '</div>';
 		}
 		if ($checking) {
 			$out .= '<div class="text-muted">Checking where the domain goes…</div>';

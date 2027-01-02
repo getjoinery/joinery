@@ -1,4 +1,5 @@
 #!/bin/bash
+#VERSION 2.6 - The oldest release a new server installs is 0.8.832
 #VERSION 2.5 - The release is checked against our public key, kept here, before anything in it runs, and
 #              one older than OLDEST_RELEASE is refused
 #VERSION 2.4 - A release download that is cut part way is tried again, up to five times
@@ -105,11 +106,13 @@ RELEASE_KEYS="b1y6ZnAH/rX9fChR14Q9d4qNycoVlI8ekZ+fNiiHULI="
 # The oldest release a new server installs. An older one is ours too, and its
 # signature is good, so whoever holds the download server could hand it out
 # for what has been fixed since: until 0.8.808 the installer did not check the
-# plugins it fetched from that same server. Raise this and paste the file at
+# plugins it fetched from that same server, and the checks a new site makes of
+# its packages are whole from 0.8.832 (the agent's OldestNewSiteRelease, for a
+# new site on a host, is the same number). Raise this and paste the file at
 # Linode again when something in the installer is fixed that must not come
 # back, and never above the newest release that is out: every install would
 # stop.
-OLDEST_RELEASE="0.8.820"
+OLDEST_RELEASE="0.8.832"
 
 # Whether the release unpacked in $1 is exactly one we signed: the signature
 # on its file list is by one of our keys, every file is in the list with the
