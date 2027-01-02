@@ -12,6 +12,7 @@ import androidx.compose.ui.test.performTextInput
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.platform.app.InstrumentationRegistry
+import org.junit.Assert.assertFalse
 
 /**
  * Shared harness for the Android member gate: launches the member app against
@@ -82,6 +83,14 @@ fun ComposeTestRule.awaitTag(tag: String, timeoutMs: Long = 30_000) {
 
 fun ComposeTestRule.hasTag(tag: String): Boolean =
     onAllNodesWithTag(tag).fetchSemanticsNodes().isNotEmpty()
+
+/** Wait for a web page to be there: the web screen is up, has stopped loading,
+ *  and does not say the page could not be loaded. */
+fun ComposeTestRule.awaitWebPage() {
+    awaitTag("web_view")
+    waitUntil(30_000) { !hasTag("web_loading") }
+    assertFalse("The web page did not load", hasTag("web_error"))
+}
 
 /** Sign in through the login screen and wait for the signed-in shell. The
  *  More tab is the one bottom-bar item every nav config renders, so it is the

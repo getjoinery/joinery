@@ -169,6 +169,8 @@ class ApiClient(
         val json = try {
             JsonValue.parse(text)
         } catch (e: Exception) {
+            // A web server in front of the site refuses in its own words.
+            if (status == 413) throw JoineryApiError.Server("RequestTooLarge", "That is larger than the site accepts.", status)
             throw JoineryApiError.Malformed
         }
 

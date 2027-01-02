@@ -16,7 +16,7 @@
 // JoineryBillingKit — the native in-app purchase surface (StoreKit 2 purchase,
 // plan change, restore, server-authoritative status), registered as the
 // `billing` screen; same layering as mail.
-// Version: 0.9.1 (a server form's save outcome shows beside its Save button)
+// Version: 0.9.2 (the person's own site: siteChoice)
 import PackageDescription
 
 let package = Package(

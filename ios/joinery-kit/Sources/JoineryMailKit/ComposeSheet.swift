@@ -18,7 +18,8 @@ import JoineryKit
 /// Fortress source, so a reply posts what this phone opened of it
 /// (`source_open`) and a forward re-attaches its opened parts. The text is
 /// autosaved as a draft three seconds after the last edit and on leaving
-/// (§ R12); a Fortress draft is sealed here. The sending lock answers
+/// (§ R12, `DraftSaver`); a sheet that cannot save asks before it closes. A
+/// Fortress draft is sealed here. The sending lock answers
 /// `{locked: true}`: the sheet stays open and says to send from a computer (B2).
 struct ComposeSheet: View {
     let api: MailAPI
@@ -45,6 +46,13 @@ struct ComposeSheet: View {
     @State private var savedPlain: [MailAttachment] = []
     @State private var autosave: Task<Void, Never>?
     @State private var draftNote: String?
+    @StateObject private var saver = DraftSaver()
+    /// Closing could not save: the writer chooses between staying and leaving.
+    @State private var closeUnsaved = false
+    /// Leaving for good: nothing more is saved.
+    @State private var leaving = false
+    /// Cancel was tapped and its save runs: nothing may be sent under it.
+    @State private var closing = false
     @State private var restoring = false
     @State private var restoreFailed = false
     @State private var sent = false
@@ -246,6 +254,7 @@ struct ComposeSheet: View {
                             Image(systemName: "xmark.circle.fill")
                                 .foregroundStyle(.secondary)
                         }
+                        .disabled(saver.running)
                         .accessibilityIdentifier("mail_compose_attachment_remove")
                     }
                 }
@@ -273,10 +282,15 @@ struct ComposeSheet: View {
         ToolbarItem(placement: .topBarLeading) {
             Button("Cancel") {
                 // Leaving keeps what was typed as a draft.
-                Task { await saveNow(); dismiss() }
+                closing = true
+                Task {
+                    autosave?.cancel()
+                    if await saveNow(everything: true) { leave() } else { closeUnsaved = true }
+                    closing = false
+                }
             }
                 .accessibilityIdentifier("mail_compose_cancel")
-                .disabled(isSending)
+                .disabled(isSending || closing)
         }
         ToolbarItem(placement: .topBarTrailing) {
             attachButton
@@ -293,13 +307,13 @@ struct ComposeSheet: View {
             }
             .accessibilityIdentifier("mail_compose_send")
             .accessibilityLabel("Send")
-            .disabled(isSending || to.trimmingCharacters(in: .whitespaces).isEmpty
+            .disabled(isSending || closing || to.trimmingCharacters(in: .whitespaces).isEmpty
                       || (mode == .new && fromAlias == nil))
         }
         }
 
-    private var lockPublisher: AnyPublisher<Void, Never> {
-        fortress?.objectWillChange.eraseToAnyPublisher() ?? Empty<Void, Never>().eraseToAnyPublisher()
+    private var lockPublisher: AnyPublisher<Int, Never> {
+        fortress?.$lockEpoch.dropFirst().eraseToAnyPublisher() ?? Empty<Int, Never>().eraseToAnyPublisher()
     }
 
     /// Autosave and the lock.
@@ -315,18 +329,19 @@ struct ComposeSheet: View {
         .onChange(of: subject) { _ in scheduleSave() }
         .onChange(of: bodyText) { _ in scheduleSave() }
         .onChange(of: attachments) { _ in scheduleSave() }
+        .onChange(of: fromAlias) { _ in scheduleSave() }
         .onDisappear {
             autosave?.cancel()
-            if !sent { Task { await saveNow() } }
+            if !sent, !leaving { Task { await saveNow(everything: true) } }
         }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification)) { _ in
             // Saved while the key still exists; the lock itself clears the sheet.
             Task { await saveNow() }
         }
-        .onReceive(lockPublisher) { _ in
+        .onReceive(lockPublisher) { epoch in
             // The background lock took the mail key: an end-to-end compose
             // closes with it (the draft was saved first).
-            if isFortress, let f = fortress, f.lockEpoch != lockEpochAtOpen, !f.isOpen {
+            if isFortress, let f = fortress, epoch != lockEpochAtOpen, !f.isOpen {
                 draft?.forgetKeys()
                 dismiss()
             }
@@ -335,7 +350,15 @@ struct ComposeSheet: View {
 
     private func pickers<V: View>(_ content: V) -> some View {
         content
-        .interactiveDismissDisabled(isSending)
+        // A swipe cannot say that the draft was not saved: with something
+        // unsaved, closing goes by Cancel.
+        .interactiveDismissDisabled(isSending || saver.unsaved)
+        .alert("Close without saving?", isPresented: $closeUnsaved) {
+            Button("Keep writing", role: .cancel) {}
+            Button("Close without saving", role: .destructive) { leave() }
+        } message: {
+            Text((draftNote ?? "This draft could not be saved.") + " If you close now, what is not saved is lost.")
+        }
         .alert("Send what is here as a new message?", isPresented: $confirmNewMessage) {
             Button("Send") {
                 draftGone = nil
@@ -368,6 +391,7 @@ struct ComposeSheet: View {
             Button(action: remove) {
                 Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
             }
+            .disabled(saver.running)
         }
     }
 
@@ -375,6 +399,7 @@ struct ComposeSheet: View {
 
     private func scheduleSave() {
         guard !restoring, !sent else { return }
+        saver.edited()
         autosave?.cancel()
         autosave = Task {
             try? await Task.sleep(nanoseconds: 3_000_000_000)
@@ -390,12 +415,40 @@ struct ComposeSheet: View {
         return d
     }
 
-    /// Save now. Plain drafts upload new files and move them to the saved chips;
-    /// a Fortress draft seals everything here and keeps the files in memory.
-    private func saveNow() async {
+    private func leave() {
+        leaving = true
+        draft?.forgetKeys()
+        dismiss()
+    }
+
+    /// Save now, for closing with `everything` also what changes meanwhile.
+    /// False when something is not saved, and `draftNote` says why.
+    @discardableResult
+    private func saveNow(everything: Bool = false) async -> Bool {
+        // A message on its way is no draft; `send()` waited for the saves before it.
+        if isSending { return !saver.unsaved }
+        do {
+            if everything {
+                try await saver.saveAll { try await persist() }
+            } else {
+                try await saver.saveOnce { try await persist() }
+            }
+            return true
+        } catch {
+            draftNote = "The draft could not be saved: " + ((error as? LocalizedError)?.errorDescription
+                ?? (error as? JoineryAPIError)?.displayMessage ?? error.localizedDescription)
+            return false
+        }
+    }
+
+    /// One save of what the sheet holds now. Plain drafts upload new files and
+    /// move them to the saved chips; a Fortress draft seals everything here and
+    /// keeps the files in memory.
+    private func persist() async throws {
+        guard hasContent, !sent else { return }
         // A draft that failed to open is never saved over (F21).
-        guard hasContent, !sent, !isSending, !restoreFailed else { return }
-        if isFortress, fortress?.isOpen != true { return }
+        if restoreFailed { throw FortressError.message("The draft did not open, so nothing is saved over it.") }
+        if isFortress, fortress?.isOpen != true { throw FortressError.message("Your mail is locked on this phone.") }
         let d = draftSession()
         do {
             if d.fortress {
@@ -413,8 +466,7 @@ struct ComposeSheet: View {
             draftNote = "Draft saved."
         } catch {
             guard d === draft else { return }
-            draftNote = "The draft could not be saved: " + ((error as? LocalizedError)?.errorDescription
-                ?? (error as? JoineryAPIError)?.displayMessage ?? error.localizedDescription)
+            throw error
         }
     }
 
@@ -428,6 +480,8 @@ struct ComposeSheet: View {
         draftNote = nil
         draft?.forgetKeys()
         draft = DraftSession(api: api, fortress: fortress, isFortress: isFortress)
+        // What is here is on no draft.
+        saver.edited()
         return lost
     }
 
@@ -558,6 +612,8 @@ struct ComposeSheet: View {
         autosave?.cancel()
         isSending = true
         failure = nil
+        // A file the running save stores must not go with the message twice.
+        await saver.settled()
         do {
             var files = attachments
             var sourceOpen: JSONValue?
@@ -602,8 +658,8 @@ struct ComposeSheet: View {
                 onSent()
             case .locked(let message):
                 // B2: nothing was sent. The sending lock is a browser ceremony.
-                failure = message + " Send this from a computer; your draft is kept."
-                await saveNow()
+                let kept = await saveNow()
+                failure = message + " Send this from a computer" + (kept ? "; your draft is kept." : ".")
             }
         } catch {
             isSending = false

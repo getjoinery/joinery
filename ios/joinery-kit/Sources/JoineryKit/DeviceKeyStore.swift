@@ -343,9 +343,11 @@ public final class DeviceKeyStore: @unchecked Sendable {
     }
 }
 
-/// The item store under DeviceKeyStore.
-protocol ItemBackend: AnyObject {
+/// The item store under DeviceKeyStore and KeychainStore.
+protocol ItemBackend: AnyObject, Sendable {
     func add(account: String, data: Data, access: SecAccessControl?, gated: Bool) -> OSStatus
+    /// An ungated item written in one call, also over the one that is there.
+    func put(account: String, data: Data) -> OSStatus
     func copy(account: String, context: LAContext?) -> (OSStatus, Data?)
     /// Present, even if it would want a face to read (no prompt).
     func exists(account: String) -> Bool
@@ -372,6 +374,12 @@ final class KeychainBackend: ItemBackend {
                                                     : kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
         }
         return SecItemAdd(q as CFDictionary, nil)
+    }
+
+    func put(account: String, data: Data) -> OSStatus {
+        let status = add(account: account, data: data, access: nil, gated: false)
+        guard status == errSecDuplicateItem else { return status }
+        return SecItemUpdate(base(account) as CFDictionary, [kSecValueData as String: data] as CFDictionary)
     }
 
     func copy(account: String, context: LAContext?) -> (OSStatus, Data?) {
@@ -415,8 +423,15 @@ final class KeychainBackend: ItemBackend {
 }
 
 /// Memory, for unit tests.
-final class MemoryBackend: ItemBackend {
+final class MemoryBackend: ItemBackend, @unchecked Sendable {
     var store: [String: Data] = [:]
+    /// A phone that takes nothing in.
+    var refusesWrites = false
+    func put(account: String, data: Data) -> OSStatus {
+        if refusesWrites { return errSecNotAvailable }
+        store[account] = data
+        return errSecSuccess
+    }
     func add(account: String, data: Data, access: SecAccessControl?, gated: Bool) -> OSStatus {
         store[account] = data
         return errSecSuccess

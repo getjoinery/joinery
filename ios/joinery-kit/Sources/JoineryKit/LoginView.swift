@@ -16,6 +16,7 @@ public struct LoginView: View {
     @State private var busy = false
     @State private var showReset = false
     @State private var showRegister = false
+    @Environment(\.changeSite) private var changeSite
 
     public init(session: SessionController) {
         self.session = session
@@ -28,8 +29,20 @@ public struct LoginView: View {
                     VStack(spacing: 8) {
                         Text(session.client.config.appName)
                             .font(.largeTitle.bold())
-                        Text("Sign in to continue")
-                            .foregroundStyle(.secondary)
+                        if let changeSite {
+                            // Where the password goes, and the way to another site.
+                            Text("Signing in to \(session.client.config.baseURL.host ?? "")")
+                                .multilineTextAlignment(.center)
+                                .foregroundStyle(.secondary)
+                                .accessibilityIdentifier("login_site")
+                            Button("Change") { changeSite() }
+                                .buttonStyle(.borderless)
+                                .disabled(busy)
+                                .accessibilityIdentifier("login_change_site")
+                        } else {
+                            Text("Sign in to continue")
+                                .foregroundStyle(.secondary)
+                        }
                     }
                     .frame(maxWidth: .infinity)
                     .listRowBackground(Color.clear)

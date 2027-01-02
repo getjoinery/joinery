@@ -60,6 +60,8 @@
  * Refuses without the `debug` setting: it makes an admin account, so it never
  * runs on production.
  *
+ * @version 1.9 - a --fortress fixture has an authenticator, which a vault holder owes before the app opens;
+ *   approve-device confirms that second factor first, as the link page asks
  * @version 1.8 - deliver-docs reads its documents from tests/unit/fixtures/doc_text
  * @version 1.7 - the handoff names the site (base), so walk_vault.js signs in where the account was made; create marks the user past the setup wizard (markPastOnboarding: dismissed was not enough, every
  *   step must be seen); deliver-docs (a .docx, an .xlsx, a Word 97 .doc and a PDF): one message carrying a Word file, a workbook and a PDF (the mail reader's
@@ -292,7 +294,13 @@ function walk_make_fortress(User $user, InboundEmailDomain $domain, string $purp
 	$domain->save();
 	$password = bin2hex(random_bytes(16));
 	$user->set('usr_password', User::GeneratePassword($password));
+	// Whoever holds a vault owes a second factor (AccountHold), so the app would
+	// open on that page. An authenticator nobody reads settles it, and this
+	// cadence asks for no code at the app's sign-in.
+	$user->set('usr_2fa_cadence', 'sensitive_only');
 	$user->save();
+	$base32 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+	$user->enable_totp(implode('', array_map(function () use ($base32) { return $base32[random_int(0, 31)]; }, range(1, 32))));
 	$file = sprintf(APP_KEYFILE, $purpose);
 	$old = umask(077);
 	file_put_contents($file, json_encode(array('user_id' => intval($user->key), 'email' => (string)$user->get('usr_email'),
@@ -323,6 +331,11 @@ function walk_approve_device(array $names, string $purpose, string $code): void 
 	$session = SessionControl::get_instance();
 	$session->set_api_user(intval($keys['user_id']));
 	try {
+		// The link page asks a member with a second factor to confirm it first.
+		if (session_id() === '') {
+			session_id(bin2hex(random_bytes(16)));
+		}
+		$session->stamp_second_factor();
 		$result = drive_device_link_approve_logic(array('code' => $code,
 			'sealed_vault_keys' => array(InboundEmailMessage::SEAL_SCOPE_FORTRESS => $blob)));
 	} finally {

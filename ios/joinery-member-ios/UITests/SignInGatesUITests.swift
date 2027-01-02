@@ -55,13 +55,8 @@ final class SignInGatesUITests: XCTestCase {
         let new = "Gate_\(UUID().uuidString.prefix(12))"
         app.dismissCookieConsent()
         for i in 0..<2 {
-            // A page still settling can lose the first tap.
             let field = fields.element(boundBy: i)
-            for _ in 0..<3 {
-                field.tap()
-                let focused = NSPredicate(format: "hasKeyboardFocus == true")
-                if XCTWaiter.wait(for: [expectation(for: focused, evaluatedWith: field)], timeout: 4) == .completed { break }
-            }
+            field.tapForKeyboard()
             field.typeText(new)
         }
         // Return sends the form; the keyboard covers its button.

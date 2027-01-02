@@ -66,11 +66,15 @@ import androidx.lifecycle.LifecycleEventObserver
 import com.getjoinery.android.JsonValue
 import com.getjoinery.android.vault.BiometricGate
 import com.getjoinery.mail.drafts.ComposeContent
+import com.getjoinery.mail.drafts.DraftException
 import com.getjoinery.mail.drafts.DraftGone
+import com.getjoinery.mail.drafts.DraftSaver
 import com.getjoinery.mail.drafts.MailDrafts
 import com.getjoinery.mail.drafts.SavedPart
 import com.getjoinery.mail.fortress.FortressMail
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -85,7 +89,8 @@ import kotlinx.coroutines.withContext
  * forward its parts, opened here (specs/fortress_mobile_apps.md § R6).
  *
  * Drafts (§ R12): the sheet autosaves three seconds after the last edit and
- * when the app leaves the foreground or the sheet closes; a send turns the
+ * when the app leaves the foreground or the sheet closes (a sheet that cannot
+ * save asks before it closes, [DraftSaver]); a send turns the
  * draft into the Sent row; Discard deletes it. A Fortress draft is sealed on
  * the phone under its own key; when the mail key locks, the sheet (already
  * saved) closes and drops that key.
@@ -143,8 +148,11 @@ internal fun ComposeSheet(
     var failure by remember { mutableStateOf<String?>(null) }
     var notice by remember { mutableStateOf<String?>(null) }
     var loadingDraft by remember { mutableStateOf(request.draftId != null) }
-    var dirty by remember { mutableStateOf(false) }
-    var saving by remember { mutableStateOf<Job?>(null) }
+    val saver = remember { DraftSaver() }
+    // Closing could not save: the writer chooses between staying and leaving.
+    var closeUnsaved by remember { mutableStateOf(false) }
+    // Closing was asked for and its save runs: nothing may be sent under it.
+    var closing by remember { mutableStateOf(false) }
     var autosaveJob by remember { mutableStateOf<Job?>(null) }
     // What the writer was told when the draft was gone, until they send what is
     // here as a new message.
@@ -160,32 +168,41 @@ internal fun ComposeSheet(
         sender = composeMailbox?.address ?: "", to = to, cc = cc, subject = subject, body = bodyText,
     )
 
-    /** Save now (one save at a time); returns when it settled. */
-    suspend fun saveNow() {
-        saving?.join()
-        if (!dirty || !(content().hasContent || attachments.isNotEmpty())) return
-        if (session.fortress && fortress?.isOpen != true && session.dek == null) return
-        val job = scope.launch {
-            try {
-                val pending = attachments.toList()
-                val persisted = drafts.save(session, content(), pending, savedParts.map { it.mimePart }.toSet())
-                attachments.removeAll { a -> persisted.any { it.id == a.id } }
-                savedParts.clear()
-                savedParts.addAll(session.parts.filter { !it.inline || session.fortress })
-                dirty = false
-                notice = "Draft saved"
-            } catch (e: Exception) {
-                failure = "This draft could not be saved: " +
-                    ((e as? JoineryApiError)?.displayMessage ?: (e.message ?: "unknown error"))
-            }
+    /** One save of what the sheet holds now. */
+    suspend fun persist() {
+        if (!(content().hasContent || attachments.isNotEmpty())) return
+        if (session.fortress && fortress?.isOpen != true && session.dek == null) {
+            throw DraftException("Your mail is locked on this phone.")
         }
-        saving = job
-        job.join()
-        saving = null
+        val pending = attachments.toList()
+        val persisted = drafts.save(session, content(), pending, savedParts.map { it.mimePart }.toSet())
+        attachments.removeAll { a -> persisted.any { it.id == a.id } }
+        savedParts.clear()
+        savedParts.addAll(session.parts.filter { !it.inline || session.fortress })
+        notice = "Draft saved"
     }
 
+    /** Save now, for closing with [everything] also what changes meanwhile.
+     *  False when something is not saved, and [failure] says why. The save is
+     *  a job of its own: cancelling who asked for it does not cut it short. */
+    suspend fun saveNow(everything: Boolean = false): Boolean = scope.async {
+        // A message on its way is no draft; send() waited for the saves before it.
+        if (isSending) return@async !saver.unsaved
+        try {
+            if (everything) saver.saveAll { persist() } else saver.saveOnce { persist() }
+            if (saver.unsaved) notice = null
+            if (failure?.startsWith(NOT_SAVED) == true) failure = null
+            true
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            failure = NOT_SAVED + ((e as? JoineryApiError)?.displayMessage ?: (e.message ?: "unknown error"))
+            false
+        }
+    }.await()
+
     fun markDirty() {
-        dirty = true
+        saver.edited()
         notice = null
         autosaveJob?.cancel()
         autosaveJob = scope.launch {
@@ -195,9 +212,15 @@ internal fun ComposeSheet(
     }
 
     fun closeSavingFirst() {
+        if (closing) return
+        closing = true
         autosaveJob?.cancel()
         scope.launch {
-            saveNow()
+            if (!saveNow(everything = true)) {
+                closing = false
+                closeUnsaved = true
+                return@launch
+            }
             session.wipe()
             onDismiss()
         }
@@ -243,7 +266,7 @@ internal fun ComposeSheet(
         val onLock: () -> Unit = {
             if (session.fortress) {
                 scope.launch {
-                    saving?.join()
+                    saver.settled()
                     session.wipe()
                     onDismiss()
                 }
@@ -287,7 +310,7 @@ internal fun ComposeSheet(
         ComposeMode.NEW -> null
         else -> "The original message is quoted below your text."
     }
-    val canSend = !isSending && !loadingDraft && to.trim().isNotEmpty() &&
+    val canSend = !isSending && !closing && !loadingDraft && to.trim().isNotEmpty() &&
         !(mode == ComposeMode.NEW && fromAlias == null)
 
     fun send() {
@@ -296,7 +319,7 @@ internal fun ComposeSheet(
         autosaveJob?.cancel()
         scope.launch {
             try {
-                saving?.join()
+                saver.settled()
                 val outgoing = ArrayList<MailOutgoingAttachment>(attachments)
                 val inline = LinkedHashMap<String, String>()
                 var sourceOpen: JsonValue? = null
@@ -348,10 +371,10 @@ internal fun ComposeSheet(
                 when (result) {
                     is MailApi.SendResult.Locked -> {
                         // B2: nothing was sent. Keep the sheet and the words.
-                        dirty = true
-                        saveNow()
+                        saver.edited()
+                        val kept = saveNow()
                         failure = result.message + " The sending lock opens in a browser: send this from a computer." +
-                            if (session.draftId != null) " Your draft is saved." else ""
+                            if (kept) " Your draft is saved." else ""
                     }
                     is MailApi.SendResult.Sent -> {
                         session.wipe()
@@ -363,13 +386,13 @@ internal fun ComposeSheet(
                 if (gone != null) {
                     // The compose goes on without that draft. The files it alone
                     // holds are named; the words are on no draft until the next save.
-                    saving?.join()
+                    saver.settled()
                     session.leaveDraft()
                     draftGone = gone
                     failure = gone.notice(savedParts.map { it.filename })
                     savedParts.clear()
                     notice = null
-                    dirty = true
+                    saver.edited()
                     isSending = false
                     return@launch
                 }
@@ -382,7 +405,7 @@ internal fun ComposeSheet(
     fun discard() {
         autosaveJob?.cancel()
         scope.launch {
-            saving?.join()
+            saver.settled()
             session.draftId?.let { id -> try { drafts.delete(id) } catch (_: Exception) {} }
             session.wipe()
             onDismiss()
@@ -411,6 +434,28 @@ internal fun ComposeSheet(
                 dismissButton = { TextButton(onClick = { confirmNewMessage = false }) { Text("Cancel") } },
             )
         }
+        if (closeUnsaved) {
+            AlertDialog(
+                onDismissRequest = { closeUnsaved = false },
+                title = { Text("Close without saving?") },
+                text = { Text((failure ?: "This draft could not be saved.") + " If you close now, what is not saved is lost.") },
+                confirmButton = {
+                    TextButton(onClick = { closeUnsaved = false }, modifier = Modifier.testTag("mail_compose_keep_writing")) {
+                        Text("Keep writing")
+                    }
+                },
+                dismissButton = {
+                    TextButton(
+                        onClick = {
+                            closeUnsaved = false
+                            session.wipe()
+                            onDismiss()
+                        },
+                        modifier = Modifier.testTag("mail_compose_close_unsaved"),
+                    ) { Text("Close without saving") }
+                },
+            )
+        }
         Surface(Modifier.fillMaxSize()) {
             Scaffold(topBar = {
                 TopAppBar(
@@ -418,7 +463,7 @@ internal fun ComposeSheet(
                     navigationIcon = {
                         IconButton(
                             onClick = { closeSavingFirst() },
-                            enabled = !isSending,
+                            enabled = !isSending && !closing,
                             modifier = Modifier.testTag("mail_compose_cancel"),
                         ) {
                             Icon(Icons.Outlined.Close, contentDescription = "Close and keep draft")
@@ -526,7 +571,7 @@ internal fun ComposeSheet(
                         )
                     }
                     savedParts.forEach { part ->
-                        AttachmentRow(part.filename, part.contentType, "mail_compose_saved_attachment") {
+                        AttachmentRow(part.filename, part.contentType, "mail_compose_saved_attachment", enabled = !saver.running) {
                             savedParts.removeAll { it.mimePart == part.mimePart && it.id == part.id }
                             val draftId = session.draftId
                             if (!session.fortress && draftId != null && part.id != null) {
@@ -536,7 +581,7 @@ internal fun ComposeSheet(
                         }
                     }
                     attachments.forEach { att ->
-                        AttachmentRow(att.filename, att.mimeType, "mail_compose_attachment") {
+                        AttachmentRow(att.filename, att.mimeType, "mail_compose_attachment", enabled = !saver.running) {
                             attachments.removeAll { it.id == att.id }
                             markDirty()
                         }
@@ -559,7 +604,7 @@ internal fun ComposeSheet(
 }
 
 @Composable
-private fun AttachmentRow(filename: String, mimeType: String, tag: String, onRemove: () -> Unit) {
+private fun AttachmentRow(filename: String, mimeType: String, tag: String, enabled: Boolean, onRemove: () -> Unit) {
     Row(
         Modifier.fillMaxWidth().testTag(tag),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -571,7 +616,7 @@ private fun AttachmentRow(filename: String, mimeType: String, tag: String, onRem
             tint = MaterialTheme.colorScheme.onSurfaceVariant,
         )
         Text(filename, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-        IconButton(onClick = onRemove, modifier = Modifier.testTag("mail_compose_attachment_remove")) {
+        IconButton(onClick = onRemove, enabled = enabled, modifier = Modifier.testTag("mail_compose_attachment_remove")) {
             Icon(Icons.Outlined.Close, contentDescription = "Remove attachment")
         }
     }
@@ -641,6 +686,8 @@ private fun FromPicker(
 }
 
 // MARK: - Picking
+
+private const val NOT_SAVED = "This draft could not be saved: "
 
 /** Preflight only — mirrors the server's real caps
  *  (`MailboxSender::MAX_UPLOAD_FILES/MAX_UPLOAD_BYTES/MAX_TOTAL_BYTES`); the

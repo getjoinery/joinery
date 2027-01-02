@@ -29,15 +29,16 @@ struct JoineryMemberApp: App {
         if ProcessInfo.processInfo.arguments.contains("--poll-on-foreground") {
             MailPolling.enableForegroundChecksForTesting()
         }
-        #endif
 
         // Deterministic UI-test startup: wipe stored credentials so every
         // test run begins signed out.
         if ProcessInfo.processInfo.arguments.contains("--reset-auth") {
             KeychainStore(service: Self.keychainService).deleteCredentials()
+            SiteStore().forget()
             // And any mail key a previous run's account left on the phone.
             DeviceKeyStore(service: Self.keychainService, protection: .plain).forgetVaultSecret(scope: "mail")
         }
+        #endif
     }
 
     var body: some Scene {
@@ -47,20 +48,27 @@ struct JoineryMemberApp: App {
     }
 
     static var config: JoineryConfig {
-        let env = ProcessInfo.processInfo.environment
+        var given: String?
+        var version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.1.0"
         // UI tests may point the app at a different deployment or masquerade
-        // as a different build number; production uses the baked-in values.
-        let base = env["JOINERY_BASE_URL"] ?? "https://dev.getjoinery.com"
-        let version = env["JOINERY_CLIENT_VERSION"]
-            ?? (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.1.0")
+        // as a different build number; a released app knows no such names.
+        #if DEBUG
+        let env = ProcessInfo.processInfo.environment
+        given = env["JOINERY_BASE_URL"]
+        version = env["JOINERY_CLIENT_VERSION"] ?? version
+        #endif
         return JoineryConfig(
-            baseURL: URL(string: base)!,
+            // The address this app had before it asked for one: a key stored
+            // then belongs to it.
+            baseURL: URL(string: given ?? "https://dev.getjoinery.com")!,
             clientApp: "joinery-member-ios",
             clientVersion: version,
             appName: "Joinery",
             appStoreURL: nil,
             registrationEnabled: false,
-            accentColor: Color(red: 0.16, green: 0.42, blue: 0.75)
+            accentColor: Color(red: 0.16, green: 0.42, blue: 0.75),
+            // People sign in to their own site; a test names one and skips the question.
+            siteChoice: given == nil
         )
     }
 }

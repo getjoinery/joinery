@@ -6,6 +6,13 @@ import SwiftUI
 public struct JoineryConfig: Sendable {
     /// Deployment origin, e.g. `https://dev.getjoinery.com`. No trailing slash.
     public let baseURL: URL
+    /// The address built into the app, also in a config for a chosen site. A
+    /// stored key that names no site belongs to it.
+    public let builtInURL: URL
+    /// The person types the address of their own site, and `baseURL` is only
+    /// where a key stored before that belongs. Off by default: a branded app
+    /// has its one address.
+    public let siteChoice: Bool
     /// The `client_app` identifier sent on every request and used by the
     /// server for version minimums and tab pinning (e.g. `joinery-member-ios`).
     public let clientApp: String
@@ -30,9 +37,12 @@ public struct JoineryConfig: Sendable {
         appName: String,
         appStoreURL: URL? = nil,
         registrationEnabled: Bool = false,
-        accentColor: Color = .blue
+        accentColor: Color = .blue,
+        siteChoice: Bool = false
     ) {
         self.baseURL = baseURL
+        self.builtInURL = baseURL
+        self.siteChoice = siteChoice
         self.clientApp = clientApp
         self.clientVersion = clientVersion
         self.appName = appName
@@ -40,4 +50,19 @@ public struct JoineryConfig: Sendable {
         self.registrationEnabled = registrationEnabled
         self.accentColor = accentColor
     }
+
+    private init(_ app: JoineryConfig, at site: URL) {
+        baseURL = site
+        builtInURL = app.builtInURL
+        siteChoice = app.siteChoice
+        clientApp = app.clientApp
+        clientVersion = app.clientVersion
+        appName = app.appName
+        appStoreURL = app.appStoreURL
+        registrationEnabled = app.registrationEnabled
+        accentColor = app.accentColor
+    }
+
+    /// The same app at another site.
+    public func at(_ site: URL) -> JoineryConfig { JoineryConfig(self, at: site) }
 }

@@ -295,7 +295,7 @@ final class WebCoordinator: NSObject {
     }
 
     private func isSameOrigin(_ url: URL) -> Bool {
-        guard let host = url.host, let baseHost = web.baseHost else { return false }
+        guard url.scheme?.lowercased() == "https", let host = url.host, let baseHost = web.baseHost else { return false }
         return host == baseHost
     }
 }

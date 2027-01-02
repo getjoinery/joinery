@@ -25,11 +25,7 @@ public struct NavigationShell: View {
     public var body: some View {
         content
             .task {
-                if web == nil {
-                    let coordinator = WebSessionCoordinator(client: session.client)
-                    web = coordinator
-                    session.onSignOut = { Task { await coordinator.reset() } }
-                }
+                if web == nil { web = WebSessionCoordinator(client: session.client) }
                 if case .loading = store.phase { await store.load() }
             }
             .onChange(of: scenePhase) { phase in
@@ -60,6 +56,8 @@ public struct NavigationShell: View {
                 }
                 .buttonStyle(.borderedProminent)
                 .accessibilityIdentifier("nav_retry")
+                // A site that is gone or moved leads here at every start.
+                UseAnotherSite(session: session)
             }
             .padding()
         case .loaded(let navigation):

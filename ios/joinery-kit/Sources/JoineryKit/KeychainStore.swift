@@ -1,77 +1,87 @@
 import Foundation
 import Security
 
+/// A session key and the site that gave it. The key is sent to that site only.
+public struct StoredKey: Equatable, Sendable {
+    public let site: URL
+    public let credentials: APICredentials
+
+    public init(site: URL, credentials: APICredentials) {
+        self.site = site
+        self.credentials = credentials
+    }
+
+    func belongs(to url: URL) -> Bool { site.siteOrigin == url.siteOrigin }
+}
+
 /// Session-key storage. Secrets live only in the Keychain — never
 /// UserDefaults or plists (spec security note).
+///
+/// The site and both halves of the key are one item, written in one call, so
+/// there is never a half of it or a key beside another site's address. It is
+/// available after the first unlock, so the new-mail check can read it, and it
+/// never moves to a new device (session keys are per-device).
 public struct KeychainStore: Sendable {
-    private let service: String
+    private let items: ItemBackend
 
     /// `service` namespaces entries per app; pass the bundle id.
     public init(service: String) {
-        self.service = service
+        items = KeychainBackend(service: service)
     }
 
-    private static let publicKeyAccount = "joinery.session.public_key"
-    private static let secretKeyAccount = "joinery.session.secret_key"
-
-    // MARK: Credentials
-
-    public func loadCredentials() -> APICredentials? {
-        guard let publicKey = readString(account: Self.publicKeyAccount),
-              let secretKey = readString(account: Self.secretKeyAccount) else {
-            return nil
-        }
-        return APICredentials(publicKey: publicKey, secretKey: secretKey)
+    init(items: ItemBackend) {
+        self.items = items
     }
 
+    static let account = "joinery.session"
+    /// The form without a site: two items.
+    static let unlabelledPublic = "joinery.session.public_key"
+    static let unlabelledSecret = "joinery.session.secret_key"
+
+    /// The stored key. One in the form without a site belongs to `builtIn`, the
+    /// address built into the app, and is written down as such. That form is
+    /// read only when there is no item of the other.
+    public func load(unlabelled builtIn: URL) -> StoredKey? {
+        let (status, data) = items.copy(account: Self.account, context: nil)
+        if status == errSecSuccess { return data.flatMap(Self.decode) }
+        guard status == errSecItemNotFound,
+              let publicKey = text(Self.unlabelledPublic), let secretKey = text(Self.unlabelledSecret) else { return nil }
+        let key = StoredKey(site: builtIn, credentials: APICredentials(publicKey: publicKey, secretKey: secretKey))
+        save(key)
+        return key
+    }
+
+    /// False when the phone did not take it: nothing is stored then.
     @discardableResult
-    public func saveCredentials(_ credentials: APICredentials) -> Bool {
-        writeString(credentials.publicKey, account: Self.publicKeyAccount)
-            && writeString(credentials.secretKey, account: Self.secretKeyAccount)
+    public func save(_ key: StoredKey) -> Bool {
+        let item = JSONValue.object([
+            (key: "site", value: .string(key.site.absoluteString)),
+            (key: "public_key", value: .string(key.credentials.publicKey)),
+            (key: "secret_key", value: .string(key.credentials.secretKey)),
+        ])
+        guard items.put(account: Self.account, data: item.encodedData()) == errSecSuccess else { return false }
+        deleteUnlabelled()
+        return true
     }
 
     public func deleteCredentials() {
-        delete(account: Self.publicKeyAccount)
-        delete(account: Self.secretKeyAccount)
+        // The old form first: it would count again once the other is gone.
+        deleteUnlabelled()
+        items.delete(account: Self.account)
     }
 
-    // MARK: Primitives
-
-    private func baseQuery(account: String) -> [String: Any] {
-        [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: account,
-        ]
+    private func deleteUnlabelled() {
+        items.delete(account: Self.unlabelledPublic)
+        items.delete(account: Self.unlabelledSecret)
     }
 
-    private func readString(account: String) -> String? {
-        var query = baseQuery(account: account)
-        query[kSecReturnData as String] = true
-        query[kSecMatchLimit as String] = kSecMatchLimitOne
-        var result: AnyObject?
-        let status = SecItemCopyMatching(query as CFDictionary, &result)
-        guard status == errSecSuccess, let data = result as? Data else { return nil }
-        return String(data: data, encoding: .utf8)
+    private func text(_ account: String) -> String? {
+        items.copy(account: account, context: nil).1.flatMap { String(data: $0, encoding: .utf8) }
     }
 
-    @discardableResult
-    private func writeString(_ value: String, account: String) -> Bool {
-        let data = Data(value.utf8)
-        var query = baseQuery(account: account)
-        // Available after first unlock so a background refresh can read it;
-        // never migrates to a new device (session keys are per-device).
-        query[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-        query[kSecValueData as String] = data
-        var status = SecItemAdd(query as CFDictionary, nil)
-        if status == errSecDuplicateItem {
-            let update = [kSecValueData as String: data] as CFDictionary
-            status = SecItemUpdate(baseQuery(account: account) as CFDictionary, update)
-        }
-        return status == errSecSuccess
-    }
-
-    private func delete(account: String) {
-        SecItemDelete(baseQuery(account: account) as CFDictionary)
+    private static func decode(_ data: Data) -> StoredKey? {
+        guard let item = try? JSONValue.parse(data), let site = item["site"]?.stringValue.flatMap(URL.init(string:)),
+              let publicKey = item["public_key"]?.stringValue, let secretKey = item["secret_key"]?.stringValue else { return nil }
+        return StoredKey(site: site, credentials: APICredentials(publicKey: publicKey, secretKey: secretKey))
     }
 }

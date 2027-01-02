@@ -98,6 +98,40 @@ class ReviewFixesTest {
         assertEquals(RelayDrainGuard.Failure.RETRY_LATER, c(com.getjoinery.android.JoineryApiError.Authentication("x", 401)))
     }
 
+    /** One the site does not take waits for the next unlock; the ones behind it go on. */
+    @Test
+    fun aMessageTheSiteRefusesIsLeftAloneUntilTheNextUnlock() {
+        fun server(status: Int) = RelayDrainGuard.classify(com.getjoinery.android.JoineryApiError.Server("X", "no", status))
+        for (status in listOf(400, 404, 413)) assertEquals("$status", RelayDrainGuard.Failure.REFUSED, server(status))
+        for (status in listOf(401, 403, 408, 426, 429, 500, 503)) assertEquals("$status", RelayDrainGuard.Failure.RETRY_LATER, server(status))
+        assertEquals(RelayDrainGuard.Failure.REFUSED,
+            RelayDrainGuard.classify(com.getjoinery.android.JoineryApiError.Validation("no", emptyMap())))
+
+        val prefs = MemoryKeyValueStore()
+        val g = RelayDrainGuard(prefs, heap)
+        g.startDrain(1, lockEpoch = 4)
+        g.begin(52, "k")
+        g.refuse(52)
+        g.end()
+        assertEquals("52", g.skipParam())
+        g.startDrain(1, lockEpoch = 4)
+        assertEquals("the same unlock", "52", g.skipParam())
+        g.startDrain(1, lockEpoch = 5)
+        assertEquals("the next one", "", g.skipParam())
+        g.refuse(52)
+        assertEquals("not remembered", "", RelayDrainGuard(prefs, heap).apply { startDrain(1, lockEpoch = 5) }.skipParam())
+    }
+
+    /** One left out would be handed out again, and the drain would never end. */
+    @Test
+    fun everySkippedMessageIsNamed() {
+        val g = RelayDrainGuard(MemoryKeyValueStore(), heap)
+        g.startDrain(1)
+        for (id in 1..150) g.skip(id, "k$id")
+        g.refuse(900)
+        assertEquals(((1..150) + 900).toList(), g.skipParam().split(',').map { it.toInt() })
+    }
+
     @Test
     fun aSkipIsRememberedForThatKeyOnly() {
         val prefs = MemoryKeyValueStore()

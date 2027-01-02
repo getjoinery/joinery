@@ -36,6 +36,8 @@ final class NothingLeavesTests: XCTestCase {
         override func stopLoading() {}
     }
 
+    override func setUp() async throws { WebStore.remove = {} }
+
     private func client() -> APIClient {
         let cfg = URLSessionConfiguration.ephemeral
         cfg.protocolClasses = [Redirecting.self]
@@ -112,7 +114,7 @@ final class NothingLeavesTests: XCTestCase {
         let device = try keys.devicePublicKey()
         try keys.storeVaultSecret(Data(repeating: 9, count: 32), scope: "mail")
         try keys.storeSecret(Data("sk-ai".utf8), name: "deviceai.key")
-        let session = SessionController(client: client(), keychain: KeychainStore(service: "leaves-\(UUID().uuidString)"),
+        let session = SessionController(client: client(), keychain: KeychainStore(items: MemoryBackend()),
                                         deviceKeys: keys, heldKeys: HeldKeys(observeApp: false))
         // No mailbox was opened since the app started, so no screen's own hook runs.
         await session.logout()
@@ -126,7 +128,7 @@ final class NothingLeavesTests: XCTestCase {
         _ = try keys.devicePublicKey()
         try keys.storeVaultSecret(Data(repeating: 9, count: 32), scope: "mail")
         try keys.storeSecret(Data("sk-ai".utf8), name: "deviceai.key")
-        let session = SessionController(client: client(), keychain: KeychainStore(service: "beside-\(UUID().uuidString)"),
+        let session = SessionController(client: client(), keychain: KeychainStore(items: MemoryBackend()),
                                         deviceKeys: keys, heldKeys: HeldKeys(observeApp: false))
         let vault = DeviceVault.shared(session: session, scope: "mail")
         vault.companions = ["deviceai.key"]

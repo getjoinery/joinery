@@ -12,10 +12,13 @@
  *   - the setting offers off, the strict banner and the opt-out, the strict
  *     banner by default, and no choice that claims to look a visitor up;
  *   - a stored value the code does not know, 'auto' among them, is the strict
- *     banner, and nothing about the visitor's session changes that.
+ *     banner, and nothing about the visitor's session changes that;
+ *   - a page inside a phone app shows no banner and carries no tracking code in
+ *     any mode, and where the site asks for consent none is taken as given.
  *
  * Run: php tests/unit/consent_mode_test.php
  *
+ * @version 1.1 - pages inside a phone app
  * @version 1.0
  */
 
@@ -48,5 +51,19 @@ foreach (array('off' => 'off', 'gdpr' => 'gdpr', 'ccpa' => 'ccpa', 'auto' => 'gd
 harness_set_setting_mem('cookie_consent_mode', 'auto');
 check(strpos($consent->renderConsentBanner(), '"mode":"gdpr"') !== false, "a site still storing 'auto' prints the strict banner");
 check($consent->allowsAnalytics() === false, 'and records no visit before the visitor says yes');
+
+section('Inside a phone app');
+$page = new PublicPage();
+foreach (array('gdpr', 'ccpa', 'off') as $mode) {
+	harness_set_setting_mem('cookie_consent_mode', $mode);
+	harness_set_setting_mem('tracking_code', '<script src="https://stats.example.test/t.js"></script>'); // jy-allow-script: a sample of what an operator stores
+	unset($_SESSION['app_context']);
+	check(($consent->renderConsentBanner() !== '') === ($mode !== 'off'), "$mode: a browser's page " . ($mode === 'off' ? 'has no banner' : 'has the banner'));
+	check(strpos($page->renderTrackingCode(), 'stats.example.test') !== false, "$mode: and carries the site's tracking code");
+	$_SESSION['app_context'] = array('api_key_id' => 1, 'client_app' => 'joinery-member-ios', 'checked_time' => time());
+	check($consent->renderConsentBanner() === '', "$mode: the app's page has no banner");
+	check($page->renderTrackingCode() === '', "$mode: nor the tracking code");
+	check($consent->allowsAnalytics() === ($mode === 'off'), "$mode: " . ($mode === 'off' ? 'no consent is needed, as everywhere' : 'no consent is taken as given'));
+}
 
 harness_finish();

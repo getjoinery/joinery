@@ -1,6 +1,7 @@
 package com.getjoinery.member
 
-import androidx.compose.ui.test.junit4.createEmptyComposeRule
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithTag
@@ -24,7 +25,7 @@ import org.junit.runner.RunWith
 class MailGateTest {
 
     @get:Rule
-    val compose = createEmptyComposeRule()
+    val compose = phoneComposeRule()
 
     @Test
     fun readAndReply() {
@@ -65,6 +66,15 @@ class MailGateTest {
         compose.awaitTag("mail_folder_new")
         compose.onNodeWithTag("mail_folder_new").performTextInput(folderName)
         compose.onNodeWithTag("mail_folder_create").performClick()
+
+        // Ending here would close the app with the request still on its way.
+        // Once the site has answered, the sheet closes (one folder a message)
+        // or lists the new name (several labels a message).
+        compose.waitUntil(30_000) {
+            !compose.hasTag("mail_folder_new") ||
+                compose.onAllNodes(hasText(folderName) and !hasTestTag("mail_folder_new"))
+                    .fetchSemanticsNodes().isNotEmpty()
+        }
     }
 
     private fun openMessageBySubject(subject: String) {

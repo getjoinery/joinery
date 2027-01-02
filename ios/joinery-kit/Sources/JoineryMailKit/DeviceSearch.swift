@@ -84,10 +84,10 @@ public final class DeviceSearch: ObservableObject {
         self.fortress = fortress
         self.userID = userID
         fortress.session.heldKeys.onLock { [weak self] _ in
-            Task { @MainActor in self?.stop() }
+            MainActor.assumeIsolated { self?.stop() }
         }
         fortress.session.addSignOutHook { [weak self] in
-            Task { @MainActor in self?.stop() }
+            MainActor.assumeIsolated { self?.stop() }
         }
     }
 
@@ -95,6 +95,9 @@ public final class DeviceSearch: ObservableObject {
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("mailsearch", isDirectory: true)
     }
+
+    /// Every member's index, of whatever site.
+    nonisolated static func removeAll() { try? FileManager.default.removeItem(at: root) }
 
     // MARK: Starting and stopping
 

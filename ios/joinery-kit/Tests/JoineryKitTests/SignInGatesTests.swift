@@ -65,7 +65,7 @@ final class SignInGatesTests: XCTestCase {
         let client = APIClient(config: JoineryConfig(baseURL: URL(string: "https://example.test")!,
                                                      clientApp: "test-app", clientVersion: "0.0.1", appName: "Test"),
                                urlSession: URLSession(configuration: cfg))
-        return SessionController(client: client, keychain: KeychainStore(service: "signin-gates-\(UUID().uuidString)"))
+        return SessionController(client: client, keychain: KeychainStore(items: MemoryBackend()))
     }
 
     private func on(_ path: String, _ status: Int, _ body: String) {
@@ -75,6 +75,7 @@ final class SignInGatesTests: XCTestCase {
     override func setUp() async throws {
         Script.replies = [:]
         Script.bodies = []
+        WebStore.remove = {}
     }
 
     /// The client's handlers reach the controller through a hop to the main actor.
@@ -89,8 +90,8 @@ final class SignInGatesTests: XCTestCase {
 
     // MARK: Error mapping
 
-    private func map(_ status: Int, _ json: String, authenticated: Bool = false) throws -> JoineryAPIError {
-        controller().client.mapError(status: status, envelope: try JSONValue.parse(json), authenticated: authenticated)
+    private func map(_ status: Int, _ json: String, key: String? = nil) throws -> JoineryAPIError {
+        controller().client.mapError(status: status, envelope: try JSONValue.parse(json), key: key)
     }
 
     func testOnlyAMissingOrWrongCodeAsksForOne() throws {
@@ -105,21 +106,21 @@ final class SignInGatesTests: XCTestCase {
     }
 
     func testARefusedCodeDoesNotSignOut() throws {
-        XCTAssertFalse(SessionController.signsOut(on: try map(401, Self.refused("second_factor_invalid"), authenticated: true)))
+        XCTAssertFalse(SessionController.signsOut(on: try map(401, Self.refused("second_factor_invalid"), key: "pub")))
     }
 
     func testAHoldFiresTheHandlerOnlyForAKey() throws {
         let client = controller().client
         nonisolated(unsafe) var seen: [String] = []
-        client.accountHoldHandler = { owed, settle, _ in seen.append(owed + settle) }
+        client.accountHoldHandler = { key, owed, settle, _ in seen.append(key + " " + owed + settle) }
         let body = try JSONValue.parse(#"{"errortype":"AccountHold","error":"Accept the terms","data":{"owed":"terms","settle":"/terms-accept"}}"#)
-        _ = client.mapError(status: 403, envelope: body, authenticated: false)
+        _ = client.mapError(status: 403, envelope: body, key: nil)
         XCTAssertEqual(seen, [])
-        guard case .accountHold(let owed, let settle, let message) = client.mapError(status: 403, envelope: body, authenticated: true) else {
+        guard case .accountHold(let owed, let settle, let message) = client.mapError(status: 403, envelope: body, key: "pub") else {
             return XCTFail("a hold was not mapped")
         }
         XCTAssertEqual([owed, settle, message], ["terms", "/terms-accept", "Accept the terms"])
-        XCTAssertEqual(seen, ["terms/terms-accept"])
+        XCTAssertEqual(seen, ["pub terms/terms-accept"])
     }
 
     // MARK: Sign-in

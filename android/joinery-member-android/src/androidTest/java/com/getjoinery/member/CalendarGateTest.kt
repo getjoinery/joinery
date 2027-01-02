@@ -2,12 +2,15 @@ package com.getjoinery.member
 
 import android.view.View
 import android.widget.DatePicker
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.test.ComposeTimeoutException
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
-import androidx.compose.ui.test.junit4.createEmptyComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -36,10 +39,21 @@ import org.junit.runner.RunWith
 class CalendarGateTest {
 
     @get:Rule
-    val compose = createEmptyComposeRule()
+    val compose = phoneComposeRule()
 
     private fun waitForText(text: String, shown: Boolean) = compose.waitUntil(20_000) {
         compose.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty() == shown
+    }
+
+    /** Waits for the entry form to close after Save; a form that stays says why. */
+    private fun awaitFormClosed() = try {
+        compose.waitUntil(40_000) { !compose.hasTag("cal_entry_save") }
+    } catch (e: ComposeTimeoutException) {
+        val said = compose.onAllNodesWithTag("cal_entry_error").fetchSemanticsNodes().firstOrNull()
+            ?.config?.getOrNull(SemanticsProperties.Text)?.joinToString()
+        val off = compose.onNodeWithTag("cal_entry_save").fetchSemanticsNode().config.contains(SemanticsProperties.Disabled)
+        throw AssertionError("The form stayed open after Save: " +
+            (said ?: if (off) "Save is off, the form waits for an answer" else "the tap did nothing"))
     }
 
     /** Picks the day in the date dialog that is open, and closes it. */
@@ -87,6 +101,7 @@ class CalendarGateTest {
         compose.onNodeWithText(calendar).performClick()
         compose.onNodeWithTag("cal_entry_calendar").assertTextContains(calendar)
         compose.onNodeWithTag("cal_entry_save").performClick()
+        awaitFormClosed()
         waitForText(title, shown = true)
 
         tapCheckbox(row, wasShown = true)
@@ -134,6 +149,7 @@ class CalendarGateTest {
         compose.onNodeWithTag("cal_entry_date").assertTextContains(" 17,", substring = true)
         compose.onNodeWithTag("cal_entry_end_date").assertTextContains(" 19,", substring = true)
         compose.onNodeWithTag("cal_entry_save").performClick()
+        awaitFormClosed()
         waitForText(title, shown = false)
         expect("19", "until 5:00")
     }

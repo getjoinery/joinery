@@ -27,7 +27,7 @@ final class ErrorMappingTests: XCTestCase {
         let error = c.mapError(
             status: 426,
             envelope: try envelope(#"{"api_version":"1.0","errortype":"UpgradeRequired","error":"Please update","data":{}}"#),
-            authenticated: false
+            key: nil
         )
         wait(for: [fired], timeout: 1)
         guard case .upgradeRequired(let message) = error else {
@@ -41,7 +41,7 @@ final class ErrorMappingTests: XCTestCase {
         let error = client.mapError(
             status: 426,
             envelope: try envelope(#"{"api_version":"1.0","errortype":"SecurityError","error":"HTTPS required","data":{}}"#),
-            authenticated: false
+            key: nil
         )
         if case .upgradeRequired = error {
             XCTFail("HTTPS-enforcement 426 must not render the upgrade screen")
@@ -52,7 +52,7 @@ final class ErrorMappingTests: XCTestCase {
         let error = client.mapError(
             status: 429,
             envelope: try envelope(#"{"api_version":"1.0","errortype":"RateLimitError","error":"Too many attempts","data":{}}"#),
-            authenticated: false
+            key: nil
         )
         guard case .rateLimited(let message) = error else {
             return XCTFail("expected rateLimited, got \(error)")
@@ -63,11 +63,11 @@ final class ErrorMappingTests: XCTestCase {
     func testLogin401DoesNotInvalidateSession() throws {
         let c = client
         nonisolated(unsafe) var invalidated = false
-        c.sessionInvalidatedHandler = { invalidated = true }
+        c.sessionInvalidatedHandler = { _ in invalidated = true }
         let error = c.mapError(
             status: 401,
             envelope: try envelope(#"{"api_version":"1.0","errortype":"AuthenticationError","error":"Invalid credentials","data":{}}"#),
-            authenticated: false
+            key: nil
         )
         guard case .authentication = error else {
             return XCTFail("expected authentication, got \(error)")
@@ -78,11 +78,14 @@ final class ErrorMappingTests: XCTestCase {
     func testAuthenticated401FiresSessionInvalidated() throws {
         let c = client
         let fired = expectation(description: "session invalidated")
-        c.sessionInvalidatedHandler = { fired.fulfill() }
+        c.sessionInvalidatedHandler = { refused in
+            XCTAssertEqual(refused, "pub")
+            fired.fulfill()
+        }
         _ = c.mapError(
             status: 401,
             envelope: try envelope(#"{"api_version":"1.0","errortype":"AuthenticationError","error":"Invalid key","data":{}}"#),
-            authenticated: true
+            key: "pub"
         )
         wait(for: [fired], timeout: 1)
     }
@@ -91,7 +94,7 @@ final class ErrorMappingTests: XCTestCase {
         let error = client.mapError(
             status: 422,
             envelope: try envelope(#"{"api_version":"1.0","errortype":"ValidationError","error":"Fix the form","data":{},"validation_errors":{"usr_email":"Bad address"}}"#),
-            authenticated: true
+            key: "pub"
         )
         guard case .validation(let message, let fields, let reason) = error else {
             return XCTFail("expected validation, got \(error)")
@@ -105,7 +108,7 @@ final class ErrorMappingTests: XCTestCase {
         let error = client.mapError(
             status: 422,
             envelope: try envelope(#"{"api_version":"1.0","errortype":"ActionError","error":"It went.","data":{"reason":"draft_sent"}}"#),
-            authenticated: true
+            key: "pub"
         )
         XCTAssertEqual(error.reason, "draft_sent")
         XCTAssertEqual(error.displayMessage, "It went.")
@@ -115,7 +118,7 @@ final class ErrorMappingTests: XCTestCase {
         // Real capture: model-save failures 422 as ActionError with data:[]
         let raw = try fixture("validation_422.json")
         let wrapper = try JSONValue.parse(raw)
-        let error = client.mapError(status: 422, envelope: wrapper["body"]!, authenticated: true)
+        let error = client.mapError(status: 422, envelope: wrapper["body"]!, key: "pub")
         guard case .validation(let message, let fields, let reason) = error else {
             return XCTFail("expected validation for 422, got \(error)")
         }
@@ -128,7 +131,7 @@ final class ErrorMappingTests: XCTestCase {
         let error = client.mapError(
             status: 500,
             envelope: try envelope(#"{"api_version":"1.0","errortype":"ActionError","error":"Boom","data":{}}"#),
-            authenticated: true
+            key: "pub"
         )
         guard case .server(let errortype, _, let status) = error else {
             return XCTFail("expected server, got \(error)")

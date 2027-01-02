@@ -1,6 +1,5 @@
 package com.getjoinery.member
 
-import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -19,7 +18,7 @@ import org.junit.runner.RunWith
 class RevocationGateTest {
 
     @get:Rule
-    val compose = createEmptyComposeRule()
+    val compose = phoneComposeRule()
 
     @Test
     fun revokeAllSignsAppOut() {

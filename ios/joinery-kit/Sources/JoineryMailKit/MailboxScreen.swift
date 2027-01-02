@@ -6,7 +6,17 @@ import JoineryKit
 /// `{type: "native", screen: "mailbox"}`; builds without this module keep
 /// loading the web reader via the entry's fallback URL.
 public enum JoineryMail {
+    @MainActor
     public static func registerScreens() {
+        // What mail keeps on the phone goes whether or not it was opened since
+        // the app started.
+        SiteChange.atSignOut("mail") {
+            MailPolling.reset()
+            FortressWork.forgetUnopened()
+            // The sealed search index stays; its key goes with the mail key and
+            // it reopens after the next enrollment (§ R9).
+        }
+        SiteChange.atChange("mail") { DeviceSearch.removeAll() }
         NativeScreenRegistry.register("mailbox") { context in
             AnyView(MailboxScreen(session: context.session, user: context.user))
         }
@@ -31,13 +41,6 @@ final class MailScreenModel: ObservableObject {
         store = MailboxStore(api: api, fortress: fortress, deviceSearch: search)
         work = FortressWork(fortress: fortress, api: api, ai: ai)
         self.fortress = fortress
-        session.addSignOutHook {
-            MailPolling.reset()
-            UserDefaults.standard.removeObject(forKey: FortressWork.skipKey)
-            UserDefaults.standard.removeObject(forKey: FortressWork.parsingKey)
-            // The sealed index stays; its key goes with the mail key and it
-            // reopens after the next enrollment (§ R9).
-        }
         MailPolling.schedule()
     }
 

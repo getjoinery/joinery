@@ -87,26 +87,52 @@ public enum MailPolling {
         schedule()
     }
 
-    /// Sign-out and 401: no schedule, no marks, no badge.
+    /// Sign-out and 401: no schedule, no marks, no badge, no notification left.
+    @MainActor
     public static func reset() {
-        BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: taskIdentifier)
         UserDefaults.standard.removeObject(forKey: marksKey)
         UserDefaults.standard.removeObject(forKey: seededKey)
         UserDefaults.standard.removeObject(forKey: enabledKey)
-        Task { @MainActor in UIApplication.shared.applicationIconBadgeNumber = 0 }
+        phone.cancelCheck()
+        phone.clearShown()
+        phone.badge(0)
     }
+
+    /// What the check shows on the phone, outside the app's own notes. A unit
+    /// test puts its own here: a package's tests have no notification centre.
+    struct Phone {
+        var cancelCheck: @MainActor () -> Void
+        var clearShown: @MainActor () -> Void
+        var badge: @MainActor (Int) -> Void
+        var show: (UNNotificationRequest) async -> Void
+
+        static let real = Phone(
+            cancelCheck: { BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: taskIdentifier) },
+            clearShown: {
+                UNUserNotificationCenter.current().removeAllPendingNotificationRequests()
+                UNUserNotificationCenter.current().removeAllDeliveredNotifications()
+            },
+            badge: { UIApplication.shared.applicationIconBadgeNumber = $0 },
+            show: { try? await UNUserNotificationCenter.current().add($0) }
+        )
+    }
+
+    static var phone = Phone.real
 
     // MARK: The background task
 
-    private static var config: JoineryConfig?
-    private static var keychainService = ""
+    /// The app's own config; the check asks the site the stored key belongs to.
+    static var config: JoineryConfig?
+    static var keychain: KeychainStore?
+    /// A seam for unit tests.
+    static var connection: URLSession = .shared
 
     /// Call from the app's init (before launch finishes). The app's Info.plist
     /// lists `taskIdentifier` under BGTaskSchedulerPermittedIdentifiers and
     /// `fetch` under UIBackgroundModes.
     public static func registerBackgroundTask(config: JoineryConfig, keychainService: String) {
         self.config = config
-        self.keychainService = keychainService
+        keychain = KeychainStore(service: keychainService)
         BGTaskScheduler.shared.register(forTaskWithIdentifier: taskIdentifier, using: nil) { task in
             guard let task = task as? BGAppRefreshTask else { return }
             // The check never needs a vault key, and none is held while it runs.
@@ -161,20 +187,32 @@ public enum MailPolling {
         threads.first { $0.hasUnread && $0.latestID >= newest }
     }
 
-    /// One check, with the stored session key. Internal for the gate's trigger.
+    /// One check, with the stored session key, at that key's site. Internal for
+    /// the gate's trigger.
+    ///
+    /// Each wait may outlast the sign-in. Once another key is stored, or none,
+    /// the marks, the notifications and the number on the icon are no longer
+    /// this check's to touch.
     @discardableResult
     static func check() async -> Decision? {
-        guard let config, let creds = KeychainStore(service: keychainService).loadCredentials() else { return nil }
-        let client = APIClient(config: config)
-        client.setCredentials(creds)
+        guard let config, let keychain, let key = keychain.load(unlabelled: config.builtInURL) else { return nil }
+        func signedIn() -> Bool { keychain.load(unlabelled: config.builtInURL) == key }
+        let client = APIClient(config: config.at(key.site), urlSession: connection)
+        client.setCredentials(key.credentials)
         let api = MailAPI(client: client)
         guard let home = try? await api.mailboxes() else { return nil }
         let boxes = home.mailboxes.map { Box(aliasID: $0.aliasID, address: $0.address, level: $0.securityLevel,
                                              newestUnread: $0.newestUnreadID, unread: $0.unread, own: $0.own) }
-        let seeded = UserDefaults.standard.bool(forKey: seededKey)
-        let d = decide(boxes, marks: marks, enabled: enabled, seeded: seeded)
-        marks = d.marks
-        UserDefaults.standard.set(true, forKey: seededKey)
+        // Asked and written in one step: a sign-out clears the marks on the
+        // main thread too.
+        let decided: Decision? = await MainActor.run {
+            guard signedIn() else { return nil }
+            let d = decide(boxes, marks: marks, enabled: enabled, seeded: UserDefaults.standard.bool(forKey: seededKey))
+            marks = d.marks
+            UserDefaults.standard.set(true, forKey: seededKey)
+            return d
+        }
+        guard let d = decided else { return nil }
         for b in d.notify {
             let content = UNMutableNotificationContent()
             content.title = "New message in \(b.address)"
@@ -185,10 +223,11 @@ public enum MailPolling {
                 content.subtitle = MailDisplay.senderName(m.sender)
                 content.body = m.subject.isEmpty ? "(no subject)" : m.subject
             }
-            try? await UNUserNotificationCenter.current().add(
+            guard signedIn() else { return nil }
+            await phone.show(
                 UNNotificationRequest(identifier: "mail-\(b.aliasID)-\(b.newestUnread ?? 0)", content: content, trigger: nil))
         }
-        await MainActor.run { UIApplication.shared.applicationIconBadgeNumber = d.badge }
+        await MainActor.run { if signedIn() { phone.badge(d.badge) } }
         return d
     }
 }

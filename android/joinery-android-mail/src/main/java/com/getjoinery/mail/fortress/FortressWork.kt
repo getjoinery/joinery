@@ -115,7 +115,7 @@ class FortressWork private constructor(
         var stored = 0
         val refetched = HashSet<Int>()
         rulesByAlias.clear()
-        relayGuard.startDrain(fortress.keyGeneration)
+        relayGuard.startDrain(fortress.keyGeneration, epoch0)
         var memoryTrouble = false
         var finished = false
         var largestParsed = 0L
@@ -179,6 +179,7 @@ class FortressWork private constructor(
                 } catch (t: Throwable) {
                     when (RelayDrainGuard.classify(t)) {
                         RelayDrainGuard.Failure.RETRY_LATER -> return stored
+                        RelayDrainGuard.Failure.REFUSED -> relayGuard.refuse(id)
                         RelayDrainGuard.Failure.SKIP -> relayGuard.skip(id, sealedDek)
                         RelayDrainGuard.Failure.SKIP_AND_SHRINK -> {
                             memoryTrouble = true

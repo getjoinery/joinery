@@ -5,6 +5,7 @@
  * Provides a minimal-friction cookie consent system that enables compliance
  * with major privacy regulations while minimizing disruption to users.
  *
+ * @version 1.7 - a phone app's pages show no banner, and no consent is taken as given there
  * @version 1.6 - the mode is the setting's, for every visitor: no lookup by location (it never found one), and a value it does not know is the strict banner
  * @version 1.5 - CCPA: tracking runs until the visitor opts out (it was held back until a cookie existed), the opt-out link is printed, and an opt-out is honoured server-side
  * @version 1.4 - the banner's script is assets/js/consent.js, its settings a JSON block; the CCPA link has no inline handler
@@ -55,12 +56,21 @@ class ConsentHelper {
     }
 
     /**
+     * A page inside a phone app: it belongs to a signed-in member's own app,
+     * which shows no banner (docs/mobile_apps.md, App display mode)
+     */
+    private function inApp() {
+        return SessionControl::get_instance()->is_app_session();
+    }
+
+    /**
      * Check if analytics cookies are allowed
      *
      * @return bool True if analytics tracking is permitted
      */
     public function allowsAnalytics() {
         if (!$this->isEnabled()) return true; // If system disabled, allow all
+        if ($this->inApp()) return false; // Nobody was asked
 
         $mode = $this->getMode();
         // CCPA allows by default, until the visitor opts out.
@@ -123,7 +133,7 @@ class ConsentHelper {
      * @return string HTML/CSS/JS for consent banner
      */
     public function renderConsentBanner() {
-        if (!$this->isEnabled()) return '';
+        if (!$this->isEnabled() || $this->inApp()) return '';
 
         $config = $this->getJsConfig();
         if ($config['mode'] === 'off') return '';

@@ -9,8 +9,8 @@ settings:
     GENERATE_INFOPLIST_FILE: YES
     # Apple's recommended project settings, set here so xcodegen always emits
     # them (Xcode's "update to recommended settings" nag stops). Both are safe
-    # for this app: no custom run-script phases for the sandbox to guard, and no
-    # asset catalog for the symbol extensions to generate.
+    # for this app: no custom run-script phases for the sandbox to guard, and an
+    # asset catalog that holds only the app's icon.
     ENABLE_USER_SCRIPT_SANDBOXING: YES
     ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS: YES
 packages:
@@ -55,6 +55,8 @@ targets:
         CURRENT_PROJECT_VERSION: "1"
         INFOPLIST_KEY_UILaunchScreen_Generation: YES
         INFOPLIST_KEY_CFBundleDisplayName: Joinery
+        # Sources/Assets.xcassets: the J of the website's tab icon.
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         # iPad supports all four orientations so the app is eligible for
         # Split View / Slide Over multitasking (no UIRequiresFullScreen opt-out).
         INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad: "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight"

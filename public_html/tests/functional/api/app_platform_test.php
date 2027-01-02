@@ -240,6 +240,7 @@ try {
 	check($res['status'] === 200, 'bridged session loads /profile', 'status ' . $res['status']);
 	check(strpos($res['body'], 'jy-app-mode') !== false, 'app-mode body class hook present');
 	check(!preg_match($chrome_regex, $res['body']), 'site nav/footer chrome absent');
+	check(strpos($res['body'], 'consent.js') === false, 'no cookie banner inside the app');
 
 	// The site root sends a visitor to sign-in; a public page is what renders anonymously.
 	$res = web_request('/page/quickstart');

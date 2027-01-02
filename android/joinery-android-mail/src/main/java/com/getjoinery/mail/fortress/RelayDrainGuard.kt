@@ -25,6 +25,9 @@ import com.getjoinery.android.vault.VaultCrypto
  *    message) under the key generation it was skipped in, and sent as `skip`.
  *    Transient failures (offline, a server error, a rate limit, a bad answer,
  *    the key locking part way) skip nothing: the drain stops and tries later.
+ *  - A message the site does not take (too large for it, say) is left alone
+ *    until the next unlock ([refuse]), not remembered: a drain that stopped at
+ *    it would hold up every older message behind it.
  *  - The message being parsed is written down first ([begin]); one still
  *    written down at the next drain was in flight when the process died. It
  *    is owed a retry: tried once more (the system may just have reclaimed
@@ -38,6 +41,8 @@ class RelayDrainGuard(private val prefs: KeyValueStore, private val heapBytes: L
         SKIP,
         /** Out of memory: skip it and ask for smaller messages from now on. */
         SKIP_AND_SHRINK,
+        /** The site refused this one: leave it until the next unlock. */
+        REFUSED,
         /** Nothing wrong with the message: stop, try again later. */
         RETRY_LATER,
     }
@@ -106,9 +111,17 @@ class RelayDrainGuard(private val prefs: KeyValueStore, private val heapBytes: L
      *  in the remembered list, re-skipped without being opened). */
     private val drainSkips = LinkedHashSet<Int>()
 
+    /** What the site would not take since the unlock numbered [refusedEpoch]. */
+    private val refused = LinkedHashSet<Int>()
+    private var refusedEpoch = 0
+
     /** A drain begins: a new key generation starts clean, this drain asks at
      *  the cap, and a message the last process died on becomes the retry. */
-    fun startDrain(keyGeneration: Int?) {
+    fun startDrain(keyGeneration: Int?, lockEpoch: Int = 0) {
+        if (lockEpoch != refusedEpoch) {
+            refused.clear()
+            refusedEpoch = lockEpoch
+        }
         if (keyGeneration != null && prefs.get(GENERATION) != keyGeneration.toString()) {
             clear()
             prefs.put(GENERATION, keyGeneration.toString())
@@ -135,13 +148,17 @@ class RelayDrainGuard(private val prefs: KeyValueStore, private val heapBytes: L
 
     fun skip(id: Int, sealedDek: String) = skipKey(id, keyHash(sealedDek))
 
+    /** The site refused this one: not asked for again before the next unlock. */
+    fun refuse(id: Int) { refused.add(id) }
+
     private fun skipKey(id: Int, hash: String) {
         store(entries().filter { it.id != id } + Entry(id, hash))
         drainSkips.add(id)
     }
 
-    /** The ids to send as `skip` (the server takes 100; the newest matter). */
-    fun skipParam(): String = (entries().map { it.id } + drainSkips).distinct().takeLast(100).joinToString(",")
+    /** The ids to send as `skip`, every one: the site hands out again what is
+     *  not named, and a drain would never end. */
+    fun skipParam(): String = (entries().map { it.id } + drainSkips + refused).distinct().joinToString(",")
 
     // MARK: In flight, and the retries
 
@@ -192,6 +209,7 @@ class RelayDrainGuard(private val prefs: KeyValueStore, private val heapBytes: L
     fun clear() {
         listOf(SKIPPED, IN_FLIGHT, RETRY, GENERATION, CAP, CLEAN).forEach { prefs.put(it, null) }
         drainSkips.clear()
+        refused.clear()
         requestCap = capBytes
     }
 
@@ -207,6 +225,8 @@ class RelayDrainGuard(private val prefs: KeyValueStore, private val heapBytes: L
         private const val CLEAN = "relay.clean_drains"
         private const val MAX_REMEMBERED = 500
         private const val MAX_RETRIES = 50
+        /** Refusals of who asks or how often, not of what is sent. */
+        private val NOT_ABOUT_THE_MESSAGE = setOf(401, 403, 408, 426, 429)
 
         /** The browser's cap, or a sixteenth of the heap when smaller: parsing
          *  holds several copies, and the fetch itself several more (R10). */
@@ -239,8 +259,13 @@ class RelayDrainGuard(private val prefs: KeyValueStore, private val heapBytes: L
             is OutOfMemoryError -> Failure.SKIP_AND_SHRINK
             // The key locked part way: nothing about this message.
             is SecretStoreLockedException -> Failure.RETRY_LATER
-            // The server, the network, a rate limit, a malformed answer, a
-            // refused key, an answer too large to hold: nothing about it either.
+            // The site does not take this message: too large for it, say.
+            is JoineryApiError.Validation -> Failure.REFUSED
+            is JoineryApiError.Server ->
+                if (t.status in 400..499 && t.status !in NOT_ABOUT_THE_MESSAGE) Failure.REFUSED else Failure.RETRY_LATER
+            // A fault at the site, the network, a rate limit, a malformed
+            // answer, a refused key, an answer too large to hold: nothing
+            // about it either.
             is JoineryApiError -> Failure.RETRY_LATER
             is java.io.IOException -> Failure.RETRY_LATER
             // Crypto that will not open, a parse that failed, anything else

@@ -1,5 +1,4 @@
 import Foundation
-import WebKit
 
 /// Owns the app ↔ web session handshake for every webview in the app.
 ///
@@ -9,7 +8,7 @@ import WebKit
 /// (docs/mobile_apps.md § Web-session bridge). The bridged session lives in
 /// the shared webview cookie store, persists across launches, and is
 /// lifetime-coupled server-side to the API key — so this class never stores
-/// a web credential itself.
+/// a web credential itself. Sign-out empties the store (`WebStore`).
 @MainActor
 public final class WebSessionCoordinator {
     private let client: APIClient
@@ -27,6 +26,7 @@ public final class WebSessionCoordinator {
     /// path). Each call is a fresh single-use token — concurrent webviews
     /// may each mint their own.
     func bridgeURL(for target: String) async throws -> URL {
+        await WebStore.settled()
         let body = JSONValue.object([(key: "target", value: .string(target))])
         let envelope = try await client.request("POST", "/api/v1/auth/web_session", body: body)
         guard let bridgePath = envelope["data"]?["bridge_url"]?.stringValue,
@@ -43,20 +43,4 @@ public final class WebSessionCoordinator {
     var baseHost: String? { client.config.baseURL.host }
 
     func markBridged() { bridged = true }
-
-    /// Sign-out: drop the bridged web session along with the API key —
-    /// clears the site's cookies and storage from the shared store
-    /// (spec § Security notes).
-    public func reset() async {
-        bridged = false
-        let store = WKWebsiteDataStore.default()
-        let types = WKWebsiteDataStore.allWebsiteDataTypes()
-        let records = await store.dataRecords(ofTypes: types)
-        let host = baseHost ?? ""
-        let ours = records.filter { record in
-            record.displayName == host || host.hasSuffix("." + record.displayName)
-                || record.displayName.hasSuffix(host)
-        }
-        await store.removeData(ofTypes: types, for: ours)
-    }
 }

@@ -27,13 +27,16 @@ public final class APIClient: @unchecked Sendable {
     /// upgrade screen no matter which call tripped it.
     public var upgradeRequiredHandler: (@Sendable (String) -> Void)?
 
-    /// Fired when an authenticated request comes back 401 — the key was
-    /// revoked out from under us (App Sessions page, password change).
-    public var sessionInvalidatedHandler: (@Sendable () -> Void)?
+    /// Fired when a request that carried a key comes back 401 — the key was
+    /// revoked out from under us (App Sessions page, password change). Names
+    /// the public key that was refused: the answer may be late, and the key in
+    /// use another one by now.
+    public var sessionInvalidatedHandler: (@Sendable (_ refused: String) -> Void)?
 
-    /// Fired when an authenticated request comes back 403 `AccountHold`, so the
-    /// app shows the page that settles it no matter which call met it.
-    public var accountHoldHandler: (@Sendable (_ owed: String, _ settle: String, _ message: String) -> Void)?
+    /// Fired when a request that carried a key (named, as above) comes back 403
+    /// `AccountHold`, so the app shows the page that settles it no matter which
+    /// call met it.
+    public var accountHoldHandler: (@Sendable (_ key: String, _ owed: String, _ settle: String, _ message: String) -> Void)?
 
     private let urlSession: URLSession
 
@@ -73,7 +76,7 @@ public final class APIClient: @unchecked Sendable {
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
             request.httpBody = body.encodedData()
         }
-        return try await perform(request, authenticated: authenticated)
+        return try await perform(request)
     }
 
     /// The headers every request carries — hyphen form because proxy/FPM stacks
@@ -94,10 +97,15 @@ public final class APIClient: @unchecked Sendable {
 
     /// Run a fully-built request and map the response into the success envelope
     /// or a typed error. Shared by the JSON and multipart submit paths.
-    private func perform(_ request: URLRequest, authenticated: Bool) async throws -> JSONValue {
+    private func perform(_ request: URLRequest) async throws -> JSONValue {
         let data: Data
         let response: URLResponse
         do {
+            #if DEBUG
+            // The gate's lost connection: the calls it names get no answer.
+            if let lost = ProcessInfo.processInfo.environment["JOINERY_TEST_NO_ANSWER"], !lost.isEmpty,
+               request.url?.path.hasSuffix(lost) == true { throw URLError(.notConnectedToInternet) }
+            #endif
             (data, response) = try await urlSession.data(for: request, delegate: NoRedirects.shared)
         } catch {
             throw JoineryAPIError.network(underlying: error)
@@ -117,13 +125,26 @@ public final class APIClient: @unchecked Sendable {
         do {
             json = try JSONValue.parse(data)
         } catch {
+            // A web server in front of the site refuses in its own words.
+            if http.statusCode == 413 {
+                throw JoineryAPIError.server(errortype: "RequestTooLarge",
+                                             message: "That is larger than the site accepts.", status: 413)
+            }
             throw JoineryAPIError.malformedResponse
         }
 
         if http.statusCode >= 400 {
-            throw mapError(status: http.statusCode, envelope: json, authenticated: authenticated)
+            throw mapError(status: http.statusCode, envelope: json,
+                           key: request.value(forHTTPHeaderField: "public-key"))
         }
         return json
+    }
+
+    /// End a key at the site that is not, or no longer, the one in use.
+    func revoke(_ credentials: APICredentials) async {
+        let once = APIClient(config: config, urlSession: urlSession)
+        once.setCredentials(credentials)
+        _ = try? await once.request("POST", "/api/v1/auth/logout", body: .object([]))
     }
 
     /// A byte download from a signed URL (an attachment's stored bytes). The
@@ -142,7 +163,7 @@ public final class APIClient: @unchecked Sendable {
         let data: Data
         let response: URLResponse
         do {
-            (data, response) = try await Self.bytesSession.data(for: request)
+            (data, response) = try await Self.plainSession.data(for: request, delegate: NoRedirects.shared)
         } catch {
             throw JoineryAPIError.network(underlying: error)
         }
@@ -156,7 +177,8 @@ public final class APIClient: @unchecked Sendable {
         return data
     }
 
-    static let bytesSession: URLSession = {
+    /// No cookies, no cache.
+    static let plainSession: URLSession = {
         let c = URLSessionConfiguration.ephemeral
         c.httpCookieStorage = nil
         c.httpShouldSetCookies = false
@@ -233,7 +255,7 @@ public final class APIClient: @unchecked Sendable {
         let boundary = "JoineryBoundary-\(UUID().uuidString)"
         request.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
         request.httpBody = Self.multipartBody(boundary: boundary, fields: fields, files: files)
-        return try await perform(request, authenticated: authenticated)
+        return try await perform(request)
     }
 
     /// Assemble a `multipart/form-data` body: text field parts first, then file
@@ -268,7 +290,8 @@ public final class APIClient: @unchecked Sendable {
     // MARK: Error mapping
 
     // Internal (not private) so unit tests can exercise the mapping table.
-    func mapError(status: Int, envelope: JSONValue, authenticated: Bool) -> JoineryAPIError {
+    // `key` is the public key the request carried, nil for none.
+    func mapError(status: Int, envelope: JSONValue, key: String?) -> JoineryAPIError {
         let errortype = envelope["errortype"]?.stringValue ?? ""
         let message = envelope["error"]?.stringValue ?? "Request failed."
 
@@ -290,13 +313,11 @@ public final class APIClient: @unchecked Sendable {
         if errortype == "AccountHold" {
             let owed = envelope["data"]?["owed"]?.stringValue ?? ""
             let settle = envelope["data"]?["settle"]?.stringValue ?? ""
-            if authenticated && !settle.isEmpty { accountHoldHandler?(owed, settle, message) }
+            if let key, !settle.isEmpty { accountHoldHandler?(key, owed, settle, message) }
             return .accountHold(owed: owed, settle: settle, message: message)
         }
         if errortype == "AuthenticationError" {
-            if authenticated && status == 401 {
-                sessionInvalidatedHandler?()
-            }
+            if let key, status == 401 { sessionInvalidatedHandler?(key) }
             return .authentication(message: message, status: status)
         }
         if status == 422 {

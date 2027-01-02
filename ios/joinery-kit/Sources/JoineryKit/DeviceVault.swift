@@ -175,7 +175,10 @@ public final class DeviceVault: ObservableObject {
     /// from DeviceKeyStore when the person dismisses the prompt.
     public func openSecret(reason: String) async throws -> Data {
         if let s = held.secret(scope: scope) { return s }
+        let began = held.epoch
         let context = try await keys.unlock(reason: reason)
+        // Locked or signed out behind the prompt: nothing is opened or wiped.
+        guard held.epoch == began else { throw DeviceKeyStore.Failure.cancelled }
         let secret: Data
         // A context that just passed Face ID knows the real enrollment: a new
         // face or finger shows here, with certainty (R1).
@@ -245,6 +248,8 @@ public final class DeviceVault: ObservableObject {
     /// key (one biometric prompt), checked against the vault's public key,
     /// stored behind the gate and held; the sealed blob is discarded.
     public func poll(_ ticket: Ticket) async throws -> PollOutcome {
+        let began = held.epoch
+        let member = client.credentials?.publicKey
         let envelope: JSONValue
         do {
             envelope = try await client.request("POST", "/api/v1/auth/device_link/\(ticket.pollToken)",
@@ -260,10 +265,15 @@ public final class DeviceVault: ObservableObject {
             guard let blob = d?["sealed_vault_keys"]?[scope]?.stringValue else {
                 throw Failure.noKeyInHandoff
             }
+            // Not for whoever signs in next: this vault outlives a sign-out.
+            guard client.credentials?.publicKey == member else {
+                throw Failure.message("The app was signed out meanwhile. Nothing was kept; start again.")
+            }
             // Delivered once: held in memory until it is kept, so a failed
-            // Face ID can be retried without a new enrollment (X3).
+            // Face ID, or a lock meanwhile, can be retried without a new
+            // enrollment (X3).
             pendingHandover = blob
-            try await receive(blob)
+            try await receive(blob, began: began)
             return .approved
         default:
             throw JoineryAPIError.malformedResponse
@@ -271,14 +281,25 @@ public final class DeviceVault: ObservableObject {
     }
 
     /// Open a handed-over secret and keep it. Internal for the vector tests.
-    func receive(_ blob: String) async throws {
+    /// Every wait below (and the poll's, from `began`) may outlast the sign-in,
+    /// and then the phone's keys and notes are somebody else's.
+    func receive(_ blob: String, began: Int? = nil) async throws {
+        let began = began ?? held.epoch
+        func stillHere() throws {
+            guard held.epoch == began else {
+                throw Failure.message("The app was locked or signed out meanwhile. Nothing was kept; try again.")
+            }
+        }
+        try stillHere()
         // The key is checked against the vault before anything is kept: no
         // answer from the site, nothing kept (F10).
         let p: Probe
         do { p = try await probe() } catch {
             throw Failure.message("Your site could not confirm the key just now. Nothing was kept; try again.")
         }
+        try stillHere()
         let context = try await keys.unlock(reason: "Keep your mail key on this phone")
+        try stillHere()
         var deviceSecret: Data
         switch keys.deviceSecret(context: context) {
         case .value(let d) where !keys.biometryChanged(context: context):
@@ -355,8 +376,10 @@ public final class DeviceVault: ObservableObject {
         let handedOver = defaults.string(forKey: handoverDefault)
         let underThisKey = handedOver != nil && handedOver == client.credentials?.publicKey
         guard keys.hasVaultSecret(scope: scope) || held.isOpen(scope) || underThisKey else { return false }
-        // No answer, no change (F10).
-        guard let p = try? await probe() else { return true }
+        // No answer, no change (F10). Nor for one that comes after a lock or a
+        // sign-out: it is about a key that may be gone, or replaced, by now.
+        let began = held.epoch
+        guard let p = try? await probe(), held.epoch == began else { return true }
         switch Self.judge(p, storedPublicKey: storedPublicKey, handedOverUnderThisKey: underThisKey) {
         case .keep:
             return true

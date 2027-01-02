@@ -29,6 +29,8 @@ public final class FortressWork: ObservableObject {
     let ai: DeviceAISettings
     private var running: Task<Void, Never>?
     private var pinsChecked = false
+    /// What the site would not take since the last unlock.
+    private var refused: (epoch: Int, ids: [Int]) = (0, [])
 
     public init(fortress: FortressSession, api: MailAPI, ai: DeviceAISettings) {
         self.fortress = fortress
@@ -115,12 +117,68 @@ public final class FortressWork: ObservableObject {
     nonisolated static let skipKey = "joinery.fortress.pending_skip"
     nonisolated static let parsingKey = "joinery.fortress.pending_parsing"
 
-    /// Ids this phone could not parse, kept across drains (and across a crash:
-    /// the item being parsed is marked first, so one that took the app down is
-    /// skipped the next time). The newest 200; the server's list is bounded.
+    nonisolated static let retryKey = "joinery.fortress.pending_retry"
+
+    /// Ids this phone could not parse, kept across drains (and across a crash,
+    /// `recoverCrashed`). The newest 200; the server's list is bounded.
     nonisolated static var remembered: [Int] {
         get { UserDefaults.standard.array(forKey: skipKey) as? [Int] ?? [] }
         set { UserDefaults.standard.set(Array(newValue.suffix(200)), forKey: skipKey) }
+    }
+
+    /// Messages the app ended on once, each owed one more try.
+    nonisolated static var retries: [Int] {
+        get { UserDefaults.standard.array(forKey: retryKey) as? [Int] ?? [] }
+        set { UserDefaults.standard.set(Array(newValue.suffix(50)), forKey: retryKey) }
+    }
+
+    /// The message being parsed is marked first and the mark stays until it is
+    /// stored. One still marked at the next run was under way when the app
+    /// ended. iOS ends an app in the background for its own reasons, so the
+    /// message is tried once more, and written down only if the app ends on it
+    /// again.
+    nonisolated static func recoverCrashed() {
+        guard let id = UserDefaults.standard.object(forKey: parsingKey) as? Int else { return }
+        UserDefaults.standard.removeObject(forKey: parsingKey)
+        if retries.contains(id) {
+            retries.removeAll { $0 == id }
+            remembered += [id]
+        } else {
+            retries += [id]
+        }
+    }
+
+    /// This message's turn is over, however it went.
+    nonisolated private static func finished(_ id: Int) {
+        // Another run's mark, after a sign-out, is not this one's to take.
+        guard UserDefaults.standard.object(forKey: parsingKey) as? Int == id else { return }
+        UserDefaults.standard.removeObject(forKey: parsingKey)
+        retries.removeAll { $0 == id }
+    }
+
+    nonisolated static func forgetUnopened() {
+        for key in [skipKey, parsingKey, retryKey] { UserDefaults.standard.removeObject(forKey: key) }
+    }
+
+    enum Failure: Equatable {
+        /// This phone cannot open it: written down, and not asked for again.
+        case cannotOpen
+        /// The site does not take this one (too large for it, say): left alone
+        /// until the next unlock, so the mail behind it is not held up.
+        case refused
+        /// Nothing to do with the message: no connection, a fault or a limit
+        /// at the site, a lock part way. The run stops; the next tries again.
+        case later
+    }
+
+    nonisolated static func classify(_ error: Error) -> Failure {
+        switch error {
+        case JoineryAPIError.validation: return .refused
+        case JoineryAPIError.server(_, _, let status)
+            where (400..<500).contains(status) && ![401, 403, 408, 426, 429].contains(status): return .refused
+        case is JoineryAPIError, is URLError, is CancellationError, FortressError.locked: return .later
+        default: return .cannotOpen
+        }
     }
 
     /// What the banner says once nothing more can be handed to this phone:
@@ -144,11 +202,9 @@ public final class FortressWork: ObservableObject {
     func drainPending(mailboxes: [Mailbox]) async -> Int {
         let epoch0 = epoch
         var stored = 0
-        if let crashed = UserDefaults.standard.object(forKey: Self.parsingKey) as? Int {
-            Self.remembered = Self.remembered + [crashed]
-            UserDefaults.standard.removeObject(forKey: Self.parsingKey)
-        }
-        var skip: [Int] = Self.remembered
+        Self.recoverCrashed()
+        if refused.epoch != epoch0 { refused = (epoch0, []) }
+        var skip: [Int] = Self.remembered + refused.ids
         var refetched = Set<Int>()
         var rules: [Int: [MailRuleMatch.Rule]] = [:]
         defer { if pendingLine?.contains("being opened") == true { pendingLine = nil } }
@@ -170,20 +226,29 @@ public final class FortressWork: ObservableObject {
                     let r = try? await api.action("mailbox/device_rules", [(key: "alias_id", value: .number(Double(alias)))])
                     rules[alias] = (r?["rules"]?.arrayValue ?? []).compactMap { MailRuleMatch.Rule(json: $0) }
                 }
+                // Each wait may outlast the key: from then on what is written
+                // down below may be another account's.
+                guard epoch == epoch0 else { return stored }
                 UserDefaults.standard.set(id, forKey: Self.parsingKey)
-                defer { UserDefaults.standard.removeObject(forKey: Self.parsingKey) }
+                defer { Self.finished(id) }
                 let outcome = try await parsePending(item, rules: alias.flatMap { rules[$0] } ?? [], epoch0: epoch0)
                 switch outcome {
                 case "dropped": return stored
                 case "stale":
+                    guard epoch == epoch0 else { return stored }
                     if refetched.contains(id) { skip.append(id); Self.remembered = Self.remembered + [id] }
                     refetched.insert(id)
                 case "stored": stored += 1
                 default: break
                 }
             } catch {
+                guard epoch == epoch0 else { return stored }
+                switch Self.classify(error) {
+                case .later: return stored
+                case .refused: refused.ids.append(id)
+                case .cannotOpen: Self.remembered += [id]
+                }
                 skip.append(id)
-                Self.remembered = Self.remembered + [id]
             }
         }
         return stored
@@ -416,7 +481,10 @@ public final class FortressWork: ObservableObject {
         guard !boxes.isEmpty else { return }
         // Mid-rotation the pending key opens only through the root vault, which
         // a phone never holds: the check waits for the rotation to finish.
-        guard let probe = try? await fortress.vault.probe(), probe.pendingPublicKey == nil else { return }
+        // A lock or a sign-out meanwhile ends the check; it runs again after the
+        // next unlock.
+        let epoch0 = epoch
+        guard let probe = try? await fortress.vault.probe(), probe.pendingPublicKey == nil, epoch == epoch0 else { return }
         guard let derived = try? VaultCrypto.publicKey(fromSecret: secret) else { return }
         pinsChecked = true
         // A new relay that passed this phone's check: one alarm for every
@@ -427,7 +495,11 @@ public final class FortressWork: ObservableObject {
             let challenge = Self.newChallenge()
             guard var answer = try? await api.action("mailbox/relay_seal_target",
                                                      [(key: "alias_id", value: .number(Double(box.aliasID))),
-                                                      (key: "challenge", value: .string(challenge))]) else { continue }
+                                                      (key: "challenge", value: .string(challenge))]) else {
+                guard epoch == epoch0 else { pinsChecked = false; return }
+                continue
+            }
+            guard epoch == epoch0 else { pinsChecked = false; return }
             let localKey = "joinery.relaypin.\(box.aliasID)"
             if (answer["pin"] ?? .null).isNull, let local = UserDefaults.standard.string(forKey: localKey),
                case .object(var pairs) = answer {

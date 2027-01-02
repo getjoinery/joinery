@@ -39,8 +39,10 @@ public final class FortressSession: ObservableObject {
         self.session = session
         self.client = session.client
         self.vault = DeviceVault.shared(session: session, scope: Self.scope)
+        // In the same step as the lock: an answer already on its way in must
+        // not find the old number, or it writes after everything was cleared.
         session.heldKeys.onLock { [weak self] _ in
-            Task { @MainActor in self?.wipe() }
+            MainActor.assumeIsolated { self?.wipe() }
         }
     }
 

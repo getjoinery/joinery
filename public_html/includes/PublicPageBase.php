@@ -2116,6 +2116,9 @@ abstract class PublicPageBase {
 		$tracking_code = $settings->get_setting('tracking_code');
 
 		if (empty($tracking_code)) return '';
+		// A phone app's pages show no consent banner, so there is no way to
+		// refuse a tracker there: none runs.
+		if (SessionControl::get_instance()->is_app_session()) return '';
 
 		require_once(PathHelper::getIncludePath('includes/ConsentHelper.php'));
 		$consent = ConsentHelper::get_instance();

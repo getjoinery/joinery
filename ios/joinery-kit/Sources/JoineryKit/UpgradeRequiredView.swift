@@ -3,15 +3,16 @@ import SwiftUI
 /// Blocking screen for HTTP 426 UpgradeRequired — this build is below the
 /// server's minimum for its `client_app`. Nothing in the app is reachable
 /// until the user updates (the gate applies to every endpoint, login
-/// included).
+/// included); an app with `siteChoice` can leave for another site.
 public struct UpgradeRequiredView: View {
-    let config: JoineryConfig
+    let session: SessionController
     let message: String
+    private var config: JoineryConfig { session.client.config }
 
     @Environment(\.openURL) private var openURL
 
-    public init(config: JoineryConfig, message: String) {
-        self.config = config
+    public init(session: SessionController, message: String) {
+        self.session = session
         self.message = message
     }
 
@@ -40,6 +41,7 @@ public struct UpgradeRequiredView: View {
                 .buttonStyle(.borderedProminent)
                 .accessibilityIdentifier("upgrade_store_button")
             }
+            UseAnotherSite(session: session)
             Spacer()
         }
         .padding(24)

@@ -123,6 +123,31 @@ class TransportSecurityTest {
         }
     }
 
+    /** A web server in front of the site refuses what is too large in its own
+     *  words; the caller still learns which refusal it was. */
+    @Test
+    fun aRefusalOfTheSizeKeepsItsStatusWhateverItsWords() {
+        fun answering(status: Int) = ApiClient(
+            JoineryConfig(baseUrl = "https://dev.example.test", clientApp = "t", clientVersion = "1", appName = "t"),
+            OkHttpClient.Builder().addInterceptor(Interceptor { chain ->
+                Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(status).message("No")
+                    .body("<h1>No</h1>".toResponseBody(null)).build()
+            }).build(),
+        )
+        try {
+            runBlocking { answering(413).submitMultipart("x", listOf("a" to "b"), emptyList()) }
+            fail("a refusal was taken for an answer")
+        } catch (e: JoineryApiError.Server) {
+            assertEquals(413, e.status)
+        }
+        try {
+            runBlocking { answering(502).submitMultipart("x", listOf("a" to "b"), emptyList()) }
+            fail("a fault was taken for an answer")
+        } catch (e: JoineryApiError) {
+            assertEquals(JoineryApiError.Malformed, e)
+        }
+    }
+
     /** F5: a model that answers with a redirect gets no second request; the
      *  opened message never reaches the host it points at. */
     @Test

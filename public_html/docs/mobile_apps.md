@@ -148,6 +148,9 @@ Themes must apply the same wrap to their header and footer blocks; the check
 is a constant `true` for all ordinary traffic, so wrapped chrome renders
 byte-identically outside app mode.
 
+A page inside the app shows no cookie banner (`ConsentHelper`) and, as nobody can
+refuse a tracker there, carries no `tracking_code`.
+
 An app session's pages are never interrupted by the setup wizard
 (`SetupSteps::shouldInterrupt()`): the page the app opened is the page shown.
 
@@ -187,7 +190,9 @@ What the kit provides:
   `auth/session`, logout (`auth/logout`), and global handling of two
   cross-cutting signals: any 426 flips the app into the blocking
   `UpgradeRequiredView`, and a 401 on an authenticated call (key revoked —
-  App Sessions page or password change) signs the app out. An account whose
+  App Sessions page or password change) signs the app out — when the key it
+  refused is still the one in use, so a late answer signs nobody out. A sign-in
+  whose key the phone cannot store fails and ends that key. An account whose
   second factor is a passkey asked at every sign-in cannot sign in here: the
   kit has no passkey sign-in.
 - **Account holds** — a 403 `AccountHold` on any call, or a `hold` in
@@ -238,8 +243,8 @@ What the kit provides:
   The webview stays inside the safe area — extending under the native tab
   bar would leave fixed-bottom web UI (cookie consent, sticky action bars)
   visible but untappable behind it.
-  Sign-out clears the site's cookies from the shared store (the
-  `SessionController.onSignOut` hook).
+  Every sign-out empties the whole web store (`WebStore`), and a new bridge
+  waits until that is done.
 - **Native screens** — `LoginView`, the two-step native password-reset flow
   (`password_reset_1`, code entry from the emailed link, `password_reset_2`
   with the code round-tripped via query context), `SettingsView` (user/tier
@@ -249,11 +254,48 @@ What the kit provides:
 Brand configuration surface (`JoineryConfig`): `baseURL`, `clientApp`,
 `clientVersion`, `appName`, `appStoreURL`, `registrationEnabled` (off by
 default — enabling in-app registration triggers Apple's account-deletion
-requirement), `accentColor`.
+requirement), `accentColor`, `siteChoice` (off by default, next section).
+
+### The site a member app opens
+
+An app with `siteChoice` asks for the address of the person's own site; the
+member app does, and a branded app keeps its one `baseURL` and shows none of
+this. iOS only; the Android app opens its one address.
+
+- **Your site** (`SiteView`) is the first screen of a fresh install. The address
+  becomes https and a plain host (`SiteAddress`): a path, a name and password
+  and `http://` are dropped, other letters take their `xn--` form, and a host
+  without a dot or an address with a port is refused, because web pages are told
+  apart from other sites by host.
+- **Is it a Joinery site?** (`SiteCheck`) `GET /api/v1/form/password_reset_1`
+  with no key must answer JSON with a text `api_version`; a 426 shows the site's
+  words. A redirect is followed for this question only, at most three times: the
+  next host goes through the same address rule and is asked the same path.
+- **Sign-in** names the host and has **Change**. The update-needed screen and a
+  menu that does not load have **Use Another Site**, which signs the phone out
+  without asking the site and says that the phone stays on that site's Security
+  page.
+- **A key belongs to the site that gave it.** `KeychainStore` keeps the site and
+  both halves of the key in one item. A stored key without a site belongs to the
+  app's own `baseURL`. At start the stored key names the site, then the
+  remembered address. The new-mail check asks the key's site.
+- **Another site is another `SessionController`.** The one before is retired: a
+  late answer to it changes nothing on the phone.
+- **A change clears the phone** (`SiteChange.clear`), because members and
+  mailboxes are numbered from 1 on every site: every stored note whose name
+  starts with `joinery.` except the remembered address and how soon the mail key
+  locks, the device key, opened files, the web store, cookies and caches, and
+  what a module registered with `SiteChange.atChange` (mail: the search index)
+  and `SiteChange.atSignOut` (mail: the new-mail marks, shown notifications and
+  the number on the icon). Only then is the new address written.
+
+Two rules for new code: a stored note's name starts with `joinery.`, and work
+that waits for the site and then writes on the phone asks after the wait whether
+it is still signed in as it began (`HeldKeys.epoch`, or the stored key).
 
 Control accessibility identifiers are stable API for UI tests: form controls
 use their server field names, and screens use prefixed ids
-(`login_*`, `settings_*`, `form_*`, `reset_*`, `upgrade_*`, `nav_*`,
+(`site_*`, `login_*`, `settings_*`, `form_*`, `reset_*`, `upgrade_*`, `nav_*`,
 `web_*`, `mail_*`, and `more_{slug}` for More-list rows).
 
 ## JoineryMailKit (native mail module)
@@ -909,7 +951,10 @@ their signed URLs. The background lock saves an open Fortress draft first,
 then closes the sheet. A send whose draft was sent or deleted elsewhere
 is refused (`draft_sent`, `draft_gone`): the sheet keeps what was typed, names
 the files to attach again, and sends the rest as a new message once the writer
-confirms.
+confirms. The sheet keeps count of what
+is not on the draft yet (`DraftSaver`, in both mail modules): saves run one at a
+time, a file picked or a word typed while one runs goes with the next, and a
+sheet whose last save fails asks before it closes.
 
 **Search on the phone.** Fortress mail is searched on the device: a port of
 the browser's shard index (`mailbox_search_core.js`), built from
@@ -933,6 +978,14 @@ the phone checked (✓) and the new relay's key. Trusting a new relay
 is a step-up on a computer; the phone follows the computer's pin. The rules' "apply to existing mail" walk
 (`rule_backlog` / `rule_outcomes`) runs from the same place.
 
+*When one does not go through*, the mail behind it still does. A message this
+phone cannot open is remembered and left to another device. One the site does
+not take (larger than it accepts, say) is left alone until the next unlock. No
+connection, a fault or a limit at the site, or a lock part way ends the run, and
+the next one tries the same message again. The message being worked on is marked
+first: if the app ends in the middle it is tried once more, and remembered only
+if the app ends on it again.
+
 **AI on the person's own model.** With a model origin registered on a computer
 (`ai_device_recipes` returns it as `device_ai_origin`), the AI settings screen
 takes the endpoint path, key and model — stored behind the biometric gate — with
@@ -950,7 +1003,7 @@ Higher means new mail: one notification, "New message in {address}", with the
 sender and subject for a Standard mailbox only (Private and Fortress name the
 mailbox alone). Per-mailbox switches live in the app's settings; the first
 check after sign-in only records marks; sign-out and a 401 cancel the
-schedule. The OS decides how often the check runs.
+schedule and take back the notifications still shown. The OS decides how often the check runs.
 
 **What the phone never does.** Set up or unlock the vault against the server,
 rotate a key, approve another device, change a protection level, trust a new
@@ -1304,7 +1357,8 @@ Stable `testTag` values: `billing_list`, `billing_current_tier`,
    depending on the local `../joinery-kit` package, and a single app source
    file that builds a `JoineryConfig` and mounts
    `JoineryAppRoot(config:keychainService:)` — see
-   `ios/joinery-member-ios` for the reference shape.
+   `ios/joinery-member-ios` for the reference shape. Leave `siteChoice` off: a
+   branded app opens its own site.
 5. **Android:** add an application module under `android/<app-name>` depending
    on `:joinery-android` (plus any content modules, e.g. `:joinery-android-mail`),
    with a `MainActivity` that calls each content module's `registerScreens()`,
@@ -1315,6 +1369,34 @@ Stable `testTag` values: `billing_list`, `billing_current_tier`,
    fingerprints of its signing certificates (Play app signing, upload, and
    the debug key on a test site) to `passkey_android_apps` on every site the
    app signs in to ([Passkeys § App sign-in](passkeys.md#app-sign-in)).
+
+## Sending the iPhone app to TestFlight
+
+`maintenance_scripts/dev_tools/ios_testflight.sh` builds the member app from the
+tree on the Mac:
+
+```bash
+maintenance_scripts/dev_tools/ios_testflight.sh check    # build and look it over, send nothing
+maintenance_scripts/dev_tools/ios_testflight.sh upload   # the same, then send it to App Store Connect
+```
+
+Both stop when the built app is not signed, has another bundle id, or lacks its
+icon or its privacy file (`Sources/PrivacyInfo.xcprivacy`), or still holds a
+switch of a test build. An upload also stops while anything under `ios/` is not
+committed, and says which commit it sends. The build number is the time in UTC,
+so each upload's is higher than the last. An upload signs in with an App Store
+Connect key from `~/.config/joinery-test/appstoreconnect.env`, which is a file on
+the Mac only while the finished build is sent.
+
+- **The bundle id** (`com.getjoinery.member`) is fixed for good by the first
+  upload.
+- **The privacy file** names the one function on Apple's list the app uses,
+  `UserDefaults`. A module that begins to use another (file dates, free disk
+  space, time since start) adds it there, or Apple refuses the upload.
+- **Encryption:** the app uses only Apple's own (`CryptoKit`, `Security`, https).
+- A build can be installed from TestFlight for 90 days. Testers outside the
+  team get a version after Apple's review of its first build; the reviewer needs
+  a site's address and an account there.
 
 ## Tests
 
@@ -1341,8 +1423,9 @@ Stable `testTag` values: `billing_list`, `billing_current_tier`,
   store-mode alias on the live inbound domain) has its credentials in
   `~/.joinery_app_test_creds` on the dev box; the reset suite rotates the
   password every run.
-- `tests/functional/ios/phase3_gate.sh` — the navigation + webview gate:
-  Phase 2 auth/form suites as regression, tab bar + More from the
+- `tests/functional/ios/phase3_gate.sh` — the navigation + webview gate: the
+  site's address (refused, taken, changed, and left when the site wants a newer
+  app), Phase 2 auth/form suites as regression, tab bar + More from the
   navigation endpoint, an entry create/delete round-trip on the native
   calendar screens (the soft-deleted row verified in `cal_entries`), orders
   and conversations in
@@ -1398,6 +1481,11 @@ Stable `testTag` values: `billing_list`, `billing_current_tier`,
   module-less build landing every flipped entry on its web fallback. The
   fixture password never appears in a command line: the script streams the
   creds file over stdin to `/data/local/tmp/joinery_member_gate.creds` on the
-  emulator (deleted at gate end) and the tests read it there. Do not run the
+  emulator (deleted at gate end) and the tests read it there. Every suite
+  takes its Compose rule from `phoneComposeRule()` (`PhoneComposeRule.kt`),
+  never `createEmptyComposeRule()` on its own: the library's own engine
+  carries on with a request's answer on the network thread, where a screen can
+  miss it and a web page refuses to load, while the rule keeps the app on the
+  main thread as on a phone. Do not run the
   emulator while the mini's Ollama is serving a generation — they starve each
   other.

@@ -12,6 +12,9 @@
 # mini (ssh alias `macmini`) against this site (its webDir, passed as
 # JOINERY_BASE_URL), orchestrating the
 # server-side state each leg needs:
+#   0. The site's address: a wrong one is refused in words, this site's leads
+#      to sign-in, and a site that wants a newer app (api_min_client_versions)
+#      or answers with no menu can be left
 #   1. Regression: Phase 2 auth + account-form suites under the new shell
 #   2. Navigation: tab bar + More list from /api/v1/app/navigation
 #   3. Calendar: native month grid + entry create/delete round-trip, and an
@@ -25,7 +28,8 @@
 #   6. Conversations: seeded peer + 1:1 thread, native read + reply, the
 #      reply row verified in msg_messages
 #   7. Mailbox: grant + seeded message (the local sink stores it), read + reply in-app,
-#      reply arrival verified in iem_inbound_email_messages; then the
+#      reply arrival verified in iem_inbound_email_messages; a draft the site
+#      does not take asks before it closes; then the
 #      folder picker files the seeded thread into a fresh label, verified
 #      in ilb_inbound_email_labels/ilm_inbound_label_members
 #   8. Menu probe: plugin profileMenu entry synced server-side appears with
@@ -40,6 +44,7 @@
 # {repo root}/ios/ (synced to the mini build area ~/dev/joinery-ios before
 # building).
 #
+# Version: 1.7.0 (the site's address; a draft that cannot be saved)
 # Version: 1.6.0 (an entry over three days)
 # Version: 1.5.0 (an entry on a second calendar)
 # Version: 1.4.2 (on exit, removes the label its folder leg made)
@@ -152,6 +157,7 @@ cleanup() {
     DROPPED=$(php "$PUBLIC_HTML/tests/functional/ios/phase3_fixtures.php" drop_labels "$TEST_EMAIL" 2>&1)
     php "$PUBLIC_HTML/tests/functional/phone_calendar_fixtures.php" drop "$TEST_EMAIL"
     $SETTING_CTL set app_bridge_key_check_seconds "$BRIDGE_CHECK_BEFORE"
+    $SETTING_CTL set api_min_client_versions "$MIN_VERSIONS_BEFORE"
     mini_sim_off "$SIM_NAME"
     echo "restored: mail settings, link probe removed, menu probe removed, folder-leg labels $DROPPED, app_bridge_key_check_seconds=$BRIDGE_CHECK_BEFORE"
 }
@@ -160,6 +166,7 @@ cleanup() {
 
 BRIDGE_CHECK_BEFORE=$($SETTING_CTL get app_bridge_key_check_seconds)
 [ -z "$BRIDGE_CHECK_BEFORE" ] && BRIDGE_CHECK_BEFORE=60
+MIN_VERSIONS_BEFORE=$($SETTING_CTL get api_min_client_versions)
 trap cleanup EXIT
 # A runner timeout sends SIGTERM (then SIGKILL after 5s). An untrapped SIGTERM
 # kills bash WITHOUT running the EXIT trap, stranding flipped settings and the
@@ -186,6 +193,14 @@ mini_sim "$SIM_NAME" || exit 1
 ssh macmini "cd dev/joinery-ios/joinery-member-ios && \
     ~/dev/.tools/xcodegen/xcodegen/bin/xcodegen generate > /dev/null && \
     xcodebuild build-for-testing -scheme JoineryMember -destination '$DEST' 2>&1 | tail -2" || exit 1
+
+# ---- 0. the site's address ------------------------------------------------------
+
+# Too old for this site is 0.0.1 only, which no real app says it is.
+$SETTING_CTL set_min_version joinery-member-ios 0.0.2
+run_suite "The site's address: refused, taken, left" "JoineryMemberUITests/SiteAddressUITests" \
+    "TEST_RUNNER_JOINERY_TOO_OLD_VERSION='0.0.1'"
+$SETTING_CTL set api_min_client_versions "$MIN_VERSIONS_BEFORE"
 
 # ---- 1. phase 2 regression ---------------------------------------------------
 

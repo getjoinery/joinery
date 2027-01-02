@@ -18,7 +18,7 @@ final class FortressFlowTests: XCTestCase {
     private func session(holding secret: Data?) -> (SessionController, FortressSession) {
         let client = APIClient(config: JoineryConfig(baseURL: URL(string: "https://example.invalid")!,
                                                      clientApp: "test", clientVersion: "0", appName: "Test"))
-        let s = SessionController(client: client, keychain: KeychainStore(service: "fortress-flow-test"))
+        let s = SessionController(client: client, keychain: KeychainStore(items: MemoryBackend()))
         let f = FortressSession(session: s)
         if let secret {
             s.heldKeys.hold(secret, scope: "mail")
@@ -449,7 +449,7 @@ final class ReviewFixTests: XCTestCase {
         let dek = VaultCrypto.newDek()
         let client = APIClient(config: JoineryConfig(baseURL: URL(string: "https://example.invalid")!,
                                                      clientApp: "t", clientVersion: "0", appName: "T"))
-        let s = SessionController(client: client, keychain: KeychainStore(service: "review-f21"))
+        let s = SessionController(client: client, keychain: KeychainStore(items: MemoryBackend()))
         let f = FortressSession(session: s)
         s.heldKeys.hold(secret, scope: "mail")
         let good = try VaultCrypto.sealField("Hello", key: dek, ad: "mail:7:iem_subject")
@@ -500,8 +500,9 @@ final class ReviewRecheckTests: XCTestCase {
     }
 
     /// A store whose listing comes back empty, as an access-controlled query can.
-    final class BlindListing: ItemBackend {
+    final class BlindListing: ItemBackend, @unchecked Sendable {
         let inner = MemoryBackend()
+        func put(account: String, data: Data) -> OSStatus { inner.put(account: account, data: data) }
         func add(account: String, data: Data, access: SecAccessControl?, gated: Bool) -> OSStatus {
             inner.add(account: account, data: data, access: access, gated: gated)
         }
@@ -569,9 +570,10 @@ final class ReviewFinalTests: XCTestCase {
     }
 
     /// Reads the device secret as "not readable now" while `flaky` is set.
-    final class FlakyBackend: ItemBackend {
+    final class FlakyBackend: ItemBackend, @unchecked Sendable {
         let inner = MemoryBackend()
         var flaky = false
+        func put(account: String, data: Data) -> OSStatus { inner.put(account: account, data: data) }
         func add(account: String, data: Data, access: SecAccessControl?, gated: Bool) -> OSStatus {
             inner.add(account: account, data: data, access: access, gated: gated)
         }
@@ -608,7 +610,7 @@ final class ReviewFinalTests: XCTestCase {
         let client = APIClient(config: JoineryConfig(baseURL: URL(string: "https://example.invalid")!,
                                                      clientApp: "t", clientVersion: "0", appName: "T"),
                                urlSession: URLSession(configuration: cfg))
-        let session = SessionController(client: client, keychain: KeychainStore(service: "final-x3"),
+        let session = SessionController(client: client, keychain: KeychainStore(items: MemoryBackend()),
                                         deviceKeys: store, heldKeys: HeldKeys(observeApp: false))
         let vault = DeviceVault.shared(session: session, scope: "mail")
 

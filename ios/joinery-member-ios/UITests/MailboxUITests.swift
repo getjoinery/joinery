@@ -62,4 +62,31 @@ final class MailboxUITests: XCTestCase {
             .matching(NSPredicate(format: "label CONTAINS %@", replyText)).firstMatch
         app.expect(sentReply, timeout: 25, "sent reply in thread")
     }
+
+    /// A draft the site did not take is not dropped with the sheet: it asks, and
+    /// Keep writing leads back to what was typed.
+    func testADraftThatCannotBeSavedAsksBeforeItCloses() {
+        let app = XCUIApplication()
+        app.launchJoinery(env: ["JOINERY_TEST_NO_ANSWER": "draft_save"])
+        app.signIn(email: TestEnv.email, password: TestEnv.password)
+        app.expectSignedIn()
+        app.tabBars.buttons["Email"].tap()
+        app.expect(app.collectionViews["mail_list"].firstMatch, timeout: 20, "native mail list")
+        app.buttons["mail_new_message"].firstMatch.tap()
+        let body = app.textViews["mail_compose_body"].firstMatch
+        app.expect(body, timeout: 10, "compose body editor")
+        body.tap()
+        body.typeText("Only on this phone")
+
+        app.buttons["mail_compose_cancel"].firstMatch.tap()
+        let question = app.alerts["Close without saving?"]
+        app.expect(question, timeout: 15, "the question")
+        question.buttons["Keep writing"].tap()
+        XCTAssertEqual(body.value as? String, "Only on this phone")
+
+        app.buttons["mail_compose_cancel"].firstMatch.tap()
+        app.expect(question, timeout: 15, "the question again")
+        question.buttons["Close without saving"].tap()
+        XCTAssertTrue(body.waitForNonExistence(timeout: 10), "the sheet closes")
+    }
 }

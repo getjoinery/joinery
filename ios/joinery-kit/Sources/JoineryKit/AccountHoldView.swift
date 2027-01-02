@@ -42,9 +42,7 @@ struct AccountHoldView: View {
         }
         .task {
             guard web == nil else { return }
-            let coordinator = WebSessionCoordinator(client: session.client)
-            web = coordinator
-            session.onSignOut = { Task { await coordinator.reset() } }
+            web = WebSessionCoordinator(client: session.client)
         }
     }
 

@@ -1,7 +1,6 @@
 package com.getjoinery.member
 
 import androidx.compose.ui.test.assertIsDisplayed
-import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.test.espresso.Espresso
@@ -21,7 +20,7 @@ import org.junit.runner.RunWith
 class MemberScreensTest {
 
     @get:Rule
-    val compose = createEmptyComposeRule()
+    val compose = phoneComposeRule()
 
     @Test
     fun nativeMemberScreensRenderWithoutWebview() {
@@ -80,9 +79,8 @@ class MemberScreensTest {
         compose.onNodeWithTag("member_profile_tile_subscriptions").performClick()
         compose.awaitTag("member_subscriptions_change_plan")
         compose.onNodeWithTag("member_subscriptions_change_plan").performClick()
-        // The authenticated webview shows its loading/loaded chrome, never a
-        // native member list.
-        compose.awaitTag("web_view")
+        // The page itself has to load, signed in through the bridge.
+        compose.awaitWebPage()
         Espresso.pressBack()
         Espresso.pressBack()
 
@@ -91,7 +89,7 @@ class MemberScreensTest {
         compose.awaitTag("member_profile_dashboard")
         compose.scrollListTo("member_profile_dashboard", "member_profile_notifications")
         compose.onNodeWithTag("member_profile_notifications").performClick()
-        compose.awaitTag("web_view")
+        compose.awaitWebPage()
     }
 
     @Test
@@ -109,7 +107,7 @@ class MemberScreensTest {
         compose.scrollListTo("member_security_list", "member_security_manage_web")
         compose.onNodeWithTag("member_security_manage_web").assertIsDisplayed()
         compose.onNodeWithTag("member_security_manage_web").performClick()
-        compose.awaitTag("web_view")
+        compose.awaitWebPage()
     }
 
     @Test
@@ -120,7 +118,7 @@ class MemberScreensTest {
         compose.signIn()
 
         compose.openNavEntry("core-profile")
-        compose.awaitTag("web_view")
+        compose.awaitWebPage()
         assertFalse("native dashboard rendered without the module",
             compose.hasTag("member_profile_dashboard"))
     }

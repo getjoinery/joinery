@@ -37,10 +37,10 @@ extension XCUIApplication {
     func signIn(email: String, password: String) {
         let emailField = textFields["login_email"]
         XCTAssertTrue(emailField.waitForExistence(timeout: 10), "login screen did not appear")
-        emailField.tap()
+        emailField.tapForKeyboard()
         emailField.typeText(email)
         let passwordField = secureTextFields["login_password"]
-        passwordField.tap()
+        passwordField.tapForKeyboard()
         passwordField.typeText(password)
         buttons["login_submit"].tap()
         dismissSavePasswordPrompt()
@@ -172,5 +172,17 @@ extension XCUIApplication {
     func openSettings() {
         moreRow("more_settings", "Settings row in More").tap()
         expect(staticTexts["settings_display_name"], timeout: 15, "settings screen")
+    }
+}
+
+extension XCUIElement {
+    /// Taps a field until it has the keyboard: a screen still settling can lose
+    /// the first tap, and typing into a field without the keyboard fails.
+    func tapForKeyboard() {
+        for _ in 0..<3 {
+            tap()
+            let focused = XCTNSPredicateExpectation(predicate: NSPredicate(format: "hasKeyboardFocus == true"), object: self)
+            if XCTWaiter.wait(for: [focused], timeout: 4) == .completed { return }
+        }
     }
 }
