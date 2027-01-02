@@ -14,6 +14,8 @@
 # comment text changed in them, no setting, so they moved no RELAY_VERSION; a
 # relay picks up the text when it is next rebuilt.
 #
+# Version: 3.26 - rspamd comes from its makers' package source, and automatic updates take it from there: Ubuntu's
+#                build of it gets no security fixes
 # Version: 3.25 - the recipient lists have the last word: an address they do not name is refused. Mail is put off
 #                while the queue's disk has under 512 MB free (queue_minfree), and a mailbox file of Postfix's own
 #                holds at most 50 MB (mailbox_size_limit). Mail to two people of one domain reaches both
@@ -148,7 +150,7 @@
 set -euo pipefail
 
 # --- shared definitions --------------------------------------------------------
-RELAY_VERSION="3.25"
+RELAY_VERSION="3.26"
 RELAY_HOME="/opt/joinery-relay"
 SEALER_BIN="${RELAY_HOME}/relay-sealer"
 SPOOL_ROOT="/var/spool/joinery-relay"
@@ -687,22 +689,20 @@ echo "main.cf: relay_domains, transport, recipient validation, RBL, anvil limits
 # would be one model trained on every tenant's mail — a cross-tenant privacy
 # leak in token form and a poisoning vector. Each tenant learns in its own
 # application instead.
-CS_PACKAGES=(rspamd)
-CS_MISSING=()
-for pkg in "${CS_PACKAGES[@]}"; do
-    dpkg -s "${pkg}" >/dev/null 2>&1 && echo "Already installed: ${pkg}" || CS_MISSING+=("${pkg}")
-done
-if [[ ${#CS_MISSING[@]} -gt 0 ]]; then
-    echo "Installing: ${CS_MISSING[*]}"
-    apt-get update -qq
-    # --no-install-recommends: rspamd RECOMMENDS redis-server, and a relay
-    # whose rspamd is stateless has no use for a redis it would never configure
-    # — one more listener on a machine that is meant to have two.
-    apt-get install -y --no-install-recommends "${CS_MISSING[@]}"
-fi
-mkdir -p /etc/rspamd/local.d
+#
+# It comes from its makers' package source, which ships its security fixes
+# (rspamd_install_package, in the shared file). This script runs once in a
+# relay's life and nobody can visit it, so the nightly automatic updates of
+# section 8 take the later ones, and the source stays listed (RSPAMD_APT_KEEP)
+# even when it does not answer now.
 # shellcheck source=rspamd_stateless.sh
 source "${SCRIPT_DIR}/rspamd_stateless.sh"
+RSPAMD_APT_KEEP=1
+if ! rspamd_install_package; then
+    echo "ERROR: rspamd could not be installed." >&2
+    exit 1
+fi
+mkdir -p /etc/rspamd/local.d
 RSPAMD_REBIND=0
 for f in "${RSPAMD_STATELESS_FILES[@]}"; do
     if rspamd_stateless_render "${f}" | write_if_changed "/etc/rspamd/local.d/${f}" 644; then

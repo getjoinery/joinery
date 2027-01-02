@@ -408,7 +408,9 @@ applies the **fixed** base configuration, idempotently:
   that strips every `Authentication-Results` line a message arrives with,
   stamps its own SPF/DKIM/DMARC verdicts and the `X-Spam` headers, and signs
   what this server sends for a domain that has a key. It never refuses or
-  delays mail (see **Content spam filtering** and **DKIM signing** below);
+  delays mail (see **Content spam filtering** and **DKIM signing** below). It
+  comes from its makers' own package source (see **Where rspamd comes from**
+  below);
 - Postfix's two milter lists, each naming rspamd alone: `smtpd_milters =
   inet:localhost:11332` for arriving mail and `non_smtpd_milters =
   inet:localhost:11332` for what this server sends, with
@@ -749,6 +751,35 @@ still arrives and is still scored.
 rspamd stamps its verdicts under that name. rspamd's own configuration is the
 set of `local.d` files `provisioning/rspamd_stateless.sh` renders; see
 **Content spam filtering** below.
+
+**Where rspamd comes from.** rspamd reads every stranger's mail, so it has to get
+its security fixes. Its makers ship them from a package source of their own,
+`https://rspamd.com/apt-stable/`; the build Ubuntu carries gets none. Every
+server that checks mail, a site's own and a relay, takes it from there through
+`rspamd_install_package()` in `provisioning/rspamd_stateless.sh`, which writes
+four files:
+
+| File | What it does |
+|---|---|
+| `/etc/apt/keyrings/joinery-rspamd.asc` | The makers' signing key, carried in the script and never downloaded. It is trusted for this source alone. A new key from them is a change to the script |
+| `/etc/apt/preferences.d/joinery-rspamd.pref` | Lets apt see the package `rspamd` in that source and no other (every other package there has priority -1) |
+| `/etc/apt/apt.conf.d/53joinery-rspamd` | Lets the nightly automatic updates take it |
+| `/etc/apt/sources.list.d/joinery-rspamd.sources` | The source itself, written last |
+
+On a site's own mail server the daily run of `install_email.sh` brings a newer
+version, and so do the nightly automatic updates where it needs no other new
+package. A relay has the nightly updates alone. One that waits longer than a day
+shows as a security fix waiting (see *Security fixes waiting* in the Installation
+guide). A version that would remove another package, such as Postfix, is not
+installed.
+
+If the source cannot be read, a server keeps the rspamd it has, and a new server
+gets Ubuntu's build until the makers' can be had. The source stays listed while
+apt only warns about it, and on a relay always. One that makes `apt-get update`
+fail (an error page in its place, or a first list signed by another key) is taken
+off a site's server, where other installers depend on that command, and the next
+run writes it again. `provision_spam_scanner.sh status` prints the version and
+whose build it is (`rspamd_version=`, `rspamd_source=makers|distribution`).
 
 `/etc/postfix/joinery-domains.cf` (the pgsql map). `install_email.sh` creates
 the dedicated role and writes this file automatically; on a non-apt system,
@@ -3737,7 +3768,8 @@ window (`ORIGIN_PROBE_FRESH_DAYS`) is what clears an SMTP path.
 itself at first boot: idempotent, zero prompts, root on a fresh minimal
 Debian/Ubuntu image, driven by the first-boot user-data
 (`provisioning/relay_first_boot.sh`, rendered by the plane). It installs the
-prebuilt sealer from the bundle beside it, wires Postfix + rspamd (which strips
+prebuilt sealer from the bundle beside it, wires Postfix + rspamd (taken from its
+makers' package source, kept current by the nightly updates; it strips
 forged Authentication-Results lines, stamps the SPF/DKIM/DMARC verdicts and
 scores content), creates the relay's identity, registers tenant `main` from the client
 public key in the user-data (or nothing, `--skeleton-only`, for a fleet shard

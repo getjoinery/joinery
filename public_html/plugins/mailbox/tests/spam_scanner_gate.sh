@@ -30,6 +30,8 @@
 #   - the X-Spam header contract matches InboundEmailRouter, rejection stays
 #     off, remove unwires Postfix before purging and still purges redis-server
 #     for a box that never upgraded;
+#   - rspamd comes from its makers' package source, held to that one package; a
+#     source that cannot be read leaves a box with the rspamd it can have;
 #   - install_email.sh calls the provisioner unconditionally, names neither
 #     opendkim nor opendmarc as a milter, and removes both only after it.
 
@@ -85,14 +87,50 @@ LOG="$T/calls.log"
 cat > "$T/bin/dpkg-query" <<'STUB'
 #!/bin/bash
 pkg="${@: -1}"
-[ -f "$STUB_STATE/$pkg" ] && echo -n "install ok installed" && exit 0
-exit 1
+[ -f "$STUB_STATE/$pkg" ] || exit 1
+case "$*" in
+    *db:Status-Status*) echo "installed $(cat "$STUB_STATE/$pkg")" ;;
+    *Maintainer*) case "$(cat "$STUB_STATE/$pkg")" in 4.*) echo "M <m@rspamd.com>" ;; *) echo "U <u@lists.ubuntu.com>" ;; esac ;;
+    *) echo -n "install ok installed" ;;
+esac
+exit 0
+STUB
+# What apt would install: the makers' version while their source is listed and
+# its pin stands, else the distribution's.
+cat > "$T/bin/apt-cache" <<'STUB'
+#!/bin/bash
+v=3.8.1-1ubuntu3
+list="$RSPAMD_APT_ROOT/var/lib/apt/lists/rspamd.com_apt-stable_dists_resolute_InRelease"
+[ -f "$RSPAMD_APT_ROOT/etc/apt/sources.list.d/joinery-rspamd.sources" ] && [ -f "$list" ] && v=4.3.5-1~resolute
+if [ "$1" = madison ]; then
+    [ "$v" = 3.8.1-1ubuntu3 ] || echo "   rspamd | $v | https://rspamd.com/apt-stable resolute/main amd64 Packages"
+    echo "   rspamd | 3.8.1-1ubuntu3 | http://mirror.example/ubuntu resolute/universe amd64 Packages"; exit 0
+fi
+printf 'rspamd:\n  Installed: x\n  Candidate: %s\n' "$v"
 STUB
 cat > "$T/bin/apt-get" <<'STUB'
 #!/bin/bash
 echo "apt-get $*" >> "$STUB_LOG"
 if [ "$1" = "purge" ]; then shift; for p in "$@"; do [ "$p" = "-y" ] || rm -f "${STUB_STATE:?}/$p"; done; fi
-if [ "$1" = "install" ]; then for p in "$@"; do case "$p" in -*|install) ;; *) touch "$STUB_STATE/$p";; esac; done; fi
+if [ "$1" = "update" ]; then
+    # STUB_MAKERS: what reading the makers' list comes to (unset: it is read).
+    # apt-get update only warns of a source out of reach unless told to be
+    # strict, and fails on one that answers with an error.
+    case "$*" in *joinery-rspamd.sources*)
+        case "${STUB_MAKERS:-}:$*" in gone:*|unreachable:*Error-Mode=any*) exit 100 ;; unreachable:*) exit 0 ;; esac
+        mkdir -p "$RSPAMD_APT_ROOT/var/lib/apt/lists"; : > "$RSPAMD_APT_ROOT/var/lib/apt/lists/rspamd.com_apt-stable_dists_resolute_InRelease" ;;
+    esac
+fi
+if [ "$1" = "install" ]; then
+    v="$(apt-cache policy rspamd | sed -n 's/.*Candidate: //p')"
+    case "$*" in *rspamd=*) all="$*"; v="${all##*rspamd=}"; set -- install rspamd ;; esac
+    case "${STUB_MAKERS:-}:$v" in broken:4.*) exit 100 ;; esac
+    skip=0
+    for p in "$@"; do
+        if [ "$skip" = 1 ]; then skip=0; continue; fi
+        case "$p" in -o) skip=1 ;; -*|install) ;; *) echo "$v" > "$STUB_STATE/$p";; esac
+    done
+fi
 exit 0
 STUB
 for c in systemctl service postconf postfix pgrep chown rspamadm; do
@@ -112,8 +150,13 @@ echo 'old private key' > "$T/opendkim/keys/old.example.test/mail.private"
 echo '"v=DKIM1; k=rsa; " "p=OLD"' > "$T/opendkim/keys/old.example.test/mail.txt"
 mkdir -p "$T/opendkim/keys/notakey.example.test"
 
+# The package source's files go under a scratch root.
+export RSPAMD_APT_ROOT="$T/apt"
+mkdir -p "$T/apt/etc"; echo 'VERSION_CODENAME=resolute' > "$T/apt/etc/os-release"
+APT="$T/apt/etc/apt"
+
 # An upgrading box: rspamd and redis installed, the learning-era files present.
-touch "$T/state/rspamd" "$T/state/redis-server"
+echo 3.8.1-1ubuntu3 > "$T/state/rspamd"; touch "$T/state/redis-server"
 echo 'servers = "127.0.0.1:6379";' > "$T/local.d/redis.conf"
 echo 'bind_socket = "127.0.0.1:11334";' > "$T/local.d/worker-controller.inc"
 echo 'backend = "redis";' > "$T/local.d/classifier-bayes.conf"
@@ -183,7 +226,7 @@ rm -rf "${T:?}/state"/* "${T:?}/local.d"/* "${T:?}/dkim" "${T:?}/opendkim"; : > 
 out=$(PATH="$T/bin:$PATH" RSPAMD_LOCAL_D="$T/rspamd/local.d" bash "$T/prov/provision_spam_scanner.sh" install 2>&1); rc=$?
 chk "fresh install exits 0"      "$rc" "0"
 chk "the signing list exists and is empty" "$([ -f "$T/dkim/signing.map" ] && wc -c < "$T/dkim/signing.map")" "0"
-chk "installs rspamd without recommends" "$(grep -c '^apt-get install -y --no-install-recommends rspamd$' "$LOG")" "1"
+chk "installs rspamd without recommends" "$(grep -c '^apt-get install -y --no-remove --no-install-recommends .*rspamd$' "$LOG")" "1"
 chk "redis never appears"        "$([ -f "$T/state/redis-server" ] && echo present || echo absent)" "absent"
 
 echo "== the milter's listening address changing means a restart =="
@@ -232,9 +275,64 @@ for f in provision_dkim.sh provision_relay_main.sh; do
     chk "$f removal also deletes the old copy" "$(grep -c -E 'rspamd_dkim_forget_old_key "\$\{DOMAIN\}"|rm -rf "\$\{OLD_KEY_ROOT:\?\}/\$\{DOMAIN:\?\}"' "$PROVISIONING/$f")" "1"
 done
 
+echo "== rspamd comes from its makers, and nothing else does =="
+# install: on the upgrading box above, then on boxes of every other kind.
+fresh_box() { rm -rf "${T:?}/state"/* "${T:?}/local.d"/* "${T:?}/apt/etc/apt" "${T:?}/apt/var"; : > "$LOG"; }
+install_here() { out=$(PATH="$T/bin:$PATH" RSPAMD_LOCAL_D="$T/rspamd/local.d" bash "$T/prov/provision_spam_scanner.sh" install 2>&1); rc=$?; }
+have() { cat "$T/state/rspamd" 2>/dev/null; }
+listed() { [ -f "$APT/sources.list.d/joinery-rspamd.sources" ] && echo yes || echo no; }
+fresh_box; install_here
+chk "a new box gets the makers' version" "$rc:$(have)" "0:4.3.5-1~resolute"
+chk "the source trusts one key, for itself alone" "$(grep -c '^Signed-By: /etc/apt/keyrings/joinery-rspamd.asc$' "$APT/sources.list.d/joinery-rspamd.sources")" "1"
+chk "the source is for this release of Ubuntu" "$(grep -c '^Suites: resolute$' "$APT/sources.list.d/joinery-rspamd.sources")" "1"
+chk "the source is read over https" "$(grep -c '^URIs: https://rspamd.com/apt-stable/$' "$APT/sources.list.d/joinery-rspamd.sources")" "1"
+chk "the key is the makers' own" "$(GNUPGHOME="$T" gpg --batch --with-colons --show-keys "$APT/keyrings/joinery-rspamd.asc" 2>/dev/null | awk -F: '$1=="pub"{n++} $1=="fpr" && !f{f=$10} END{print n":"f}')" "1:3FA347D5E599BE4595CA2576FFA232EDBF21E25E"
+chk "everything of theirs is refused first" "$(sed -n '/^Package: \*$/,/^$/p' "$APT/preferences.d/joinery-rspamd.pref" | tr '\n' '|')" 'Package: *|Pin: origin "rspamd.com"|Pin-Priority: -1||'
+chk "then rspamd alone is allowed" "$(grep -c '^Package: ' "$APT/preferences.d/joinery-rspamd.pref"):$(grep -A2 '^Package: rspamd$' "$APT/preferences.d/joinery-rspamd.pref" | tail -1)" "2:Pin-Priority: 500"
+chk "automatic updates take it from there" "$(grep -c '^    "site=rspamd.com,origin=Rspamd";$' "$APT/apt.conf.d/53joinery-rspamd")" "1"
+chk "the pin is written before the source" "$([ "$(echo "$out" | grep -n 'wrote .*joinery-rspamd.pref' | cut -d: -f1)" -lt "$(echo "$out" | grep -n 'wrote .*joinery-rspamd.sources' | cut -d: -f1)" ] && echo yes || echo no)" "yes"
+: > "$LOG"; install_here
+chk "a second run installs nothing" "$rc:$(grep -c '^apt-get install' "$LOG")" "0:0"
+fresh_box; echo 3.8.1-1ubuntu3 > "$T/state/rspamd"; install_here
+chk "a box with the distribution's build is brought over" "$rc:$(have)" "0:4.3.5-1~resolute"
+fresh_box; export STUB_MAKERS=unreachable; install_here
+chk "makers out of reach, a new box: mail is checked all the same" "$rc:$(have)" "0:3.8.1-1ubuntu3"
+chk "and it says so"              "$(echo "$out" | grep -c 'gets no security fixes')" "1"
+chk "the source stays listed: apt only warns, and the nightly updates read it later" "$(listed)" "yes"
+fresh_box; export STUB_MAKERS=gone; install_here
+chk "a source that makes apt-get update fail: mail is checked all the same" "$rc:$(have)" "0:3.8.1-1ubuntu3"
+chk "and it is taken off, for the other installers' sake" "$(listed):$(find "$APT" -type f | wc -l)" "no:0"
+out=$(PATH="$T/bin:$PATH" bash -c 'write_if_changed() { cat > "$1"; }; source "$1"; RSPAMD_APT_KEEP=1; rspamd_install_package' _ "$T/prov/rspamd_stateless.sh" 2>&1)
+chk "on a relay it stays"         "$(listed):$(have)" "yes:3.8.1-1ubuntu3"
+chk "and a relay asks for that"   "$(grep -A1 '^RSPAMD_APT_KEEP=1$' "$RELAY" | tail -1)" "if ! rspamd_install_package; then"
+export STUB_MAKERS=; install_here
+chk "the next run replaces that build" "$rc:$(have)" "0:4.3.5-1~resolute"
+export STUB_MAKERS=unreachable; install_here
+chk "makers out of reach later: source and version stay" "$rc:$(have):$(listed)" "0:4.3.5-1~resolute:yes"
+export STUB_MAKERS=gone; install_here
+chk "read before, an error now: the source goes, the version stays" "$rc:$(have):$(listed)" "0:4.3.5-1~resolute:no"
+fresh_box; export STUB_MAKERS=unreachable; echo 3.8.1-1ubuntu3 > "$T/state/rspamd"; install_here
+chk "makers out of reach, an old box: its rspamd stays" "$rc:$(have)" "0:3.8.1-1ubuntu3"
+chk "and it says so"              "$(echo "$out" | grep -c 'rspamd stays at 3.8.1-1ubuntu3')" "1"
+fresh_box; export STUB_MAKERS=broken; echo 3.8.1-1ubuntu3 > "$T/state/rspamd"; install_here
+chk "a version that will not install leaves the old one" "$rc:$(have)" "0:3.8.1-1ubuntu3"
+fresh_box; install_here
+chk "and a new box gets the distribution's" "$rc:$(have)" "0:3.8.1-1ubuntu3"
+chk "with the makers' source still listed" "$(listed)" "yes"
+chk "no install may take another package off the box" "$(grep '^apt-get install' "$LOG" | grep -vc -- ' --no-remove ')" "0"
+out=$(PATH="$T/bin:$PATH" RSPAMD_LOCAL_D="$T/rspamd/local.d" bash "$T/prov/provision_spam_scanner.sh" status 2>&1)
+chk "status: the distribution's build, though the source is listed" "$(echo "$out" | grep '^rspamd_source=')" "rspamd_source=distribution"
+unset STUB_MAKERS
+fresh_box; install_here
+out=$(PATH="$T/bin:$PATH" RSPAMD_LOCAL_D="$T/rspamd/local.d" bash "$T/prov/provision_spam_scanner.sh" status 2>&1)
+chk "status names version and source" "$(echo "$out" | grep -E '^rspamd_(version|source)=' | tr '\n' ' ')" "rspamd_version=4.3.5-1~resolute rspamd_source=makers "
+out=$(PATH="$T/bin:$PATH" RSPAMD_LOCAL_D="$T/rspamd/local.d" bash "$T/prov/provision_spam_scanner.sh" remove 2>&1); rc=$?
+chk "remove takes the source off" "$rc:$(listed):$(find "$APT" -type f | wc -l)" "0:no:0"
+chk "the relay installs through the same function" "$(grep -c '^if ! rspamd_install_package; then$' "$RELAY")" "1"
+
 echo "== with no init, redis stays until rspamd can take the new configuration =="
 rm -rf "${T:?}/state"/* "${T:?}/local.d"/*; : > "$LOG"
-touch "$T/state/rspamd" "$T/state/redis-server"
+echo 4.3.5-1~resolute > "$T/state/rspamd"; touch "$T/state/redis-server"
 echo 'servers = "127.0.0.1:6379";' > "$T/local.d/redis.conf"
 out=$(STUB_NOINIT=1 PATH="$T/bin:$PATH" RSPAMD_LOCAL_D="$T/rspamd/local.d" bash "$T/prov/provision_spam_scanner.sh" install 2>&1); rc=$?
 chk "install still exits 0"      "$rc" "0"
@@ -249,15 +347,16 @@ for key in package_rspamd package_redis_server service_rspamd managed_configs re
 done
 
 echo "== the relay writes the same five files =="
-# The relay's own write loop, run against a scratch dir: from the line that
-# sources the shared file to the end of its loop.
-loop=$(awk '/source "\$\{SCRIPT_DIR\}\/rspamd_stateless.sh"/{f=1} f{print} f && /^done$/{exit}' "$RELAY")
-chk "relay sources the shared file" "$([ -n "$loop" ] && echo yes || echo no)" "yes"
+# The relay's own write loop alone, run against a scratch dir: what stands
+# before it installs the package.
+loop=$(awk '/^RSPAMD_REBIND=0$/{f=1} f{print} f && /^done$/{exit}' "$RELAY")
+chk "relay sources the shared file" "$(grep -c '^source "${SCRIPT_DIR}/rspamd_stateless.sh"$' "$RELAY")" "1"
+chk "the relay's write loop is found, and installs nothing" "$(echo "$loop" | grep -c 'rspamd_stateless_render'):$(echo "$loop" | grep -c -E 'install|apt-get')" "1:0"
 chk "relay writes no rspamd heredoc of its own" "$(grep -c "<<'RSPAMD" "$RELAY")" "0"
 chk "relay names rspamd as its only milter" "$(grep -c '^postconf_set "smtpd_milters" "inet:localhost:11332"$' "$RELAY")" "1"
 chk "relay hands rspamd nothing it sends" "$(grep -c '^postconf_set "non_smtpd_milters" ""$' "$RELAY")" "1"
 (
-    SCRIPT_DIR="$T/prov"
+    source "$T/prov/rspamd_stateless.sh"
     mark_changed() { :; }
     write_if_changed() { local d="$1"; d="$T/relay.d/$(basename "$d")"; cat > "$d"; return 0; }
     eval "$loop"

@@ -245,6 +245,15 @@ printf '%s\n' 5:29.11.1-1~ubuntu.26.04~resolute 5:29.10.2-1~ubuntu.26.04~resolut
 chk "an installed series newer than any listed: nothing recorded" "$(run run)|$(st docker_series)" "0|"
 rm -f "$STUB/docker_inst" "$R/etc/apt/apt.conf.d/51joinery-platform-repos"
 
+echo "=== the mail filter from its makers ==="
+printf '%s\n' 'NOTE: This is only a simulation!' \
+    'Inst rspamd [3.8.1-1.2ubuntu3] (4.3.5-1~177a18a~resolute Rspamd:rspamd.com [amd64])' > "$STUB/sim"
+chk "their source not listed by the Mailbox plugin: not a fix" "$(run run)|$(st pending)" "0|0"
+: > "$R/etc/apt/apt.conf.d/53joinery-rspamd"
+chk "listed: a newer rspamd is a fix waiting, not critical" "$(run run)|$(st pending)|$(st critical)|$(pk)" \
+    "0|1|0|rspamd|3.8.1-1.2ubuntu3|4.3.5-1~177a18a~resolute|0"
+rm -f "$R/etc/apt/apt.conf.d/53joinery-rspamd"
+
 echo "=== services left on replaced code ==="
 printf 'NOTE: This is only a simulation!\n' > "$STUB/sim"
 printf '%s\n' dbus.service networkd-dispatcher.service unattended-upgrades.service ssh.service > "$STUB/stale"; : > "$STUB/systemctl"

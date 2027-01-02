@@ -5,7 +5,7 @@
  * parallel: true
  * env: any
  * needs: []
- * covers: [public_html/plugins/mailbox/provisioning/provision_spam_scanner.sh, public_html/plugins/mailbox/provisioning/provision_relay.sh]
+ * covers: [public_html/plugins/mailbox/provisioning/provision_spam_scanner.sh, public_html/plugins/mailbox/provisioning/provision_relay.sh, public_html/plugins/mailbox/provisioning/rspamd_stateless.sh]
  */
 /**
  * What the mail stack installs.
@@ -20,7 +20,7 @@
  *
  * Run:  php plugins/mailbox/tests/mail_stack_packages_test.php
  *
- * @version 2.0
+ * @version 2.1
  */
 
 require_once(__DIR__ . '/../../../tests/lib/harness.php');
@@ -67,12 +67,20 @@ foreach ($installers as $who => $spec) {
 		$who . ' makes rspamd the only program Postfix hands arriving mail to');
 }
 
-section('rspamd arrives without redis');
+section('rspamd comes from its makers, without redis');
 
-$scanner = (string)@file_get_contents($dir . 'provision_spam_scanner.sh');
-check(strpos($scanner, 'apt-get install -y --no-install-recommends rspamd') !== false,
-	'a site box installs rspamd without its recommended redis-server');
-check(preg_match('/^CS_PACKAGES=\(rspamd\)$/m', (string)@file_get_contents($dir . 'provision_relay.sh')) === 1,
-	'a relay installs rspamd');
+// Both installers go through the one function in the shared file.
+$shared = (string)@file_get_contents($dir . 'rspamd_stateless.sh');
+foreach (array('a site box' => 'provision_spam_scanner.sh', 'a relay' => 'provision_relay.sh') as $who => $file) {
+	$src = (string)@file_get_contents($dir . $file);
+	check(preg_match('/^\s*if ! rspamd_install_package; then$/m', $src) === 1,
+		$who . ' installs rspamd through the shared function');
+	check(preg_match('/^\s*apt-get install\b.*rspamd/m', $src) === 0, $who . ' installs it in no other way');
+}
+check(strpos($shared, 'get=(apt-get install -y --no-remove --no-install-recommends ') !== false,
+	'rspamd is installed without its recommended redis-server');
+check(preg_match('#^URIs: https://\$\{RSPAMD_APT_HOST\}/apt-stable/$#m', $shared) === 1, 'over https');
+check(substr_count($shared, '-----BEGIN PGP PUBLIC KEY BLOCK-----') === 1,
+	'the one key trusted for that source is carried here, not downloaded');
 
 harness_finish();

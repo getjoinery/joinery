@@ -5,6 +5,9 @@
 # (spam_learning_in_core.md § One rspamd configuration,
 # mail_checking_in_rspamd.md).
 #
+# Version: 2.5 - rspamd comes from its makers' package source, which gets its security fixes, and a
+#                box with an older one is brought to it (rspamd_install_package). remove takes the
+#                source off again; status names the version and where it is from.
 # Version: 2.4 - a yes or no is asked with nothing piped into grep -q: under pipefail that now and then read as no
 # Version: 2.3 - Writes the override.d file that makes "local" mean this box alone, and
 #                restarts rspamd when its milter's listening address changed (a reload
@@ -40,7 +43,8 @@
 #   jeremytunnell that way on 2026-09-30.
 #
 # WHAT install DOES
-#   - Installs rspamd (without its recommended redis-server).
+#   - Installs rspamd from its makers' package source (without its recommended
+#     redis-server), or brings the one installed up to the version there.
 #   - Writes the joinery-managed /etc/rspamd/local.d files from
 #     rspamd_stateless.sh: the X-Spam header contract
 #     InboundEmailRouter::readSpamHeader() parses, the Authentication-Results
@@ -204,15 +208,9 @@ do_install() {
 
     echo "spam-scanner: installing rspamd (stateless)"
 
-    if pkg_installed rspamd; then
-        echo "Already installed: rspamd"
-    else
-        echo "Installing: rspamd"
-        export DEBIAN_FRONTEND=noninteractive
-        apt-get update -qq
-        # --no-install-recommends: rspamd RECOMMENDS redis-server, which a
-        # stateless scanner has no use for.
-        apt-get install -y --no-install-recommends rspamd
+    if ! rspamd_install_package; then
+        echo "ERROR: rspamd could not be installed." >&2
+        exit 1
     fi
 
     mkdir -p "${RSPAMD_LOCAL_D}" "${RSPAMD_OVERRIDE_D}"
@@ -368,6 +366,7 @@ do_remove() {
         export DEBIAN_FRONTEND=noninteractive
         apt-get purge -y rspamd redis-server >/dev/null 2>&1 || true
         apt-get autoremove -y >/dev/null 2>&1 || true
+        rspamd_apt_source_remove
         echo "spam-scanner: rspamd (and any redis-server) purged."
     else
         echo "WARNING: no apt-get - stop and uninstall rspamd/redis with your package manager." >&2
@@ -385,6 +384,15 @@ do_status() {
             echo "package_${pkg//-/_}=absent"
         fi
     done
+
+    local version
+    version="$(rspamd_installed_version)"
+    echo "rspamd_version=${version:-none}"
+    if rspamd_from_makers; then
+        echo "rspamd_source=makers"
+    else
+        echo "rspamd_source=distribution"
+    fi
 
     if service_running rspamd; then
         echo "service_rspamd=running"

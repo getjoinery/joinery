@@ -3,6 +3,8 @@
 # security_check.sh - which security fixes this machine is waiting for, looked
 # for every hour (specs/fleet_security_patching.md WP1, Q3).
 #
+# Version: 1.16 - a newer rspamd from its makers' package source, where the Mailbox plugin lists it, counts as
+#                a fix waiting: a mail filter that stays behind is reported like any other package
 # Version: 1.15 - the package fix runner's unit asks for more: whether the Server Manager plugin is the copy this
 #                 site's release holds
 # Version: 1.14 - the two units ask root's copy of the converger before each run whether root may run the tree
@@ -69,7 +71,8 @@
 # package from a -security pocket (Ubuntu's, or Ubuntu Pro's), or from an
 # outside repository host_housekeeping.sh named in 51joinery-platform-repos
 # (the PHP, PostgreSQL and Docker ones, and our own builds ahead of Ubuntu:
-# origin Joinery-Fixes, install_package_fixes.sh). Never a package from -updates
+# origin Joinery-Fixes, install_package_fixes.sh), or rspamd's makers on a mail
+# server (53joinery-rspamd, the Mailbox plugin's rspamd_stateless.sh). Never a package from -updates
 # alone: the nightly run does not take those either.
 #
 # Docker's engine is pinned to the release series installed, so a newer series
@@ -111,6 +114,7 @@ STATE_DIR="${TROOT}/var/lib/joinery/security-check"
 STATE="${STATE_DIR}/state"
 LISTS_DIR="${TROOT}/var/lib/apt/lists"
 PLATFORM_REPOS_CONF="${TROOT}/etc/apt/apt.conf.d/51joinery-platform-repos"
+RSPAMD_REPO_CONF="${TROOT}/etc/apt/apt.conf.d/53joinery-rspamd"
 UNIT_DIR="${TROOT}/etc/systemd/system"
 SITE_REFRESH="${HERE}/../install_tools/site_refresh.sh"
 SITE_REFRESH_STATE="${TROOT}/var/lib/joinery/site-refresh/state"
@@ -431,6 +435,7 @@ platform=" "
 if [ -f "$PLATFORM_REPOS_CONF" ]; then
     while IFS= read -r o; do platform+="${o} "; done < <(grep -oE '"[A-Za-z0-9._-]+:' "$PLATFORM_REPOS_CONF" | tr -d '":')
 fi
+[ -f "$RSPAMD_REPO_CONF" ] && platform+="Rspamd "
 
 # When each package now pending was first seen pending, from the last state:
 # the plane's incident counts from it (a critical fix waiting over an hour, any
