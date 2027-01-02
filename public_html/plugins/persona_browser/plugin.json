@@ -1,7 +1,9 @@
 {
     "name": "Persona Browser",
-    "version": "0.8.9",
-    "host_installer": "provisioning/relocate_media_cache.sh",
+    "version": "0.8.10",
+    "security_fixes": {
+        "0.8.10": "The plugin no longer has a part that runs with full rights on the server."
+    },
     "description": "Reads your own social feed through a real logged-in browser on a Mac and shows it on a clean admin page. Experimental; Facebook only.",
     "author": "Joinery",
     "license": "PolyForm-Noncommercial-1.0.0",

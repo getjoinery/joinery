@@ -104,7 +104,7 @@ function private_copy_dropped_table($copy_site_root, $table, $database) {
 
 /** Where this process and the suites it starts find the agent's source. */
 function private_copy_agent_source() {
-	return rtrim((string)getenv(PRIVATE_COPY_AGENT_ENV) ?: (string)Globalvars::get_instance()->get_setting('server_manager_agent_source_path') ?: '/home/user1/joinery-agent', '/');
+	return rtrim((string)getenv(PRIVATE_COPY_AGENT_ENV) ?: (class_exists('AgentDistPublisher') ? AgentDistPublisher::sourcePath() : '/home/user1/joinery-agent'), '/');
 }
 
 /** The tree whose cache/ holds what runs share: the real one, for a copy. */
@@ -396,7 +396,6 @@ function private_copy_surroundings($site_root, $copy) {
 	foreach ($settings as $name => $value) {
 		if (is_scalar($value)) $text .= '$this->settings[' . var_export((string)$name, true) . '] = ' . var_export($value, true) . ";\n";
 	}
-	$text .= "if (getenv('" . PRIVATE_COPY_AGENT_ENV . "')) \$this->settings['server_manager_agent_source_path'] = getenv('" . PRIVATE_COPY_AGENT_ENV . "');\n";
 	$file = $copy . '/config/Globalvars_site.php';
 	if (is_link($file)) unlink($file);
 	if (!file_exists($file)) touch($file);

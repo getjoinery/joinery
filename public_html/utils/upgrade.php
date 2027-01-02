@@ -29,11 +29,18 @@
 	 * included — PackageSignature::verify() checks the signature against
 	 * config/release_verify_keys and every file against the listing. Anything
 	 * but `signed` aborts the upgrade with the verdict, so `upgrade_source`
-	 * chooses where a verified archive is fetched from and nothing more. The
-	 * check runs again on the re-run after a self-update, because staging
-	 * could have changed in between. The origin
+	 * chooses where a verified archive is fetched from and nothing more. Every
+	 * run, the re-run after a self-update too, makes its staging new, unpacks
+	 * there itself and removes it whole when it ends. A release older than the
+	 * live VERSION is refused unless a person confirmed the downgrade, and the
+	 * staged tree is checked once more as a whole before it goes live. The origin
 	 * (root_node) upgrades from nothing and aborts before any of this.
 	 *
+	 * @version 1.63 - staging belongs to the run alone: made new, unpacked with DeploymentHelper::unpackArchive(), removed
+	 *                 whole at every end; the re-run after a self-update unpacks the archive again instead of taking over
+	 *                 its parent's staging. A theme or plugin archive gives the one folder asked for or nothing
+	 *                 (downloadPackage()). A release older than the live VERSION is refused (upgrade_refuse_older_core()),
+	 *                 and the whole staged tree is checked before the swap (upgrade_verify_whole_stage())
 	 * @version 1.62 - the library step's warnings are printed without --verbose too
 	 * @version 1.61 - run as root, it first asks root's copy of the host converger whether root may run this site's code
 	 *                 (--check-tree), before a file of the site is loaded: an upgrade ends by giving the whole tree to
@@ -201,11 +208,6 @@
 	// Detect CLI mode early to avoid loading unnecessary UI components
 	$is_cli = (php_sapi_name() === 'cli');
 
-	// The staging area and the archive directory are created by whoever runs
-	// the upgrade — root, under the agent — inside the site directory (or the
-	// deploy volume), which the web user walks. Give each its parent's owner and
-	// group, so a root-run upgrade leaves nothing root-only behind. A non-root
-	// run owns the directory already and the chown is a harmless no-op.
 	/**
 	 * Open a file of this process's own for reading, in a folder another
 	 * account may write, and return the handle only when what was opened is
@@ -239,15 +241,48 @@
 		return $handle;
 	}
 
-	function upgrade_stage_dir_match_parent($dir) {
+	// Make $dir new and empty, this account's own: whatever stood there is gone
+	// first (a link is removed, not followed). Nobody else can write in it.
+	// Everybody can read it, because the checks that load staged code do so as
+	// the web user (DeploymentHelper::testBootstrap()). '' when it is there,
+	// else why not.
+	function upgrade_make_own_dir($dir) {
 		$dir = rtrim($dir, '/');
-		$parent = dirname($dir);
-		if (!is_dir($dir) || !is_dir($parent)) return;
-		@chmod($dir, 0770);
-		$uid = @fileowner($parent);
-		$gid = @filegroup($parent);
-		if ($uid !== false) @chown($dir, $uid);
-		if ($gid !== false) @chgrp($dir, $gid);
+		$out = array();
+		exec('rm -rf -- ' . escapeshellarg($dir) . ' 2>&1', $out);
+		clearstatcache();
+		if (file_exists($dir) || is_link($dir)) {
+			return 'What is at ' . $dir . ' could not be removed' . ($out ? ': ' . implode(' | ', array_slice($out, 0, 3)) : '');
+		}
+		if (!@mkdir($dir, 0755) || !@chmod($dir, 0755)) {
+			return 'The folder ' . $dir . ' could not be made';
+		}
+		return '';
+	}
+
+	// The staging folder this run made is its own to remove, whole, however the
+	// run ends: a refusal, a failed unpack, an exit, a fatal error. A run that
+	// stopped before it made one (another run holds the lock) has none and
+	// removes nothing. What a killed run leaves, the next run removes first.
+	function upgrade_claim_staging($stage_location) {
+		static $registered = false;
+		$GLOBALS['UPGRADE_STAGING'] = rtrim($stage_location, '/');
+		if (!$registered) {
+			$registered = true;
+			register_shutdown_function('upgrade_clear_staging');
+		}
+	}
+
+	// Remove this run's staging folder, if it has one. False when it is still there.
+	function upgrade_clear_staging() {
+		$dir = (string)($GLOBALS['UPGRADE_STAGING'] ?? '');
+		$GLOBALS['UPGRADE_STAGING'] = '';
+		if ($dir === '') {
+			return true;
+		}
+		exec('rm -rf -- ' . escapeshellarg($dir) . ' 2>&1');
+		clearstatcache();
+		return !file_exists($dir);
 	}
 
 	// Turn the run's HTML into the plain text a terminal or a log file wants.
@@ -542,6 +577,9 @@
 		foreach ($argv as $arg) {
 			$cmd .= ' ' . escapeshellarg($arg);
 		}
+		// The child unpacks the archive again into a staging of its own, so this
+		// one goes now, under the lock: one staged release on the disk at a time.
+		upgrade_clear_staging();
 		// The re-exec'd child acquires the upgrade lock from scratch; holding it
 		// here through passthru() would deadlock the child against its parent.
 		if (!empty($upgrade_lock_handles)) {
@@ -711,11 +749,12 @@
 		}
 	}
 
-	// Abort the upgrade with a styled error message; clears staging unless told not to.
+	// Abort the upgrade with a styled error message. The staging folder this run
+	// made, if it has made one, goes as the process ends (upgrade_claim_staging()).
 	// Use for pre-deployment failures (validation, missing prerequisites, bad downloads).
 	// Post-deployment failures should use DeploymentHelper::performRollback() instead.
-	function upgrade_abort($title, $detail = '', $clear_staging = true) {
-		global $is_cli, $stage_location;
+	function upgrade_abort($title, $detail = '') {
+		global $is_cli;
 		// For the install record: a verification refusal says so in its title.
 		$GLOBALS['UPGRADE_STOP'] = array(
 			'outcome' => strpos($title, 'Upgrade refused') === 0 ? 'refused' : 'stopped',
@@ -729,9 +768,6 @@
 			echo '<strong>' . htmlspecialchars($title) . '</strong>';
 			if ($detail !== '') echo '<br>' . $detail;
 			echo '</div>';
-		}
-		if ($clear_staging && !empty($stage_location) && is_dir($stage_location)) {
-			exec('rm -rf ' . escapeshellarg($stage_location) . '/*');
 		}
 		exit(1);
 	}
@@ -871,6 +907,67 @@
 		}
 		upgrade_echo(htmlspecialchars($label) . ' verified: ' . (int)$verdict->files . ' files signed'
 			. ($verdict->log ? ', logged at ' . htmlspecialchars($verdict->log['origin']) . ' index ' . (int)$verdict->log['index'] : '') . '<br>');
+	}
+
+	// Is the verified release older than the one this site runs? However new its
+	// source said it was, it is refused then, unless $allowed: a person ran this
+	// with --force-upgrade --confirm-downgrade. Both versions are read from
+	// VERSION files, the signed one in staging and the live tree's. An equal one
+	// is a reinstall; after a rollback the live VERSION is the earlier release's
+	// again, so the same release can be taken again.
+	function upgrade_refuse_older_core($stage_directory, $live_directory, $allowed) {
+		$staged = upgrade_read_version($stage_directory . '/VERSION');
+		$live = upgrade_read_version($live_directory . '/VERSION');
+		if ($staged === null) {
+			upgrade_abort('Upgrade refused: the release names no version', 'Its VERSION could not be read. Nothing has been deployed.');
+		}
+		if ($live === null) {
+			upgrade_echo('⚠ The VERSION of this site could not be read, so the release was not compared with it<br>');
+			return;
+		}
+		if (version_compare($staged, $live, '<') && !$allowed) {
+			upgrade_abort('Upgrade refused: the release is older than the one running',
+				'The upgrade source gave release ' . $staged . ' and this site runs ' . $live . '. Nothing has been deployed. '
+				. 'To go back on purpose, run utils/upgrade.php --force-upgrade --confirm-downgrade as root.');
+		}
+	}
+
+	// The whole staged tree, as the last thing before it goes live: the core
+	// exactly as its signed listing says, and in theme/ and plugins/ only what
+	// this run put there. $taken: the packages it downloaded, 'theme'|'plugin'
+	// => names, each verified again here. $kept: what it copied from the live
+	// site (copyPreservedToStaging()'s 'kept'), which need not be ours.
+	function upgrade_verify_whole_stage($stage_location, array $taken, array $kept) {
+		$root = rtrim($stage_location, '/');
+		$wrong = array();
+		$core = PackageSignature::verify($root, null, array('fresh' => true, 'name' => '',
+			'skip' => array_values(PackageSignature::TREE_PACKAGE_DIRS)));
+		if (!$core->signed() || $core->root !== '') {
+			$wrong[] = 'the core: ' . $core->line();
+		}
+		$own = 0;
+		foreach (PackageSignature::TREE_PACKAGE_DIRS as $type => $rel) {
+			foreach (PackageSignature::packageEntries($root . '/' . $rel) as $entry => $name) {
+				$path = $rel . '/' . $entry;
+				if (in_array(substr($path, strlen('public_html/')), $kept, true)) {
+					$own++;
+					continue;
+				}
+				if ((string)$entry !== $name || !in_array($name, $taken[$type], true) || is_link($root . '/' . $path)) {
+					$wrong[] = $path . ' was not put there by this upgrade';
+					continue;
+				}
+				$verdict = PackageSignature::verify($root . '/' . $path, null, array('fresh' => true));
+				if (!$verdict->signed() || $verdict->root !== $path) {
+					$wrong[] = $path . ': ' . $verdict->line();
+				}
+			}
+		}
+		if ($wrong) {
+			upgrade_abort('Upgrade refused: the staged release is not what this upgrade put together',
+				htmlspecialchars(implode('; ', array_slice($wrong, 0, 10))) . '. Nothing has been deployed.');
+		}
+		upgrade_echo('✓ The staged release is as it was signed' . ($own ? ', with ' . $own . ' folder(s) of this site\'s own' : '') . '<br>');
 	}
 
 	// The release of the core that waits in staging, while the themes and plugins
@@ -1348,8 +1445,7 @@
 			'It is named by the root_node setting as the site where this code is written. '
 			. 'Its upgrade source (' . htmlspecialchars((string)$settings->get_setting('upgrade_source'))
 			. ') runs an older copy of this tree, and applying it would replace new work with '
-			. 'the last release published from here. Nothing has been changed.',
-			false
+			. 'the last release published from here. Nothing has been changed.'
 		);
 	}
 
@@ -1401,17 +1497,16 @@
 	// Only the command line gets here: a browser was sent to the Updates page above.
 	if ($is_cli) {
 
-		// Abort without clearing staging: the concurrent run owns it.
+		// This run has made no staging yet, so a refusal here leaves the other run's alone.
 		$runs_as_root = function_exists('posix_geteuid') && posix_geteuid() === 0;
 		$upgrade_lock_path = upgrade_lock_path($full_site_dir, $runs_as_root);
 		$upgrade_lock_handles = acquire_upgrade_lock($full_site_dir, $runs_as_root);
 		if (is_string($upgrade_lock_handles) && strncmp($upgrade_lock_handles, 'held:', 5) === 0) {
 			upgrade_abort('Another upgrade is already running',
-				'A concurrent run holds the upgrade lock ' . htmlspecialchars(substr($upgrade_lock_handles, 5)) . '. Wait for it to finish, then retry.',
-				false);
+				'A concurrent run holds the upgrade lock ' . htmlspecialchars(substr($upgrade_lock_handles, 5)) . '. Wait for it to finish, then retry.');
 		}
 		if (is_string($upgrade_lock_handles)) {
-			upgrade_abort('The upgrade lock could not be taken', htmlspecialchars($upgrade_lock_handles), false);
+			upgrade_abort('The upgrade lock could not be taken', htmlspecialchars($upgrade_lock_handles));
 		}
 		// The install history's classes are loaded here, from the release
 		// this run starts on. The deploy below swaps the tree under this
@@ -1423,7 +1518,7 @@
 
 		// Abort if upgrade server connection failed
 		if ($upgrade_server_error) {
-			upgrade_abort('Could not reach the upgrade source', $upgrade_server_error, false);
+			upgrade_abort('Could not reach the upgrade source', $upgrade_server_error);
 		}
 
 		if($decode_response['system_version']){
@@ -1573,23 +1668,16 @@
 		// SELF-UPDATE RESUME DETECTION
 		// =====================================================
 		// The run a self-update re-execs (self_update_cli_rerun sets
-		// JOINERY_UPGRADE_RERUN=1) picks up the staging its parent has just
-		// extracted, verified and copied the deployment files from, and skips
-		// the download and extraction; it picks up from the self-update check
-		// below. Only that run. Staging that any other run finds was left by a
-		// run that stopped or was killed, possibly after it had merged the theme
-		// and plugin archives in: the core archive's listing names none of
-		// those files, so resuming there refused every later run until staging
-		// was emptied by hand. Every other run downloads into an empty staging.
-		$resuming_after_self_update = false;
-		$staged_version_file = $stage_directory . '/VERSION';
-		if (getenv('JOINERY_UPGRADE_RERUN') === '1'
-			&& file_exists($staged_version_file) && is_dir($stage_directory) && !is_dir_empty($stage_directory)) {
-			$staged_version = trim(file_get_contents($staged_version_file));
-			if ($staged_version !== '' && $staged_version === ($decode_response['system_version'] ?? '')) {
-				$resuming_after_self_update = true;
-				out_alert('info', 'Resuming upgrade after self-update', 'Staging already contains version ' . htmlspecialchars($staged_version) . '.');
-			}
+		// JOINERY_UPGRADE_RERUN=1) takes the core archive its parent has just
+		// downloaded and skips the download. Only that run, and only the
+		// archive: like every run it makes its staging new, unpacks there and
+		// checks what came out. Where the archive is gone, or the source now
+		// names another, it downloads.
+		$file_download_location = $archive_location . basename((string)$sourceFile);
+		$resuming_after_self_update = getenv('JOINERY_UPGRADE_RERUN') === '1'
+			&& is_file($file_download_location) && !is_link($file_download_location);
+		if ($resuming_after_self_update) {
+			out_alert('info', 'Resuming upgrade after self-update', 'Unpacking ' . htmlspecialchars(basename($file_download_location)) . ' again.');
 		}
 
 		// Determine which themes/plugins to download.
@@ -1633,11 +1721,6 @@
 		// Pass published names so will_upgrade reflects the package, not the live flag.
 		$all_themes_info  = get_installed_extension_info($live_directory . '/theme',   'theme', $source_published_theme_names);
 		$all_plugins_info = get_installed_extension_info($live_directory . '/plugins', 'plugin', $source_published_plugin_names);
-
-		// Where the core archive is downloaded. The re-run after a self-update
-		// skips the download and finds its parent's archive here, still in place
-		// until the purge after the deploy; a management node keeps it then.
-		$file_download_location = $archive_location . basename((string)$sourceFile);
 
 		if (!$resuming_after_self_update) {
 
@@ -1685,19 +1768,10 @@
 		// the download is opened. The purge after a deploy steps over links, so
 		// one left under an archive's name would otherwise wait for that
 		// release. A link in the directory's own place is removed, not followed.
-		$archive_dir = rtrim($archive_location, '/');
-		if (file_exists($archive_dir) || is_link($archive_dir)) {
-			exec('rm -rf -- ' . escapeshellarg($archive_dir) . ' 2>&1', $archive_clear_out, $archive_clear_exit);
-			clearstatcache();
-			if (file_exists($archive_dir) || is_link($archive_dir)) {
-				upgrade_abort('File Error', 'Cannot clear the archive directory ' . htmlspecialchars($archive_location)
-					. (!empty($archive_clear_out) ? ': ' . htmlspecialchars(implode(' | ', $archive_clear_out)) : ''), false);
-			}
+		$archive_dir_why = upgrade_make_own_dir($archive_location);
+		if ($archive_dir_why !== '') {
+			upgrade_abort('File Error', htmlspecialchars($archive_dir_why));
 		}
-		if (!@mkdir($archive_dir, 0770, true)) {
-			upgrade_abort('File Error', 'Cannot create the archive directory ' . htmlspecialchars($archive_location), false);
-		}
-		upgrade_stage_dir_match_parent($archive_location);
 
 		// Download core archive. Mode x: a file already there fails the open. PHP
 		// looks a link up before it opens, so x would make a missing file a link
@@ -1706,7 +1780,7 @@
 		if (!$new_file) {
 			upgrade_abort('File Error', 'Cannot create download file at ' . htmlspecialchars($file_download_location)
 				. (file_exists($file_download_location) || is_link($file_download_location)
-					? ': a file of that name appeared in the archive directory this run had just made. Nothing of this upgrade puts one there; find out what did.' : ''), false);
+					? ': a file of that name appeared in the archive directory this run had just made. Nothing of this upgrade puts one there; find out what did.' : ''));
 		}
 
 		$cd = curl_init();
@@ -1723,71 +1797,30 @@
 
 		if ($curl_errno !== 0 || $status["http_code"] != 200) {
 			@unlink($file_download_location);
-			upgrade_abort('Core Download Failed', htmlspecialchars($curl_error ?: 'HTTP ' . $status['http_code']), false);
+			upgrade_abort('Core Download Failed', htmlspecialchars($curl_error ?: 'HTTP ' . $status['http_code']));
 		}
 
 		$core_size_mb = round(filesize($file_download_location) / 1024 / 1024, 2);
 		upgrade_echo("✓ Core archive downloaded ({$core_size_mb} MB)<br>");
 
-		//CLEAR OLD STAGED FILES — bulletproof: nuke the directory entirely
-		//and recreate empty. Robust against dotfiles, restrictive perms,
-		//weird ownership, anything short of an immutable bit on the parent.
+		} // end if (!$resuming_after_self_update)
+
+		// STAGING, NEW FOR THIS RUN: nothing another run left is in it, and
+		// nobody but this account can put anything there.
 		if($verbose) upgrade_echo('Clearing staging area: '.$stage_location.'<br>');
-		if(file_exists($stage_location)){
-			exec('rm -rf ' . escapeshellarg($stage_location) . ' 2>&1', $clear_out, $clear_exit);
-			if (file_exists($stage_location)) {
-				echo 'Failed to clear staging location:'.$stage_location.'...aborting.<br>';
-				echo 'Permissions of '.$stage_location.': '.substr(sprintf('%o', fileperms($stage_location)), -4).'<br>';
-				if (!empty($clear_out)) {
-					echo 'rm output: ' . htmlspecialchars(implode(' | ', $clear_out)) . '<br>';
-				}
-				exit;
-			}
+		$stage_dir_why = upgrade_make_own_dir($stage_location);
+		if ($stage_dir_why !== '') {
+			upgrade_abort('Staging could not be prepared', htmlspecialchars($stage_dir_why) . '. Nothing has been deployed.');
 		}
-		if(!mkdir($stage_location, 0770, true)){
-			echo 'Failed to create staging location: '.$stage_location.'...aborting.<br>';
-			exit;
-		}
-		upgrade_stage_dir_match_parent($stage_location);
+		upgrade_claim_staging($stage_location);
 		if($verbose) upgrade_echo('Staging area cleared<br>');
 
-		// EXTRACT THE ARCHIVE (supports both tar.gz and legacy zip)
-		$file_ext = pathinfo($file_download_location, PATHINFO_EXTENSION);
-		$is_tar_gz = (strpos(basename($file_download_location), '.tar.gz') !== false);
-
-		if ($is_tar_gz) {
-			// Extract tar.gz archive
-			if($verbose) upgrade_echo('Extracting tar.gz archive...<br>');
-			$tar_cmd = sprintf(
-				'tar -xzf %s -C %s 2>&1',
-				escapeshellarg($file_download_location),
-				escapeshellarg($stage_location)
-			);
-			$tar_output = [];
-			$tar_exit = 0;
-			exec($tar_cmd, $tar_output, $tar_exit);
-
-			if ($tar_exit !== 0) {
-				echo 'Unable to extract tar.gz upgrade from '.$file_download_location.' <br>';
-				echo 'Error: ' . implode('<br>', $tar_output) . '<br>';
-				exit;
-			}
-			if($verbose) upgrade_echo('Upgrade at '.$file_download_location. ' extracted to '.$stage_location.'<br>');
+		$unpack_why = DeploymentHelper::unpackArchive($file_download_location, $stage_location);
+		if ($unpack_why !== '') {
+			upgrade_abort('The release could not be unpacked',
+				htmlspecialchars($file_download_location) . ': ' . htmlspecialchars($unpack_why) . '. Nothing has been deployed.');
 		}
-		else {
-			// Extract legacy zip archive
-			upgrade_echo('Extracting legacy zip archive...<br>');
-			$zip = new ZipArchive;
-			if ($zip->open($file_download_location)){
-			  $zip->extractTo($stage_location);
-			  $zip->close();
-			  echo 'Upgrade at '.$file_download_location. ' unzipped to '.$stage_location.'<br>';
-			}
-			else {
-			  echo 'Unable to unzip upgrade from '.$file_download_location.' <br>';
-			  exit;
-			}
-		}
+		if($verbose) upgrade_echo('Upgrade at '.$file_download_location. ' extracted to '.$stage_location.'<br>');
 
 		// =====================================================
 		// VERIFY THE CORE ARCHIVE
@@ -1820,33 +1853,17 @@
 			}
 		}
 
-		} // end if (!$resuming_after_self_update)
-
-		// The re-run after a self-update picks staging up where the previous
-		// run left it, and it could have changed in between. So it is verified
-		// again here, before the extension archives
-		// land in it and before anything is copied out of it.
-		if ($resuming_after_self_update) {
-			if (!upgrade_verifier_ready($stage_directory)) {
-				upgrade_abort('Upgrade refused: no verifier',
-					'This node has no includes/PackageSignature.php and the staged release carries none, '
-					. 'so the archive cannot be verified. Nothing has been deployed.');
-			}
-			upgrade_ensure_verify_keys($full_site_dir, $live_directory);
-			upgrade_proof_ready($stage_location, $stage_directory);
-			upgrade_verify_staged($stage_location, '', 'staged core archive');
-		}
+		// After the signature, before a byte of it is copied into live.
+		upgrade_refuse_older_core($stage_directory, $live_directory, $force_upgrade && $confirm_downgrade_cli);
 
 		// =====================================================
 		// SELF-UPDATE CHECK
 		// =====================================================
 		// Compare key deployment files between staged and live versions.
 		// If any differ, copy the new versions to live and request a re-run
-		// so the new code executes from the start. It runs on a resume too
-		// (only the download is skipped): a run that put the old files back
-		// leaves staging behind, and resuming into old deployment code is
-		// the one thing this step exists to prevent. Where the files already
-		// match it does nothing.
+		// so the new code executes from the start. It runs on the re-run too
+		// (only the download is skipped there), where the files match and it
+		// does nothing.
 		$self_update_files = [
 			'utils/upgrade.php',
 			'utils/update_database.php',
@@ -1907,9 +1924,8 @@
 				self_update_restore(true);
 				// Don't abort — proceed with old code, which is better than failing entirely
 			} else {
-				// The re-run carries JOINERY_UPGRADE_RERUN=1, and on it resume
-				// detection finds the staged VERSION matching the target and skips
-				// the download.
+				// The re-run carries JOINERY_UPGRADE_RERUN=1, and with it unpacks
+				// the archive this run downloaded.
 
 				// Only the command line gets here (a browser was sent to the Updates
 				// page above), and nobody is present to click Continue, so the run
@@ -2029,6 +2045,7 @@
 		// =====================================================
 		// DOWNLOAD INDIVIDUAL THEMES AND PLUGINS (new method only)
 		// =====================================================
+		$taken = array('theme' => array(), 'plugin' => array());
 		if (!empty($themes_to_download) || !empty($plugins_to_download)) {
 			out_step('Downloading Individual Themes and Plugins');
 
@@ -2041,8 +2058,9 @@
 
 			$skipped_items = [];
 			$core_version = upgrade_staged_core_version($staged_version_aside);
-			$downloaded_count  = download_extension_set($themes_to_download,  $theme_url_by_name,  'theme',  'theme',   $stage_directory, $core_version, $skipped_items);
-			$downloaded_count += download_extension_set($plugins_to_download, $plugin_url_by_name, 'plugin', 'plugins', $stage_directory, $core_version, $skipped_items);
+			$taken['theme']  = download_extension_set($themes_to_download,  $theme_url_by_name,  'theme',  'theme',   $stage_directory, $core_version, $skipped_items);
+			$taken['plugin'] = download_extension_set($plugins_to_download, $plugin_url_by_name, 'plugin', 'plugins', $stage_directory, $core_version, $skipped_items);
+			$downloaded_count = count($taken['theme']) + count($taken['plugin']);
 
 			upgrade_echo("✓ Downloaded {$downloaded_count} theme/plugin archives<br>");
 
@@ -2146,11 +2164,13 @@
 		// - Themes/plugins the archive publishes as preserved (incoming receives_upgrades=false) are copied
 		// - Everything else is left alone (will be updated from staging)
 		// See DeploymentHelper::preserveReason().
+		$kept_in_staging = array();
 		$result = DeploymentHelper::copyPreservedToStaging($live_directory, $stage_directory, $verbose);
 		if ($result['success']) {
 			echo "✓ Themes: {$result['themes_copied']} preserved, {$result['themes_skipped']} will update from staging<br>";
 			echo "✓ Plugins: {$result['plugins_copied']} preserved, {$result['plugins_skipped']} will update from staging<br>";
 			$compat_kept = (array)($result['plugins_kept'] ?? array());
+			$kept_in_staging = (array)($result['kept'] ?? array());
 			// A plugin kept as it was from before releases were logged carries no
 			// release statement, so on a node that installs only logged releases
 			// the converger will not run its host installer (release_transparency
@@ -2263,9 +2283,12 @@
 			$pf = PackageFixPublisher::serveReceived(rtrim($stage_location, '/') . '/' . PackageFixPublisher::SOURCE_SUBDIR,
 				$full_site_dir . '/' . PackageFixPublisher::STATIC_SUBDIR, function ($m) use ($verbose) { if ($verbose) { echo htmlspecialchars($m) . '<br>'; } });
 			if ($pf['status'] === PackageFixPublisher::STATUS_FAILED) {
-				upgrade_abort('Package fixes could not be served', htmlspecialchars($pf['message']) . '. Nothing was deployed; upgrade again once upstream serves them.', true);
+				upgrade_abort('Package fixes could not be served', htmlspecialchars($pf['message']) . '. Nothing was deployed; upgrade again once upstream serves them.');
 			}
 		}
+
+		// The last look before the site's code changes.
+		upgrade_verify_whole_stage($stage_location, $taken, $kept_in_staging);
 
 		// ============================================
 		// DEPLOYMENT
@@ -2276,7 +2299,7 @@
 		if($verbose) echo 'Clearing backup area: '.$backup_directory.'<br>';
 			if (!is_dir($backup_directory)) {
 				if (!mkdir($backup_directory, 0770, true)) {
-					upgrade_abort('Could not create backup directory', htmlspecialchars($backup_directory), false);
+					upgrade_abort('Could not create backup directory', htmlspecialchars($backup_directory));
 				}
 				if($verbose) echo 'Backup area created<br>';
 			} else {
@@ -2375,9 +2398,9 @@
 				}
 				if ($swap['step'] === 'deploy') {
 					upgrade_abort('Deployment Failed', 'Could not move staged files to live. Error: ' . $swap_error . '. '
-						. ($swap['restored'] ? 'The previous release is back in place.' : 'Putting the previous release back FAILED: check the site.'), false);
+						. ($swap['restored'] ? 'The previous release is back in place.' : 'Putting the previous release back FAILED: check the site.'));
 				}
-				upgrade_abort('Backup Failed', 'Could not move live files to backup. Error: ' . $swap_error, false);
+				upgrade_abort('Backup Failed', 'Could not move live files to backup. Error: ' . $swap_error);
 			}
 
 			// Both the site-root sync below and fix_permissions.sh after it write
@@ -2526,20 +2549,12 @@
 				exit(1);
 			}
 
-		//CLEAR OLD STAGED FILES — same bulletproof rm -rf + recreate as
-		//the pre-deploy clear above. Non-fatal here (deploy already succeeded).
-		if($verbose) echo 'Clearing staging area: '.$stage_location.'...<br>';
-			if(file_exists($stage_location)){
-				exec('rm -rf ' . escapeshellarg($stage_location) . ' 2>&1');
-				if (file_exists($stage_location)) {
-					out_alert('warning', 'Failed to clear staging location: ' . htmlspecialchars($stage_location),
-						'Permissions: ' . substr(sprintf('%o', fileperms($stage_location)), -4) . '<br>'
-						. 'Continuing with upgrade — staging cleanup can be done manually later.');
-				} else {
-					@mkdir($stage_location, 0770, true);
-					upgrade_stage_dir_match_parent($stage_location);
-					if($verbose) echo 'Staging area cleared<br>';
-				}
+			// The release is live: staging goes now, before the steps below need
+			// the room. Not fatal here, since the deploy has succeeded.
+			if($verbose) echo 'Clearing staging area: '.$stage_location.'...<br>';
+			if (!upgrade_clear_staging()) {
+				out_alert('warning', 'The staging folder is still there: ' . htmlspecialchars($stage_location),
+					'The upgrade goes on, and the next one removes it first.');
 			}
 
 			// A management node keeps the core archive it just applied, signed as
@@ -3513,8 +3528,9 @@
 
 	/**
 	 * Download a set of extension archives into the stage directory.
-	 * Returns the count successfully downloaded; appends per-item failures
-	 * to $skipped_items by reference.
+	 * Each archive gives the one folder asked for, verified, or nothing
+	 * (DeploymentHelper::downloadPackage()). Returns the names taken; appends
+	 * per-item failures to $skipped_items by reference.
 	 *
 	 * @param string[]    $names           extension names to download
 	 * @param array       $url_lookup      name => archive URL (from source's published_* manifest)
@@ -3526,8 +3542,8 @@
 	 */
 	function download_extension_set($names, $url_lookup, $type, $target_subdir, $stage_directory, $core_version, &$skipped_items) {
 		$type_label = ucfirst($type);
-		$count = 0;
-		foreach ($names as $name) {
+		$taken = array();
+		foreach (array_unique($names) as $name) {
 			$url = $url_lookup[$name] ?? null;
 			if (!$url) {
 				$skipped_items[] = "{$type_label}: {$name} — no URL in source manifest";
@@ -3535,21 +3551,23 @@
 			}
 			upgrade_echo("Downloading {$type}: {$name}...");
 			flush();
-			$result = DeploymentHelper::downloadAndExtract($url, $stage_directory . '/' . $target_subdir . '/', $name);
+			// Looked at in the folder it was unpacked in, not yet trusted: the
+			// archive's own signed listing has to describe exactly this directory.
+			$result = DeploymentHelper::downloadPackage($url, $stage_directory . '/' . $target_subdir, $name, dirname($stage_directory),
+				function ($dir) use ($target_subdir, $type, $name, $core_version) {
+					upgrade_verify_staged($dir, 'public_html/' . $target_subdir . '/' . $name, $type . ' ' . $name);
+					upgrade_refuse_newer_than_core($dir, $core_version, $type . ' ' . $name);
+					return '';
+				});
 			if ($result['success']) {
-				// Extracted into staging; not yet trusted. The archive's own
-				// signed listing has to describe exactly this directory.
-				upgrade_verify_staged($stage_directory . '/' . $target_subdir . '/' . $name,
-					'public_html/' . $target_subdir . '/' . $name, $type . ' ' . $name);
-				upgrade_refuse_newer_than_core($stage_directory . '/' . $target_subdir . '/' . $name, $core_version, $type . ' ' . $name);
 				upgrade_echo(" ✓<br>");
-				$count++;
+				$taken[] = $name;
 			} else {
 				upgrade_echo(" ⚠ skipped (" . htmlspecialchars($result['error']) . ")<br>");
 				$skipped_items[] = "{$type_label}: {$name} — " . $result['error'];
 			}
 		}
-		return $count;
+		return $taken;
 	}
 
 	/**
@@ -3621,10 +3639,5 @@
 			echo '</table>';
 		}
 	}
-
-	// download_and_extract moved to DeploymentHelper::downloadAndExtract so
-	// install_bundle.php can fetch a fresh site's default plugins through the
-	// same code. This file cannot be included to borrow a function from it --
-	// requiring it runs an upgrade.
 
 ?>

@@ -23,6 +23,7 @@
  *
  * Run: php tests/security/parser_surfaces_test.php
  *
+ * @version 1.10 - upgrade.php opens no ZIP archive: off the list
  * @version 1.9 - the page views of staff-written content are listed where joinery_pages serves them
  * @version 1.8 - PDFs: the library's document classes only in PdfComposer, its signing classes only in PdfSeal,
  *   qpdf only from PdfWriter (specs/pdf_writer.md C4)
@@ -61,7 +62,6 @@ $allowed = array(
 	'includes/RouteHelper.php'                           => 'getMimeType() on the site\'s own theme and plugin assets only: a public upload is typed by its stored name (uploadedFileHeaders(), checked below)',
 	'includes/ImageDecoder.php'                          => 'ImageCutter\'s engine: called only from ImageCutter::sandboxParse(), inside the subprocess (checked below)',
 	'includes/AbstractExtensionManager.php'              => 'a theme or plugin package the owner installed or we signed (S9)',
-	'utils/upgrade.php'                                  => 'our own signed release archive',
 	'includes/ReleaseVerifier.php'                       => 'utils/verify_release.php only, a CLI never in a request: the agent binaries of a release it is checking against that release\'s statement',
 	'plugins/server_manager/includes/publish_upgrade.php' => 'the archive we are building',
 	'data/server_rollouts_class.php'                     => 'copyAgentKit() packs our own release\'s agent_dist into the archive we are building; it never opens one',

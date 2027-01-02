@@ -18,6 +18,7 @@
 # the admin password is fetched once and handed to the installer through its
 # environment, and the root keys it may install are public keys.
 #
+# Version: 1.4 - the release is unpacked as root's own files, whatever owners and modes the archive names
 # Version: 1.3 - a release download that goes silent is started again
 # Version: 1.2
 set -euo pipefail
@@ -152,7 +153,7 @@ echo "${RELEASE_SHA256}  ${BOOT}/release.tar.gz" | sha256sum -c --quiet - \
 # setup_ssl.sh from here until the host agent's bundle lands.
 rm -rf "${INSTALL_DIR:?}"
 mkdir -p "${INSTALL_DIR}"
-tar xzf "${BOOT}/release.tar.gz" -C "${INSTALL_DIR}"
+tar xzf "${BOOT}/release.tar.gz" -C "${INSTALL_DIR}" --no-same-owner --no-same-permissions --no-overwrite-dir
 rm -f "${BOOT}/release.tar.gz"
 TOOLS="${INSTALL_DIR}/maintenance_scripts/install_tools"
 [[ -f "${TOOLS}/install.sh" ]] || { say "ERROR: the release carries no install.sh"; exit 1; }

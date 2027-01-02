@@ -49,6 +49,8 @@
  * from its fix servers, checks it with utils/verify_package.php, and takes it
  * when it is signed and its serial is at least the last one it took.
  *
+ * @version 1.6 - a set stands only on a release whose keys are the ones root recorded for this site (standsOn()),
+ *                asked before a serial is spent or the log written to
  * @version 1.5 - a set is put together, signed and checked in a folder of root's own and served as the web user; what
  *                is served now is believed only when it is one we issued (served()), since the web user can change it;
  *                the record of what was issued carries the withdrawals and the last set for every machine
@@ -407,6 +409,10 @@ class PackageFixChannel {
 				throw new Exception($version . ' is longer than the ledger holds (rle_version, 40)');
 			}
 
+			// Before the serial is spent and the log is asked: the runner tries a
+			// refused set again every ten minutes.
+			$previous = isset($opts['log']) ? array() : self::standsOn($full_site_dir);
+
 			// The serial is spent before its statement is logged, in the record
 			// file and not the database: if the log takes the statement and the
 			// ledger then cannot record it, nothing else remembers the number,
@@ -420,7 +426,7 @@ class PackageFixChannel {
 			if (isset($opts['log'])) {
 				$statement = (string)call_user_func($opts['log'], array('version' => $version, 'subject' => $subject));
 			} else {
-				$statement = self::logStatement($full_site_dir, $version, $subject);
+				$statement = self::logStatement($full_site_dir, $version, $subject, $previous);
 			}
 			try {
 				if (isset($opts['record'])) {
@@ -466,12 +472,32 @@ class PackageFixChannel {
 		}
 	}
 
-	/** Sign and log one channel statement; the RELEASE_STATEMENT bytes. */
-	private static function logStatement(string $full_site_dir, string $version, string $subject): string {
-		$previous = ReleaseStatementPublisher::previous();
+	/**
+	 * The logged release a set's statement repeats the keys, the commits and
+	 * the core of: the newest one from here, and only while its keys are the
+	 * ones root recorded for this site. A set never changes the keys machines
+	 * trust; a release does, and its publish, as root, records them here.
+	 */
+	private static function standsOn(string $full_site_dir): array {
+		$previous = ReleaseStatementPublisher::previous($full_site_dir);
 		if ($previous === null) {
 			throw new Exception('no release has been logged from here, so a channel statement has nothing to stand on');
 		}
+		$trust = ReleaseStatementPublisher::recordedTrust($full_site_dir);
+		if ($trust === null) {
+			throw new Exception('root has recorded no trusted keys for this site (' . PackageSignature::TRUST_FILE
+				. '), so the newest release\'s cannot be checked. Publish a release once as root, which records them');
+		}
+		if (!ReleaseStatementPublisher::sameTrust(ReleaseStatementPublisher::trustOf(ReleaseStatementPublisher::payloadOf($previous)), $trust)) {
+			throw new Exception('the keys the newest logged release installs are not the ones root recorded for this site ('
+				. PackageSignature::TRUST_FILE . '). If that release changed the keys, publish once more as root, which records them; '
+				. 'if none did, somebody changed the release rows in the database');
+		}
+		return $previous;
+	}
+
+	/** Sign and log one channel statement, over the release $previous (standsOn()); the RELEASE_STATEMENT bytes. */
+	private static function logStatement(string $full_site_dir, string $version, string $subject, array $previous): string {
 		$prev = ReleaseStatementPublisher::payloadOf($previous);
 		if (!isset($prev['artifacts']['core'])) {
 			throw new Exception('the newest logged release records no core manifest');

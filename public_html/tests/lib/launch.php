@@ -10,6 +10,7 @@
  * Loaded by tests/run.php, which loads the harness, the coverage map and the
  * gate first and sets $tier_arg.
  *
+ * @version 1.3 - only a suite in core's tests/ stays root under a root runner
  * @version 1.2 - a suite's database session does not wait for the disk at each commit
  * @version 1.1 - what a suite's pages ran joins its result (private_web.php)
  * @version 1.0
@@ -74,12 +75,14 @@ function runner_is_root() {
  * A root runner (the deploy tier inside an upgrade or a publish) starts a
  * suite as the web user, with none of root's environment: a suite loads the
  * site, every active plugin's start-up file with it, and root runs no plugin
- * code. The one exception is a suite that declares `needs: [root]`. Where the
- * switch cannot be made the suite is not run as root: its command becomes one
- * that says why and fails.
+ * code. The one exception is a suite of core's own, in tests/, that declares
+ * `needs: [root]`; a plugin's never stays root. Where the switch cannot be made
+ * the suite is not run as root: its command becomes one that says why and
+ * fails.
  */
 function runner_suite_command($d, $root, $command) {
-	if (!runner_is_root() || in_array('root', $d['meta']['needs'] ?? array(), true)) {
+	$core = strpos($d['path'], rtrim($root, '/') . '/tests/') === 0;
+	if (!runner_is_root() || ($core && in_array('root', $d['meta']['needs'] ?? array(), true))) {
 		return 'exec ' . $command;
 	}
 	$as = DeploymentHelper::asWebUser($command, $root);

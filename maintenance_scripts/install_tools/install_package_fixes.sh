@@ -4,6 +4,8 @@
 # names, and gives each back to Ubuntu once Ubuntu's own build carries the same
 # fixes (specs/package_fixes_ahead_of_ubuntu.md WP3).
 #
+# Version: 1.15 - what this box serves itself (static_files/fixes, the web user's folder) is read once, into
+#                root's own folder, and the copy is what is checked and used; a size and a time limit on that read
 # Version: 1.14 - the site's settings are read through _site_db.sh, as the site's own database user
 # Version: 1.13 - a yes or no is asked with nothing piped into grep -q: under pipefail that now and then read as no
 # Version: 1.12 - a tree whose site holds no release keys yet (install.sh server before any site) asks the agent
@@ -287,6 +289,14 @@ fix_servers() {  # [SERVER]
     printf '%s\n' "$upgrade" "$plane" "${fallback%/}" | awk 'NF && !seen[$0]++'
 }
 
+# Copy FILE of this box's own static_files/fixes to TO, at most BYTES of it.
+# The folder is the web user's, so nothing there is read a second time: what is
+# checked and used is this copy. A name that gives no end, or no answer, costs
+# a minute and BYTES of disk, and the copy then fails its check.
+copy_served() {  # FILE TO BYTES
+    [[ -f "$LOCAL_STATIC/$1" ]] && timeout 60 head -c "$3" -- "$LOCAL_STATIC/$1" > "$2" 2>/dev/null
+}
+
 # Fetch, check and unpack one archive into its directory. Echoes nothing;
 # exits non-zero with a reason on stderr.
 place_fix() {  # SOURCE VERSION ARCHIVE SHA [SERVER]
@@ -297,10 +307,12 @@ place_fix() {  # SOURCE VERSION ARCHIVE SHA [SERVER]
     fi
     mkdir -p "${TROOT}/var/tmp"
     dl="$(mktemp -d "${TROOT}/var/tmp/package-fix-fetch.XXXXXX")"
-    if [[ -f "$LOCAL_STATIC/$archive" ]] && [[ "$(sha256sum "$LOCAL_STATIC/$archive" | awk '{print $1}')" == "$sha" ]]; then
-        cp "$LOCAL_STATIC/$archive" "$dl/$archive"
+    # 256 MB: four times the largest fix.
+    if copy_served "$archive" "$dl/$archive" 268435456 \
+            && [[ "$(sha256sum "$dl/$archive" | awk '{print $1}')" == "$sha" ]]; then
         got=local
     else
+        rm -f "$dl/$archive"
         while IFS= read -r server; do
             if curl -sfL --max-time 900 -o "$dl/$archive" "${server%/}/static_files/fixes/${archive}" \
                     && [[ "$(sha256sum "$dl/$archive" | awk '{print $1}')" == "$sha" ]]; then
@@ -435,7 +447,7 @@ channel_sources() {  # [SERVER]
         # The publisher that names test sites (testsites= in the CHANNEL it
         # signed) is not one of them: its own machine takes the set every
         # machine has, and none while that has not been served.
-        issuer) if [[ -f "$LOCAL_STATIC/channel/CHANNEL" ]] && grep -Eq '^testsites=[^[:space:]]+$' "$LOCAL_STATIC/channel/CHANNEL"; then
+        issuer) if [[ -f "$LOCAL_STATIC/channel/CHANNEL" ]] && grep -Eq '^testsites=[^[:space:]]+$' < <(timeout 60 head -c 1048576 -- "$LOCAL_STATIC/channel/CHANNEL"); then
                     [[ -f "$LOCAL_STATIC/channel-wide/CHANNEL" ]] && echo local-wide
                 elif [[ -f "$LOCAL_STATIC/channel/CHANNEL" ]]; then
                     echo local
@@ -464,10 +476,11 @@ tree_release() {
 # a machine that never took one).
 # Fetch one channel file from SRC into TMP. 0 when it arrived.
 fetch_channel_file() {  # SRC TMP FILE
+    # 1 MB: the largest channel file is some tens of KB.
     if [[ "$1" == local ]]; then
-        cp "$LOCAL_STATIC/channel/$3" "$2/$3" 2>/dev/null
+        copy_served "channel/$3" "$2/$3" 1048576
     elif [[ "$1" == local-wide ]]; then
-        cp "$LOCAL_STATIC/channel-wide/$3" "$2/$3" 2>/dev/null
+        copy_served "channel-wide/$3" "$2/$3" 1048576
     else
         curl -sfL --max-time 120 -o "$2/$3" "${1%/}/static_files/fixes/channel/${3}" < /dev/null
     fi

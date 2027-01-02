@@ -14,6 +14,8 @@
  *
  * Run: php tests/run.php --only=plugins/server_manager/tests/package_fix_auto_test.php
  *
+ * @version 1.12 - withdrawing a build goes back to the one before it, its line and its recipe
+ * @version 1.11 - only entries of the watch that name a package of ours and a CVE are worked on
  * @version 1.10 - named test sites: who holds the soak, who is left out, and the set issued again when the names change
  * @version 1.9 - the soak leaves out a machine that passes the fixes on (channel_role mirror)
  * @version 1.8 - a fix already in the release Ubuntu's build is on is in_ubuntu: no build, email, person or incident line,
@@ -825,5 +827,212 @@ $person = $rolled;
 $person['automatic'] = array();
 $r = PackageFixAuto::run($opts(array('now' => $now, 'state' => $person, 'watch_state' => $caught, 'tree_lines' => array('php8.5' => $built), 'build' => $no_build)));
 check($issued === array() && !isset($r['state']['retired']['php8.5']), 'a person\'s recipe is never retired by the run', $r['message']);
+
+section('Only entries that name a package of ours and a CVE are worked on');
+
+$list_dir = function (string $dir) {
+	$out = array();
+	$it = new RecursiveIteratorIterator(new RecursiveDirectoryIterator($dir, FilesystemIterator::SKIP_DOTS), RecursiveIteratorIterator::SELF_FIRST);
+	foreach ($it as $f) { $out[] = substr($f->getPathname(), strlen($dir) + 1) . ($f->isFile() ? '=' . file_get_contents($f->getPathname()) : ''); }
+	sort($out);
+	return $out;
+};
+$base = harness_scratch_dir('pfa_names');
+$autod = $base . '/auto';
+@mkdir($autod . '/php8.5/patches', 0755, true);
+file_put_contents($autod . '/php8.5/RECIPE', "revision=1\n");
+$entry = $watch['sources']['php8.5']['unfixed']['CVE-2026-115560'];
+$with = function (array $extra) use ($watch) {
+	$w = $watch;
+	foreach ($extra as $source => $unfixed) {
+		$w['sources'][$source] = array('checked_at' => $w['checked_at'], 'error' => '', 'driver' => '', 'unfixed' => $unfixed + ($w['sources'][$source]['unfixed'] ?? array()));
+	}
+	return $w;
+};
+foreach (array(
+	'a name that is no package name' => array(array('php8.5/patches' => array('CVE-2026-1001' => $entry)), 1),
+	'a name with a line break after it' => array(array("php8.5\n" => array('CVE-2026-1001' => $entry)), 1),
+	'a number that is no CVE' => array(array('php8.5' => array('CVE-2026-1' => $entry)), 1),
+	'a package name we do not watch' => array(array('weird-package' => array('CVE-2026-1001' => $entry)), 0),
+) as $what => list($extra, $told)) {
+	$sent = array(); $issued = array(); $channel = array(); $nodes = array(); $writes = array();
+	// The standing recipe's own copy aside.
+	$folders = function () use ($list_dir, $base) { return array_values(preg_grep('~^auto/\\.kept(/php8\\.5(/unnamed(/|$)|$)|$)~', $list_dir($base), PREG_GREP_INVERT)); };
+	$before = $folders();
+	$r = PackageFixAuto::run($opts(array('now' => $now, 'state' => array(), 'auto_dir' => $autod, 'watch_state' => $with($extra))));
+	check(count($writes) === 1 && $writes[0][0] === 'php8.5' && array_keys($writes[0][1]) === array('CVE-2026-115560')
+		&& array_keys($r['state']['attempts']) === array('php8.5 CVE-2026-115560'),
+		$what . ': nothing is written for it, and the honest entry beside it is built', json_encode(array($writes, $r['message'])));
+	check($folders() === $before, '  the recipe folders are as they were', json_encode(array_diff($folders(), $before)));
+	check(strpos($r['message'], 'passed over 1 entry of the watch\'s list') !== false, '  the run says it passed one over', $r['message']);
+	check((int)($r['state']['malformed']['count'] ?? 0) === $told && (IncidentSourceFixListMalformed::from_state($r['state']) !== null) === ($told > 0),
+		$told ? '  the watch never writes such an entry: an incident' : '  a name the watch may have held an hour ago: no incident', json_encode($r['state']['malformed'] ?? null));
+}
+$sent = array(); $issued = array(); $channel = array(); $writes = array();
+$seen = array('malformed' => array('count' => 1, 'at' => $now));
+$r = PackageFixAuto::run($opts(array('now' => $now + 3600, 'state' => $seen)));
+check(isset($r['state']['malformed']), 'gone from the list: still told for a day');
+$r = PackageFixAuto::run($opts(array('now' => $now + 86400 + 60, 'state' => $r['state'])));
+check(!isset($r['state']['malformed']) && IncidentSourceFixListMalformed::from_state($r['state']) === null, 'and then it clears');
+// A name the watch's own list lacks counts when the release's fixes, or the runner's own record, hold it.
+$named = $with(array('imagemagick' => array('CVE-2026-1001' => $entry)));
+foreach (array('the release\'s fixes' => array('tree_lines' => array('imagemagick' => array('source' => 'imagemagick') + $line('1-1+joinery1')), 'state' => array()),
+	'the runner\'s record' => array('state' => array('automatic' => array('imagemagick' => array('source' => 'imagemagick') + $line('1-1+joinery1'))))) as $who => $o) {
+	$issued = array(); $channel = array(); $writes = array();
+	PackageFixAuto::run($opts($o + array('now' => $now, 'watch_state' => $named)));
+	check(in_array('imagemagick', array_column($writes, 0), true), 'a package named by ' . $who . ' is worked on', json_encode(array_column($writes, 0)));
+}
+// The copy of the standing recipe never goes through a link.
+$away = $base . '/away';
+@mkdir($away);
+harness_remove_tree($autod . '/.kept');
+@mkdir($autod . '/.kept/php8.5', 0755, true);
+symlink($away, $autod . '/.kept/php8.5/unnamed');
+$issued = array(); $channel = array(); $writes = array();
+$r = PackageFixAuto::run($opts(array('now' => $now, 'state' => array(), 'auto_dir' => $autod)));
+check($list_dir($away) === array() && $writes === array() && $r['status'] === 'error' && strpos($r['message'], 'something is there already') !== false,
+	'a link where the recipe\'s copy goes: the run stops and says so, nothing is written through it', $r['message']);
+@unlink($autod . '/.kept/php8.5/unnamed');
+
+section('Withdrawing a build goes back to the one before it, its line and its recipe');
+
+$A = 'CVE-2026-115560';
+$B = 'CVE-2026-115561';
+$C = 'CVE-2026-115562';
+$fix = function (int $rev, string $cves) use ($line) { return array('cves' => $cves) + $line('8.5.4-0ubuntu1.6+joinery' . $rev); };
+$a1 = $fix(1, $A);
+$b2 = $fix(2, "$A $B");
+$c3 = $fix(3, "$A $B $C");
+// What the watch asks for, and what it counts as carried by the set served.
+$asks = function (array $open, array $carried) use ($watch, $entry) {
+	$w = $watch;
+	$w['sources']['php8.5']['unfixed'] = array_fill_keys($open, $entry);
+	$w['recipes'] = $carried ? array('php8.5' => array('version' => 'x', 'ubuntu_base' => '8.5.4-0ubuntu1.6',
+		'cves' => array_fill_keys($carried, array('status' => 'needed', 'version' => '')))) : array();
+	return $w;
+};
+$root = harness_scratch_dir('pfa_back');
+// A writer and a build that leave what the real ones do: a recipe folder named for its build, and that build's line.
+$recipe_of = function (array $l) { return "ubuntu_source=php8.5 {$l['ubuntu_base']}\nrevision=" . substr(strrchr($l['version'], '+'), 8) . "\ncves={$l['cves']}\n"; };
+$stands = function (string $dir) { return PackageFixRecipeWriter::versionIn($dir . '/php8.5'); };
+$making = function (array $l, string $dir, $fails = false) use ($recipe_of, &$started_from, $stands) {
+	return array('write' => function () use ($l, $dir, $recipe_of, &$started_from, $stands) {
+		$started_from = $stands($dir);
+		@mkdir($dir . '/php8.5/patches', 0755, true);
+		file_put_contents($dir . '/php8.5/RECIPE', $recipe_of($l));
+		return array('status' => 'written', 'dir' => $dir . '/php8.5', 'failed' => array());
+	}, 'build' => function () use ($l, $fails) { if ($fails) { throw new Exception('tests failed'); } return $l; });
+};
+$v = function ($l) { return array_column($l, 'version'); };
+// Fix A on every server, its recipe where the runner keeps it.
+$world = function (string $name) use ($root, $recipe_of, $a1, $A, $now, &$issued, &$channel, &$sent, &$nodes, &$failing) {
+	$dir = $root . '/' . $name;
+	@mkdir($dir . '/php8.5/patches', 0755, true);
+	file_put_contents($dir . '/php8.5/RECIPE', $recipe_of($a1));
+	$issued = array(); $sent = array(); $nodes = array(); $failing = array();
+	$channel = array('serial' => 1, 'set' => PackageFixChannel::setHash(array('php8.5' => $a1), array()), 'wide' => true);
+	return array($dir, array('automatic' => array('php8.5' => $a1), 'wide_lines' => array('php8.5' => $a1), 'wide_withdrawn' => array(), 'withdrawn' => array(),
+		'attempts' => array('php8.5 ' . $A => array('status' => 'built', 'at' => $now)), 'notified' => array('found php8.5 ' . $A => $now)));
+};
+$go = function (array $st, int $at, string $dir, array $w, array $extra = array()) use ($opts, $now) {
+	return PackageFixAuto::run($opts($extra + array('now' => $now + $at, 'clock' => function () use ($now, $at) { return $now + $at; }, 'state' => $st, 'auto_dir' => $dir,
+		'watch_state' => $w, 'write' => function () { throw new Exception('nothing is to be written here'); })));
+};
+$open = $asks(array($A, $B), array($A));
+$all = $asks(array($A, $B), array($A, $B));
+
+list($dir, $st) = $world('trial');
+$r = $go($st, 0, $dir, $open, $making($b2, $dir));
+check($v(end($issued)['lines']) === array($b2['version']) && end($issued)['wide'] === false && $started_from === $a1['version'],
+	'the second fix is made from the first one\'s recipe and goes to the test machines first', $r['message']);
+$nodes = array($holder(7, 'wd5', $b2['version'], $now + 3600));
+$failing = array(7);
+$r = $go($r['state'], 3600, $dir, $all);
+$failing = array();
+$r = $go($r['state'], 4200, $dir, $all);
+$r = $go($r['state'], 4800, $dir, $all);
+check(count($issued) === 2 && $issued[1]['wide'] === true && $v($issued[1]['lines']) === array($a1['version']) && $issued[1]['withdrawn'] === array('php8.5' => array($b2['version'])),
+	'it fails its trial: one list for every machine, with the first fix and without the second', json_encode(array_map(function ($i) use ($v) { return array($v($i['lines']), $i['wide']); }, $issued)));
+$g = IncidentSourceFixAheadOfUbuntu::runner_groups(array(array('source' => 'php8.5', 'cve' => $B)), $r['state']['attempts'], $r['state']);
+check($g['pulled'] === array('PHP 8.5' => array($B)) && $g['built'] === array(), 'the second hole is counted as pulled back, not as on its way', json_encode($g));
+// Another hole in the same package: made from the first fix's recipe.
+$third = $asks(array($A, $B, $C), array($A, $B));
+$r = $go($r['state'], 9000, $dir, $third, $making($fix(3, "$A $C"), $dir, true));
+check($started_from === $a1['version'] && $stands($dir) === $a1['version'],
+	'the next recipe starts from the build on offer, not from the withdrawn one; its own build failing puts that one back', json_encode(array($started_from, $stands($dir))));
+
+// A build the machine ended leaves a recipe no build came of: the kept one stays the first fix's.
+list($dir, $st) = $world('ended');
+$left = $dir . '_left';
+$m = $making($b2, $dir);
+$go($st, 0, $dir, $open, array('write' => $m['write'], 'build' => function () use ($dir, $left) {
+	exec('cp -a ' . escapeshellarg($dir) . ' ' . escapeshellarg($left));   // the folders as they stand when the machine ends it
+	throw new Exception('ended');
+}));
+check($stands($left) === $b2['version'], 'fixture: the second fix\'s recipe stands, not built');
+$go($st, 600, $left, $open, $making($fix(3, "$A $B"), $left, true));
+check($stands($left) === $a1['version'], 'a recipe no build came of never takes the place of the kept one', $stands($left));
+
+list($dir, $st) = $world('asked');
+$r = $go($st, 0, $dir, $open, $making($b2, $dir));
+$r = $go($r['state'], 600, $dir, $all, array('withdraw_requests' => array('php8.5' => $b2['version'])));
+check(count($issued) === 2 && $issued[1]['wide'] === true && $v($issued[1]['lines']) === array($a1['version']), 'withdrawn by a person in its trial: the same', $r['message']);
+// Try again: the next number, and on the test machines first.
+$r = $go($r['state'], 1200, $dir, $open, array('retry_requests' => array('php8.5' => $b2['version'])) + $making($fix(3, "$A $B"), $dir));
+check($started_from === $a1['version'] && end($issued)['wide'] === false && $v(end($issued)['lines']) === array('8.5.4-0ubuntu1.6+joinery3')
+	&& $v($r['state']['wide_lines']) === array($a1['version']), 'tried again: built afresh beside the first fix, which every machine keeps meanwhile', $r['message']);
+
+list($dir, $st) = $world('later');
+$r = $go($st, 0, $dir, $open, $making($b2, $dir));
+$nodes = array($holder(7, 'wd5', $b2['version'], $now + 7 * 3600));
+$r = $go($r['state'], 60, $dir, $all);
+$r = $go($r['state'], 7 * 3600, $dir, $all);
+check($v($r['state']['wide_lines']) === array($b2['version']), 'the second fix passes its trial and every machine has it', $r['message']);
+$n = count($issued);
+$r = $go($r['state'], 30 * 86400, $dir, $all, array('withdraw_requests' => array('php8.5' => $b2['version'])));
+check(count($issued) === $n + 1 && end($issued)['wide'] === true && $v(end($issued)['lines']) === array($a1['version']),
+	'withdrawn when every machine has it: the first fix is back on every list at once', $r['message']);
+$r = $go($r['state'], 30 * 86400 + 600, $dir, $third, $making($fix(3, "$A $C"), $dir));
+check($started_from === $a1['version'], 'and the next recipe starts from it', (string)$started_from);
+$r = $go($st, 0, $dir, $all, array('withdraw_requests' => array('php8.5' => $a1['version'])));
+check(end($issued)['lines'] === array() && !isset($r['state']['automatic']['php8.5']), 'nothing stood before the first fix: withdrawn, no build of ours is offered', $r['message']);
+
+// A third build takes the second one's place in the trial, and fails.
+list($dir, $st) = $world('two');
+$r = $go($st, 0, $dir, $open, $making($b2, $dir));
+$r = $go($r['state'], 600, $dir, $third, $making($c3, $dir));
+$r = $go($r['state'], 1200, $dir, $asks(array($A, $B, $C), array($A, $B, $C)), array('withdraw_requests' => array('php8.5' => $c3['version'])));
+check($v(end($issued)['lines']) === array($a1['version']), 'a third build withdrawn while the second was never on every machine: back to the first', $r['message']);
+$r = $go($r['state'], 1800, $dir, $asks(array($A, 'CVE-2026-115563'), array($A)), $making($fix(4, "$A CVE-2026-115563"), $dir));
+check($started_from === $a1['version'], '  and to its recipe, not the second one\'s', (string)$started_from);
+
+// The first fix is a person's, in the release.
+list($dir, $st) = $world('person');
+harness_remove_tree($dir . '/php8.5');
+$st['automatic'] = array();
+$mine = array('tree_lines' => array('php8.5' => $a1));
+$r = $go($st, 0, $dir, $open, $mine + $making($b2, $dir));
+$r = $go($r['state'], 600, $dir, $all, $mine + array('withdraw_requests' => array('php8.5' => $b2['version'])));
+$r = $go($r['state'], 1200, $dir, $all, $mine);
+check($v(end($issued)['lines']) === array($a1['version']) && $r['state']['automatic'] === array(), 'back to a person\'s fix: offered by the release, not held by the runner too', json_encode($r['state']['automatic']));
+$r = $go($r['state'], 86400, $dir, $asks(array(), array($A)));
+check(end($issued)['lines'] === array(), '  so it goes when the person takes it out of the release', $r['message']);
+
+// What a retired build took the place of is no build to go back to.
+list($dir, $st) = $world('old');
+$st['before'] = array('php8.5' => $fix(0, $A));
+$st['automatic'] = array(); $st['wide_lines'] = array();
+$channel['set'] = PackageFixChannel::setHash(array(), array());
+$r = $go($st, 0, $dir, $open, $making($b2, $dir));
+$nodes = array($holder(7, 'wd5', $b2['version'], $now + 7 * 3600));
+$r = $go($r['state'], 60, $dir, $all);
+$r = $go($r['state'], 7 * 3600, $dir, $all);
+$r = $go($r['state'], 8 * 3600, $dir, $all, array('withdraw_requests' => array('php8.5' => $b2['version'])));
+check(end($issued)['wide'] === true && end($issued)['lines'] === array(), 'with no build on every machine before it, none comes back', $r['message']);
+
+// A recipe a withdrawn build left behind.
+list($dir, $st) = $world('left');
+$r = $go(array('withdrawn' => array('php8.5' => array($a1['version'])), 'wide_withdrawn' => array('php8.5' => array($a1['version'])), 'wide_lines' => array()), 0, $dir, $open, $making($b2, $dir));
+check($started_from === '', 'the recipe a withdrawn build left is no start for the next one', (string)$started_from);
 
 harness_finish();

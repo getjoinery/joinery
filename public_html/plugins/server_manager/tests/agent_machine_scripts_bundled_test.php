@@ -17,7 +17,7 @@
  * Register(Primitive{...}) in the agent's primitives that says Machine: true
  * and names a ScriptPath, resolves the path, and checks it against
  * SupportBundlePublisher::declaredContents(). Read from the agent checkout
- * named by server_manager_agent_source_path, as agent_engine_rule reads it; a
+ * at AgentDistPublisher::sourcePath(), as agent_engine_rule reads it; a
  * box with no agent source skips.
  *
  * Host housekeeping runs out of the same bundle on such a machine, so every

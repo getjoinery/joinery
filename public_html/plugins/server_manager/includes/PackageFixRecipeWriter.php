@@ -25,6 +25,7 @@
  *     last automatic one; nothing is written when the recipe would come out
  *     as it already is.
  *
+ * @version 1.7 - a person's recipe whose build was withdrawn is no starting point
  * @version 1.6 - a CVE whose fix the upstream release Ubuntu's build is on already carries is 'in_ubuntu', not
  *                failed; with nothing else to carry the writer stops as in_ubuntu (no recipe is needed)
  * @version 1.5 - a CVE whose fixed release upstream has not tagged yet is 'waiting' (with that release), and
@@ -100,6 +101,8 @@ class PackageFixRecipeWriter {
 	 *                     min_revision    a revision the new one must be above (a channel's last)
 	 *                     withdrawn_revision  the highest withdrawn revision: an unchanged automatic recipe
 	 *                                     at or below it is written again, at the next revision
+	 *                     withdrawn       every withdrawn version of this source: a person's recipe of one of
+	 *                                     them is no starting point (an automatic one the runner has put aside)
 	 *                     base_upstream   default: read from ubuntu_version
 	 *                     changelog_from  used when no earlier recipe names one
 	 *                     tests only: auto_dir, fixes_dir, upstreams_file, source_dir, date,
@@ -149,7 +152,9 @@ class PackageFixRecipeWriter {
 		$auto = self::read_recipe($dir);
 		$patches = array();      // list of array(suffix, text, origin)
 		$kept_cves = array();
-		if ($person && $person['state'] === 'active' && $person['version'] === $ubuntu) {
+		// Never from a build pulled back: its patches are what was withdrawn.
+		if ($person && $person['state'] === 'active' && $person['version'] === $ubuntu
+				&& !in_array(self::built_version($person), (array)($opts['withdrawn'] ?? array()), true)) {
 			foreach ($person['patches'] as $name => $text) {
 				$patches[] = array(preg_replace('/^\d{4}-/', '', $name), $text, self::origin($text));
 			}
@@ -439,6 +444,21 @@ class PackageFixRecipeWriter {
 	}
 
 	// --- internals -------------------------------------------------------------
+
+	/** The version the recipe in $dir is built as, '' when there is none or it names none. */
+	public static function versionIn(string $dir): string {
+		$r = self::read_recipe($dir);
+		return $r === null || $r['version'] === '' || $r['revision'] < 1 ? '' : self::built_version($r);
+	}
+
+	/** As build.sh names it: on upstream's release, that release with Ubuntu's own revision and epoch. */
+	private static function built_version(array $recipe): string {
+		$base = $recipe['version'];
+		if ($recipe['upstream_release'] !== '') {
+			$base = preg_replace('/^(\d+:)?.*(-[^-]*)$/', '${1}' . addcslashes(strtok($recipe['upstream_release'], ' '), '\\$') . '${2}', $base);
+		}
+		return $base . '+joinery' . $recipe['revision'];
+	}
 
 	/** A recipe folder, read: null when it has no RECIPE. */
 	private static function read_recipe(string $dir): ?array {

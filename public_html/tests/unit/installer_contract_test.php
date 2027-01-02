@@ -755,8 +755,13 @@ check(strpos($t210, "\nLogFormat \"\\t%a %l %u %t \\\"%r\\\" %>s %O %D \\\"%{Ref
     'joinery_marked is combined with %D after the byte count, behind the writer\'s tab: the user agent stays last');
 check(preg_match_all('#logs/access\.log" joinery_marked$#m', $t210) === 3 && strpos($t210, 'access.log combined') === false,
     'every access log the template writes uses joinery_marked');
-check(preg_match_all('/<IfModule authz_host_module>\s*<Location \/fpm-status>\s*SetHandler "proxy:unix:\/run\/php\/joinery-fpm-status\.sock\|fcgi:\/\/joinery-fpm-status"\s*Require ip 127\.0\.0\.1 ::1\s*<\/Location>\s*<Location \/server-status>\s*Require ip 127\.0\.0\.1 ::1\s*<\/Location>\s*<\/IfModule>/', $t210) === 2,
-    'both status pages on the main site\'s two hosts, loopback only, and only where that can be said');
+// What they answer, in a real Apache: tests/integration/forwarded_address_gate.sh.
+$loopback_both = 'Require ip 127\.0\.0\.1 ::1\s*Require expr "%\{CONN_REMOTE_ADDR\} in \{\'127\.0\.0\.1\', \'::1\'\}"\s*';
+check(preg_match_all('/<IfModule authz_host_module>\s*<Location \/fpm-status>\s*SetHandler "proxy:unix:\/run\/php\/joinery-fpm-status\.sock\|fcgi:\/\/joinery-fpm-status"\s*'
+	. '<RequireAll>\s*' . $loopback_both . 'Require expr "%\{QUERY_STRING\} == \'json\'"\s*<\/RequireAll>\s*<\/Location>\s*'
+	. '<Location \/server-status>\s*<RequireAll>\s*' . $loopback_both . '<\/RequireAll>\s*<\/Location>\s*<\/IfModule>/', $t210) === 2,
+    'both status pages on the main site\'s two hosts, loopback only by the connection and by the visitor, and only where that can be said');
+check(substr_count($t210, "\nExtendedStatus Off\n") === 1, 'and Apache keeps nothing of the requests it counts');
 // Require local also lets in the server's own public address, where the site's
 // own fetches (the AI chat's web tool) come from.
 check(preg_match('/^\s*Require local/m', $t210) === 0, 'and no page is held by Require local');
@@ -791,6 +796,7 @@ check(is_file($history_dir . '/default_virtualhost-2.13.conf'), 'vhost_history c
 check(is_file($history_dir . '/default_virtualhost-2.14.conf'), 'vhost_history carries 2.14');
 check(is_file($history_dir . '/default_virtualhost-2.15.conf'), 'vhost_history carries 2.15');
 check(is_file($history_dir . '/default_virtualhost-2.16.conf'), 'vhost_history carries 2.16');
+check(is_file($history_dir . '/default_virtualhost-2.17.conf'), 'vhost_history carries 2.17');
 $oe = (string)file_get_contents(getenv('OFFICE_EDITOR_INSTALLER') ?: PathHelper::getIncludePath('plugins/office_editor/provisioning/install_office_editor.sh'));
 check(strpos($oe, "ProxyPass http://127.0.0.1:9980/cool upgrade=websocket retry=0 disablereuse=On nocanon\n") !== false,
     'the office editor proxies /cool with nocanon');
@@ -862,7 +868,7 @@ if ($cool_rule !== '') {
     }
 }
 
-foreach (array('default_virtualhost.conf' => '2.17', 'default_proxy_vhost.conf' => '1.07') as $tpl => $ver) {
+foreach (array('default_virtualhost.conf' => '2.18', 'default_proxy_vhost.conf' => '1.08') as $tpl => $ver) {
     $t = (string)file_get_contents($tools_dir . '/' . $tpl);
     check(strpos($t, '#Version ' . $ver) === 0, "$tpl is $ver");
     preg_match_all('/<VirtualHost [^>]*:443>(.*?)<\/VirtualHost>/s', $t, $hosts);
@@ -2404,9 +2410,10 @@ $verify_core_at = strpos($upgrade_src, "upgrade_verify_staged(\$stage_location, 
 $self_update_at = strpos($upgrade_src, '// SELF-UPDATE CHECK');
 check($verify_core_at !== false && $self_update_at !== false && $verify_core_at < $self_update_at,
     'before the post-extract self-update copies any of it into live');
-check(strpos($upgrade_src, "upgrade_verify_staged(\$stage_location, '', 'staged core archive')") !== false
-    && strpos($upgrade_src, 'if ($resuming_after_self_update) {') !== false,
-    'and again on the re-run after a self-update, because staging is under uploads/');
+$resume_skip_ends_at = strpos($upgrade_src, '} // end if (!$resuming_after_self_update)');
+$unpack_core_at = strpos($upgrade_src, 'DeploymentHelper::unpackArchive($file_download_location, $stage_location)');
+check($resume_skip_ends_at !== false && $unpack_core_at !== false && $resume_skip_ends_at < $unpack_core_at && $unpack_core_at < $verify_core_at,
+    'every run unpacks and verifies for itself, the re-run after a self-update too: only the download is skipped there');
 // The early self-update (four files pulled out of the tarball before
 // extraction) asked tar for utils/upgrade.php while the members are
 // ./public_html/utils/upgrade.php, so it never copied anything; its check
@@ -2414,7 +2421,7 @@ check(strpos($upgrade_src, "upgrade_verify_staged(\$stage_location, '', 'staged 
 // of an archive nobody has verified yet is the wrong shape either way.
 check(strpos($upgrade_src, 'EARLY SELF-UPDATE') === false && strpos($upgrade_src, 'early_su_') === false,
     'there is no self-update before the whole archive has been extracted and verified');
-check(strpos($upgrade_src, "upgrade_verify_staged(\$stage_directory . '/' . \$target_subdir . '/' . \$name,") !== false,
+check(strpos($upgrade_src, "upgrade_verify_staged(\$dir, 'public_html/' . \$target_subdir . '/' . \$name,") !== false,
     'each theme and plugin archive is verified after its own extraction');
 check(strpos($upgrade_src, "'public_html/' . \$target_subdir . '/' . \$name, \$type . ' ' . \$name)") !== false,
     'with its listing required to describe exactly that directory');
@@ -3972,17 +3979,20 @@ check(strpos($hk_src, 'RemoteIPInternalProxy ${gw}') !== false
 	'and the container\'s own gateways only inside a container, never a fixed bridge range');
 check(strpos($hk_src, 'LogFormat "%a %l %u %t') !== false, 'the combined log format records the resolved client');
 
-// The proxy vhost appends to the chain rather than replacing it: `set`
-// discarded the edge hop and left the container nothing to walk.
+// The proxy vhost names the visitor its own mod_remoteip resolved; where that
+// is not in force it appends its peer, so the container can walk the chain.
+// What arrives in the container: tests/integration/forwarded_address_gate.sh.
 $proxy_tpl = (string)file_get_contents($site_root . '/maintenance_scripts/install_tools/default_proxy_vhost.conf');
-check(substr_count($proxy_tpl, 'RequestHeader append X-Forwarded-For %{REMOTE_ADDR}s') === 2,
-	'both proxy hosts append X-Forwarded-For');
-check(strpos($proxy_tpl, 'RequestHeader set X-Forwarded-For') === false, 'and neither sets it');
+$names_visitor = "    <IfFile /etc/apache2/conf-enabled/joinery-remoteip.conf>\n    RequestHeader set X-Forwarded-For %{REMOTE_ADDR}s\n    </IfFile>\n"
+	. "    <IfFile !/etc/apache2/conf-enabled/joinery-remoteip.conf>\n    RequestHeader append X-Forwarded-For %{REMOTE_ADDR}s\n    </IfFile>\n";
+check(substr_count($proxy_tpl, $names_visitor) === 2 && substr_count($proxy_tpl, ' X-Forwarded-For %') === 4,
+	'both proxy hosts set X-Forwarded-For to the visitor, and append to it only where joinery-remoteip.conf is not in force');
 check(is_file($history_dir . '/default_proxy_vhost-1.03.conf'),
 	'vhost_history carries proxy 1.03 so a Docker host\'s vhosts adopt before 1.04 is applied');
 check(is_file($history_dir . '/default_proxy_vhost-1.04.conf'),
 	'vhost_history carries proxy 1.04 so a Docker host\'s vhosts adopt before 1.05 is applied');
-check(is_file($history_dir . '/default_proxy_vhost-1.05.conf') && is_file($history_dir . '/default_proxy_vhost-1.06.conf'), 'and proxy 1.05 and 1.06');
+check(is_file($history_dir . '/default_proxy_vhost-1.05.conf') && is_file($history_dir . '/default_proxy_vhost-1.06.conf')
+	&& is_file($history_dir . '/default_proxy_vhost-1.07.conf'), 'and proxy 1.05, 1.06 and 1.07');
 
 // The gate exists and is declared, so the runner runs it.
 $hk_gate = PathHelper::getIncludePath('tests/integration/host_housekeeping_gate.sh');

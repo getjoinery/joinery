@@ -220,6 +220,22 @@ check($v->signed() && rkr_trust_is($v, array($new_r), array($new_s), array($new_
 	'at N+1, N+1 verifies again with nothing to change: genesis, M and N\'s links are under a key it no longer holds and add nothing', $v->line());
 
 // ---------------------------------------------------------------------------
+section('A set of package fixes never changes the trusted set');
+
+// Issued on N+1, taken by nodes that do not run N+1 yet: their own code is signed by the old key.
+list($f_dir) = rkr_package($site . '_f', 'demo', $new_r, function ($subject) use ($log, $new_r, $new_s, $n1_doc) {
+	return rkr_statement($log, '0.9.4+fixes.7', $new_s, rkr_installed(array($new_r), array($new_s), $log),
+		rkr_authority(array($new_r), array($new_s)), $n1_doc, $subject);
+});
+foreach (array('at N' => $at_n, 'a node that skipped N' => $at_m, 'at N+1' => $at_n1) as $which => $node) {
+	$v = rkr_verify($f_dir, $node, $log_keys);
+	check($v->signed() && ($v->log['version'] ?? '') === '0.9.4+fixes.7' && $v->trust === null && !isset($v->keys_proven['trust']),
+		$which . ': the set is taken and the keys stay as they are', $v->line() . ' ' . json_encode($v->trust));
+}
+$v = rkr_verify($n1_dir, $at_n, $log_keys);
+check($v->signed() && is_array($v->trust), 'and N+1 itself then changes them, as ever', $v->line());
+
+// ---------------------------------------------------------------------------
 section('A thief with the old keys');
 
 // After N: a release putting the old keys back as the set and the authority,

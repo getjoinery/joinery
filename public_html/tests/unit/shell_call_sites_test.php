@@ -23,6 +23,7 @@
  *
  * Run: php tests/run.php --only=tests/unit/shell_call_sites_test.php
  *
+ * @version 1.13 - DeploymentHelper and upgrade.php unpack through unpackArchive(), a command the classifier reads: 10 and 19
  * @version 1.12 - ForkCombine::run() read: the string command() built, every word escaped where it joins (1)
  * @version 1.11 - DeploymentHelper::runCompatibilityTool() read: asWebUser()'s command, every argument escaped (11)
  * @version 1.10 - DocumentText::jailProbe() read: an argv array, its caller's list fixed (3)
@@ -57,7 +58,8 @@ $read = array(
 	// php and the script path, escapeshellarg'd, behind a fixed cd and runuser or su prefix.
 	// 11 read 2026-12-19: runCompatibilityTool() runs the command asWebUser() built: timeout with a
 	// constant integer, php, the tool's path and one of two fixed words, both escapeshellarg'd.
-	'includes/DeploymentHelper.php'                                 => 11,
+	// 10 on 2027-01-01: the package download's tar is unpackArchive()'s, readable where it is called.
+	'includes/DeploymentHelper.php'                                 => 10,
 	// 2 read 2026-11-24: run()'s proc_open and runTool()'s (specs/image_decode_in_the_jail.md). Both
 	// take an argv array, so no shell reads the command; runTool()'s unfenced form names /bin/sh
 	// with a fixed script whose only inserted value is an integer, the program and its arguments
@@ -110,7 +112,8 @@ $read = array(
 	// whose $prefix is '' or the run's 'sudo -n ', and the prune script's run.
 	// 1 read 2026-12-21 (batch nine): the retry of a database update the kernel killed (exit 137) runs
 	// the same $update_cmd['command'] DeploymentHelper::asWebUser() built, every argument escaped.
-	'utils/upgrade.php'                                             => 20,
+	// 19 on 2027-01-01: the core archive's tar is DeploymentHelper::unpackArchive().
+	'utils/upgrade.php'                                             => 19,
 );
 
 /** The class the classifier gives the one call in $php, placed in a scratch tree. */

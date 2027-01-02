@@ -1,9 +1,10 @@
 {
   "name": "Server Manager",
-  "version": "1.0.135",
+  "version": "1.0.136",
   "security_fixes": {
     "1.0.121": "Connecting a site sends a one-time code in the page address, not the site's key, which web servers log.",
-    "1.0.130": "An administrator in an account through Log in as user can no longer link a services site to it or make a handover code in its name."
+    "1.0.130": "An administrator in an account through Log in as user can no longer link a services site to it or make a handover code in its name.",
+    "1.0.136": "On the publishing server, what releases and package fixes are made from no longer comes from the database, and a server being set up unpacks its release as root's own files."
   },
   "description": "Remote server management for Joinery instances",
   "author": "Joinery",
@@ -466,15 +467,8 @@
     {
       "name": "server_manager_agent_source_path",
       "default": "",
-      "helptext": "Path to the joinery-agent source checkout on this management node. When set (or when the default /home/user1/joinery-agent exists), publishing a release rebuilds and signs the bundled agent artifact; otherwise the previously bundled artifact carries forward.",
-      "group": "publishing",
-      "label": "Agent source path",
-      "type": "text",
-      "vault_gated": true,
-      "validation": {
-        "pattern": "/^(?:\\\/[A-Za-z0-9._-]+)+\\\/?$/",
-        "messages": { "pattern": "An absolute path made of letters, digits, dots, _ and -." }
-      }
+      "managed": true,
+      "helptext": "Not read by anything, and on no page. The folder the agent is built from is the AGENT_SOURCE_DIR line of root's /etc/joinery-agent/joinery-agent.env, else /home/user1/joinery-agent (AgentDistPublisher::sourcePath())."
     },
     {
       "name": "server_manager_fleet_backup_enabled",

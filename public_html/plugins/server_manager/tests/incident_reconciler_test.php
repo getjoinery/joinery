@@ -454,7 +454,7 @@ foreach (IncidentSources::all() as $name => $src) {
 }
 sort($still);
 $expected = array('plane:buyer_mail_failed', 'plane:certificate', 'plane:cloud_account_key', 'plane:customer_backups',
-	'plane:data_root_locked', 'plane:fix_ahead_of_ubuntu', 'plane:machine_transfer', 'plane:monitoring_broken', 'plane:never_do',
+	'plane:data_root_locked', 'plane:fix_ahead_of_ubuntu', 'plane:fix_list_malformed', 'plane:machine_transfer', 'plane:monitoring_broken', 'plane:never_do',
 	'plane:package_fix_ubuntu_newer', 'plane:release_log', 'plane:release_log_blind', 'plane:release_log_entry',
 	'plane:release_log_tail_blind', 'plane:site_build_failed', 'plane:site_down', 'plane:site_no_relay_slot', 'plane:test_cloud_cleanup', 'plane:agent_left_unasked');
 sort($expected);

@@ -19,7 +19,7 @@
  * a plane could add a file through. Each allowed file must also be one a
  * release manifest never lists (PackageSignature::excluded), and the core
  * statement must be read where the publisher writes it. Read from the agent
- * checkout named by server_manager_agent_source_path; a box with no agent
+ * checkout at AgentDistPublisher::sourcePath(); a box with no agent
  * source, or no published archive, skips that part.
  *
  * Run: php plugins/server_manager/tests/agent_release_tree_rule_test.php

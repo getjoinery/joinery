@@ -164,8 +164,9 @@ call_line=$(grep -n 'upgrade_lock_handles = acquire_upgrade_lock' "$SRC" | head 
 clear_line=$(grep -n 'Clearing staging area' "$SRC" | head -1 | cut -d: -f1)
 chk "lock acquired in the action path"      "$([ -n "$call_line" ] && echo yes)" "yes"
 chk "acquired before staging is cleared"    "$([ -n "$call_line" ] && [ -n "$clear_line" ] && [ "$call_line" -lt "$clear_line" ] && echo yes)" "yes"
-chk "refusal aborts WITHOUT clearing the other run's staging" \
-    "$(sed -n "${call_line},$((call_line+8))p" "$SRC" | grep -c 'false);')" "2"
+claim_line=$(grep -n '^[[:space:]]*upgrade_claim_staging($stage_location);' "$SRC" | cut -d: -f1)
+chk "a refused run has no staging of its own yet, so the other run's stays" \
+    "$([ -n "$claim_line" ] && [ "$clear_line" -lt "$claim_line" ] && echo yes)|$(sed -n '/^\tfunction upgrade_abort(/,/^\t}/p' "$SRC" | grep -c 'rm -rf\|upgrade_clear_staging')" "yes|0"
 chk "both places are named once, in one function" \
     "$(grep -c "'/uploads/.upgrade.lock'" "$SRC")|$(grep -c "'/upgrade.lock'" "$SRC")" "1|1"
 chk "and the run turned away says which of them is held" \

@@ -137,6 +137,23 @@ file_put_contents($plugin . '/cache/x', 'x');
 file_put_contents($plugin . '/.gitignore', "cache\n");
 $v = PackageSignature::verify($plugin, $keys_file);
 check($v->signed(), 'files the manifest rule never lists do not count as extra', $v->line());
+@mkdir($plugin . '/uploads/empty', 0770, true);
+$v = PackageSignature::verify($plugin, $keys_file);
+check($v->signed(), 'nor do such folders left empty in an installed package', $v->line());
+
+// A folder nobody put a file in is in no list, and code may ask only whether it is there.
+list($site, $plugin) = $signed_plugin('empty_folder', $files);
+foreach (array('media' => 'media', 'includes/a/b' => 'includes/a', 'cache' => 'cache') as $made => $named) {
+	mkdir($plugin . '/' . $made, 0770, true);
+	$v = PackageSignature::verify($plugin, $keys_file, array('fresh' => true));
+	check($v->verdict === PackageSignature::EXTRA_FILE && $v->file === $named, "an archive with an empty $made is refused, and the folder named", $v->line());
+	$v = PackageSignature::verify($plugin, $keys_file);
+	check($made === 'cache' ? $v->signed() : $v->verdict === PackageSignature::EXTRA_FILE,
+		$made === 'cache' ? 'an installed package may have an empty cache/' : 'and so is an installed package with it', $v->line());
+	$rmtree($plugin . '/' . explode('/', $made)[0] . (strpos($made, '/') ? '/a' : ''));
+}
+$v = PackageSignature::verify($plugin, $keys_file, array('fresh' => true));
+check($v->signed(), 'without them the archive is signed', $v->line());
 
 section('Every way the signature can be wrong is a distinct verdict');
 
@@ -242,6 +259,22 @@ file_put_contents($core . '/config/default_Globalvars_site.php', "<?php\n");
 TreeManifestPublisher::write($core, $core, $keys);
 $v = PackageSignature::verify($core, $keys_file);
 check($v->signed() && $v->root === '', 'a core archive verifies with an empty root', $v->line() . ' root=' . $v->root);
+
+// As the publisher packs it: the config template beside its listed copy, and
+// the folders an install puts its themes and plugins in.
+file_put_contents($core . '/maintenance_scripts/install_tools/default_Globalvars_site.php', "<?php\n");
+TreeManifestPublisher::write($core, $core, $keys);
+foreach (PackageSignature::EMPTY_IN_CORE as $dir) {
+	mkdir($core . '/' . $dir, 0770, true);
+}
+$members = TreeManifestPublisher::archiveMembers($core, '.', '');
+check(!array_diff(array('./public_html/theme', './public_html/plugins'), $members), 'the publisher ships the folders for themes and plugins empty', json_encode($members));
+$v = PackageSignature::verify($core, $keys_file, array('fresh' => true));
+check($v->signed(), 'and a core archive with them is signed', $v->line());
+mkdir($core . '/public_html/plugins/other', 0770, true);
+$v = PackageSignature::verify($core, $keys_file, array('fresh' => true));
+check($v->verdict === PackageSignature::EXTRA_FILE && $v->file === 'public_html/plugins/other', 'with another empty one it is refused', $v->line());
+rmdir($core . '/public_html/plugins/other');
 
 section('A whole site root: core, every plugin, every theme (verifyTree, host_restrictions D5/D8)');
 

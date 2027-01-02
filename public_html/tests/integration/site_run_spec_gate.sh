@@ -484,6 +484,7 @@ if [ "$1" = "version" ]; then echo "${STUB_DOCKER_VERSION:-29.7.2}"; exit 0; fi
 if [ "$1" = "exec" ]; then
     case "$*" in
         *container_gateway6*) [ -z "${STUB_OLD_CODE:-}" ]; exit ;;
+        *--check-tree*)       [ -z "${STUB_CODE_REFUSED:-}" ] || { echo "its code root is not root's alone"; exit 1; } ;;
         *tcp6*)               [ -z "${STUB_NO_V6_LISTEN:-}" ]; exit ;;
         *) exit 0 ;;
     esac
@@ -641,6 +642,9 @@ echo 'bridge' > "$CNETS/mover"
 out="$(STUB_OLD_CODE=1 bash "$MOVE" mover 2>&1)"; rc=$?
 chk "a site whose code predates the gateway fix is refused before anything changes" \
     "$rc|$(echo "$out" | grep -c 'predates the gateway fix')|$(ls "$NETS" | wc -l)|$(run_spec_exists mover && echo spec)|$(cat "$CNETS/mover")" "1|1|0||bridge"
+out="$(STUB_CODE_REFUSED=1 bash "$MOVE" mover 2>&1)"; rc=$?
+chk "so is a site whose code root may not run, which could not learn its new gateway" \
+    "$rc|$(echo "$out" | grep -c "is not root's alone; nothing was changed")|$(ls "$NETS" | wc -l)|$(run_spec_exists mover && echo spec)|$(cat "$CNETS/mover")" "1|1|0||bridge"
 out="$(bash "$MOVE" mover 2>&1)"; rc=$?
 chk "it moves: recorded, its network made and in its spec, on that network alone" \
     "$rc|$(run_spec_get mover network)|$(cat "$CNETS/mover")|$(test -f "$NETS/mover_net" && echo net)" "0|mover_net|mover_net|net"

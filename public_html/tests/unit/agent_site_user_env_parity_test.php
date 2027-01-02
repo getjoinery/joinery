@@ -21,11 +21,7 @@
 require_once(__DIR__ . '/../lib/harness.php');
 harness_boot();
 
-$settings = Globalvars::get_instance();
-$source = trim((string)$settings->get_setting('server_manager_agent_source_path'));
-if ($source === '') {
-	$source = '/home/user1/joinery-agent';
-}
+$source = AgentDistPublisher::sourcePath();
 $script_go = rtrim($source, '/') . '/primitives/script.go';
 
 section('The agent and the site start a web-user command alike');

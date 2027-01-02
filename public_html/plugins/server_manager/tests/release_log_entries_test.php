@@ -12,6 +12,9 @@
  *   - every logged statement is on record (ReleaseLogEntry), and a version
  *     once logged is spent
  *   - previous() is the newest release row holding a statement
+ *   - that row counts only when this site signed it, whoever wrote the
+ *     database; and a set of package fixes stands on it only while its keys
+ *     are the ones root recorded for the site
  *   - unfinished() names a release row newer than that holding none: a
  *     publish that stopped between logging and recording; before any release
  *     is logged it names nothing
@@ -24,8 +27,11 @@
 if (php_sapi_name() !== 'cli') { echo "This test must be run from the command line.\n"; exit(1); }
 
 require_once(__DIR__ . '/../../../tests/lib/harness.php');
+require_once(__DIR__ . '/../../../tests/lib/release_log_fixtures.php');
 harness_boot();
 harness_test_mode();
+// A site root with no record of trusted keys: an origin before its first publish as root.
+$bare = harness_scratch_dir('rle_bare');
 
 $db = DbConnector::get_instance()->get_db_link();
 $db->exec("DELETE FROM rle_release_log_entries WHERE rle_version LIKE '97.%'");
@@ -87,15 +93,107 @@ section('What nodes hold, and half-finished publishes');
 $own = (int)$db->query("SELECT count(*) FROM upg_upgrades WHERE upg_release_statement <> ''")->fetchColumn();
 if ($own === 0) {
 	rle_row(1, null);
-	check(ReleaseStatementPublisher::unfinished() === array() && ReleaseStatementPublisher::previous() === null,
+	check(ReleaseStatementPublisher::unfinished() === array() && ReleaseStatementPublisher::previous($bare) === null,
 		'before any release is logged: genesis, and nothing is unfinished');
 	rle_row(2, rle_doc(9002, '97.0.2'));
-	check(json_decode(base64_decode(ReleaseStatementPublisher::previous()['envelope']['payload']), true)['version'] === '97.0.2',
+	check(json_decode(base64_decode(ReleaseStatementPublisher::previous($bare)['envelope']['payload']), true)['version'] === '97.0.2',
 		'previous() is the newest row holding a statement');
 	rle_row(3, null);
 	check(ReleaseStatementPublisher::unfinished() === array('97.0.3'), 'a later row with no statement is named as unfinished');
 	rle_row(4, rle_doc(9004, '97.0.4'));
 	check(ReleaseStatementPublisher::unfinished() === array(), 'and a logged row after it ends the question');
+
+	// -----------------------------------------------------------------------
+	section('The newest row counts only when it is one this site signed');
+
+	$log = fake_release_log('log.example.test');
+	$key = function () {
+		openssl_pkey_export(openssl_pkey_new(array('private_key_type' => OPENSSL_KEYTYPE_EC, 'curve_name' => 'prime256v1')), $pem);
+		return array('pem' => $pem, 'b64' => base64_encode(ReleaseLogClient::publicDer($pem)));
+	};
+	$pair = sodium_crypto_sign_keypair();
+	$release = array('secret' => sodium_crypto_sign_secretkey($pair), 'public' => sodium_crypto_sign_publickey($pair));
+	$release['b64'] = base64_encode($release['public']);
+	$ours = $key();
+	$theirs = $key();
+	$keys = function (array $statement_keys) use ($release, $log) {
+		return array('release_keys' => array($release['b64']), 'statement_keys' => array_column($statement_keys, 'b64'),
+			'log_keys' => array(array('origin' => $log['origin'], 'key' => base64_encode($log['der']))));
+	};
+	$doc = function ($version, array $installed, array $signer, ?array $previous = null) use ($log) {
+		return ReleaseStatementPublisher::log($log['client'], $log['shard'], ReleaseStatementPublisher::payload(array('version' => $version,
+			'core_commit' => str_repeat('1', 40), 'agent_commit' => str_repeat('2', 40), 'go_toolchain' => 'go1.22.2', 'compressors' => array('gzip' => 'gzip'),
+			'artifacts' => array('core' => str_repeat('c', 64)), 'keys_installed' => $installed)), $signer['pem'], $previous);
+	};
+	// The site: root's record of its keys, and the log's key as the repository lists it.
+	$site = harness_scratch_dir('rle_site');
+	mkdir($site . '/config', 0755, true);
+	mkdir($site . '/' . ReleaseLogClient::KEYS_DIR . '/log', 0755, true);
+	file_put_contents($site . '/' . ReleaseLogClient::KEYS_DIR . '/log/' . $log['origin'] . '.pub', base64_encode($log['der']) . "\n");
+	PackageSignature::persistProvenKeys(array('trust' => $keys(array($ours)) + array('set_by' => '97.0.10')), $site);
+
+	$stored = function ($bytes) use ($db) {
+		$u = $db->prepare('UPDATE upg_upgrades SET upg_release_statement = ? WHERE upg_major_version = 97 AND upg_patch_version = 10');
+		$u->execute(array($bytes));
+	};
+	$read = function () use ($site) {
+		try { return ReleaseStatementPublisher::payloadOf(ReleaseStatementPublisher::previous($site))['version']; } catch (Exception $e) { return 'refused: ' . $e->getMessage(); }
+	};
+	// A set of fixes, as far as the moment its number is spent: nothing is logged here.
+	$spent = 0;
+	$issue = function () use ($site, $release, &$spent) {
+		$spent = 0;
+		return PackageFixChannel::issue($site, array(), array(), true, array('save' => false, 'state' => array('serial' => 4), 'release' => '97.0.10',
+			'test_sites' => array(), 'keys' => $release, 'record' => function () {}, 'keys_file' => $site . '/config/release_verify_keys',
+			'spend' => function () use (&$spent) { $spent++; throw new Exception('stopped here by the test'); }));
+	};
+
+	$first = $doc('97.0.9', $keys(array($ours)), $ours);
+	$honest = $doc('97.0.10', $keys(array($ours)), $ours, json_decode($first, true));
+	rle_row(10, $honest);
+	check($read() === '97.0.10', 'our own release', $read());
+	$r = $issue();
+	check($spent === 1 && strpos($r['message'], 'stopped here by the test') !== false, 'a set of fixes stands on it', $r['message']);
+
+	$stored($doc('97.0.10', $keys(array($ours, $theirs)), $theirs));
+	check(strpos($read(), 'is not one this site signed') !== false, 'a row signed with another key is refused', $read());
+	$r = $issue();
+	check($r['status'] === 'failed' && $spent === 0 && strpos($r['message'], 'is not one this site signed') !== false,
+		'and no set of fixes stands on it: no number spent, nothing logged', $r['message']);
+
+	$other = json_decode($honest, true);
+	$payload = json_decode(base64_decode($other['envelope']['payload']), true);
+	$payload['keys_installed']['statement_keys'][] = $theirs['b64'];
+	$other['envelope']['payload'] = base64_encode(json_encode($payload));
+	$stored(json_encode($other));
+	check(strpos($read(), 'is not one this site signed') !== false, 'our release with a key added to its list is refused', $read());
+
+	$other = json_decode($honest, true);
+	$other['key_chain'] = json_decode($doc('97.0.11', $keys(array($theirs)), $theirs, json_decode($doc('97.0.8', $keys(array($theirs)), $theirs), true)), true)['key_chain'];
+	$stored(json_encode($other));
+	check(strpos($read(), 'is not one this site signed') !== false, 'our release with another key chain beside it is refused', $read());
+
+	// A change of keys: a release we signed installs a set root has not recorded here yet.
+	$stored($doc('97.0.10', $keys(array($ours, $theirs)), $ours, json_decode($first, true)));
+	check($read() === '97.0.10', 'a release of ours that changes the keys is ours: the next publish may follow it', $read());
+	$r = $issue();
+	check($r['status'] === 'failed' && $spent === 0 && strpos($r['message'], 'are not the ones root recorded') !== false,
+		'but no set of fixes carries the change out before root has recorded it', $r['message']);
+	PackageSignature::persistProvenKeys(array('trust' => $keys(array($ours, $theirs)) + array('set_by' => '97.0.10')), $site);
+	$r = $issue();
+	check($spent === 1, 'recorded, as a publish by root does: a set stands on it', $r['message']);
+	// The next release is signed with the new key, and the repository may list that one alone by then.
+	$stored($doc('97.0.10', $keys(array($theirs)), $theirs, json_decode($doc('97.0.9', $keys(array($ours, $theirs)), $ours, json_decode($first, true)), true)));
+	check($read() === '97.0.10', 'the release that drops the old key, before root records it, is ours too', $read());
+	$stored($doc('97.0.10', $keys(array($ours, $theirs)), $ours, json_decode($first, true)));
+	check($read() === '97.0.10', 'and so is the one before it, signed with the old key, while the record holds both', $read());
+
+	unlink($site . '/config/release_trust');
+	$r = $issue();
+	check($r['status'] === 'failed' && $spent === 0 && strpos($r['message'], 'Publish a release once as root') !== false, 'no record of root\'s: no set of fixes', $r['message']);
+	check($read() === '97.0.10', 'a publish, which writes the first record, goes on', $read());
+	file_put_contents($site . '/config/release_trust', '{}');
+	check(strpos($read(), 'is not readable as root\'s record') !== false, 'a record that is there and not readable as one is not "none"', $read());
 } else {
 	check(true, 'this test database already holds logged releases; the ordering checks need an empty upg_upgrades');
 }

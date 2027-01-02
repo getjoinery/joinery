@@ -10,8 +10,8 @@
  * Agent bundle drift — the bundled agent must match the agent source.
  *
  * On a publishing management node, public_html/agent_dist/ is built
- * from the agent checkout named by the server_manager_agent_source_path
- * setting. If the two fall out of step, every release published from that box
+ * from the agent checkout on this box (AgentDistPublisher::sourcePath()).
+ * If the two fall out of step, every release published from that box
  * ships an agent the publisher did not intend, and nothing else notices: the
  * platform upgrades cleanly, the dashboard looks healthy, and the first
  * symptom is whatever the newer agent was supposed to fix, failing in the
@@ -26,6 +26,7 @@
  *
  * Run: php plugins/server_manager/tests/agent_bundle_drift_test.php
  *
+ * @version 1.2 - only root says which folder the agent is built from
  * @version 1.1 - an agent commit since the last publish is pending, not drift (B143)
  */
 
@@ -39,6 +40,30 @@ require_once(PathHelper::getIncludePath('plugins/server_manager/includes/AgentDi
 $dist_dir = PathHelper::getIncludePath('agent_dist');
 $src      = AgentDistPublisher::sourcePath();
 $manifest = AgentDistPublisher::readManifest($dist_dir);
+
+section('Only root says which folder the agent is built from');
+
+$scratch = harness_scratch_dir('agent_source');
+$told = getenv('JOINERY_AGENT_SOURCE');
+putenv('JOINERY_AGENT_SOURCE');   // a private copy's own folder
+harness_set_setting_mem('server_manager_agent_source_path', $scratch);
+check(AgentDistPublisher::sourcePath($scratch . '/none') === AgentDistPublisher::DEFAULT_SOURCE_PATH,
+	'a row in the database does not', AgentDistPublisher::sourcePath($scratch . '/none'));
+check(SettingsDeclarations::isManaged('server_manager_agent_source_path'), 'and no page offers the setting of that name');
+$env = $scratch . '/agent.env';
+foreach (array("A=1\nAGENT_SOURCE_DIR=/srv/agent\n" => '/srv/agent', "AGENT_SOURCE_DIR='/srv/one'\n AGENT_SOURCE_DIR = \"/srv/two/\"\n" => '/srv/two',
+		"#AGENT_SOURCE_DIR=/srv/agent\nMY_AGENT_SOURCE_DIR=/srv/agent\n" => AgentDistPublisher::DEFAULT_SOURCE_PATH, "AGENT_SOURCE_DIR=\n" => AgentDistPublisher::DEFAULT_SOURCE_PATH) as $text => $want) {
+	file_put_contents($env, $text);
+	chmod($env, 0644);
+	check(AgentDistPublisher::sourcePath($env) === $want, 'root\'s environment file for the agent does: ' . json_encode($text), AgentDistPublisher::sourcePath($env));
+}
+file_put_contents($env, "AGENT_SOURCE_DIR=/srv/agent\n");
+chmod($env, 0666);
+check(AgentDistPublisher::sourcePath($env) === AgentDistPublisher::DEFAULT_SOURCE_PATH, 'not one that others can write');
+chmod($env, 0644);
+symlink($env, $scratch . '/link.env');
+check(AgentDistPublisher::sourcePath($scratch . '/link.env') === AgentDistPublisher::DEFAULT_SOURCE_PATH, 'nor a link');
+putenv('JOINERY_AGENT_SOURCE' . ($told === false ? '' : '=' . $told));
 
 section('Bundled artifact is internally consistent');
 

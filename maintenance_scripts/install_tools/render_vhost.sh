@@ -4,6 +4,8 @@
 # deployed release ships; on a machine with no site (--machine), the proxy
 # vhost of each of its container sites.
 #
+# Version: 1.16 - An edited proxy vhost left alone is told the same: the visitor's address as
+#                default_proxy_vhost.conf 1.08 names it
 # Version: 1.15 - A vhost left alone because it was edited is told what it goes without: the log lines of
 #                default_virtualhost.conf 2.17
 # Version: 1.14 - The container sites' proxy vhosts are rendered on their host too, where a template
@@ -543,6 +545,13 @@ vhost_is_an_older_render() {
     return 0
 }
 
+# What an edited proxy vhost goes without while it is left alone.
+without_the_visitors_address() {
+    [[ "${PROXY}" == 1 ]] || return 0
+    grep -qE '^[[:space:]]*RequestHeader[[:space:]]+set[[:space:]]+X-Forwarded-For[[:space:]]' "${CONF}" \
+        || say "  until then this site may be told a wrong address for a visitor, in its logs and its limits." >&2
+}
+
 if [[ ! -f "${STATE}" ]]; then
     # First run on this box: no previous output to compare with. Adopt when the
     # file on disk is an older render of this same template, which is every box
@@ -564,6 +573,7 @@ if [[ ! -f "${STATE}" ]]; then
         say "  diff:      diff -u ${CONF} ${CONF}.new"
         say "  apply:     cp ${CONF}.new ${CONF} && apache2ctl -t && apache2ctl graceful"
         [[ "${PROXY}" == 1 ]] || say "  It carries AllowOverride None and refuses PHP under static_files (specs/read_only_tree.md)."
+        without_the_visitors_address
         exit 0
     fi
 fi
@@ -582,6 +592,7 @@ if ! vhost_is_render_plus_certbot "${STATE}" "${CONF}" "${DOMAIN}"; then
     if grep -qE '^[[:space:]]*(ErrorLog|CustomLog)[[:space:]]+"?/var/www/html/' "${CONF}"; then
         say "  until then root opens this site's logs in a folder the web user owns, and follows a link left there." >&2
     fi
+    without_the_visitors_address
     exit 0
 fi
 

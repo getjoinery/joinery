@@ -37,6 +37,9 @@
  * The rule lives in core because the reader runs on nodes where the publisher
  * plugin is not active.
  *
+ * @version 1.19 - a set of package fixes never changes the trusted set (FIXES_VERSION)
+ * @version 1.18 - verify(): a folder with no file in it is `extra_file`, in a fresh archive and in a plugin's or
+ *                theme's own folder; the core archive's empty theme/ and plugins/ are the publisher's (EMPTY_IN_CORE)
  * @version 1.17 - ORIGINAL_DIR: the originals a site keeps for its local forks; packageEntries() reads each as the
  *                package it is, as it reads a replaced copy (specs/fork_combine_on_deploy.md D10)
  * @version 1.16 - verifyTree() passes over the agent files a site writes at the top of public_html
@@ -115,6 +118,9 @@ class PackageSignature {
 	 */
 	const TRUST_FILE = 'config/release_trust';
 
+	/** The version a set of package fixes is logged as (PackageFixChannel::issue()): the release it stands on, and its serial. */
+	const FIXES_VERSION = '/^\d+\.\d+\.\d+\+fixes\.\d+\z/';
+
 	/** Present: this node installs only logged releases (D6). Written by root, never removed. */
 	const LOG_REQUIRED_FILE = 'config/release_log_required';
 
@@ -152,6 +158,9 @@ class PackageSignature {
 	 * the packages and dot-prefixed, as REPLACED_DIR is and for the same reason.
 	 */
 	const ORIGINAL_DIR = '.original';
+
+	/** The two folders a core archive ships empty: an install puts the themes and plugins there. */
+	const EMPTY_IN_CORE = array('public_html/theme', 'public_html/plugins');
 
 	/** Where a release's version is written, relative to the site root; the core manifest lists it. */
 	const VERSION_FILE = 'public_html/VERSION';
@@ -574,6 +583,14 @@ class PackageSignature {
 	 *    and any such member is `extra_file` (B6). The one allowance is the
 	 *    core archive's config/default_Globalvars_site.php, which must be the
 	 *    exact bytes of the listed install_tools copy.
+	 *
+	 * A folder with no file in it is `extra_file` too. A manifest lists files
+	 * and an archive of ours holds only the folders they are in, so such a
+	 * folder is somebody else's, and code that only asks whether a folder is
+	 * there would act on it. EMPTY_IN_CORE is what the publisher itself ships
+	 * empty. In a plugin's or theme's live folder the paths no manifest lists
+	 * may be empty as they may hold files; a whole site root is not asked.
+	 *
 	 *  - 'log' => nodeLog()'s shape: whether the release log is required and
 	 *    the keys to check it with. Default: the node's own, when $keys_file
 	 *    is the node's own; when a key file is handed in (a test, a gate's
@@ -681,6 +698,8 @@ class PackageSignature {
 		$walk = isset($opts['walk']) ? (array)$opts['walk'] : null;
 		$skip = isset($opts['skip']) ? (array)$opts['skip'] : array();
 		$seen = array();
+		$folders = array();  // every folder met, and those with a file somewhere below
+		$filled = array();
 		$filter = function ($current) use ($dir, $walk, $skip) {
 			if (!$current->isDir() || $current->isLink()) {
 				return true;
@@ -707,7 +726,11 @@ class PackageSignature {
 					$root, $verified_by, $sub);
 			}
 			if ($entry->isDir()) {
+				$folders[] = $sub;
 				continue;
+			}
+			for ($up = dirname($sub); $up !== '.' && !isset($filled[$up]); $up = dirname($up)) {
+				$filled[$up] = true;
 			}
 			if (self::excluded($rel)) {
 				if ($fresh && !self::freshAllowance($sub, $rel, $listed, $entry->getPathname())) {
@@ -735,6 +758,16 @@ class PackageSignature {
 			if (!isset($seen[$rel])) {
 				$sub = substr($rel, strlen($prefix));
 				return new PackageVerdict(self::MISSING_FILE, 'a file the manifest lists is absent: ' . $sub,
+					$root, $verified_by, $sub);
+			}
+		}
+		if ($fresh || ($root !== '' && $walk === null)) {
+			foreach ($folders as $sub) {
+				if (isset($filled[$sub]) || (!$fresh && self::excluded($prefix . $sub))
+						|| ($root === '' && in_array($sub, self::EMPTY_IN_CORE, true))) {
+					continue;
+				}
+				return new PackageVerdict(self::EXTRA_FILE, 'an empty folder is present that no file of the manifest is in: ' . $sub,
 					$root, $verified_by, $sub);
 			}
 		}
@@ -1080,6 +1113,10 @@ class PackageSignature {
 	 * the set the release leaves this machine with ('trust') and the log keys
 	 * the walk proved (B9).
 	 *
+	 * A set of package fixes (version FIXES_VERSION) never changes the keys a
+	 * machine trusts: a release does, with the code those keys sign. What its
+	 * statement says of the keys is passed over, and it leaves no set.
+	 *
 	 * @param array|string|null $doc  readStatement()'s answer, or null when it was not read
 	 * @return array{ok:bool, why:string, origin:?string, index:?int, version:?string, keys_proven:array, trust:?array, unauthorized?:bool}
 	 */
@@ -1113,7 +1150,8 @@ class PackageSignature {
 		}
 		$version = isset($payload['version']) ? (string)$payload['version'] : null;
 
-		$offered = self::payloadTrust($doc['envelope']);
+		$is_fixes = preg_match(self::FIXES_VERSION, (string)$version) === 1;
+		$offered = $is_fixes ? null : self::payloadTrust($doc['envelope']);
 		if ($offered !== null && !self::sameTrust($offered, $state)) {
 			$authority = self::effectiveAuthority($state);
 			if (self::entryVerifies($doc['envelope'], $doc['entry'], $authority['statement'], $logs) !== ''
@@ -1137,7 +1175,7 @@ class PackageSignature {
 			if ($new) { $proven['log'][$origin] = $new; }
 		}
 		return array('ok' => true, 'why' => '', 'origin' => (string)$doc['entry']['log_origin'], 'index' => (int)$doc['entry']['log_index'],
-			'version' => $version, 'keys_proven' => $proven, 'trust' => self::exportTrust($state, $version));
+			'version' => $version, 'keys_proven' => $proven, 'trust' => $is_fixes ? null : self::exportTrust($state, $version));
 	}
 
 	/**

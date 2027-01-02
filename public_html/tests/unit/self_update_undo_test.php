@@ -124,14 +124,15 @@ ok('the copy is preceded by keeping the originals', strpos($src, 'DeploymentHelp
 ok('the re-exec parent restores after the child ends, whatever its exit', (bool)preg_match(
 	'/passthru\(\$cmd, \$exit_code\);\s*self_update_restore\(false, \$deployed_mark\);/', $src));
 ok('the self-update check is outside the resume skip', strpos($src, '} // end if (!$resuming_after_self_update)') < strpos($src, '// SELF-UPDATE CHECK'));
-// Staging another run left can hold theme and plugin archives merged in by a
-// continuation that was killed; resumed, its core check refused every later
-// run (gvisor_site_sandbox_trial B3). Only the re-exec'd run resumes.
-$resume_at = strpos($src, '$resuming_after_self_update = true;');
-$detect_at = strpos($src, '// SELF-UPDATE RESUME DETECTION');
-$guard = $detect_at !== false && $resume_at !== false ? substr($src, $detect_at, $resume_at - $detect_at) : '';
-ok('only the run a self-update re-execs resumes from staging', (bool)preg_match(
-	"/if \\(getenv\\('JOINERY_UPGRADE_RERUN'\\) === '1'\\s*&&/", $guard));
+// No run takes over a staging folder: what another left in one is not the
+// release (gvisor_site_sandbox_trial B3). The re-exec'd run takes the archive
+// its parent downloaded, and nobody else does.
+ok('only the run a self-update re-execs skips the download', substr_count($src, '$resuming_after_self_update = ') === 1 && (bool)preg_match(
+	"/\\\$resuming_after_self_update = getenv\\('JOINERY_UPGRADE_RERUN'\\) === '1'\\s*&& is_file\\(\\\$file_download_location\\) && !is_link\\(\\\$file_download_location\\);/", $src));
+$end_skip = strpos($src, '} // end if (!$resuming_after_self_update)');
+ok('and every run makes its staging new after that', $end_skip !== false && $end_skip < strpos($src, 'upgrade_make_own_dir($stage_location)'));
+ok('the parent removes its own before the child starts',
+	strpos($src, 'upgrade_clear_staging();', strpos($src, 'function self_update_cli_rerun(')) < strpos($src, 'passthru($cmd'));
 ok('and the re-exec is what sets that mark', strpos($src, "\$cmd = 'JOINERY_UPGRADE_RERUN=1 ") !== false);
 // A release reinstalled at its own version leaves VERSION as it was: the
 // child's completed upgrade is marked for the parent, or the restore puts the

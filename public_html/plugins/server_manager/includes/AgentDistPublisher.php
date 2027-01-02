@@ -26,6 +26,7 @@
  * happen, which publish_upgrade.php treats as a reason to refuse the release
  * rather than ship a bundle it already knows is stale.
  *
+ * @version 2.19 - sourcePath(): only root says where the agent's source is, in the file the agent's own build reads
  * @version 2.18 - assertOwnKeyListed() refuses while the StackScript for new Linodes names other release keys
  *                 than release_keys/release/ does (stackscriptKeys()); keys that do not agree fail the
  *                 publish also when the bundle already holds the source's version
@@ -102,7 +103,11 @@
 
 class AgentDistPublisher {
 
+	/** Where sourcePath() finds the agent's source, and what names another place for it. */
 	const DEFAULT_SOURCE_PATH = '/home/user1/joinery-agent';
+	const AGENT_ENV_FILE = '/etc/joinery-agent/joinery-agent.env';
+	const SOURCE_KEY = 'AGENT_SOURCE_DIR';
+	const SOURCE_ENV = 'JOINERY_AGENT_SOURCE';
 	const ARCHES = array('amd64', 'arm64');
 
 	/** A rebuild was required and completed. */
@@ -458,11 +463,34 @@ class AgentDistPublisher {
 		return array('lines' => $lines);
 	}
 
-	/** Resolve the agent source path from settings, with the dev default. */
-	public static function sourcePath() {
-		$settings = Globalvars::get_instance();
-		$configured = $settings->get_setting('server_manager_agent_source_path');
-		return $configured ?: self::DEFAULT_SOURCE_PATH;
+	/**
+	 * The agent's source checkout on this box. A publish, which runs as root,
+	 * runs git in it and signs what it builds from it for every server, so only
+	 * root says where it is: DEFAULT_SOURCE_PATH, or the folder the SOURCE_KEY
+	 * line of root's own environment file for the agent names, which is where
+	 * the agent's own build looks too. Never the database: the web user writes
+	 * that. The file counts as the agent's own build counts it: a plain file,
+	 * root's (or this process's own, where that is not root), writable by
+	 * nobody else. A process that may not read it takes the default.
+	 *
+	 * A test's private copy names its own folder in SOURCE_ENV; root does not
+	 * read it.
+	 *
+	 * @param string $env_file tests only
+	 */
+	public static function sourcePath(string $env_file = self::AGENT_ENV_FILE) {
+		$me = function_exists('posix_geteuid') ? posix_geteuid() : 0;
+		$told = (string)getenv(self::SOURCE_ENV);
+		if ($told !== '' && $me !== 0) {
+			return rtrim($told, '/');
+		}
+		// lstat: a link is whoever made it, not whoever owns what it points at.
+		$st = @lstat($env_file);
+		if ($st !== false && in_array($st['uid'], array(0, $me), true) && ($st['mode'] & 0170022) === 0100000
+				&& preg_match_all('/^[ \t]*' . self::SOURCE_KEY . '[ \t]*=[ \t]*(["\']?)(\S+)\1[ \t]*$/m', (string)@file_get_contents($env_file), $m)) {
+			return rtrim(end($m[2]), '/');   // the last line wins, as for the agent
+		}
+		return self::DEFAULT_SOURCE_PATH;
 	}
 
 	/**

@@ -100,7 +100,7 @@ check(trim((string)@file_get_contents($lab . '/ran')) === 'mail=k1', 'with the f
 check($verdict->signed(), 'PackageSignature says the same', $verdict->line());
 list($ran, , $said, $verdict) = $try($other, null, $pub . ' ' . base64_encode($other['public']));
 check($ran && $verdict->signed(), 'while two keys are listed, a release by the second passes', $said . ' / ' . $verdict->line());
-list($ran, , $said, $verdict) = $try($ours, function ($dir) { unlink($dir . '/config/default_Globalvars_site.php'); });
+list($ran, , $said, $verdict) = $try($ours, function ($dir) { unlink($dir . '/config/default_Globalvars_site.php'); rmdir($dir . '/config'); });
 check($ran && $verdict->signed(), 'the config template may be absent', $said . ' / ' . $verdict->line());
 
 section('Nothing in any other release is run');

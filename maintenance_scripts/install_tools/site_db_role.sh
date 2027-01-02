@@ -3,6 +3,7 @@
 # of the site's database and everything in it, and point the site at it
 # (mail_access_hardening WP4).
 #
+# VERSION: 1.6 - --empty: a new site's database, which has no tables yet, so the site's user can load them
 # VERSION: 1.5 - what the database's owner set for sessions in it does not reach the ones here (PG_ADMIN_PINS)
 # VERSION: 1.4 - root signs in as postgres by peer (_pg_admin.sh, specs/postgres_superuser_peer_auth.md);
 #                db_admin.php is no longer written (host_housekeeping.sh deletes one an earlier run left)
@@ -16,7 +17,7 @@
 # VERSION: 1.0
 #
 # Usage (as root):
-#   site_db_role.sh SITENAME [--db-name NAME] [--test-db NAME] [--no-config] [--print-sql]
+#   site_db_role.sh SITENAME [--db-name NAME] [--test-db NAME] [--no-config] [--empty] [--print-sql]
 #
 # The role is joinery_{SITENAME}: LOGIN, NOSUPERUSER, NOCREATEROLE, CREATEDB
 # (the test runner and the backup verifier create and drop their throwaway
@@ -39,6 +40,9 @@
 # not switched over yet the password it had. The role's password goes to psql
 # over stdin, never argv.
 #
+# --empty is for a database that has no tables yet (_site_init.sh, before it
+# loads them as this role): the proof that the role connects reads none.
+#
 # --print-sql prints the statements and connects to nothing (the test reads it).
 
 set -euo pipefail
@@ -47,7 +51,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 WEB_DIR="/var/www/html"
 
 usage() {
-    echo "usage: site_db_role.sh SITENAME [--db-name NAME] [--test-db NAME] [--no-config] [--print-sql]" >&2
+    echo "usage: site_db_role.sh SITENAME [--db-name NAME] [--test-db NAME] [--no-config] [--empty] [--print-sql]" >&2
     exit 1
 }
 
@@ -63,11 +67,13 @@ DB_NAME=""
 TEST_DB=""
 WRITE_CONFIG=true
 PRINT_SQL=false
+PROOF='SELECT count(*) FROM stg_settings'
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --db-name)   DB_NAME="$2"; shift 2 ;;
         --test-db)   TEST_DB="$2"; shift 2 ;;
         --no-config) WRITE_CONFIG=false; shift ;;
+        --empty)     PROOF='SELECT 1'; shift ;;
         --print-sql) PRINT_SQL=true; shift ;;
         *) usage ;;
     esac
@@ -184,10 +190,10 @@ done
 
 # ---- the role can do what the site needs --------------------------------------
 # Before the config is pointed at it, so a role that cannot connect leaves the
-# site on the pair it had. A real read through the schema, not SELECT 1: the
-# schema's USAGE is what a superuser-owned public schema used to deny the role.
-if PGPASSWORD="$ROLE_PW" psql -U "$ROLE" -h localhost -d "$DB_NAME" -X -v ON_ERROR_STOP=1 -tAc 'SELECT count(*) FROM stg_settings' >/dev/null 2>&1; then
-    log "${ROLE} connects to ${DB_NAME} over localhost and reads its tables"
+# site on the pair it had. A real read through the schema where there is a
+# table to read: a public schema the superuser owns denies the role its USAGE.
+if PGPASSWORD="$ROLE_PW" psql -U "$ROLE" -h localhost -d "$DB_NAME" -X -v ON_ERROR_STOP=1 -tAc "$PROOF" >/dev/null 2>&1; then
+    log "${ROLE} connects to ${DB_NAME} over localhost: ${PROOF}"
 else
     fail "${ROLE} cannot read ${DB_NAME} over localhost; the site's config was not changed. Check pg_hba.conf allows password (scram) connections for it, and that the ownership step above ran"
 fi

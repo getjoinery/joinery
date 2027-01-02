@@ -1,6 +1,6 @@
 {
     "name": "Mail Apps",
-    "version": "0.9.15",
+    "version": "0.9.16",
     "security_fixes": {
         "0.9.14": "A signed-in mail program could make the mail gateway take memory without limit while sending a message."
     },

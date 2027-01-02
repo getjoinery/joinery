@@ -28,11 +28,7 @@
 require_once(__DIR__ . '/../../../tests/lib/harness.php');
 harness_boot();
 
-$settings = Globalvars::get_instance();
-$source = trim((string)$settings->get_setting('server_manager_agent_source_path'));
-if ($source === '') {
-	$source = '/home/user1/joinery-agent';
-}
+$source = AgentDistPublisher::sourcePath();
 $fixtures_go = rtrim($source, '/') . '/primitives/mask_test.go';
 
 section('Every marker read here has a masking fixture in the agent');

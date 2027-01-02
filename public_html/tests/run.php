@@ -390,7 +390,7 @@ function harness_unmet_needs(array $needs) {
 // ---------------------------------------------------------------------------
 // Discovery (shared with the dashboard + API action via lib/discovery.php)
 // ---------------------------------------------------------------------------
-$discovered = harness_discover($ROOT);
+$discovered = harness_discover($ROOT, $tier_arg === 'deploy');
 $declared = $discovered['declared'];     // [{path, meta}]
 $undeclared = $discovered['undeclared']; // paths that look like tests but carry no header
 
@@ -604,11 +604,14 @@ if ($selection_matched === 0) {
 // The gate: one run at a time per box, a record of what this run tests, and
 // results borrowed from earlier runs (tests/lib/gate.php).
 // ---------------------------------------------------------------------------
-$gate_dir = gate_dir($ROOT, $debug_on);
-gate_prune($gate_dir);
+// A deploy run is root's and the site's cache/ is the web user's: it leaves no
+// record there, tidies nothing there and reads nothing there.
+$keeps = $tier_arg !== 'deploy';
+$gate_dir = $keeps ? gate_dir($ROOT, $debug_on) : '';
+if ($keeps) gate_prune($gate_dir);
 $SITE_ROOT = dirname($ROOT);
-$my_tree = $tier_arg === 'deploy' ? null : gate_tree_id($SITE_ROOT);
-$my_software = $tier_arg === 'deploy' ? '' : gate_software_id();
+$my_tree = $keeps ? gate_tree_id($SITE_ROOT) : null;
+$my_software = $keeps ? gate_software_id() : '';
 $reused = array();      // rel path => a result borrowed from an earlier run
 $reuse_runs = array();  // run_id => how many results came from it
 $reuse_why = array();   // rel path => why the newest record that had it was refused
@@ -717,7 +720,7 @@ foreach ($to_run as $d) {
 		break;
 	}
 }
-if ($uses_test_db && $debug_on) {
+if ($uses_test_db && $debug_on && $keeps) {
 	try {
 		$test_db_say = function ($line) use ($want_json) {
 			if (!$want_json) echo $line . "\n";
@@ -759,7 +762,7 @@ $run_info = array(
 	'selected' => count($to_run) + count($reused), 'tree' => $my_tree, 'agent' => $my_agent, 'software' => $my_software, 'debug_env' => $debug_on,
 	'locked' => $gate_held, 'private_copy' => $shared_root !== null, 'slow_ran' => $slow_ran,
 ) + gate_session_identity();
-$run_id = gate_record_start($gate_dir, $run_info);
+$run_id = $keeps ? gate_record_start($gate_dir, $run_info) : '';
 // Everything, on a commit as it is: what this run finds is kept for the ones after it.
 $whole_commit = $shared_root !== null && $tier_arg === 'db' && !$changed_mode && $only === '' && $filter === '' && coverage_changed_files(dirname($ROOT)) === array();
 if ($gate_held) gate_holder_write($gate_dir, $run_info + array('run_id' => $run_id));
@@ -801,9 +804,9 @@ $pw_mark = $tier_arg === 'deploy' || ($shared_root !== null && !$in_place) ? nul
 // Every result lands here: into the aggregate and onto the run record, one
 // line as it completes, which is what a waiting runner reads for progress.
 $results = array();
-$land = function (array $r) use (&$results, $gate_dir, $run_id) {
+$land = function (array $r) use (&$results, $gate_dir, $run_id, $keeps) {
 	if (!isset($r['reach_complete'])) $r['reach_complete'] = false;
-	gate_record_append($gate_dir, $run_id, $r);
+	if ($keeps) gate_record_append($gate_dir, $run_id, $r);
 	$results[] = $r;
 	return $r;
 };
@@ -952,7 +955,7 @@ if (!$lane_tests) {
 run_batches(array(), array(), $batches['after_lane'], $ROOT, $timeout_override, $suite_done, function () {});
 // A pass on a worker's empty tables that checked less than the suite can says too
 // little. It runs again on the site's database, and that result is the one kept.
-$checked_less = coverage_checked_less($results, coverage_map_load($ROOT), $ROOT);
+$checked_less = $keeps ? coverage_checked_less($results, coverage_map_load($ROOT), $ROOT) : array();
 if ($checked_less) {
 	list($results, $again, $given_back) = coverage_run_again($checked_less, $results, $declared, $ROOT);
 	foreach ($given_back as $p => $from) {
@@ -1052,9 +1055,9 @@ function print_human_line($r, $root, $tag = '') {
 // was in — every run refreshes the entries for the suites it ran. A borrowed
 // result stays out: the map already holds exactly that reach from the run
 // that produced it.
-coverage_map_update(array_values(array_filter($results, function ($r) { return empty($r['reused_from']); })), $ROOT, $my_agent);
+if ($keeps) coverage_map_update(array_values(array_filter($results, function ($r) { return empty($r['reused_from']); })), $ROOT, $my_agent);
 // Of the results kept, those that checked less than the same test once did.
-$skipped_more = coverage_skipped_more($results, coverage_map_load($ROOT), $ROOT);
+$skipped_more = $keeps ? coverage_skipped_more($results, coverage_map_load($ROOT), $ROOT) : array();
 // The two limits of the everyday suites (tests/lib/everyday.php), with this run's times in.
 // A scoped run holds its own change to them; a run of a whole tier says where they stand.
 $everyday = null;
@@ -1077,7 +1080,7 @@ if ($debug_on && $only === '' && array_intersect($selected_tiers, EVERYDAY_TIERS
 	}
 }
 // Function sets live as long as a record could still name them.
-coverage_fnsets_prune($ROOT, GATE_RECORD_TTL_S, gate_slow_sets($gate_dir));
+if ($keeps) coverage_fnsets_prune($ROOT, GATE_RECORD_TTL_S, gate_slow_sets($gate_dir));
 
 // The real repository, compared with how this run found it. A change a suite
 // made fails the run as an entry of its own, saying what to put back; a
@@ -1131,10 +1134,10 @@ $reuse_summary = array('reused' => count($reused), 'ran' => $tests_total - count
 	'from_runs' => $reuse_runs, 'not_borrowed' => $not_borrowed, 'fresh' => $want_fresh, 'slow_weekly' => $slow_weekly);
 $gate_summary = array('locked' => $gate_held, 'waited_s' => $gate_waited_s, 'cutoff' => $gate_cutoff);
 foreach ($results as $r) if (isset($slow_ran[$r['path']])) $slow_ran[$r['path']] = $r['functions_set'] ?? '';
-gate_record_finish($gate_dir, $run_id, array('totals' => $totals, 'reuse' => $reuse_summary, 'waited_s' => $gate_waited_s, 'slow_ran' => $slow_ran));
+if ($keeps) gate_record_finish($gate_dir, $run_id, array('totals' => $totals, 'reuse' => $reuse_summary, 'waited_s' => $gate_waited_s, 'slow_ran' => $slow_ran));
 // What a whole run of a commit found is kept for the runs after it: a suite that failed
 // there fails for a reason the next session's change did not bring.
-$last_full = everyday_last_full($gate_dir);
+$last_full = $keeps ? everyday_last_full($gate_dir) : null;
 if ($whole_commit) {
 	$last_full = array('run_id' => $run_id, 'started' => $run_info['started'], 'tests' => $tests_total,
 		'commit' => trim((string)end(private_copy_git(dirname($ROOT), array('rev-parse', '--short', 'HEAD'))[1])), 'failed' => array());
@@ -1209,7 +1212,7 @@ if ($changed_mode && $last_full !== null) {
 	foreach ($results as $r) if ($r['status'] === 'pass') unset($still[$r['path']]);
 	if ($still) echo 'Already failing before this change, in the run of everything of ' . str_replace('T', ' ', substr($last_full['started'], 0, 16)) . ' UTC on ' . $last_full['commit'] . ': ' . implode(', ', $still) . "\n";
 }
-echo 'Run record: ' . $run_id . ($gate_held ? ' (held the gate' . ($gate_waited_s ? ', waited ' . gate_fmt_duration($gate_waited_s) : '') . ')' : ' (below the cutoff, no lock)') . "\n";
+if ($keeps) echo 'Run record: ' . $run_id . ($gate_held ? ' (held the gate' . ($gate_waited_s ? ', waited ' . gate_fmt_duration($gate_waited_s) : '') . ')' : ' (below the cutoff, no lock)') . "\n";
 
 // Failures are named again at the end, not only where they occurred. A long
 // run scrolls its failures far above the summary, and anything reading the

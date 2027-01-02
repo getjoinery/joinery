@@ -181,7 +181,8 @@ section('publish() status contract: a failed rebuild is distinguishable from a c
 // box without agent source as a failure and management nodes cannot publish.
 //
 // Everything below runs against throwaway directories with the agent source
-// path overridden in memory for this process only.
+// named for this process only.
+$agent_source_is = function (string $dir) { putenv(AgentDistPublisher::SOURCE_ENV . '=' . $dir); };
 
 /** Build a disposable site tree with an agent_dist manifest at $bundled_version. */
 $make_site = function ($label, $bundled_version) use ($tmp_root) {
@@ -208,7 +209,7 @@ $make_site = function ($label, $bundled_version) use ($tmp_root) {
 };
 
 // -- no agent source on this box: carry forward, never fail ------------------
-harness_set_setting_mem('server_manager_agent_source_path', $tmp_root . '/no_such_agent_src');
+$agent_source_is($tmp_root . '/no_such_agent_src');
 list($site_a, $dist_a) = $make_site('carried', '1.0.0');
 $res = AgentDistPublisher::publish($site_a, null);
 check($res['status'] === AgentDistPublisher::STATUS_CARRIED,
@@ -220,7 +221,7 @@ check($res['bundled_version'] === '1.0.0', 'carried result reports the bundled v
 $same_src = $tmp_root . '/agent_src_same';
 mkdir($same_src, 0777, true);
 file_put_contents($same_src . '/main.go', "package main\n\nvar version = \"2.0.0\"\n");
-harness_set_setting_mem('server_manager_agent_source_path', $same_src);
+$agent_source_is($same_src);
 list($site_b, $dist_b) = $make_site('skipped', '2.0.0');
 $before_b = file_get_contents($dist_b . '/manifest.json');
 $res = AgentDistPublisher::publish($site_b, null);
@@ -265,7 +266,7 @@ $bad_src = $tmp_root . '/agent_src_bad';
 mkdir($bad_src, 0777, true);
 file_put_contents($bad_src . '/main.go', "package main\n\nvar version = \"9.9.9\"\n\nthis is not go\n");
 file_put_contents($bad_src . '/go.mod', "module joinery-agent-broken\n\ngo 1.21\n");
-harness_set_setting_mem('server_manager_agent_source_path', $bad_src);
+$agent_source_is($bad_src);
 list($site_c, $dist_c) = $make_site('failed', '1.0.0');
 $before_c = file_get_contents($dist_c . '/manifest.json');
 $res = AgentDistPublisher::publish($site_c, null);
@@ -312,7 +313,7 @@ check(AgentDistPublisher::rolledBackHere() === array('1.9.0', '2.0.0'),
 file_put_contents($rolled_back_builds, "2.0.0\n{$sum_b}\nnot a version\n{$sum_a}\n2.0.0\n{$sum_a}\n");
 check(AgentDistPublisher::rolledBackHere() === array('1.9.0', '2.0.0'),
 	'a line that is not a version is passed over, and a version is named once');
-harness_set_setting_mem('server_manager_agent_source_path', $same_src);
+$agent_source_is($same_src);
 $res = AgentDistPublisher::publish($site_b, null);
 check($res['status'] === AgentDistPublisher::STATUS_FAILED && strpos((string)$res['message'], 'v2.0.0') !== false
 	&& strpos((string)$res['message'], 'did not keep running on this machine') !== false
@@ -322,7 +323,7 @@ unlink($rolled_back_builds);
 
 // Already bundled, and rolled back here: refused, where it was skipped above.
 file_put_contents($rolled_back, "2.0.0\n");
-harness_set_setting_mem('server_manager_agent_source_path', $same_src);
+$agent_source_is($same_src);
 $res = AgentDistPublisher::publish($site_b, null);
 check($res['status'] === AgentDistPublisher::STATUS_FAILED && strpos((string)$res['message'], 'did not keep running on this machine') !== false
 	&& strpos((string)$res['message'], 'v2.0.0') !== false && strpos((string)$res['message'], 'higher version') !== false
@@ -330,13 +331,13 @@ check($res['status'] === AgentDistPublisher::STATUS_FAILED && strpos((string)$re
 	'a version the bundle already holds is refused once this machine rolled it back, the bundle untouched', (string)$res['message']);
 // Owed a rebuild, and rolled back here: refused for that, before any compiler runs.
 file_put_contents($rolled_back, "9.9.9\n");
-harness_set_setting_mem('server_manager_agent_source_path', $bad_src);
+$agent_source_is($bad_src);
 $res = AgentDistPublisher::publish($site_c, null);
 check($res['status'] === AgentDistPublisher::STATUS_FAILED && strpos((string)$res['message'], 'did not keep running on this machine') !== false
 	&& file_get_contents($dist_c . '/manifest.json') === $before_c && !is_dir($dist_c . '.staging'),
 	'a version owed a rebuild is refused the same way, before it is compiled', (string)$res['message']);
 // A rollback of another version holds nothing back.
-harness_set_setting_mem('server_manager_agent_source_path', $same_src);
+$agent_source_is($same_src);
 $res = AgentDistPublisher::publish($site_b, null);
 check($res['status'] === AgentDistPublisher::STATUS_SKIPPED, 'a rollback of another version does not hold this one', (string)$res['message']);
 unlink($rolled_back);
@@ -371,7 +372,7 @@ if (!is_file($real_src . '/update.go')) {
 $rc_src = $tmp_root . '/agent_src_rc';
 mkdir($rc_src, 0777, true);
 file_put_contents($rc_src . '/main.go', "package main\n\nvar version = \"1.66.0-rc1\"\n");
-harness_set_setting_mem('server_manager_agent_source_path', $rc_src);
+$agent_source_is($rc_src);
 list($site_rc, $dist_rc) = $make_site('rc', '1.0.0');
 $before_rc = file_get_contents($dist_rc . '/manifest.json');
 $res = AgentDistPublisher::publish($site_rc, null);
@@ -398,7 +399,7 @@ if ($go_version === '') {
 	$git = 'git -C ' . escapeshellarg($git_src) . ' -c user.name=t -c user.email=t@example.com ';
 	exec($git . 'init -q && ' . $git . 'add -A && ' . $git . 'commit -qm one');
 	$first = trim((string)shell_exec($git . 'rev-parse HEAD'));
-	harness_set_setting_mem('server_manager_agent_source_path', $git_src);
+	$agent_source_is($git_src);
 
 	list($site_d, $dist_d) = $make_site('same_bytes', '3.0.0');
 	$fixture = json_decode(file_get_contents($dist_d . '/manifest.json'), true);

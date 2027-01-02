@@ -35,6 +35,11 @@ chk() {
 # what the POOL can do, so it has to be asked as the pool.
 as_web() { setpriv --reuid=www-data --regid=www-data --clear-groups "$@" 2>/dev/null; }
 
+# Make the file $1 holding $2, as the web user. A name that is taken, by a file
+# or by a link, is refused and left as it is: root writes nothing in a folder
+# that is the web user's.
+web_makes() { as_web sh -c 'set -C; [ ! -e "$1" ] && printf "%s" "$2" > "$1"' _ "$1" "$2"; }
+
 # GET a page of this site: prints its status code, and the page goes to the file
 # $2. What is asked is what the site answers, not whether it answers this second:
 # a publish can start the moment an upgrade ends, while a small server is still
@@ -137,8 +142,8 @@ elif [ -d "$SF" ]; then
     DOMAIN="$(php -r 'require $argv[1]."/includes/PathHelper.php"; echo Globalvars::get_instance()->get_setting("webDir");' "$ROOT" 2>/dev/null)"
     if [ -n "$DOMAIN" ]; then
         probe="$SF/.s10_probe_$$.php"
-        printf '<?php echo "EXECUTED-%s";\n' "$$" > "$probe"
-        chown www-data:www-data "$probe" 2>/dev/null || true
+        chk "a .php probe could be written into static_files" \
+            "$(web_makes "$probe" "<?php echo \"EXECUTED-$$\";" && echo yes || echo no)" "yes"
         # By the site's own name, over https with -k. Not the loopback address:
         # Apache on a bare-metal box binds the public address, and a probe at
         # 127.0.0.1 got no connection at all (000), which is not an answer.
@@ -153,21 +158,24 @@ elif [ -d "$SF" ]; then
         chk "a .php dropped into static_files is refused, not run" "$code" "403"
         chk "and none of it comes back" \
             "$(grep -c "EXECUTED-$$" "$page")" "0"
-        rm -f "$probe" "$page"
+        as_web rm -f "$probe"
+        rm -f "$page"
 
         # AllowOverride None: a .htaccess here must change nothing at all. The
         # probe is a rewrite rule, a FileInfo directive: the old vhost's
         # AllowOverride FileInfo obeys it (418), AllowOverride None ignores it.
         # (A `Require` line would not do: FileInfo does not permit it, so Apache
         # rejects the file with a 500, which is not the same as ignoring it.)
+        # One already there was left by a run that was cut off, or put there by
+        # somebody: it fails this check until it is looked at and removed.
         ht="$SF/.htaccess"
-        if [ ! -e "$ht" ]; then
-            printf 'RewriteEngine On\nRewriteRule ^ - [R=418,L]\n' > "$ht"
-            chown www-data:www-data "$ht" 2>/dev/null || true
+        made="$(web_makes "$ht" "$(printf 'RewriteEngine On\nRewriteRule ^ - [R=418,L]')" && echo yes || echo no)"
+        chk "a .htaccess could be written into static_files (none was there)" "$made" "yes"
+        if [ "$made" = yes ]; then
             code="$(ask_site "https://$DOMAIN/static_files/" /dev/null)"
             chk "a .htaccess written there changes nothing" \
                 "$(case "$code" in 000) echo unreachable;; 418) echo obeyed;; *) echo ignored;; esac)" "ignored"
-            rm -f "$ht"
+            as_web rm -f "$ht"
         fi
     fi
 fi

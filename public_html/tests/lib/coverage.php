@@ -52,7 +52,7 @@ require_once(__DIR__ . '/private_copy.php'); // a run in a private copy shares t
 require_once(__DIR__ . '/everyday.php');     // what the map keeps of a suite's times, and what is done with them
 
 /** How test code names the agent's source, a repository of its own that no list of files here can hold. */
-const COVERAGE_AGENT_NAMED = '#JOINERY_AGENT_SOURCE|agent_source_path|AgentDistPublisher::(?:sourcePath|DEFAULT_SOURCE_PATH)|user1/joinery-agent#';
+const COVERAGE_AGENT_NAMED = '#JOINERY_AGENT_SOURCE|AgentDistPublisher::(?:sourcePath|DEFAULT_SOURCE_PATH|SOURCE_ENV)|user1/joinery-agent#';
 /** The function product code finds it with, as a function set spells it. */
 const COVERAGE_AGENT_FOUND = 'agentdistpublisher::sourcepath';
 

@@ -28,6 +28,7 @@
  *
  * Run: php tests/integration/package_from_a_newer_release_test.php
  *
+ * @version 1.1 - an archive that holds more than the package asked for is refused, by name too
  * @version 1.0
  */
 if (php_sapi_name() !== 'cli') { echo "This test must be run from the command line.\n"; exit(1); }
@@ -157,6 +158,23 @@ foreach (array('no statement' => null, 'a statement that names no version of thr
 	check($rc === 0 && is_file($tree . '/plugins/zznewplug/includes/new.php'), "a package with $what is put in place", "exit $rc: $said");
 }
 
+section('An archive that holds more than the package');
+
+$package($site, 'plugin', 'zznewplug', '0.8.97', 'old');
+$publish('plugin', 'zznewplug', '0.8.99');
+mkdir($tmp . '/build/public_html/plugins/zzother');
+file_put_contents($tmp . '/build/public_html/plugins/zzother/plugin.json', '{}');
+$sh('tar -czf ' . escapeshellarg($tmp . '/source/zznewplug.tar.gz') . ' -C ' . escapeshellarg($tmp . '/build/public_html/plugins') . ' zzother zznewplug');
+$before = $state($tree);
+list($rc, $said) = $install('plugin', 'zznewplug', '--files-only');
+check($rc !== 0 && strpos($said, "does not hold the directory 'zznewplug' alone") !== false && $state($tree) === $before,
+	'is refused, and the tree is as it was', "exit $rc: $said");
+$package($tmp . '/build', 'plugin', 'zznewplug', '0.8.99');
+file_put_contents($tmp . '/source/zznewplug.tar.gz', substr((string)file_get_contents($tmp . '/source/zznewplug.tar.gz'), 0, 150));
+list($rc, $said) = $install('plugin', 'zznewplug', '--files-only');
+check(is_file($tree . '/plugins/zznewplug/includes/old.php') && !is_file($tree . '/plugins/zznewplug/includes/new.php') && scandir($tmp . '/work') === array('.', '..'),
+	'one that ends in the middle changes nothing, and leaves nothing behind', "exit $rc: $said");
+
 section('A site that cannot say which release it runs');
 
 $runs(null);
@@ -217,7 +235,7 @@ foreach (array('upgrade_staged_core_version', 'upgrade_refuse_newer_than_core', 
 eval('function upgrade_echo($m) {} '
 	. 'function upgrade_abort($title, $detail = "") { throw new Exception(trim(html_entity_decode(strip_tags($title . ": " . $detail)))); } '
 	. 'function upgrade_verify_staged($dir, $root, $label) { $GLOBALS["nr_verified"][] = $label; } ' . $code);
-check(preg_match('/\$staged_version_aside = [^;]*VERSION\.until-deploy[^;]*;.*\$core_version = upgrade_staged_core_version\(\$staged_version_aside\);\s*\$downloaded_count  = download_extension_set\(/s', $source) === 1,
+check(preg_match('/\$staged_version_aside = [^;]*VERSION\.until-deploy[^;]*;.*\$core_version = upgrade_staged_core_version\(\$staged_version_aside\);\s*\$taken\[.theme.\]  = download_extension_set\(/s', $source) === 1,
 	'the core\'s release is read from where the upgrade put its VERSION aside, before the first download');
 
 $stage = $tmp . '/stage';
@@ -231,23 +249,23 @@ $download = function (string $core, ?string $release) use ($stage, $aside, $publ
 	$skipped = array();
 	try {
 		// As the upgrade calls it, with the staged VERSION aside.
-		$count = download_extension_set(array('zznewplug'), array('zznewplug' => 'http://127.0.0.1:' . $port . '/?download=zznewplug'),
+		$taken = download_extension_set(array('zznewplug'), array('zznewplug' => 'http://127.0.0.1:' . $port . '/?download=zznewplug'),
 			'plugin', 'plugins', $stage . '/public_html', upgrade_staged_core_version($aside), $skipped);
-		return array($count, $skipped, '');
+		return array($taken, $skipped, '');
 	} catch (Exception $e) {
-		return array(0, $skipped, $e->getMessage());
+		return array(array(), $skipped, $e->getMessage());
 	}
 };
-list($count, $skipped, $why) = $download('0.9.10', '0.9.11');
-check($count === 0 && strpos($why, 'The upgrade source published release 0.9.11 while this upgrade was downloading (the plugin zznewplug is from it, the downloaded core is 0.9.10). Nothing has been deployed. Start the upgrade again.') !== false,
+list($taken, $skipped, $why) = $download('0.9.10', '0.9.11');
+check($taken === array() && strpos($why, 'The upgrade source published release 0.9.11 while this upgrade was downloading (the plugin zznewplug is from it, the downloaded core is 0.9.10). Nothing has been deployed. Start the upgrade again.') !== false,
 	'a plugin one release newer than the downloaded core ends the upgrade, and says to start again', $why);
 check($GLOBALS['nr_verified'] === array('plugin zznewplug'), 'after the package was verified');
 foreach (array('0.9.10' => 'of the core\'s own release', '0.9.9' => 'of an earlier one') as $release => $what) {
-	list($count, $skipped, $why) = $download('0.9.10', (string)$release);
-	check($count === 1 && $why === '', "a plugin $what goes on, though it is newer than the site", $why);
+	list($taken, $skipped, $why) = $download('0.9.10', (string)$release);
+	check($taken === array('zznewplug') && $why === '', "a plugin $what goes on, though it is newer than the site", $why);
 }
-list($count, $skipped, $why) = $download('0.9.10', null);
-check($count === 1 && $why === '', 'and so does one that names no release', $why);
+list($taken, $skipped, $why) = $download('0.9.10', null);
+check($taken === array('zznewplug') && $why === '', 'and so does one that names no release', $why);
 unlink($aside);
 $why = '';
 try { upgrade_staged_core_version($aside); } catch (Exception $e) { $why = $e->getMessage(); }

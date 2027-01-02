@@ -10,8 +10,9 @@
 #
 # An unjoined machine keeps its agent and support bundle at the current
 # release (specs/security_fixes_on_relay_and_dns.md WP5): the daily run asks
-# which release is current, takes a newer one's agent_dist by rename into the
-# folder the agent watches, and installs its bundle; never an older release,
+# which release is current, takes the four agent files the agent checks, by
+# name, into the folder it watches, installs the release's bundle and records
+# the release last. What the agent refuses is not recorded and is tried again;
 # never on the mail relay, and all of it undone once the machine joins.
 # Driven unprivileged under UNJOINED_REFRESH_ROOT with stand-ins for curl,
 # systemctl and joinery-agent.
@@ -36,19 +37,25 @@ chk() {
 R="$T/root"; S="$T/s"; mkdir -p "$R" "$S/rel" "$T/bin"
 export UNJOINED_REFRESH_ROOT="$R" S UPGRADE_SERVER=https://upgrade.invalid
 
-# A release archive with an agent_dist, by version.
+# A release archive with an agent_dist, by version, as a publish packs it.
+ARCH="$(dpkg --print-architecture)"
+FOUR="RELEASE RELEASE_STATEMENT joinery-agent-linux-$ARCH.gz manifest.json support_bundle.tar.gz"
 mkrel() {  # VERSION
     local d="$T/build/$1/public_html/agent_dist"
     mkdir -p "$d"
     printf '{"version":"agent-of-%s"}\n' "$1" > "$d/manifest.json"
     printf 'bundle %s\n' "$1" > "$d/support_bundle.tar.gz"
     printf 'statement %s\n' "$1" > "$d/RELEASE_STATEMENT"
+    printf 'agent %s\n' "$1" > "$d/joinery-agent-linux-$ARCH.gz"
+    printf 'agent %s\n' "$1" > "$d/joinery-agent-linux-other.gz"
+    printf '# a service file\n' > "$d/joinery-agent.service"
     tar -C "$T/build/$1" -czf "$S/rel/joinery-core-$1.tar.gz" ./public_html
 }
 # curl: the header ask answers with $S/current; a download copies the archive by name.
 cat > "$T/bin/curl" <<'EOF'
 #!/bin/bash
 echo "$*" >> "$S/curl_calls"
+case "$*" in *static_files*) case "$*" in *"--max-filesize "*) ;; *) echo "$*" >> "$S/no_limit" ;; esac ;; esac
 out=""; url="${@: -1}"; head=0
 while [ $# -gt 0 ]; do case "$1" in -o) out="$2"; shift ;; -D) head=1; shift ;; esac; shift; done
 if [ "$head" = 1 ]; then
@@ -92,6 +99,8 @@ mkrel 0.8.675; echo 0.8.675 > "$S/current"
 chk "run succeeds" "$(run run)" "0"
 chk "its agent_dist is in place" "$(cat "$DIST/manifest.json")" '{"version":"agent-of-0.8.675"}'
 chk "the release is recorded" "$(cat "$DIST/RELEASE")" "0.8.675"
+chk "the folder holds the files the agent checks and nothing else of the release" "$(ls "$DIST" | paste -sd ' ')" "$FOUR"
+chk "the download has a size limit" "$([ -f "$S/no_limit" ] && echo none || echo limit)" "limit"
 chk "downloaded by its own name" "$(grep -c 'static_files/joinery-core-0.8.675.tar.gz' "$S/curl_calls")" "1"
 chk "the bundle is installed from it with its statement" "$(tail -n 1 "$S/agent_calls")" "bundle install $DIST/support_bundle.tar.gz --statement=$DIST/RELEASE_STATEMENT"
 chk "no staging folder is left" "$(ls "$R/var/lib/joinery-agent" | paste -sd ' ')" "dist"
@@ -102,26 +111,45 @@ chk "run succeeds" "$(run run)" "0"
 chk "nothing is downloaded" "$(grep -c static_files "$S/curl_calls")" "0"
 chk "says so" "$(grep -c 'release 0.8.675 is in place' "$T/out")" "1"
 
-echo "run: an older release is never put back"
-mkrel 0.8.600; echo 0.8.600 > "$S/current"
-chk "run refuses" "$(run run)" "1"
-chk "the folder is untouched" "$(cat "$DIST/RELEASE")" "0.8.675"
-chk "says why" "$(grep -c 'older than 0.8.675' "$T/out")" "1"
+echo "run: a release the agent refuses, as it does an older one"
+mkrel 0.8.600; echo 0.8.600 > "$S/current"; touch "$S/bundle_fails"
+chk "run fails" "$(run run)" "1"
+chk "the release recorded is the one installed" "$(cat "$DIST/RELEASE")" "0.8.675"
+chk "says why, in the agent's words" "$(grep -c 'refused: older' "$T/out")" "1"
+
+echo "run: an install that failed is tried again"
+mkrel 0.8.676; echo 0.8.676 > "$S/current"
+chk "run fails" "$(run run)" "1"
+chk "the release is not recorded" "$(cat "$DIST/RELEASE")" "0.8.675"
+rm -f "$S/bundle_fails"
+chk "the next run succeeds" "$(run run)" "0"
+chk "and records it" "$(cat "$DIST/RELEASE")" "0.8.676"
+
+echo "run: a wrong, far too high number keeps no later release away"
+cp "$S/rel/joinery-core-0.8.676.tar.gz" "$S/rel/joinery-core-9999.0.0.tar.gz"; echo 9999.0.0 > "$S/current"
+chk "run succeeds: the files are genuine" "$(run run)" "0"
+mkrel 0.8.677; echo 0.8.677 > "$S/current"
+chk "the next release is taken" "$(run run)|$(cat "$DIST/RELEASE")|$(cat "$DIST/manifest.json")" '0|0.8.677|{"version":"agent-of-0.8.677"}'
 
 echo "run: an archive with no agent_dist"
 mkdir -p "$T/build/bad/x"; echo x > "$T/build/bad/x/y"; tar -C "$T/build/bad" -czf "$S/rel/joinery-core-0.8.700.tar.gz" ./x
 echo 0.8.700 > "$S/current"
 chk "run refuses" "$(run run)" "1"
-chk "the folder is untouched" "$(cat "$DIST/RELEASE")" "0.8.675"
+chk "the folder is untouched" "$(cat "$DIST/RELEASE" "$DIST/support_bundle.tar.gz" | paste -sd ' ')" "0.8.677 bundle 0.8.677"
 
-echo "run: an agent_dist holding a link"
-mkdir -p "$T/build/0.8.701/public_html/agent_dist"
-for f in manifest.json support_bundle.tar.gz RELEASE_STATEMENT; do echo x > "$T/build/0.8.701/public_html/agent_dist/$f"; done
-ln -s /etc/passwd "$T/build/0.8.701/public_html/agent_dist/evil"
-tar -C "$T/build/0.8.701" -czf "$S/rel/joinery-core-0.8.701.tar.gz" ./public_html
-echo 0.8.701 > "$S/current"
-chk "run refuses" "$(run run)" "1"
-chk "the folder is untouched" "$(cat "$DIST/RELEASE")" "0.8.675"
+echo "run: a named file that is a link, a folder, or too large"
+mkbad() {  # VERSION, then what makes the file wrong, run in its agent_dist
+    mkrel "$1"; ( cd "$T/build/$1/public_html/agent_dist" && rm -f RELEASE_STATEMENT && eval "$2" ) 2> /dev/null
+    tar -C "$T/build/$1" -czSf "$S/rel/joinery-core-$1.tar.gz" ./public_html; echo "$1" > "$S/current"
+}
+n=701
+for bad in 'ln -s /etc/passwd RELEASE_STATEMENT' 'mkdir RELEASE_STATEMENT' 'mkfifo RELEASE_STATEMENT' 'truncate -s 300M RELEASE_STATEMENT'; do
+    mkbad "0.8.$n" "$bad"
+    chk "run refuses ($bad)" "$(run run)" "1"
+    chk "the folder is untouched" "$(cat "$DIST/RELEASE" "$DIST/support_bundle.tar.gz" | paste -sd ' ')" "0.8.677 bundle 0.8.677"
+    n=$((n+1))
+done
+chk "no working folder is left" "$(ls "$R/var/lib/joinery-agent" | paste -sd ' ')" "dist"
 
 echo "run: a server that does not say"
 rm -f "$S/current"
@@ -131,7 +159,7 @@ echo "the mail relay"
 mkdir -p "$R/opt/joinery-relay"
 mkrel 0.8.680; echo 0.8.680 > "$S/current"
 chk "run refuses on the relay" "$(run run)" "1"
-chk "the folder is untouched" "$(cat "$DIST/RELEASE")" "0.8.675"
+chk "the folder is untouched" "$(cat "$DIST/RELEASE" "$DIST/support_bundle.tar.gz" | paste -sd ' ')" "0.8.677 bundle 0.8.677"
 chk "install refuses on the relay" "$(run install)" "1"
 rmdir "$R/opt/joinery-relay"
 

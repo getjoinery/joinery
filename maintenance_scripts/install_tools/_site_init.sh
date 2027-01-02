@@ -1,5 +1,8 @@
 #!/usr/bin/env bash
 # _site_init.sh - Internal site initialization
+# VERSION: 3.39 - The install file is read before anything is made of it (_dump_check.php, as a restore reads a
+#                 backup) and loaded as the site's own database user, in one transaction; a load that fails takes the
+#                 database this run made away again, so the next run starts from the beginning
 # VERSION: 3.38 - An install with no fix_permissions.sh beside it stops: what it did instead gave the web user the code
 # VERSION: 3.37 - the site's tables are read and written as the site's own database user (_site_db.sh)
 # VERSION: 3.36 - sets umask 022 first (see install.sh 3.74)
@@ -649,10 +652,35 @@ if psql -U postgres -lqt 2>/dev/null | cut -d \| -f 1 | grep -qw "$SITENAME"; th
     log "Database '$SITENAME' already exists. Skipping creation and restore."
 fi
 
+# The run stops before the database is whole. One this run made goes with it: an
+# empty or half-made one reads as a finished site to the next run. One that was
+# there before is never touched.
+MADE_DB=false
+INSTALL_SQL=""
+stop_database_setup() {
+    [ -z "$INSTALL_SQL" ] || rm -f -- "$INSTALL_SQL"
+    if [ "$MADE_DB" = true ] && ! dropdb -U postgres "$SITENAME" >/dev/null 2>&1; then
+        log_error "The unfinished database '$SITENAME' could not be removed. Remove it before the next try: dropdb -U postgres $SITENAME"
+    fi
+    exit 1
+}
+
 if [ "$DB_EXISTS" = false ]; then
     # ==========================================================================
     # Load from SQL file
     # ==========================================================================
+
+    # The file is read to its end first, by the reader a restore puts a backup
+    # through: it refuses one that is cut short or holds anything but SQL and
+    # rows, and writes the one to load.
+    log "Reading the install file..."
+    INSTALL_SQL="$(mktemp)"
+    if ! READ_SAID="$(set -o pipefail; gunzip -c "$SQL_RESTORE" | php -n -d memory_limit=1G -d display_errors=stderr \
+            "${SCRIPT_DIR}/../sysadmin_tools/_dump_check.php" --in - --out "$INSTALL_SQL" --allow-unlisted 2>&1)"; then
+        log_error "The install file is damaged or cannot be loaded safely, so no database was made: $SQL_RESTORE"
+        log_error "The reader said: $(printf '%s' "$READ_SAID" | head -3 | tr '\n' ' ')"
+        stop_database_setup
+    fi
 
     # Create database (ignore error if already exists)
     log "Creating PostgreSQL database '$SITENAME'..."
@@ -661,27 +689,37 @@ if [ "$DB_EXISTS" = false ]; then
     # rather than discarded — a create that failed on authentication used to
     # surface two lines later as "Failed to load database schema", which names
     # the symptom and hides the cause.
-    CREATEDB_ERR=$(createdb -T template0 "$SITENAME" -U postgres 2>&1) || {
-        if printf '%s' "$CREATEDB_ERR" | grep -qi "already exists"; then
-            log "Database '$SITENAME' already exists - reusing it."
-        else
-            log_error "Could not create database '$SITENAME': $CREATEDB_ERR"
-            exit 1
-        fi
-    }
-
-    # Load SQL restore
-    log "Loading database schema..."
-    if [ -f "$SQL_RESTORE" ]; then
-        SCHEMA_ERR=$(gunzip -c "$SQL_RESTORE" | psql -U postgres -d "$SITENAME" -q 2>&1 >/dev/null) || {
-            log_error "Failed to load database schema from $SQL_RESTORE"
-            if [ -n "$SCHEMA_ERR" ]; then
-                log_error "psql said: $(printf '%s' "$SCHEMA_ERR" | head -3 | tr '\n' ' ')"
-            fi
-            exit 1
-        }
-        log "Database '$SITENAME' loaded successfully."
+    if CREATEDB_ERR=$(createdb -T template0 "$SITENAME" -U postgres 2>&1); then
+        MADE_DB=true
+    elif printf '%s' "$CREATEDB_ERR" | grep -qi "already exists"; then
+        log "Database '$SITENAME' already exists - reusing it."
+    else
+        log_error "Could not create database '$SITENAME': $CREATEDB_ERR"
+        stop_database_setup
     fi
+
+    # The site's own database user comes before its tables: they are loaded as it,
+    # never as postgres, so nothing in the file can do more than the site can.
+    if ! ROLE_OUT="$("${SCRIPT_DIR}/site_db_role.sh" "$SITENAME" --db-name "$SITENAME" --empty 2>&1)"; then
+        printf '%s\n' "$ROLE_OUT" | sed 's/^/  /'
+        log_error "Could not give '$SITENAME' its own database role (site_db_role.sh failed)"
+        stop_database_setup
+    fi
+
+    # All of it or nothing, with psql's own commands shut by a key of this run's.
+    log "Loading database schema..."
+    RESTRICT_KEY="$(head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n')"
+    if ! SCHEMA_ERR="$(SITE_PSQL_SECONDS=0 site_sql -q -v ON_ERROR_STOP=1 --single-transaction \
+            -c "\\restrict $RESTRICT_KEY" -f "$INSTALL_SQL" 2>&1 >/dev/null)"; then
+        log_error "Failed to load database schema from $SQL_RESTORE"
+        if [ -n "$SCHEMA_ERR" ]; then
+            log_error "psql said: $(printf '%s' "$SCHEMA_ERR" | head -3 | tr '\n' ' ')"
+        fi
+        stop_database_setup
+    fi
+    rm -f -- "$INSTALL_SQL"
+    INSTALL_SQL=""
+    log "Database '$SITENAME' loaded successfully."
 fi
 
 # =============================================================================
@@ -689,7 +727,8 @@ fi
 # =============================================================================
 # The website connects as joinery_{site}, which owns the site's database and
 # nothing else (mail_access_hardening WP4). Idempotent: a re-run re-asserts
-# the role and keeps the config's password.
+# the role and keeps the config's password. On a new database it is the second
+# run, and the one that proves the role reads the tables.
 log "Giving the site its own database role..."
 # Captured, not piped: a pipeline's status is its last command's, and this
 # step is fatal on purpose, so the script's own exit decides it.
@@ -767,7 +806,7 @@ if [ "$SKIP_DB_VALIDATION" = false ] && [ "$DB_EXISTS" = false ]; then
         log_error "DATABASE VALIDATION FAILED - The database was not initialized correctly."
         log_error "This usually indicates a problem with the SQL restore file or PostgreSQL."
         log_error "Check the logs above for specific errors."
-        exit 1
+        stop_database_setup
     fi
 
     log "Database validation passed"

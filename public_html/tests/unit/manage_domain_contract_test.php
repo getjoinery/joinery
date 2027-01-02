@@ -141,7 +141,7 @@ file_put_contents($probe, '. ' . escapeshellarg($scripts . '/install_tools/_vhos
 $proxy = (string)shell_exec('bash ' . escapeshellarg($probe) . ' 2>&1');
 check(strpos($proxy, 'ServerName md2.example.org') !== false, 'the proxy render names the domain');
 check(preg_match('#ProxyPass\s+/\s+http://127\.0\.0\.1:8123/#', $proxy) === 1, 'and forwards to the container\'s port');
-check(strpos($proxy, 'RequestHeader append X-Forwarded-For') !== false, 'and appends to X-Forwarded-For');
+check(strpos($proxy, 'RequestHeader set X-Forwarded-For %{REMOTE_ADDR}s') !== false, 'and names the visitor in X-Forwarded-For');
 check(strpos($proxy, '{{') === false, 'with no placeholder left unfilled');
 
 section('The mail hostname follows the site\'s name (B10)');

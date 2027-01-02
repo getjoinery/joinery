@@ -16,6 +16,7 @@
 # Nothing in it outlives the run: the run token is single-use and expires, and
 # the password is fetched, used and not written down by this script.
 #
+# Version: 1.5 - the release is unpacked as root's own files, whatever owners and modes the archive names
 # Version: 1.4 - the site's database is asked as the site's own user (_site_db.sh of the release it installed)
 # Version: 1.3 - the release is the one the starting site checked: its hash, or nothing is unpacked
 # Version: 1.2 - Server Manager is active when plg_active is 1 (it is a number); runuser, not sudo; a database
@@ -133,7 +134,7 @@ echo "${RELEASE_SHA256}  ${BOOT}/release.tar.gz" | sha256sum -c --quiet - \
     || { say "ERROR: the release is not the one the site that started this checked (sha256 mismatch)"; exit 1; }
 rm -rf "${WORKDIR:?}"
 mkdir -p "${WORKDIR}"
-tar xzf "${BOOT}/release.tar.gz" -C "${WORKDIR}"
+tar xzf "${BOOT}/release.tar.gz" -C "${WORKDIR}" --no-same-owner --no-same-permissions --no-overwrite-dir
 rm -f "${BOOT}/release.tar.gz"
 HANDOFF="${WORKDIR}/maintenance_scripts/install_tools/linode_stackscript.sh"
 [[ -f "${HANDOFF}" ]] || { say "ERROR: the release carries no linode_stackscript.sh"; exit 1; }

@@ -5,7 +5,7 @@
  * Usage:  php plugins/server_manager/utils/rebuild_agent_dist.php
  *
  * The bundle is what publish_upgrade.php ships to every management node, and it
- * is built from the agent checkout named by server_manager_agent_source_path.
+ * is built from the agent checkout at AgentDistPublisher::sourcePath().
  * The support bundle rides beside it in the same directory and a rebuilt
  * agent_dist starts empty, so both are brought current here, in the order the
  * publisher uses.

@@ -3,6 +3,7 @@
 # default network onto a network of their own, without stopping them
 # (specs/node_outbound_and_transfer.md WP2).
 #
+# Version: 1.4 - a site whose code root may not run (site_code_refusal) is refused before anything changes
 # Version: 1.3 - nothing of a site whose code root may not run is run inside it (site_code_refusal)
 # Version: 1.2 - On the site container engine (specs/site_container_engine.md WP3) there is nothing to
 #                move: every site there is born on a network of its own. It says so and stops.
@@ -27,7 +28,8 @@
 #
 # A site whose code predates the gateway fix (host_housekeeping.sh 1.13) is
 # refused by name, before anything changes: on the new network it would log
-# every visitor as the gateway. Apply the site's update first.
+# every visitor as the gateway. Apply the site's update first. So is one whose
+# code root may not run (site_code_refusal): that step would be left out.
 #
 # The host's outbound limits (outbound_limits.sh, WP3) take in the moved sites
 # once every move is done.
@@ -73,7 +75,7 @@ all_sites() {
 
 move_one() {
     SITE="$1"
-    local nets name lines kept hk n
+    local nets name lines kept hk n why
     [[ "$(docker inspect -f '{{.State.Running}}' "$SITE" 2>/dev/null)" == "true" ]] \
         || { fail "no running container by that name; nothing was changed"; return 1; }
     nets="$(networks_of "$SITE")" || { fail "could not read its networks from Docker; nothing was changed"; return 1; }
@@ -90,6 +92,10 @@ move_one() {
     # Its code must name its own gateway before it moves (host_housekeeping.sh 1.13).
     docker exec "$SITE" grep -q 'container_gateway6' "$hk" 2>/dev/null \
         || { fail "its code predates the gateway fix (host_housekeeping.sh 1.13), so on its own network every visitor would be logged as the gateway. Apply its update, then run this again; nothing was changed"; return 1; }
+    # And root must be let to run it there, or its Apache never learns the new gateway.
+    if why="$(site_code_refusal "$SITE")"; then
+        fail "its own configuration could not follow it to a new network: ${why}; nothing was changed"; return 1
+    fi
 
     if ! run_spec_exists "$SITE"; then
         run_spec_adopt "$SITE" || { fail "could not record how its container is run; nothing was changed"; return 1; }

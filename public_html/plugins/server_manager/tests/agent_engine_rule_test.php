@@ -15,7 +15,7 @@
  * the same thing in Go, and records the helper Version its rule matches
  * (siteEngineRule). A helper that moves on without the agent would leave the
  * agent misnaming the engine on some host, silently (reviewer2 T5). Read from
- * the agent checkout named by server_manager_agent_source_path, as
+ * the agent checkout at AgentDistPublisher::sourcePath(), as
  * agent_bundle_drift reads it; a box with no agent source skips.
  *
  * Run: php plugins/server_manager/tests/agent_engine_rule_test.php

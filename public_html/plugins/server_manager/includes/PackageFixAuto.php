@@ -24,7 +24,8 @@
  *      reports it installed, none has opened a failed-service or site-down
  *      incident since, and server_manager_package_fix_soak_hours have
  *      passed, the same set is issued to every machine. A failure withdraws
- *      the new builds at once and tells a person;
+ *      the new builds at once, back to the ones before them, and tells a
+ *      person;
  *   5. what failed is told once ("needs a person"); a fix rolled out
  *      everywhere is a bell notice.
  *
@@ -33,9 +34,15 @@
  *
  * The run's record is a root-owned file (STATE_FILE), readable by the Fleet
  * Security page: what gets signed is built from it, so nothing the web user can
- * write decides what root signs. A person's Withdraw is the one request read
- * from the database, and only a build the set offers can be withdrawn.
+ * write decides what root signs. Three things are read from the database: a
+ * person's Withdraw (only a build the set offers) and Try again (only a
+ * withdrawn or stopped one), and the watch's list, of which only entries that
+ * name a package we make fixes for count (isOurSource()).
  *
+ * @version 1.26 - the watch's entries count only when they name a package of ours and a CVE; others are passed over, said,
+ *                and one of no shape the watch writes is told (plane:fix_list_malformed). Withdrawing a build goes back
+ *                to the one before it, its line and its recipe, in its trial or later; a recipe starts from no
+ *                withdrawn build
  * @version 1.25 - what is served counts towards what is signed next only when it is a set we issued, and whether to issue
  *                again is read from root's record of what it issued
  * @version 1.24 - a soak starts when its set is sent, not when the run that built the fix began: the page said a fix
@@ -152,6 +159,11 @@ class PackageFixAuto {
 	const SIGNAL_NEWS = 'package_fix.news';
 	const SIGNAL_ROLLED_OUT = 'package_fix.rolled_out';
 	const LINK = '/admin/server_manager/fleet_security';
+	/** A source package's name, whole: it becomes a folder's name. */
+	const SOURCE_PATTERN = '/^[a-z0-9][a-z0-9.+-]{0,63}\z/';
+	const CVE_PATTERN = '/^CVE-\d{4}-\d{4,}\z/';
+	/** How long an entry the watch never writes is told of after it was last seen (IncidentSourceFixListMalformed). */
+	const MALFORMED_KEEP = 86400;
 	/** Raise when a change to the runner itself should retry every stopped attempt. */
 	const RETRY_GENERATION = 4;
 
@@ -246,7 +258,7 @@ class PackageFixAuto {
 		if ($note_file !== '' && is_file($note_file)) {
 			@unlink($note_file);
 		}
-		if (is_array($note) && preg_match('/^[a-z0-9][a-z0-9.+-]{0,63}$/', (string)($note['source'] ?? ''))) {
+		if (is_array($note) && self::isSourceName((string)($note['source'] ?? ''))) {
 			$cut_source = (string)$note['source'];
 			// The count rides in the note: a run that dies with its build saves no record.
 			$state['cut_short'][$cut_source] = array('count' => max(0, (int)($note['cut'] ?? 0)) + 1,
@@ -277,6 +289,14 @@ class PackageFixAuto {
 		$tree = array_key_exists('tree_lines', $opts) ? $opts['tree_lines'] : PackageFixPublisher::readStamp($site . '/' . PackageFixPublisher::SOURCE_SUBDIR);
 		if ($tree === null) {
 			throw new Exception('this tree\'s fixes/ACTIVE is not whole');
+		}
+		// A build the release carries is the release's to offer: gone back to
+		// (withdraw()), it is not held here too, or it would outlast the
+		// person taking it out of the release.
+		foreach ($state['automatic'] as $source => $line) {
+			if (($tree[$source]['version'] ?? null) === ($line['version'] ?? '') && ($tree[$source]['sha256'] ?? null) === ($line['sha256'] ?? '')) {
+				unset($state['automatic'][$source]);
+			}
 		}
 
 		// 1. A person's Withdraw: only a build the set offers now.
@@ -328,6 +348,29 @@ class PackageFixAuto {
 		// 2. What the watch says to build: told once, then tried once per CVE.
 		$watch = $opts['watch_state'] ?? UpstreamFixWatch::state();
 		$c = $watch ? UpstreamFixWatch::conclusions($watch, $now) : array('build' => array());
+		// The watch's answer is a setting, the web user's to write: everything
+		// below sees only the entries that name a package we make fixes for
+		// and a CVE. One in no shape the watch writes is told (MALFORMED_KEEP).
+		$passed = 0;
+		$malformed = 0;
+		$ours = function (array $e) use ($tree, $state, &$passed, &$malformed) {
+			$source = (string)($e['source'] ?? '');
+			$shaped = self::isSourceName($source) && (!isset($e['cve']) || preg_match(self::CVE_PATTERN, (string)$e['cve']));
+			if ($shaped && self::isOurSource($source, $tree, $state)) { return true; }
+			$passed++;
+			if (!$shaped) { $malformed++; }
+			return false;
+		};
+		$c['build'] = array_values(array_filter($c['build'], $ours));
+		$c['recipes'] = array_values(array_filter((array)($c['recipes'] ?? array()), $ours));
+		if ($passed) {
+			$said[] = 'passed over ' . $passed . ' entr' . ($passed === 1 ? 'y' : 'ies') . ' of the watch\'s list that name' . ($passed === 1 ? 's' : '') . ' no package of ours';
+		}
+		if ($malformed) {
+			$state['malformed'] = array('count' => $malformed, 'at' => $now);
+		} elseif ($now - (int)($state['malformed']['at'] ?? 0) > self::MALFORMED_KEEP) {
+			unset($state['malformed']);
+		}
 		// 2a. An automatic build Ubuntu has caught up with is retired, with no
 		// person in it: the watch says retire (every fix is in Ubuntu's build),
 		// each fix the tracker trails on is one the watch holds as verified (so
@@ -349,6 +392,7 @@ class PackageFixAuto {
 			}
 			unset($state['automatic'][$source]);
 			self::removeTree($auto_root_retire . '/' . $source);
+			self::removeTree(self::keptRecipes($auto_root_retire, $source));
 			$state['retired'][$source] = array('version' => (string)$line['version'], 'ubuntu' => (string)$r['newest'], 'at' => $now);
 			$said[] = 'retired ' . $source . ' ' . $line['version'] . ': Ubuntu\'s ' . $r['newest'] . ' carries its fixes and every machine has gone back to it';
 		}
@@ -525,8 +569,7 @@ class PackageFixAuto {
 		if (($state['wide_withdrawn'] ?? array()) != $state['withdrawn'] || $stale) {
 			$wide_set = PackageFixChannel::merge($wide_lines, array(), $state['withdrawn']);
 			$send($wide_set, true);
-			$state['wide_lines'] = $wide_set;
-			$state['wide_withdrawn'] = $state['withdrawn'];
+			$state = self::nowWide($state, $wide_set);
 			$wide_lines = $wide_set;
 			if (isset($state['soak'])) {
 				foreach ($state['withdrawn'] as $source => $versions) {
@@ -547,8 +590,7 @@ class PackageFixAuto {
 			$wide = $adds === array();
 			$r = $send($set, $wide);
 			if ($wide) {
-				$state['wide_lines'] = $set;
-				$state['wide_withdrawn'] = $state['withdrawn'];
+				$state = self::nowWide($state, $set);
 				unset($state['soak']);
 			} else {
 				// A fix already soaking at the same build keeps its clock.
@@ -597,8 +639,27 @@ class PackageFixAuto {
 		return $rows > 0;
 	}
 
+	private static function isSourceName(string $source): bool {
+		return preg_match(self::SOURCE_PATTERN, $source) === 1;
+	}
+
+	/**
+	 * Whether $source is a package we make fixes for: one the watch's own list
+	 * names, one the release's fixes/ACTIVE ($tree) carries, or one root's own
+	 * record holds a build of. Never by what is served or stored: both are the
+	 * web user's to write. Pure.
+	 */
+	public static function isOurSource(string $source, array $tree, array $state): bool {
+		return self::isSourceName($source) && (in_array($source, UpstreamFixWatch::WATCHED_SOURCES, true)
+			|| isset($tree[$source]) || isset($state['automatic'][$source]));
+	}
+
 	/** Try one package: find and write the recipe, then build it. */
 	private static function attempt(array $state, string $site, string $source, array $cves, array $watch, int $now, array $opts, array &$said, array &$news): array {
+		// The name becomes a folder root copies and removes.
+		if (!self::isSourceName($source)) {
+			throw new Exception('a name that is no package name was asked for');
+		}
 		$inputs = (string)($opts['inputs'] ?? '');
 		// CVEs the release Ubuntu's build is on already carries: recorded as such, never marked otherwise.
 		$in_ubuntu = array();
@@ -610,12 +671,29 @@ class PackageFixAuto {
 			}
 			return $state;
 		};
-		// The automatic recipe as it stands (the build shipped now): put back if
-		// the next build fails, so its fixes are never dropped (B21).
+		// The automatic recipe as it stands is that of the build on offer, never
+		// one of a build pulled back: its patches would be carried on. It is
+		// kept under its build's version: put back if the next build fails, so
+		// its fixes are never dropped (B21), or is withdrawn.
 		$auto_root = (string)($opts['auto_dir'] ?? self::AUTO_DIR);
 		$auto_dir = $auto_root . '/' . $source;
-		$prev = $auto_root . '/.' . $source . '.prev';
-		if (is_dir($auto_dir)) {
+		$kept = self::keptRecipes($auto_root, $source);
+		$standing = (string)($state['automatic'][$source]['version'] ?? '');
+		$prev = $kept . '/' . ($standing !== '' ? $standing : 'unnamed');
+		if (in_array(PackageFixRecipeWriter::versionIn($auto_dir), (array)($state['withdrawn'][$source] ?? array()), true)) {
+			self::removeTree($auto_dir);
+			if ($standing !== '' && is_dir($prev)) {
+				@rename($prev, $auto_dir);
+			}
+		}
+		foreach (glob($kept . '/*', GLOB_ONLYDIR) ?: array() as $d) {
+			if (!in_array(basename($d), array($standing, $state['wide_lines'][$source]['version'] ?? '', $state['before'][$source]['version'] ?? ''), true)) {
+				self::removeTree($d);
+			}
+		}
+		// Not over the kept copy with a recipe whose build was ended before it
+		// finished: that one is no build's.
+		if (is_dir($auto_dir) && (!is_dir($prev) || PackageFixRecipeWriter::versionIn($auto_dir) === $standing)) {
 			self::removeTree($prev);
 			self::copyTree($auto_dir, $prev);
 		}
@@ -630,6 +708,7 @@ class PackageFixAuto {
 					'ubuntu_version' => PackageFixRecipeWriter::newestUbuntuVersion($source),
 					'min_revision'   => self::maxRevision($state, $source),
 					'withdrawn_revision' => self::withdrawnRevision($state, $source),
+					'withdrawn'      => (array)($state['withdrawn'][$source] ?? array()),
 				));
 			};
 			try {
@@ -727,7 +806,6 @@ class PackageFixAuto {
 			if (in_array((string)($line['version'] ?? ''), (array)($state['withdrawn'][$source] ?? array()), true)) {
 				throw new PackageFixAutoStop('building and testing it', 'the build came out as ' . $line['version'] . ', a version already withdrawn');
 			}
-			self::removeTree($prev);
 			$state['automatic'][$source] = $line;
 			$state = $mark($state, 'built', 'build', ($w['fallback'] ?? null) === 'upstream_release'
 				? 'built on upstream\'s fixed release' : 'built with upstream\'s fix commit');
@@ -935,8 +1013,7 @@ class PackageFixAuto {
 			return $state;
 		}
 		$r = $send($set, true);
-		$state['wide_lines'] = $set;
-		$state['wide_withdrawn'] = $state['withdrawn'];
+		$state = self::nowWide($state, $set);
 		unset($state['soak']);
 		$names = array();
 		foreach ($soak['sources'] as $source => $version) {
@@ -953,11 +1030,49 @@ class PackageFixAuto {
 		return $state;
 	}
 
-	/** Withdraw one build: never offered again, and machines holding it go back. */
+	/**
+	 * $set is what every machine has from now on. The line each of its builds
+	 * takes the place of is noted ('before'): what withdraw() goes back to.
+	 */
+	private static function nowWide(array $state, array $set): array {
+		foreach ($set as $source => $line) {
+			$was = $state['wide_lines'][$source] ?? null;
+			if ($was === null) {
+				unset($state['before'][$source]);
+			} elseif ($was['version'] !== $line['version']) {
+				$state['before'][$source] = $was;
+			}
+		}
+		$state['before'] = array_intersect_key((array)($state['before'] ?? array()), $set);
+		$state['wide_lines'] = $set;
+		$state['wide_withdrawn'] = $state['withdrawn'];
+		return $state;
+	}
+
+	/**
+	 * Withdraw one build: never offered again, and machines holding it go back
+	 * to the one before it. That is the build every machine has or, when it is
+	 * that one which is withdrawn, the one it took the place of; with neither,
+	 * or both withdrawn, the package is offered no build of ours. The recipe
+	 * follows the line (attempt()).
+	 */
 	private static function withdraw(array $state, string $source, string $version, string $why, int $now): array {
 		$state['withdrawn'][$source] = array_values(array_unique(array_merge((array)($state['withdrawn'][$source] ?? array()), array($version))));
+		$sound = function ($line) use ($state, $source) {
+			return is_array($line) && !in_array($line['version'] ?? '', $state['withdrawn'][$source], true);
+		};
+		$dropped = false;
 		if (($state['automatic'][$source]['version'] ?? null) === $version) {
 			unset($state['automatic'][$source]);
+			$dropped = true;
+		}
+		if (($state['wide_lines'][$source]['version'] ?? null) === $version && $sound($state['before'][$source] ?? null)) {
+			$state['wide_lines'][$source] = $state['before'][$source];
+			unset($state['before'][$source]);
+			$dropped = true;
+		}
+		if ($dropped && !isset($state['automatic'][$source]) && $sound($state['wide_lines'][$source] ?? null)) {
+			$state['automatic'][$source] = $state['wide_lines'][$source];
 		}
 		$state['withdrawals'][] = array('source' => $source, 'version' => $version, 'why' => $why, 'at' => $now);
 		$state['withdrawals'] = array_slice($state['withdrawals'], -50);
@@ -1452,7 +1567,15 @@ class PackageFixAuto {
 		Setting::put($setting, $left ? json_encode($left, JSON_UNESCAPED_SLASHES) : '');
 	}
 
+	/** Where the recipes of a package's earlier builds are kept, each under its build's version. */
+	private static function keptRecipes(string $auto_root, string $source): string {
+		return $auto_root . '/.kept/' . $source;
+	}
+
 	private static function copyTree(string $from, string $to): void {
+		if (is_link($to) || file_exists($to)) {
+			throw new Exception('not copied to ' . $to . ': something is there already');
+		}
 		@mkdir($to, 0755, true);
 		$it = new RecursiveIteratorIterator(new RecursiveDirectoryIterator($from, FilesystemIterator::SKIP_DOTS), RecursiveIteratorIterator::SELF_FIRST);
 		foreach ($it as $f) {

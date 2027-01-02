@@ -35,6 +35,8 @@
  * Runs on the publisher only, from publish_upgrade.php. A republishing site
  * never writes one: it carries what it received, as a listed file.
  *
+ * @version 1.5 - previous() takes only a row this site signed: refusal(), against root's record of the trusted set
+ *                (recordedTrust()), whoever wrote the database
  * @version 1.4 - the authority (specs/release_key_rotation.md R1, F1, F2): payload() records the keys allowed
  *                to change the trusted set; it joins the chain's comparison; walkChain() follows the
  *                set and refuses a chain whose set changes are not authorised; verifyDocument() checks it
@@ -53,8 +55,12 @@ class ReleaseStatementPublisher {
 	/**
 	 * The newest logged release's RELEASE_STATEMENT, decoded; null when no
 	 * release has ever been logged (genesis).
+	 *
+	 * The row is in the database, which the web user writes, and what it says
+	 * is signed again: the keys nodes are to trust, the commits, the key
+	 * chain. So it counts only when it is one this site signed (refusal()).
 	 */
-	public static function previous(): ?array {
+	public static function previous(?string $site_root = null): ?array {
 		$db = DbConnector::get_instance()->get_db_link();
 		$q = $db->prepare("SELECT upg_release_statement FROM upg_upgrades
 			WHERE upg_release_statement IS NOT NULL AND upg_release_statement <> ''
@@ -68,7 +74,58 @@ class ReleaseStatementPublisher {
 		if (!is_array($doc) || !is_array($doc['envelope'] ?? null)) {
 			throw new Exception('the newest logged release\'s statement in upg_upgrades is not readable, so what nodes hold cannot be known');
 		}
+		$root = rtrim($site_root ?? PathHelper::getSiteRoot(), '/');
+		$why = self::refusal($doc, self::recordedTrust($root),
+			ReleaseLogClient::keySets(array_merge_recursive(ReleaseLogClient::repoLogKeys($root), PackageSignature::nodeLog($root)['log_keys'])));
+		if ($why !== '') {
+			throw new Exception('the newest logged release\'s statement in upg_upgrades is not one this site signed (' . $why
+				. '), so nothing is signed on top of it. If nobody here changed that row, somebody else did; put it back from a backup of the database');
+		}
 		return $doc;
+	}
+
+	/**
+	 * The trusted set root recorded for this site (PackageSignature::TRUST_FILE,
+	 * which a publish writes as root), in trustOf()'s shape. While the keys are
+	 * being changed it holds the old and the new, where the repository may list
+	 * the new alone already. Null when nothing was ever recorded, as on an
+	 * origin that has not published as root; a record that is there and not
+	 * root's alone throws.
+	 */
+	public static function recordedTrust(string $site_root): ?array {
+		$record = PackageSignature::readTrustRecord($site_root);
+		if ($record === null) {
+			$path = rtrim($site_root, '/') . '/' . PackageSignature::TRUST_FILE;
+			if (file_exists($path) || is_link($path)) {
+				throw new Exception($path . ' is not readable as root\'s record of the keys this site trusts');
+			}
+			return null;
+		}
+		return self::trustOf(array('keys_installed' => $record, 'authority' => $record['authority'] ?? null));
+	}
+
+	/**
+	 * Why a stored statement document is not one this site signed, or '': its
+	 * envelope and log entry verify under a statement key of $trust
+	 * (recordedTrust()), and its key chain walks to keys they verify under.
+	 * With no record there is nothing to check against. Pure.
+	 *
+	 * @param array<string,string[]> $log_keys origin => DER[]
+	 */
+	public static function refusal(array $doc, ?array $trust, array $log_keys): string {
+		if ($trust === null) {
+			return '';
+		}
+		try {
+			TransparencyProof::verifyEntry((array)$doc['envelope'], (array)($doc['entry'] ?? null), $trust['statement'], $log_keys);
+			if (!empty($doc['key_chain'])) {
+				$walked = self::walkChain((array)$doc['key_chain']);
+				TransparencyProof::verifyEntry($doc['envelope'], $doc['entry'], $walked['statement'], $walked['log']);
+			}
+		} catch (Exception $e) {
+			return $e->getMessage();
+		}
+		return '';
 	}
 
 	/**

@@ -80,15 +80,14 @@ check(strpos($bundle_tool_src, 'DeploymentHelper::fetchReleaseManifest(') !== fa
 check(strpos($bundle_tool_src, 'upgrade_source') !== false,
     'resolving the release site from upgrade_source');
 
-// One implementation of download-and-unpack, not two that drift.
-check(strpos($helper_src, 'function downloadAndExtract') !== false,
-    'download-and-unpack lives in DeploymentHelper',
-    'upgrade.php cannot be included to borrow it — requiring it runs an upgrade');
-check(strpos($bundle_tool_src, 'DeploymentHelper::downloadAndExtract') !== false
-    && strpos($upgrader_src, 'DeploymentHelper::downloadAndExtract') !== false,
-    'and both callers use it');
-check(!preg_match('/function\s+download_and_extract\s*\(/', $upgrader_src),
-    'upgrade.php no longer carries its own copy');
+// Into staging by downloadPackage, into the live tree by refreshFromUpstream:
+// both check a package before it is in its place, and both unpack one way.
+check(strpos($upgrader_src, 'DeploymentHelper::downloadPackage(') !== false
+    && strpos($bundle_tool_src, 'downloadPackage') === false
+    && strpos($bundle_tool_src, '(new PluginManager())->refreshFromUpstream($name)') !== false,
+    'the upgrade stages a package with one, and the bundle tool installs it with the other');
+check(!preg_match('/[\'"]tar -x/', $upgrader_src . $bundle_tool_src) && substr_count($helper_src, "'umask 022; tar -xzf '") === 1,
+    'neither has a tar line of its own: DeploymentHelper::unpackArchive() is the one');
 
 
 section('A publish refuses to promise a bundle it cannot deliver');

@@ -344,6 +344,25 @@ printf '%s\n' "$header" "$LA2" "$LB" > "$ACTIVE"
 printf 'jfa jfa 1.0-0ubuntu1\njfb jfb 2.0-1ubuntu2\n' > "$STUB/dpkg"
 chk "converge succeeds with no server" "$(run converge "file://$T/nowhere")" "0"
 chk "jfb came from the tree" "$(grep -c 'placed jfb .*(from local)' "$T/out")" "1"
+# A served file may be published anew at any moment. Here it becomes another
+# build of the same name as soon as a hash has been taken.
+JFB="$(basename "$(ls "$SRV"/joinery-fix-jfb-*.tar.xz)")"
+mkdir -p "$T/other"; tar -C "$T/other" -xJf "$SRV/$JFB"; echo 'another build' >> "$T/other/${JFB%.tar.xz}/Release"
+tar -C "$T/other" -cJf "$T/other.tar.xz" "${JFB%.tar.xz}"
+cat > "$T/bin/sha256sum" <<EOF2
+#!/bin/bash
+/usr/bin/sha256sum "\$@"; rc=\$?
+case "\$*" in *"$JFB") cp "$T/other.tar.xz" "$T/tree/static_files/fixes/$JFB" ;; esac
+exit \$rc
+EOF2
+chmod 755 "$T/bin/sha256sum"; hash -r
+rm -rf "$LIB/jfb"
+chk "converge succeeds while the served file changes" "$(run converge "file://$T/nowhere")|$(grep -c 'placed jfb .*(from local)' "$T/out")" "0|1"
+chk "what is unpacked is the build whose hash was compared" "$(grep -c 'another build' "$LIB"/jfb/*/Release)" "0"
+chk "and the served file did change" "$(cmp -s "$T/other.tar.xz" "$T/tree/static_files/fixes/$JFB" && echo yes)" "yes"
+rm -f "$T/bin/sha256sum"; hash -r
+rm -rf "$LIB/jfb"
+chk "a served file of another build is not taken" "$(run converge "file://$T/nowhere" > /dev/null; ls "$LIB" | grep -c '^jfb$')" "0"
 printf '%s\n' "$header" "$LA2" > "$ACTIVE"
 run converge "$SERVER" > /dev/null
 
@@ -657,6 +676,10 @@ chk "a publisher that names test sites and has served no set to every machine ta
 sed -i '/^testsites=/d' "$LOC/CHANNEL"
 chk "a publisher that names none takes its own channel/, as before" \
     "$(PACKAGE_FIXES_ROLE=issuer PACKAGE_FIXES_UPGRADE_SOURCE="file://$T/srv2" run converge)|$(sed -n 's/^serial=//p' "$LIB/channel/CHANNEL")" "0|16"
+now="$(sed -n 's/^serial=//p' "$LIB/channel/CHANNEL")"
+cp "$CH"/* "$LOC/"; sed -i 's/^serial=.*/serial=99/' "$LOC/CHANNEL"; rm -f "$LOC/ACTIVE"; mkfifo "$LOC/ACTIVE"
+chk "a served channel file that never answers holds nobody up, and the set in force stays" \
+    "$(PACKAGE_FIXES_ROLE=mirror timeout 15 bash "$TREE/install_package_fixes.sh" converge > "$T/out" 2>&1; echo $?)|$(sed -n 's/^serial=//p' "$LIB/channel/CHANNEL")" "0|$now"
 rm -rf "$LOC"
 unset PACKAGE_FIXES_VERIFY
 

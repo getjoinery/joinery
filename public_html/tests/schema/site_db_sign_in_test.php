@@ -115,7 +115,6 @@ if ($rc !== 0) {
 
 section('No script opens a site\'s database as postgres another way');
 // Whoever signs in as postgres names the postgres database, or PG_ADMIN_PINS.
-$allowed = array('_site_init.sh' => 'gunzip -c "$SQL_RESTORE"');   // the release's own file, into the database made a moment before
 $found = array();
 $files = 0;
 foreach (array('maintenance_scripts', 'public_html/plugins', 'public_html/includes', 'public_html/utils') as $top) {
@@ -125,7 +124,6 @@ foreach (array('maintenance_scripts', 'public_html/plugins', 'public_html/includ
 		foreach (preg_split('~(?<!\\\\)\n~', (string)file_get_contents($file->getPathname())) as $line) {
 			if (preg_match('~^\s*#~', $line) || !preg_match('~\bpsql\b.*(-U |--username[= ])"?(postgres\b|\$\{\w+:-postgres\})~s', $line)) { continue; }
 			if (preg_match('~(PGOPTIONS="(?:\$\{?PG_ADMIN_PINS|-c search_path=pg_catalog -c role=none )|-d "?postgres\b| -[a-zA-Z]*l[a-zA-Z]*\b)~', $line)) { continue; }
-			if (isset($allowed[$file->getFilename()]) && strpos($line, $allowed[$file->getFilename()]) !== false) { continue; }
 			// With no database named it is the one of the user's own name: postgres.
 			if (!preg_match('~ -d ~', $line)) { continue; }
 			$found[] = $file->getFilename() . ': ' . trim($line);

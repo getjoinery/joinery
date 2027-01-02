@@ -14,6 +14,8 @@
  *
  *   - DeploymentHelper::fetchReleaseManifest asks again on a failure that can
  *     pass, stops on one that cannot, and names what failed;
+ *   - a plugin the site does not have is installed from a verified package or
+ *     not at all, and one it had before is left as it is;
  *   - a bundle that did not install is recorded for the install summary and the
  *     setup wizard, with the command that runs it again.
  */
@@ -57,6 +59,50 @@ check(strpos($ib, '$themes->refreshFromUpstream($name)') !== false,
 check(strpos($ib, '" theme(s) did not install: "') !== false && strpos($ib, '"  theme {$name}: FAILED — {$why}\\n"') !== false,
 	'and reported in the lines _site_init.sh reads');
 check(strpos($ib, "InstallReport::settle('themes'") !== false, 'and a run with every required theme in place settles the record');
+
+section('A plugin comes in verified, or not at all');
+// The tool's own fetch and install lines, with stand-ins for the classes they ask.
+$lab = harness_owned_scratch_dir('bundle_fetch');
+mkdir($lab . '/plugins/here', 0755, true);
+eval('namespace BundleFetch;
+class World { static $lab = ' . var_export($lab, true) . '; static $asked = array(); static $on = array(); static $said = ""; }
+class PathHelper { static function getIncludePath($p) { return World::$lab . "/" . $p; } }
+class Globalvars { static function get_instance() { return new self; } function get_setting($n) { return "https://src.example"; } }
+class SandboxPlugins { static function isSandboxed($n) { return false; } }
+class Plugin { static function get_by_plugin_name($n) { return $n === "off" ? new self : null; } function get($f) { return "inactive"; } function is_active() { return false; } }
+class DeploymentHelper {
+	static function fetchReleaseManifest($s) { $all = array(); foreach (array("good", "gone", "refused", "here", "off") as $n) { $all[] = array("name" => $n, "url" => "$s/$n"); } return array("manifest" => array("published_plugins" => $all), "url" => $s, "error" => ""); }
+	static function asWebUser($c, $d) { World::$on[] = preg_match("/--switch-on=(\\w+)/", $c, $m) ? $m[1] : $c; return array("refused" => "", "command" => "true"); }
+}
+class PluginManager { function refreshFromUpstream($n) {
+	World::$asked[] = $n;
+	if ($n === "refused") { throw new \Exception("not a package we built"); }
+	if ($n === "good") { @mkdir(World::$lab . "/plugins/good"); return true; }
+	return false;
+} }
+function posix_geteuid() { return 0; }
+function fwrite($h, $s) { World::$said .= $s; return strlen($s); }
+');
+class_alias('Exception', 'BundleFetch\\Exception');
+$lines = '';
+foreach (array('ib_fetch_missing', 'ib_switch_on') as $function) {
+	check(preg_match('/^function ' . $function . '\(.*?^\}$/ms', $ib, $m) === 1, $function . '() is in the tool');
+	$lines .= ($m[0] ?? '') . "\n";
+}
+check(preg_match('/^\$fetch = ib_fetch_missing\(.*?(?=^if \(!empty\(\$failed\)\))/ms', $ib, $m) === 1, 'and so are the lines that use them');
+$wanted = array('good', 'gone', 'refused', 'here', 'off');
+$dry_run = false;
+eval('namespace BundleFetch; ' . $lines . ($m[0] ?? ''));
+$asked = array_count_values(\BundleFetch\World::$asked);
+check(\BundleFetch\World::$on === array('good', 'here'), 'only the verified one and the one that was there are switched on', json_encode(\BundleFetch\World::$on));
+check(($asked['good'] ?? 0) === 1, 'the verified one is downloaded once', json_encode($asked));
+check(!is_dir($lab . '/plugins/gone') && !is_dir($lab . '/plugins/refused'), 'nothing lies on disk of one that did not arrive or was refused');
+check(!is_dir($lab . '/plugins/off'), 'nor of one the site had switched off and whose folder is gone');
+check(is_dir($lab . '/plugins/here'), 'the one that was there before stays');
+check($failed === array('gone', 'refused', 'off'), 'the others are reported', json_encode($failed));
+check(strpos(\BundleFetch\World::$said, '  refused: not a package we built — skipped') !== false
+	&& strpos(\BundleFetch\World::$said, '  gone: it could not be fetched from https://src.example — skipped') !== false,
+	'each with its reason, in the line _site_init.sh reads', \BundleFetch\World::$said);
 
 section('A bundle that did not install reaches the summary and the wizard');
 $si = (string)file_get_contents(dirname(PathHelper::getBasePath()) . '/maintenance_scripts/install_tools/_site_init.sh');

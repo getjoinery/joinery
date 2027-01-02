@@ -4,6 +4,8 @@
 # keeps its agent and its support bundle at the current release
 # (specs/security_fixes_on_relay_and_dns.md WP5).
 #
+# Version: 1.2 - takes four files of the release by name, the ones the agent checks, within a size limit; the
+#           release is recorded last, once its bundle is installed
 # Version: 1.1 - the agent is restarted with its job lock held, so never under a job; while it is at work
 #           its env file stays as it is, and the next run does both
 # Version: 1.0
@@ -16,8 +18,12 @@
 # and the fixes would stop without a word.
 #
 # So once a day this asks the upgrade server which release is current, and
-# when it is newer than the one this machine took last:
-#   1. downloads the release archive and takes its agent_dist folder only;
+# when it is another than the one this machine took last:
+#   1. downloads the release archive and takes four files of its agent_dist
+#      folder: the manifest, this machine's agent binary, the support bundle
+#      and the release statement. Nothing else of the archive is unpacked: the
+#      agent's service file above all, which no signature the agent checks
+#      covers. The agent writes that one from its own checked binary;
 #   2. puts it in place at /var/lib/joinery-agent/dist by rename (never a
 #      write in place: the agent reading a manifest beside a half-written
 #      binary would refuse that release until the next one);
@@ -25,9 +31,14 @@
 #      it checks the binary's signature and the public log, tries the new
 #      binary before swapping, and rolls back one that does not start;
 #   4. installs the release's support bundle (joinery-agent bundle install,
-#      checked the same way).
+#      checked the same way);
+#   5. records the release, once all of that went well: what failed is tried
+#      again the next day.
 # Nothing here vouches for the bytes: the agent refuses what is not signed and
 # logged, and never goes back to an older release. This script only fetches.
+# The number the server names decides nothing but whether to fetch: nobody
+# signed it, so a wrong one costs a download and never keeps a later release
+# away.
 #
 # Never on the mail relay: its code changes only with a rebuild, which carries
 # the owner's trust step (owner, RQ1 of the spec). The relay's own marker
@@ -42,7 +53,7 @@
 # (artifactsource.go), so a joined machine left pointed at it would never take
 # its management node's agent.
 #
-# State: /var/lib/joinery-agent/dist/RELEASE, the release last put in place.
+# State: /var/lib/joinery-agent/dist/RELEASE, the release last installed.
 # A test, never root, runs it under UNJOINED_REFRESH_ROOT, which stands in
 # for / in every path it keeps, with stand-ins for curl, tar, systemctl and
 # joinery-agent on PATH.
@@ -193,8 +204,6 @@ fi
 
 # --- run: the daily look -----------------------------------------------------------
 version_ok() { [[ "$1" =~ ^[0-9]{1,4}\.[0-9]{1,5}\.[0-9]{1,6}$ ]]; }
-# True when $1 is a lower release than $2.
-older() { [ "$1" != "$2" ] && [ "$(printf '%s\n%s\n' "$1" "$2" | sort -V | head -n1)" = "$1" ]; }
 
 current="$(curl -sS -o /dev/null -D - --max-time 60 "${SERVER}/utils/latest_release" 2> /dev/null \
     | tr -d '\r' | sed -n 's/^[Xx]-[Jj]oinery-[Vv]ersion: *//p' | head -n 1)"
@@ -205,27 +214,28 @@ if [ "$current" = "$taken" ]; then
     say "release ${current} is in place"
     exit 0
 fi
-if [ -n "$taken" ] && version_ok "$taken" && older "$current" "$taken"; then
-    die "${SERVER} says ${current} is current, older than ${taken} in place; an older release is never put back"
-fi
 
 mkdir -p "$AGENT_LIB" && chmod 700 "$AGENT_LIB" || die "${AGENT_LIB} could not be made"
 work="$(mktemp -d "${AGENT_LIB}/refresh.XXXXXX")" || die "no working folder"
 trap 'rm -rf "${work:?}"' EXIT
 # The archive is fetched by its own name, so a release published between the
-# two asks cannot hand over bytes of another version than the one checked.
-if ! curl -sSf --max-time 900 -o "${work}/release.tar.gz" "${SERVER}/static_files/joinery-core-${current}.tar.gz"; then
+# two asks cannot hand over bytes of another version than the one checked. An
+# answer without end must not fill this machine's disk: 1 GB, many times a release.
+if ! curl -sSf --max-time 900 --max-filesize 1073741824 -o "${work}/release.tar.gz" "${SERVER}/static_files/joinery-core-${current}.tar.gz"; then
     die "the release ${current} archive could not be downloaded from ${SERVER}"
 fi
 mkdir "${work}/x"
-tar -C "${work}/x" -xzf "${work}/release.tar.gz" --no-same-owner ./public_html/agent_dist 2> /dev/null \
-    || die "the release ${current} archive has no agent_dist"
 new="${work}/x/public_html/agent_dist"
-[ -z "$(find "$new" ! -type f ! -type d | head -n 1)" ] || die "the release ${current} agent_dist holds something that is not a file"
-for f in manifest.json support_bundle.tar.gz RELEASE_STATEMENT; do
-    [ -f "${new}/${f}" ] || die "the release ${current} agent_dist has no ${f}"
+files=(manifest.json support_bundle.tar.gz RELEASE_STATEMENT "joinery-agent-linux-$(dpkg --print-architecture 2> /dev/null).gz")
+# Named one by one, and none grows past 256 MB on the disk.
+( ulimit -f 262144; tar -C "${work}/x" -xzf "${work}/release.tar.gz" --no-same-owner --no-same-permissions --no-recursion \
+    "${files[@]/#/./public_html/agent_dist/}" ) > /dev/null 2>&1 \
+    || die "the release ${current} archive has no whole agent_dist for this machine"
+for f in "${files[@]}"; do
+    [ -f "${new}/${f}" ] && [ ! -L "${new}/${f}" ] || die "the release ${current} agent_dist holds ${f} as something that is not a file"
 done
-printf '%s\n' "$current" > "${new}/RELEASE"
+# Until this release is installed, the folder says which one was.
+[ -z "$taken" ] || printf '%s\n' "$taken" > "${new}/RELEASE"
 chmod -R go-w "$new"
 
 # Into place by rename: the agent never sees a half-written folder.
@@ -234,11 +244,13 @@ mv "$new" "${DIST}.new" || die "the new agent_dist could not be staged"
 [ -e "$DIST" ] && { mv "$DIST" "${DIST}.old" || die "the previous agent_dist could not be moved aside"; }
 mv "${DIST}.new" "$DIST" || { mv "${DIST}.old" "$DIST" 2> /dev/null; die "the new agent_dist could not be put in place"; }
 rm -rf "${DIST}.old"
-say "release ${current}'s agent is in place; the agent checks it and updates itself within a minute"
+say "release ${current}'s agent files are in place; the agent checks them and updates itself within a minute"
 
 if out="$(joinery-agent bundle install "${DIST}/support_bundle.tar.gz" --statement="${DIST}/RELEASE_STATEMENT" 2>&1)"; then
     say "release ${current}'s support bundle is installed"
 else
     die "release ${current}'s support bundle was not installed: $(printf '%s' "$out" | tail -n 2 | tr '\n' ' ')"
 fi
+printf '%s\n' "$current" > "${DIST}/RELEASE.new" && mv -f "${DIST}/RELEASE.new" "${DIST}/RELEASE" \
+    || die "release ${current} is installed, but that could not be recorded; the next run fetches it again"
 exit 0

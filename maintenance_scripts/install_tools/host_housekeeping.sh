@@ -4,6 +4,7 @@
 # configured and RUNNING, and Apache logging the real client, so that a ban
 # lands on an attacker and never on a proxy.
 #
+# Version: 1.83 - a container trusts its own gateway and not the image's wider list of site networks
 # Version: 1.82 - the bad bot jail has a pattern of ours that reads a line in one pass (Ubuntu's took 40 s over
 #                 an 8 KB request made for it, and fail2ban banned nobody meanwhile), and fail2ban starts again
 #                 when a site has logs it does not read (one installed after it started)
@@ -713,6 +714,28 @@ if [[ -d "${APACHE_DIR}" && "${FAILED}" == 0 ]]; then
     [[ -n "${PREVIOUS}" ]] && rm -f "${PREVIOUS}"
 else
     [[ -d "${APACHE_DIR}" ]] || say "no Apache on this machine - remoteip step skipped"
+fi
+# A container's image carries a list of its own (Dockerfile.template), wide
+# enough for a start without this script: every site network of a host. Apache
+# adds the two lists up, so once the one above is in force with this container's
+# own gateway, the image's is emptied. Only the image's text is: a list somebody
+# wrote stays. The host's proxy comes over IPv4, so that gateway has to be known.
+IMAGE_LIST="${APACHE_DIR}/mods-available/remoteip.conf"
+if [[ "${IN_CONTAINER}" == 1 && "${REMOTEIP_OK}" == 1 && -f "${IMAGE_LIST}" ]] && container_gateway4 >/dev/null \
+    && grep -q '^RemoteIPInternalProxy ' "${IMAGE_LIST}" \
+    && ! grep -qvxE '(RemoteIPHeader X-Forwarded-For|RemoteIPInternalProxy (10\.250\.0\.0/16|fd00:250::/32|172\.17\.0\.0/16|127\.0\.0\.1))?' "${IMAGE_LIST}"; then
+    CANDIDATE="$(mktemp)"; PREVIOUS="$(mktemp)"
+    echo "# The proxies this container trusts are in conf-available/joinery-remoteip.conf (host_housekeeping.sh)." > "${CANDIDATE}"
+    if [[ -s "${CANDIDATE}" ]] && cp "${IMAGE_LIST}" "${PREVIOUS}" && install_file "${IMAGE_LIST}" "${CANDIDATE}"; then
+        if [[ "${RUN_SYSTEM}" == 1 ]] && command -v apache2ctl >/dev/null 2>&1 && ! apache_accepts; then
+            cat "${PREVIOUS}" > "${IMAGE_LIST}"
+            FAILED=1
+        else
+            say "emptied ${IMAGE_LIST}: this container trusts its own gateway, not every site network"
+            [[ "${RUN_SYSTEM}" == 0 ]] || apache_reload
+        fi
+    fi
+    rm -f "${CANDIDATE}" "${PREVIOUS}"
 fi
 
 section_mark "1a. Apache: HTTP/2 for the visitors who reach it"

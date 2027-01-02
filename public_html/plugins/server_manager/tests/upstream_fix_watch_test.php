@@ -141,7 +141,7 @@ check(($inc['severity'] ?? '') === IncidentRecord::SEVERITY_CRITICAL
 $att['php8.5 CVE-2026-129289'] = array('status' => 'built');
 check(IncidentSourceFixAheadOfUbuntu::from_state($state, $now, $att, $fresh + array('automatic' => array('php8.5' => array('version' => '8.5.4-0ubuntu1.5+joinery1')))) === null,
 	'one built and on its way, one waiting: no incident');
-check(IncidentSourceFixAheadOfUbuntu::from_state($state, $now, $att, $fresh + array('automatic' => array('php8.5' => array('version' => '8.5.4-0ubuntu1.5+joinery2')),
+check(IncidentSourceFixAheadOfUbuntu::from_state($state, $now, $att, $fresh + array('automatic' => array('php8.5' => array('version' => '8.5.4-0ubuntu1.5+joinery2', 'cves' => 'CVE-2026-129289')),
 	'withdrawn' => array('php8.5' => array('8.5.4-0ubuntu1.5+joinery1')))) === null, 'an earlier build pulled back, a newer one on its way: no incident');
 $inc = IncidentSourceFixAheadOfUbuntu::from_state($state, $now, $att, $fresh + array('automatic' => array(), 'withdrawn' => array('php8.5' => array('8.5.4-0ubuntu1.5+joinery1'))));
 check(($inc['severity'] ?? '') === IncidentRecord::SEVERITY_CRITICAL && strpos($inc['detail']['What happens'], "Built, then pulled back after it failed on the test servers") === 0

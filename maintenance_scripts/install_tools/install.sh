@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+#VERSION 3.85 - what it downloads is unpacked as root's own files, whatever owners and modes the archive names, and a
+#               theme's or plugin's archive has to hold its one folder and nothing else (unpack_download)
 #VERSION 3.84 - site refuses a name its database account cannot take (a hyphen, a digit first, over 41 characters)
 #               before doing anything: it installed half of the site and then stopped at site_db_role.sh
 #VERSION 3.83 - the line a failed DNS setup leaves in the site's error log is written as the web user, whose folder it is
@@ -2951,6 +2953,13 @@ deploy_release_manifest() {
     done
 }
 
+# Unpack a downloaded archive into DIR, a new folder of this run's own. What
+# comes out is this account's, and nobody else can write it, whatever owners
+# and modes the archive names. DIR keeps the mode it was made with.
+unpack_download() {  # ARCHIVE DIR
+    tar -xzf "$1" -C "$2" --no-same-owner --no-same-permissions --no-overwrite-dir 2>/dev/null
+}
+
 download_core_archive() {
     local target_dir="$1"
 
@@ -2988,7 +2997,7 @@ download_core_archive() {
     fi
 
     # Extract
-    if ! tar -xzf "$tmp_archive" -C "$tmp_extract" 2>/dev/null; then
+    if ! unpack_download "$tmp_archive" "$tmp_extract"; then
         print_warning "Failed to extract core archive — building with archive copy as-is"
         rm -f "$tmp_archive"; rm -rf "${tmp_extract:?}"
         return 0
@@ -3078,8 +3087,9 @@ fetch_package() {  # NAME TARGET_DIR theme|plugin
     work="$(mktemp -d /var/tmp/joinery-package-XXXXXX)" || return 1
     mkdir -p "$work/public_html/$folder"
     if curl -sfL --max-time 300 -o "$work/package.tar.gz" "${UPGRADE_SERVER}/utils/publish_theme?download=${name}${query}" \
-            && tar -xzf "$work/package.tar.gz" -C "$work/public_html/$folder" 2>/dev/null \
-            && [ -d "$work/public_html/$folder/$name" ] \
+            && unpack_download "$work/package.tar.gz" "$work/public_html/$folder" \
+            && [ "$(ls -A "$work/public_html/$folder")" = "$name" ] \
+            && [ -d "$work/public_html/$folder/$name" ] && [ ! -L "$work/public_html/$folder/$name" ] \
             && package_verified "$work/public_html/$folder/$name" \
             && cp -a "$work/public_html/$folder/$name" "$target_dir/$folder/"; then
         rc=0

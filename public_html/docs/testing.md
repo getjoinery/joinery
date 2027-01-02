@@ -520,7 +520,7 @@ the platform: `needs: [psalm]` finds it at `$JOINERY_PSALM` or under
 
 ### Run records and reuse
 
-Every run leaves a record under `{site root}/cache/tests/runs/`: `{run_id}.json`
+Every run but a `deploy` one leaves a record under `{site root}/cache/tests/runs/`: `{run_id}.json`
 written at the start (tier, arguments, holder, the **tree id**) and
 `{run_id}.jsonl`, one result per line as it lands (which is what a waiting
 runner reads for the holder's progress). The tree id is the git tree of the
@@ -683,7 +683,7 @@ must never be pointed at one — `upgrade.php` did that once and rolled back a
 perfectly good deploy on getjoinery.
 
 `deploy` is the tier that may run there. It pulls in nothing and nothing pulls it
-in. Three rules for anything added to it:
+in. Four rules for anything added to it:
 
 - **Assume no repository** — not the plugin set, not the theme set, not a git
   checkout, not a sibling directory.
@@ -691,6 +691,8 @@ in. Three rules for anything added to it:
   result.
 - **An unreachable dependency is a SKIP, not a failure.** Reverting a working
   release because a socket would not open is the worse error.
+- **It is core's, in `tests/`.** A deploy run looks in no plugin's `tests/`: what
+  a plugin folder holds on a site may be the site's own.
 
 **Only `deploy` may run as root.** The development tiers prove things about
 installers and sysadmin tools by running them inside sandboxes — a stubbed
@@ -701,13 +703,17 @@ the real operation on the machine running the suite. `tests/run.php` refuses any
 tier other than `deploy` when its effective user is root, and says so. Run the
 development tiers as the site's user.
 
+**A `deploy` run leaves the site's `cache/` alone.** `cache/` is the web user's,
+and the run is root's: it keeps no run record, tidies no old one, and neither
+reads nor writes the coverage map (`$keeps` in `tests/run.php`).
+
 **A root runner starts each suite as the web user.** A suite loads the site,
 and with it every active plugin's start-up file; root runs no plugin code. So
 under a root run (an upgrade, a publish) the runner stays root and each suite
 is started as `www-data` with none of root's environment
 (`DeploymentHelper::asWebUser()`). A suite that does root's own work declares
 `needs: [root]`: it runs as root under a root runner and is a reported SKIP
-under any other. `tests/security/read_only_tree_gate.sh` is the one such suite.
+under any other. Only a suite in core's `tests/` may. `tests/security/read_only_tree_gate.sh` is the one such suite.
 Where the switch to the web user cannot be made, the suite fails and says why;
 it is never run as root in its place.
 
@@ -812,7 +818,8 @@ php tests/unit/dns_resolver_test.php --json
 tier with its env and `needs`, plus per-tier "Run all" controls, and names the
 run holding the gate while one is running. Runs execute
 through the `tests_run` API action, which spawns the runner with `--json`;
-page JS calls `/api/v1` with the browser-session credential. On production
+page JS calls `/api/v1` with the browser-session credential, and the action
+takes no API key. On production
 (`debug` off) `dev-only` tests render locked; `live` and `prod-verify` tests
 require a confirm naming the side effect before they run.
 

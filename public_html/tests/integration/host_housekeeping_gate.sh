@@ -476,7 +476,16 @@ touch "$R5/.dockerenv"
 # 10.250.17.1 and fd00:250:17::1, as the kernel lists them.
 printf 'Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\t\tMTU\tWindow\tIRTT\neth0\t00000000\t0111FA0A\t0003\t0\t0\t0\t00000000\t0\t0\t0\neth0\t0011FA0A\t00000000\t0001\t0\t0\t0\t00FFFFFF\t0\t0\t0\n' > "$R5/proc/net/route"
 printf 'fd000250001700000000000000000000 40 00000000000000000000000000000000 00 00000000000000000000000000000000 00000100 00000001 00000000 00000001     eth0\n00000000000000000000000000000000 00 00000000000000000000000000000000 00 fd000250001700000000000000000001 00000400 00000001 00000000 00000003     eth0\n00000000000000000000000000000000 00 00000000000000000000000000000000 00 00000000000000000000000000000000 ffffffff 00000001 00000000 00200200       lo\n' > "$R5/proc/net/ipv6_route"
+# The image's own list, as Dockerfile.template writes it, and one somebody wrote.
+IMG="etc/apache2/mods-available/remoteip.conf"
+image_list() { sed -n "/^RUN printf '%s.n' .$/,/remoteip.conf/p" "$SITE_ROOT/maintenance_scripts/install_tools/Dockerfile.template" | sed -n "s/^ *'\(RemoteIP.*\)' .$/\1/p"; }
+mkdir -p "$R5/${IMG%/*}"; image_list > "$R5/$IMG"
+chk "the image's list is read from its template" "$(wc -l < "$R5/$IMG")" "5"
 out5="$(JOINERY_HOUSEKEEPING_ROOT="$R5" bash "$SCRIPT" 2>&1)"
+chk "the image's list is emptied once this container's own gateway is in force" "$(grep -c '^RemoteIP' "$R5/$IMG")|$(echo "$out5" | grep -c 'emptied .*remoteip.conf')" "0|1"
+{ image_list; echo 'RemoteIPInternalProxy 192.0.2.7'; } > "$R5/$IMG"; cp "$R5/$IMG" "$T/own_list"
+JOINERY_HOUSEKEEPING_ROOT="$R5" bash "$SCRIPT" > /dev/null 2>&1
+chk "a list somebody added to is left alone" "$(cmp -s "$R5/$IMG" "$T/own_list" && echo same)" "same"
 chk "the network's IPv4 and IPv6 gateways and loopback are the internal proxies, nothing else" \
     "$(sed -n 's/^RemoteIPInternalProxy //p' "$R5/etc/apache2/conf-available/joinery-remoteip.conf" | paste -sd ' ')" "10.250.17.1 fd00:250:17:0:0:0:0:1 127.0.0.1"
 chk "no Docker default bridge range is trusted" "$(grep -c '172\.17' "$R5/etc/apache2/conf-available/joinery-remoteip.conf")" "0"
@@ -486,11 +495,13 @@ chk "says which gateways it trusts" "$(echo "$out5" | grep -c 'gateway 10.250.17
 R5b="$T/container_noroute"
 mkdir -p "$R5b/etc/apache2/conf-available"
 touch "$R5b/.dockerenv"
+mkdir -p "$R5b/${IMG%/*}"; image_list > "$R5b/$IMG"
 out5b="$(JOINERY_HOUSEKEEPING_ROOT="$R5b" bash "$SCRIPT" 2>&1)"
 chk "a container with no route trusts only loopback, and says so" \
     "$(sed -n 's/^RemoteIPInternalProxy //p' "$R5b/etc/apache2/conf-available/joinery-remoteip.conf" | paste -sd ' ')|$(echo "$out5b" | grep -c 'no default route')" "127.0.0.1|1"
+chk "  and keeps the image's list, its only way to know the host's proxy" "$(image_list | cmp -s - "$R5b/$IMG" && echo same)" "same"
 chk "a bare-metal host gets no address-selection table" "$( [ ! -e "$R2/etc/gai.conf" ] && echo none )" "none"
-chk "the edge ranges are trusted here too (the host appends to the chain)" "$(sed -n 's/^RemoteIPTrustedProxy //p' "$R5/etc/apache2/conf-available/joinery-remoteip.conf")" "$want_ranges"
+chk "the edge ranges are trusted here too (a host that does not resolve the client appends to the chain)" "$(sed -n 's/^RemoteIPTrustedProxy //p' "$R5/etc/apache2/conf-available/joinery-remoteip.conf")" "$want_ranges"
 chk "no fail2ban directory is created" "$( [ ! -e "$R5/etc/fail2ban" ] && echo none )" "none"
 
 echo "== HTTP/2 is the visitor-facing Apache's: not a container's, and not without the event worker model =="

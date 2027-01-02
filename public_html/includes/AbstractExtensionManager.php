@@ -14,6 +14,8 @@ require_once(PathHelper::getIncludePath('includes/Globalvars.php'));
  * utils/install_extension.php. refreshFromUpstream() refuses at the door when
  * called under the web server.
  *
+ * @version 1.20 - refreshFromUpstream() unpacks with DeploymentHelper::unpackArchive(), and the archive must hold the one
+ *                folder asked for and nothing else
  * @version 1.19 - writeManifestReceivesUpgrades() keeps the original a new fork starts from, before the mark is written,
  *                and removes a fork's kept originals when updates come back on (ForkOriginal,
  *                specs/fork_combine_on_deploy.md D10)
@@ -291,8 +293,9 @@ abstract class AbstractExtensionManager {
      * not have yet. A verified one that names a newer release than the site's
      * throws PackageTooNewException, with the live directory as it was.
      *
-     * Fetch failures stay non-fatal: the caller falls through to on-disk files,
-     * which it then verifies for itself.
+     * Fetch failures stay non-fatal: false, and the live directory is as it was.
+     * Files that were on disk before stay, unchecked by this function; a caller
+     * with none on disk has nothing to install.
      *
      * @param string $name Extension directory name
      * @return bool True when a verified package was placed; false when nothing
@@ -329,10 +332,7 @@ abstract class AbstractExtensionManager {
         $url = rtrim($upgrade_source, '/') . '/admin/server_manager/publish_theme'
              . '?download=' . urlencode($name) . ($this->extension_type === 'plugin' ? '&type=plugin' : '');
 
-        // Append .tar.gz so PharData recognizes the archive format on extract.
-        $temp_base = tempnam(sys_get_temp_dir(), 'joinery_' . $this->extension_type . '_');
-        $temp_file = $temp_base . '.tar.gz';
-        @unlink($temp_base);
+        $temp_file = tempnam(sys_get_temp_dir(), 'joinery_' . $this->extension_type . '_');
         $fp = fopen($temp_file, 'w');
         if (!$fp) {
             @unlink($temp_file);
@@ -382,34 +382,29 @@ abstract class AbstractExtensionManager {
         }
 
         // Into a working directory of our own, never over the live tree. The
-        // archive root contains the extension directory (e.g. bookings/data/...),
-        // so it lands at $work/{name}. mktemp -d creates it 0700 in one step.
+        // archive holds the extension directory (e.g. bookings/data/...) and
+        // nothing else, so it lands at $work/{name}. mktemp -d creates it 0700
+        // in one step.
         $work = trim((string)shell_exec('mktemp -d 2>/dev/null'));
         if ($work === '' || !is_dir($work)) {
             @unlink($temp_file);
             throw new Exception("refreshFromUpstream: could not make a working directory for '$name'");
         }
-        // The code tree is 644/755: a caller's umask 077 left a fetched
-        // extension 0700, unreadable to the web-user step that installs it.
-        $old_umask = umask(022);
-        try {
-            $phar = new PharData($temp_file);
-            $phar->extractTo($work, null, true);
-        } catch (Exception $e) {
-            umask($old_umask);
-            @unlink($temp_file);
+        // It sets the modes the code tree has, 644 and 755, whatever umask the
+        // caller runs under: the web-user step that installs it has to read it.
+        $why = DeploymentHelper::unpackArchive($temp_file, $work);
+        @unlink($temp_file);
+        if ($why !== '') {
             PathHelper::deleteTree($work);
-            error_log("refreshFromUpstream: extract failed for '$name': " . $e->getMessage());
+            error_log("refreshFromUpstream: extract failed for '$name': " . $why);
             return false;
         }
-        umask($old_umask);
-        @unlink($temp_file);
 
         $fetched = $work . '/' . $name;
-        if (!is_dir($fetched)) {
+        if (array_values(array_diff(@scandir($work) ?: array(), array('.', '..'))) !== array((string)$name) || !is_dir($fetched)) {
             PathHelper::deleteTree($work);
             throw new PackageUnverifiedException(new PackageVerdict(PackageSignature::UNREADABLE,
-                "the archive for '$name' does not contain a directory called '$name'"));
+                "the archive for '$name' does not hold the directory '$name' alone"));
         }
 
         // Who built it. Only `signed`, describing this very directory, goes on.

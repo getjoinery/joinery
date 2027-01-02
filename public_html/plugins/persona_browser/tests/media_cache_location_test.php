@@ -4,24 +4,22 @@
  * tier: safe
  * env: any
  * needs: []
- * covers: [public_html/plugins/persona_browser/provisioning/relocate_media_cache.sh, public_html/plugins/persona_browser/plugin.json, public_html/plugins/persona_browser/tasks/FetchFeedTask.php, public_html/plugins/persona_browser/admin/admin_persona_media.php]
+ * covers: [public_html/plugins/persona_browser/plugin.json, public_html/plugins/persona_browser/tasks/FetchFeedTask.php, public_html/plugins/persona_browser/admin/admin_persona_media.php]
  */
 /**
  * The feed images this plugin downloads are data, and they live outside the code.
  *
  * FetchFeedTask fetches images from a stranger's server and writes them to disk.
- * They used to land in plugins/persona_browser/media_cache — a directory the web
- * server drops remote bytes into, sitting inside the directory the web server
- * runs. That is the shape specs/read_only_tree.md removes: whatever else has to
- * go wrong for one of those files to be executed, none of it can matter if the
- * file is not in the tree.
- *
- * They live in {site}/cache/persona_browser now, served by the plugin's own
- * streamer through readfile() behind a session, never by Apache.
+ * They live in {site}/cache/persona_browser, never inside the directory the web
+ * server runs (specs/read_only_tree.md): whatever else has to go wrong for one
+ * of those files to be executed, none of it can matter if the file is not in the
+ * tree. The plugin's own streamer serves them through readfile() behind a
+ * session, never Apache. The plugin makes the folder itself, as the web user,
+ * and has no part that root runs.
  *
  * Run: php plugins/persona_browser/tests/media_cache_location_test.php
  *
- * @version 1.0
+ * @version 1.1
  */
 
 require_once(__DIR__ . '/../../../tests/lib/harness.php');
@@ -69,25 +67,11 @@ section('Downloaded bytes are not left writable by the whole machine');
 check(preg_match('/chmod\s*\([^)]*0666/', $task) !== 1,
 	'the fetch task chmods nothing to 0666');
 
-section('The in-tree cache is carried across, not dropped');
+section('Nothing of this plugin runs as root');
 
-// The rows already in the database name these files by basename, and nothing
-// re-downloads a file whose row still records it — the heal path in
-// FetchFeedTask only fires for a row with no media at all. So a release that
-// repointed the directory without moving the bytes would 404 every image on the
-// members' page until each post aged out.
-$mover = PathHelper::getIncludePath('plugins/persona_browser/provisioning/relocate_media_cache.sh');
-check(is_file($mover), 'a relocation step ships with the plugin');
-$mv_src = (string)file_get_contents($mover);
-check(strpos($mv_src, 'mv -f') !== false && strpos($mv_src, 'rmdir') !== false,
-	'it moves the files and removes the old directory only when it is empty');
-check(strpos($mv_src, 'id -u') !== false,
-	'and does nothing without root, because the tree is not the web user\'s to change');
-
-$manifest = json_decode((string)file_get_contents(
-	PathHelper::getIncludePath('plugins/persona_browser/plugin.json')), true);
-check(is_array($manifest), 'plugin.json parses');
-check(($manifest['host_installer'] ?? '') === 'provisioning/relocate_media_cache.sh',
-	'and declares it as the plugin\'s host installer, so a root moment runs it');
+$manifest = json_decode((string)file_get_contents(PathHelper::getIncludePath('plugins/persona_browser/plugin.json')), true);
+check(is_array($manifest) && array_intersect(array_keys($manifest), array('host_installer', 'host_remover', 'host_helper')) === array(),
+	'plugin.json declares no host part');
+check(!is_dir(PathHelper::getIncludePath('plugins/persona_browser') . '/provisioning'), 'and ships none');
 
 harness_finish();

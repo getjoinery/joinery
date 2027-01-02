@@ -20,6 +20,9 @@
  *                  has the last release's publisher and this tree's scripts.
  *   --no-compress  Optional. Write plain SQL
  *
+ * @version 1.14 - the schema is read as a backup's is, and holds nothing but tables, sequences, indexes and
+ *                 constraints; the finished file is read as a new site reads it; the database writes the names of the
+ *                 counters itself; a disk that fills up stops the run
  * @version 1.13 - runs without FILE again: 0.8.810's publisher names none, and its publish of the next release
  *                 stopped here (build, 2026-12-26)
  * @version 1.12 - the output file is named by the caller; it is no longer left in uploads/. It is written beside
@@ -56,6 +59,34 @@ if (php_sapi_name() !== 'cli') {
 function fail($message): never {
 	echo $message;
 	exit(1);
+}
+
+/** Write a whole file, or stop: a disk that fills up leaves a short one. */
+function put_whole(string $file, string $text): void {
+	if (file_put_contents($file, $text) !== strlen($text)) {
+		fail("ERROR: Could not write $file whole (disk full?)\n");
+	}
+}
+
+/**
+ * Read a file with the reader a new site puts the install SQL through before it
+ * loads it (_dump_check.php, docs/deploy_and_upgrade.md § The database role), and
+ * stop where it refuses. $only_data: refuse also what a backup does not hold
+ * (a function, a trigger, a view, an extension), each named in the message.
+ */
+function demand_loadable(string $file, bool $only_data, string $what): void {
+	$reader = PathHelper::getSiteRoot() . '/maintenance_scripts/sysadmin_tools/_dump_check.php';
+	$proc = proc_open(array('php', '-n', '-d', 'memory_limit=1G', '-d', 'display_errors=stderr', $reader, '--in', $file,
+		...($only_data ? array() : array('--allow-unlisted'))),
+		array(0 => array('file', '/dev/null', 'r'), 1 => array('pipe', 'w'), 2 => array('redirect', 1)), $pipes);
+	if (!is_resource($proc)) {
+		fail("ERROR: Could not read {$what}: the reader did not start\n");
+	}
+	$said = trim((string)stream_get_contents($pipes[1]));
+	fclose($pipes[1]);
+	if (proc_close($proc) !== 0) {
+		fail("ERROR: {$what} is not what a new site loads:\n" . $said . "\n");
+	}
 }
 
 // ============================================================================
@@ -328,7 +359,9 @@ if (strpos($schema_output, 'CREATE TABLE') === false) {
     fail("ERROR: Schema export contains no CREATE TABLE statements\n");
 }
 
-file_put_contents($schema_file, $schema_output);
+put_whole($schema_file, $schema_output);
+// This database is the publishing site's own, and every new site gets its layout.
+demand_loadable($schema_file, true, "The layout of the database '$db_name'");
 echo "   Schema export complete (" . filesize($schema_file) . " bytes)\n";
 
 // ============================================================================
@@ -400,7 +433,7 @@ foreach ($essential_tables as $table) {
         $row_count -= count($dropped);
     }
 
-    file_put_contents($table_file, $table_output);
+    put_whole($table_file, $table_output);
     $data_files[$table] = $table_file;
     echo "   Exported $table ($row_count rows)\n";
 }
@@ -449,7 +482,7 @@ $deleted_user_sql = "-- Deleted user (user_id 3) - placeholder for reassigning o
     "SELECT setval('public.usr_users_usr_user_id_seq', 3, true);\n";
 
 $admin_file = $temp_dir . '/admin_user.sql';
-file_put_contents($admin_file, $admin_user_sql . $system_user_sql . $deleted_user_sql);
+put_whole($admin_file, $admin_user_sql . $system_user_sql . $deleted_user_sql);
 echo "   Generated admin user (username admin, no usable password until install)\n";
 echo "   Generated system user (user_id 2)\n";
 echo "   Generated deleted user (user_id 3)\n";
@@ -495,7 +528,7 @@ if (file_exists($agent_template_path)) {
             . "\$agf\$, '" . $baseline_hash . "', now());\n\n";
 
         $agent_file = $temp_dir . '/agent_file.sql';
-        file_put_contents($agent_file, $agent_file_sql);
+        put_whole($agent_file, $agent_file_sql);
         echo "   Generated agent file row (" . strlen($agent_template_content) . " bytes from template, baseline_hash=" . substr($baseline_hash, 0, 12) . "...)\n";
     }
 } else {
@@ -508,12 +541,9 @@ if (file_exists($agent_template_path)) {
 
 echo "[8/10] Assembling final SQL file...\n";
 
-// Create temporary uncompressed file first
+// Assembled in memory and written in one piece, so a write that fails is seen
 $temp_output = $temp_dir . '/complete.sql';
-$output_handle = fopen($temp_output, 'w');
-if (!$output_handle) {
-    fail("ERROR: Could not open temporary output file for writing\n");
-}
+$output_handle = fopen('php://memory', 'w+');
 
 // Write header with metadata. No timestamp: the file is a function of the
 // schema and the version, nothing else, so two runs against the same schema
@@ -615,15 +645,18 @@ fwrite($output_handle, "-- =====================================================
 
 $sequence_count = 0;
 
-// Query to find sequences and their associated tables/columns
+// Query to find sequences and their associated tables/columns. The names go into
+// SQL, so the database quotes each one: sequence_name is a whole string literal.
 $seq_sql = "
     SELECT
-        s.relname as sequence_name,
-        t.relname as table_name,
-        a.attname as column_name
+        pg_catalog.format('%L', pg_catalog.format('%I.%I', n.nspname, s.relname)) as sequence_name,
+        pg_catalog.format('%I.%I', tn.nspname, t.relname) as table_name,
+        pg_catalog.format('%I', a.attname) as column_name
     FROM pg_class s
+    JOIN pg_namespace n ON n.oid = s.relnamespace
     JOIN pg_depend d ON d.objid = s.oid
     JOIN pg_class t ON d.refobjid = t.oid
+    JOIN pg_namespace tn ON tn.oid = t.relnamespace
     JOIN pg_attribute a ON (a.attrelid = t.oid AND a.attnum = d.refobjsubid)
     WHERE s.relkind = 'S'
     AND t.relname = ANY(:tables)
@@ -644,10 +677,10 @@ try {
         $max_q = $dblink->prepare($max_sql);
         $max_q->execute();
         $max_result = $max_q->fetch(PDO::FETCH_ASSOC);
-        $max_val = $max_result['max_val'] ?? 0;
+        $max_val = (int)($max_result['max_val'] ?? 0);
 
         if ($max_val > 0) {
-            $setval_sql = "SELECT pg_catalog.setval('public.$sequence', $max_val, true);\n";
+            $setval_sql = "SELECT pg_catalog.setval($sequence, $max_val, true);\n";
             fwrite($output_handle, $setval_sql);
             echo "   Reset $sequence to $max_val\n";
             $sequence_count++;
@@ -924,7 +957,10 @@ $footer = <<<SQL
 SQL;
 
 fwrite($output_handle, $footer);
+rewind($output_handle);
+put_whole($temp_output, (string)stream_get_contents($output_handle));
 fclose($output_handle);
+demand_loadable($temp_output, false, 'The install SQL');
 
 // Every new site starts from this file. One organisation's own name in it
 // reaches every site's members, which is what shipped Integral Zen's account

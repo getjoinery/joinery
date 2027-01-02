@@ -17,6 +17,7 @@
  *
  * Run: php tests/run.php --only=plugins/server_manager/tests/package_fix_recipe_writer_test.php
  *
+ * @version 1.5 - a person's recipe whose build was withdrawn is no starting point
  * @version 1.4 - a fix the release Ubuntu's build is on already carries is in_ubuntu
  * @version 1.3 - a fix in a release upstream has not tagged yet waits
  * @version 1.2 - an unchanged recipe at a withdrawn revision is written again above it
@@ -230,6 +231,23 @@ $r = PackageFixRecipeWriter::write('php8.5', array('CVE-2026-1001' => array()), 
 check($r['status'] === 'failed', 'a base that is not a package version is refused');
 $r = PackageFixRecipeWriter::write('php8.5', array('CVE-2026-129291' => array()), $opts(array('auto_dir' => $scratch . '/auto4')));
 check($r['status'] === 'unchanged' && $r['revision'] === 1 && !is_dir($scratch . '/auto4/php8.5'), 'a CVE the person\'s recipe already carries: nothing to write', json_encode($r));
+
+section('A withdrawn build is no starting point');
+
+$wd = $scratch . '/auto_withdrawn';
+$r = PackageFixRecipeWriter::write('php8.5', array('CVE-2026-1001' => array('fixed_in' => '8.5.13')),
+	$opts(array('auto_dir' => $wd, 'withdrawn' => array($base . '+joinery1'), 'min_revision' => 1, 'withdrawn_revision' => 1)));
+$names = array_map('basename', glob($wd . '/php8.5/patches/*.patch') ?: array());
+check($r['status'] === 'written' && $r['revision'] === 2 && $r['carried'] === array('CVE-2026-1001') && $names === array('0001-CVE-2026-1001.patch'),
+	'the person\'s build was withdrawn: the next recipe carries none of its patches, at the next number', json_encode(array($r, $names)));
+check(strpos((string)file_get_contents($wd . '/php8.5/RECIPE'), 'test_skip=ext/mysqli/tests ext/pdo_mysql/tests') !== false, 'what it says about the tests is kept');
+$r = PackageFixRecipeWriter::write('php8.5', array('CVE-2026-1001' => array('fixed_in' => '8.5.13')),
+	$opts(array('auto_dir' => $scratch . '/auto_withdrawn2', 'withdrawn' => array('8.5.4-0ubuntu1.1+joinery1'))));
+check($r['carried'] === array('CVE-2026-129291', 'CVE-2026-1001'), 'an older build of it was: the person\'s recipe is the start as ever', json_encode($r));
+check(PackageFixRecipeWriter::versionIn($wd . '/php8.5') === $base . '+joinery2' && PackageFixRecipeWriter::versionIn($scratch . '/nowhere') === '', 'the version a recipe is built as');
+mkdir($scratch . '/release', 0700);
+file_put_contents($scratch . '/release/RECIPE', "state=active\nubuntu_source=bind9 1:9.20.18-1ubuntu2.1\nrevision=3\ncves=CVE-2026-1001\nupstream_release=9.20.19 https://example.invalid/a https://example.invalid/b\n");
+check(PackageFixRecipeWriter::versionIn($scratch . '/release') === '1:9.20.19-1ubuntu2.1+joinery3', 'and one on upstream\'s release, as build.sh names it', PackageFixRecipeWriter::versionIn($scratch . '/release'));
 
 section('Pieces');
 

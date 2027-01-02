@@ -198,6 +198,24 @@ if (function_exists('posix_geteuid') && posix_geteuid() !== 0) {
 }
 
 // ---------------------------------------------------------------------------
+section('Whose repository it is: the account a root publish runs git as');
+
+$me = posix_getpwuid(posix_geteuid())['name'];
+$own = $tmp . '/owner';
+mkdir($own);
+rc_git($own, array('init', '-q', '-b', 'main'));
+if ($me === 'root') {
+	check(ReleaseCommit::repoOwner($own) === null, 'root\'s own repository: git runs as root');
+} else {
+	check(!file_exists($own . '/.git/index') && ReleaseCommit::repoOwner($own) === $me, 'no index yet: whoever its .git is, never root for want of an answer',
+		var_export(ReleaseCommit::repoOwner($own), true));
+	symlink('/etc/passwd', $own . '/.git/index');
+	check(ReleaseCommit::repoOwner($own) === $me, 'an index that is a link to root\'s file is not root\'s', var_export(ReleaseCommit::repoOwner($own), true));
+	check(ReleaseCommit::repoOwner($repo) === $me, 'an ordinary checkout: its owner');
+}
+check(ReleaseCommit::repoOwner($tmp . '/nowhere') === null, 'no repository: nobody');
+
+// ---------------------------------------------------------------------------
 section('Only what git knows, or publish builds, ships');
 
 // The release 0.8.466 core archive carried 196 working screenshots, one of
@@ -320,6 +338,9 @@ $held = array(
 	'public_html/admin_menus.json'                                      => true,
 	'public_html/install_bundles.json'                                  => true,
 	'public_html/utils/create_install_sql.php'                          => true,
+	'maintenance_scripts/sysadmin_tools/_dump_check.php'                => true,  // reads the install SQL here
+	'maintenance_scripts/install_tools/default_agents_template.md'      => true,  // copied into the install SQL
+	'public_html/email_templates/index.json'                            => true,
 	'maintenance_scripts/install_tools/release_keys/release/k.pub'      => true,  // copied into the agent bundle
 	'maintenance_scripts/install_tools/joinery_jail/src/main.rs'        => true,  // compiled on this box
 	'maintenance_scripts/install_tools/site_engine/versions.env'        => true,  // the engine is built from it here

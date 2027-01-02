@@ -139,6 +139,9 @@ $serve('plugin-shop', 'public_html/plugins/shop', $plugin, $secret, array('inclu
 $refused('nor one with a file changed since', 'tampered');
 $serve('plugin-shop', 'public_html/plugins/shop', $plugin, $secret, array('uploads/x.php' => '<?php evil();'));
 $refused('nor one with a file added, in a folder no manifest lists', 'extra_file');
+$serve('plugin-shop', 'public_html/plugins/shop', $plugin, $secret, array('../other/plugin.json' => '{}'));
+list($site, $said) = $run('download_single_item shop TARGET plugin');
+check(!glob($site . '/plugins/*') && strpos($said, 'Failed to download plugin: shop') !== false, 'nor one whose archive holds a second folder', $said);
 list($site, $said) = $run('download_single_item ../../plugins/shop TARGET plugin');
 check(!glob($site . '/plugins/*'), 'a name with a path in it is no name', $said);
 

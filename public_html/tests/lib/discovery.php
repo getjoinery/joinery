@@ -78,10 +78,13 @@ function harness_covers_with_walk(string $source, array $covers): array {
 /**
  * Discover tests under $root (public_html). Returns
  * ['declared' => [{path, meta}], 'undeclared' => [path, ...]] with paths sorted.
+ * $core_only: core's own tests/ and no plugin's, which is where the deploy
+ * tier's suites come from. They run on a live site, root's among them, and
+ * what a plugin folder holds there may be the site's own.
  */
-function harness_discover($root) {
+function harness_discover($root, $core_only = false) {
 	$scan = harness_discover_dir($root . '/tests');
-	foreach (glob($root . '/plugins/*/tests', GLOB_ONLYDIR) as $ptests) {
+	foreach ($core_only ? array() : glob($root . '/plugins/*/tests', GLOB_ONLYDIR) as $ptests) {
 		$scan = array_merge($scan, harness_discover_dir($ptests));
 	}
 	sort($scan);

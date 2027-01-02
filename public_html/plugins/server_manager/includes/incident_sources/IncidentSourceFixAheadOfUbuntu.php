@@ -26,6 +26,8 @@
  * Clears when Ubuntu's tracker shows every CVE it named released on 26.04,
  * an active recipe carries it, or the build is on its way again.
  *
+ * @version 1.9 - a pulled back fix stays raised while the build on offer does not carry it, as when the build before
+ *                it is offered again
  * @version 1.8 - 'parts': each failed fix by name, so one that fails later is news on an incident someone ignored or
  *                snoozed for the fixes it had
  * @version 1.7 - an incident only when the build or the rollout failed (owner, 2026-12-18): a fix found, being built,
@@ -123,7 +125,7 @@ class IncidentSourceFixAheadOfUbuntu implements IncidentSourceQuiet, IncidentSou
 	 * What the runner is doing about each fix to build, from its attempts
 	 * ('source CVE' => attempt): 'waiting' (for upstream's release), 'person',
 	 * 'held', 'pulled' (built, then pulled back from the test servers, and no
-	 * build of the package is offered since), 'built' (on its way out),
+	 * build on offer since carries it), 'built' (on its way out),
 	 * 'untried'. Each group's lines are per package. $runner: the runner's
 	 * record, for 'pulled'; without it a built fix is on its way.
 	 */
@@ -140,7 +142,10 @@ class IncidentSourceFixAheadOfUbuntu implements IncidentSourceQuiet, IncidentSou
 			} elseif ($st === 'in_ubuntu') {
 				$g['held'][self::package_name($u['source'])][] = $u['cve'];
 			} elseif ($st === 'built' || $st === 'carried') {
-				$pulled = $st === 'built' && !empty($runner['withdrawn'][$u['source']]) && !isset($runner['automatic'][$u['source']]);
+				// On its way only while the build on offer names it: after a
+				// withdrawal that is the build before, or none.
+				$offered = preg_split('/\s+/', (string)($runner['automatic'][$u['source']]['cves'] ?? ''), -1, PREG_SPLIT_NO_EMPTY);
+				$pulled = $st === 'built' && !empty($runner['withdrawn'][$u['source']]) && !in_array($u['cve'], $offered, true);
 				$g[$pulled ? 'pulled' : 'built'][self::package_name($u['source'])][] = $u['cve'];
 			} else {
 				$g['untried'][self::package_name($u['source'])][] = $u['cve'];
@@ -206,7 +211,7 @@ class IncidentSourceFixAheadOfUbuntu implements IncidentSourceQuiet, IncidentSou
 				$happens[] = 'The build stopped, and a person is needed (Fleet Security says why):' . "\n" . self::group_lines($g['person']);
 			}
 			if ($g['pulled']) {
-				$happens[] = 'Built, then pulled back after it failed on the test servers; no build of it is offered. '
+				$happens[] = 'Built, then pulled back after it failed on the test servers; no build with it is offered. '
 					. 'Fleet Security says what failed, and has Try again:' . "\n" . self::group_lines($g['pulled']);
 			}
 			if ($g['held']) {

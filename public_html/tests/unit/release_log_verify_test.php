@@ -286,8 +286,8 @@ $fn = substr($fn, 0, (int)strpos($fn, "\n\t}\n"));
 check(strpos($fn, "PackageSignature::trustedListing(") !== false && strpos($fn, "'public_html/includes/TransparencyProof.php'") !== false
 	&& strpos($fn, 'hash_equals($listed, $hash)') !== false && strpos($fn, 'trustedListing(') < strpos($fn, 'require_once($staged)'),
 	'the staged TransparencyProof is hashed against the signed listing before it is loaded as root');
-check(substr_count($up, "upgrade_ensure_verify_keys(\$full_site_dir, \$live_directory);\n\t\t\tupgrade_proof_ready(\$stage_location, \$stage_directory);") === 2,
-	'at both core verify sites, after the key file is ensured and before the verify');
+check(substr_count($up, "upgrade_ensure_verify_keys(\$full_site_dir, \$live_directory);\n\t\t\tupgrade_proof_ready(\$stage_location, \$stage_directory);\n\t\t\tupgrade_verify_staged(\$stage_location, '', 'core archive');") === 1,
+	'at the core verify site, after the key file is ensured and before the verify');
 check(strpos($up, "'includes/TransparencyProof.php',") === false, 'and it stays out of the one-shot self-update set');
 check(strpos($up, 'carries no release statement; on a machine that installs') !== false,
 	'a kept plugin with a host installer and no statement is named in the upgrade transcript');

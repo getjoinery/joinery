@@ -5,9 +5,11 @@
  * A published core archive ships an empty plugins directory — plugins are
  * distributed as their own archives — so a new install has no plugin files at
  * all and nothing installed or activated. This tool therefore does two things:
- * it downloads any of the bundle's plugins that are not on disk, from the same
- * published-archives manifest an upgrade uses, and then installs and activates
- * them. Which plugins a deployment should start with is a product decision, not
+ * it downloads any of the bundle's plugins that are not on disk, each verified
+ * as an upgrade verifies it before it is placed
+ * (PluginManager::refreshFromUpstream), and then installs and activates them.
+ * One whose verified package did not arrive is reported and not switched on.
+ * Which plugins a deployment should start with is a product decision, not
  * a property of any one plugin, so it lives in `install_bundles.json` at the
  * public_html root — beside admin_menus.json and settings.json, where the
  * platform already keeps its declarative sets.
@@ -49,6 +51,8 @@
  * Validate with `php -l` only — never the file validator, which executes the
  * file it is checking.
  *
+ * @version 1.8 - a plugin that is not on disk is fetched by PluginManager::refreshFromUpstream alone, verified in a
+ *                folder of its own before it is placed; one whose fetch failed is not switched on
  * @version 1.7 - a root run hands each plugin's install and activation to a child running as the web user
  *                (--switch-on=NAME): that step runs the plugin's own code, which root does not run
  *                (specs/no_plugin_root.md B5)
@@ -83,14 +87,18 @@ const IB_DEFAULT_BUNDLE = 'personal';
  *
  * A published core archive ships an empty plugins directory -- plugins are
  * distributed as their own archives -- so on a fresh install the bundle's files
- * do not exist yet and there is nothing to activate. They come from the same
- * place an upgrade gets them: the upgrade source's published-archives manifest,
- * which answers anonymous callers, exactly as the core archive fetch does.
+ * do not exist yet and there is nothing to activate. The upgrade source's
+ * published-archives manifest, which answers anonymous callers, says which of
+ * them it has; the files come through PluginManager::refreshFromUpstream(),
+ * which checks a package against this machine's release keys in a folder of its
+ * own and places it only then. Nothing else may put a plugin in the tree here:
+ * the next step runs its code.
  *
- * Returns ['errors' => [name => why], 'planned' => [names]]. 'errors' names the
- * plugins that could not be fetched; 'planned' is only populated on a dry run,
- * and names the ones a real run would have downloaded, so the caller can report
- * them as arriving rather than as missing.
+ * Returns ['errors' => [name => why], 'planned' => [names], 'placed' => [names]].
+ * 'errors' names the plugins that could not be fetched and 'placed' the ones
+ * that were; 'planned' is only populated on a dry run, and names the ones a real
+ * run would have downloaded, so the caller can report them as arriving rather
+ * than as missing.
  */
 function ib_fetch_missing(array $wanted, $dry_run = false) {
     $missing = [];
@@ -100,7 +108,7 @@ function ib_fetch_missing(array $wanted, $dry_run = false) {
         }
     }
     if (empty($missing)) {
-        return ['errors' => [], 'planned' => []];
+        return ['errors' => [], 'planned' => [], 'placed' => []];
     }
 
     $settings = Globalvars::get_instance();
@@ -109,6 +117,7 @@ function ib_fetch_missing(array $wanted, $dry_run = false) {
         return [
             'errors'  => array_fill_keys($missing, 'no upgrade_source is configured, so there is nowhere to fetch from'),
             'planned' => [],
+            'placed'  => [],
         ];
     }
 
@@ -121,49 +130,40 @@ function ib_fetch_missing(array $wanted, $dry_run = false) {
         return [
             'errors'  => array_fill_keys($missing, "could not read the published-archives manifest at {$fetched['url']}: {$fetched['error']}"),
             'planned' => [],
+            'placed'  => [],
         ];
     }
 
-    // published_plugins is [{name, version, url}, ...]; url is absolute.
-    $url_by_name = [];
-    foreach ($manifest['published_plugins'] ?? [] as $entry) {
-        if (!empty($entry['name']) && !empty($entry['url'])) {
-            $url_by_name[$entry['name']] = $entry['url'];
-        }
-    }
+    // published_plugins is [{name, version, url}, ...].
+    $published = array_column((array)($manifest['published_plugins'] ?? []), 'name');
 
     $errors = [];
     $planned = [];
+    $placed = [];
     foreach ($missing as $name) {
-        if (!isset($url_by_name[$name])) {
+        if (!in_array($name, $published, true)) {
             // The release site does not publish it. Nothing the deployer can do
             // about this, so say where the gap is rather than what they should try.
             $errors[$name] = "{$source} does not publish a {$name} archive";
             continue;
         }
         if ($dry_run) {
-            fwrite(STDOUT, "  {$name}: would download {$url_by_name[$name]}\n");
+            fwrite(STDOUT, "  {$name}: would download\n");
             $planned[] = $name;
             continue;
         }
-
-        // Archives unpack as plugins/<name>/..., so the target is the parent.
-        $result = DeploymentHelper::downloadAndExtract(
-            $url_by_name[$name],
-            PathHelper::getIncludePath('plugins') . '/',
-            $name
-        );
-        if (!$result['success']) {
-            $errors[$name] = $result['error'];
-            continue;
+        try {
+            if ((new PluginManager())->refreshFromUpstream($name) && is_dir(PathHelper::getIncludePath('plugins/' . $name))) {
+                fwrite(STDOUT, "  {$name}: downloaded\n");
+                $placed[] = $name;
+            } else {
+                $errors[$name] = "it could not be fetched from {$source}";
+            }
+        } catch (Exception $e) {
+            $errors[$name] = $e->getMessage();
         }
-        if (!is_dir(PathHelper::getIncludePath('plugins/' . $name))) {
-            $errors[$name] = "archive unpacked but no plugins/{$name} directory appeared";
-            continue;
-        }
-        fwrite(STDOUT, "  {$name}: downloaded\n");
     }
-    return ['errors' => $errors, 'planned' => $planned];
+    return ['errors' => $errors, 'planned' => $planned, 'placed' => $placed];
 }
 
 /**
@@ -300,15 +300,16 @@ function ib_load_bundles() {
  * run starts this script again as the web user for that one plugin and reads
  * its verdict. Any other caller does them in this process.
  *
- * Installing starts by fetching the plugin's files again, verified against
- * this machine's release keys (PluginManager::refreshFromUpstream). That
- * writes the code tree and runs none of the plugin, so on a root run it stays
- * root's, done here before the child starts; the child is told the files are
- * in place ($refresh false).
+ * Installing a plugin that was on disk before this run starts by asking for
+ * newer files of it, verified against this machine's release keys
+ * (PluginManager::refreshFromUpstream); when none come, the files on disk stay
+ * as somebody put them there. That writes the code tree and runs none of the
+ * plugin, so on a root run it stays root's, done here before the child starts;
+ * the child is told the files are in place ($refresh false).
  *
  * @param string $name    The plugin's directory name
  * @param bool   $install Whether it has no row yet and needs installing first
- * @param bool   $refresh Whether installing fetches the verified files first
+ * @param bool   $refresh Whether installing asks for newer files first; false when this run has just placed them
  * @throws Exception with the reason when a step fails
  */
 function ib_switch_on($name, $install, $refresh = true) {
@@ -444,6 +445,7 @@ fwrite(STDOUT, "Installing {$source}: " . implode(', ', $wanted) . "\n");
 $fetch = ib_fetch_missing($wanted, $dry_run);
 $fetch_errors = $fetch['errors'];
 $fetch_planned = $fetch['planned'];
+$fetch_placed = $fetch['placed'];
 
 // ---------------------------------------------------------------------------
 // Install and activate
@@ -453,7 +455,7 @@ $failed = [];
 
 foreach ($wanted as $name) {
     $path = PathHelper::getIncludePath('plugins/' . $name);
-    if (!is_dir($path)) {
+    if (isset($fetch_errors[$name]) || !is_dir($path)) {
         // On a dry run the download did not happen, so a plugin the fetch would
         // have brought down is on its way, not missing. Reporting it as missing
         // would make a healthy dry run look like the failure it is meant to rule out.
@@ -476,7 +478,7 @@ foreach ($wanted as $name) {
         $existing = Plugin::get_by_plugin_name($name);
 
         if (!$existing) {
-            ib_switch_on($name, true);
+            ib_switch_on($name, true, !in_array($name, $fetch_placed, true));
             fwrite(STDOUT, "  {$name}: installed and activated\n");
             continue;
         }

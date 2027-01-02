@@ -61,6 +61,8 @@
  * and commits and pushes exactly those itself (commitRelease()), as
  * 'Release <version>', so one run goes from a committed tree to a release.
  *
+ * @version 1.23 - repoOwner(): root runs git as itself only where .git, its config and its index are all root's;
+ *                the texts the install SQL is made from, and its reader, are held
  * @version 1.22 - the DNS servers' two programs: their sources are held, the folders they are built into are
  *                 generated (specs/dns_servers_update_themselves.md WP2)
  * @version 1.21 - onRemote(), commitRelease() and fastForward() fetch through fetchBranch(), which reads what it
@@ -226,7 +228,10 @@ class ReleaseCommit {
 	 * The account git runs as for this repository: what config/tree_owner
 	 * records when the repository is a site root (fix_permissions.sh writes
 	 * it for exactly this question), else the owner of .git/index, the file
-	 * git rewrites. Null when that is root or unknown.
+	 * git rewrites, or, where that is missing or root's, of .git/config or
+	 * .git: git obeys what is written there, so root runs it as itself only
+	 * where all three are root's. A link is whoever made it, never whoever
+	 * owns what it points at. Null when that is root or unknown.
 	 */
 	public static function repoOwner($repo_root) {
 		$root = rtrim($repo_root, '/');
@@ -234,8 +239,14 @@ class ReleaseCommit {
 		if ($recorded !== '' && $recorded !== 'root' && preg_match('/^[a-z_][a-z0-9_-]*$/', $recorded)) {
 			return $recorded;
 		}
-		$uid = @fileowner($root . '/.git/index');
-		if ($uid === false || $uid === 0 || !function_exists('posix_getpwuid')) {
+		$uid = 0;
+		foreach (array('/.git/index', '/.git/config', '/.git') as $part) {
+			$st = $uid === 0 ? @lstat($root . $part) : false;
+			if ($st !== false) {
+				$uid = $st['uid'];
+			}
+		}
+		if ($uid === 0 || !function_exists('posix_getpwuid')) {
 			return null;
 		}
 		$pw = posix_getpwuid($uid);
@@ -426,6 +437,8 @@ class ReleaseCommit {
 		'public_html/admin_menus.json',          // likewise
 		'public_html/install_bundles.json',      // read from this disk by publish's own bundle guard
 		'public_html/utils/create_install_sql.php', // what dumps the install SQL
+		'maintenance_scripts/sysadmin_tools/_dump_check.php', // what reads it before it is kept
+		'maintenance_scripts/install_tools/default_agents_template.md', // copied into it
 		'public_html/plugins/server_manager/includes/publish_upgrade.php', // publish itself, run from this disk
 		'public_html/includes/ReleaseCommit.php',  // what decides what a release holds, likewise
 	);
@@ -434,6 +447,7 @@ class ReleaseCommit {
 	const JOINERY_HELD_DIRS = array(
 		'public_html/data/',                                       // the schema the install SQL is dumped with
 		'public_html/migrations/',                                 // likewise
+		'public_html/email_templates/',                            // copied into the install SQL
 		'maintenance_scripts/install_tools/release_keys/',         // copied into the agent bundle from this disk
 		'maintenance_scripts/install_tools/joinery_jail/',         // ParserJailPublisher::SOURCE_SUBDIR, compiled here
 		'maintenance_scripts/install_tools/joinery_unseal/',       // UnsealDaemonPublisher::SOURCE_SUBDIR, compiled here

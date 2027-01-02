@@ -32,6 +32,7 @@
  * Run: php tests/run.php test-db --filter=schema_ahead
  *
  * @version 1.3 - files another suite removes while the tree is copied do not fail it
+ * @version 1.3 - staging holds the release alone after the run
  * @version 1.2 - the staged copy carries no owner or group, so a file another user holds at that moment cannot fail it
  * @version 1.1 - the staging area holds the release's own config/, as a real
  *   archive's does
@@ -133,6 +134,8 @@ $this->settings["dbpassword"] = $this->settings["dbpassword_test"];
 		'the staged run raises no PHP warning', $transcript);
 	check(!is_link($stage . '/config') && !is_link($stage . '/vendor') && !file_exists($stage . '/vendor'),
 		'the lent config and vendor are taken back');
+	check(array_values(array_diff(scandir($stage), array('.', '..'))) === array('config', 'public_html'), 'and nothing else is beside the staged tree: upgrade.php refuses staging that holds more than the release',
+		implode(' ', scandir($stage)));
 	check(is_file($stage . '/config/default_Globalvars_site.php') && !file_exists($stage . '/.config.staged'),
 		'the release\'s own config/ is back where it was, and nothing is left aside');
 

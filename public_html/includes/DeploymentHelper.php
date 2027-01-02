@@ -5,6 +5,10 @@
  * Provides validation, rollback, and theme/plugin preservation functionality
  * used by both web-based (upgrade.php) and command-line (build_dev_from_source.sh) deployment systems.
  *
+ * @version 1.34 - unpackArchive(): the one way root unpacks a release or a package; what comes out is this account's
+ *                 own, files and folders alone. downloadPackage() takes exactly the one folder asked for, checked
+ *                 before it is moved into place. restoreSelfUpdateFiles() removes the staging folder whole, and
+ *                 copyPreservedToStaging() names everything it put in staging (kept)
  * @version 1.33 - copyPreservedToStaging(): the copy a release brings of a local fork is kept beside the fork as
  *                 .original/<name>.next instead of being thrown away, and the originals a site keeps for its forks
  *                 are carried, for forks only (carryOriginals(); specs/fork_combine_on_deploy.md D10)
@@ -839,8 +843,8 @@ class DeploymentHelper {
      * live site.
      *
      * The run loads every plugin data class, so it goes through asWebUser().
-     * Root's staging directory is closed to the web user; for this one run its
-     * group is the web user's, read and enter only, and it is put back after.
+     * Where root's staging directory is closed to the web user, for this one run
+     * its group is the web user's, read and enter only, and it is put back after.
      *
      * Returns ['ran' => bool, 'ok' => bool, 'changes' => [schema change lines],
      * 'output' => [transcript lines], 'reason' => why it did not run or failed].
@@ -1550,6 +1554,9 @@ class DeploymentHelper {
      * @return array ['success' => bool,
      *                'themes_copied' => int, 'themes_skipped' => int,
      *                'plugins_copied' => int, 'plugins_skipped' => int,
+     *                'plugins_kept' => names,
+     *                'kept' => everything this step put in staging, as paths under public_html
+     *                          ('theme/mine', 'plugins/.original/mine.next'),
      *                'errors' => array]
      */
     public static function copyPreservedToStaging($live_dir, $stage_dir, $verbose = false) {
@@ -1560,6 +1567,7 @@ class DeploymentHelper {
             'plugins_copied' => 0,
             'plugins_skipped' => 0,
             'plugins_kept' => [],
+            'kept' => [],
             'errors' => []
         ];
         // The packages kept because they are local forks, and those whose
@@ -1598,6 +1606,7 @@ class DeploymentHelper {
                         $kept_next = self::keepIncomingCopy($stage_themes_dir, $theme_name);
                         if ($kept_next === true) {
                             $next_kept['theme'][$theme_name] = true;
+                            $result['kept'][] = 'theme/' . PackageSignature::ORIGINAL_DIR . '/' . $theme_name . '.' . self::ORIGINAL_NEXT;
                             if ($verbose) echo "  Kept Joinery's copy of theme: $theme_name (" . PackageSignature::ORIGINAL_DIR . "/$theme_name." . self::ORIGINAL_NEXT . ")\n";
                         } elseif ($kept_next === false) {
                             $result['errors'][] = "Failed to keep Joinery's copy of theme: $theme_name";
@@ -1619,6 +1628,7 @@ class DeploymentHelper {
                         if ($verbose) echo "  ERROR: Failed to copy theme: $theme_name\n";
                     } else {
                         $result['themes_copied']++;
+                        $result['kept'][] = 'theme/' . $theme_name;
                         if ($verbose) echo "  Copied preserved theme: $theme_name ($reason)\n";
                     }
                 } else {
@@ -1655,6 +1665,7 @@ class DeploymentHelper {
                         $kept_next = self::keepIncomingCopy($stage_plugins_dir, $plugin_name);
                         if ($kept_next === true) {
                             $next_kept['plugins'][$plugin_name] = true;
+                            $result['kept'][] = 'plugins/' . PackageSignature::ORIGINAL_DIR . '/' . $plugin_name . '.' . self::ORIGINAL_NEXT;
                             if ($verbose) echo "  Kept Joinery's copy of plugin: $plugin_name (" . PackageSignature::ORIGINAL_DIR . "/$plugin_name." . self::ORIGINAL_NEXT . ")\n";
                         } elseif ($kept_next === false) {
                             $result['errors'][] = "Failed to keep Joinery's copy of plugin: $plugin_name";
@@ -1677,6 +1688,7 @@ class DeploymentHelper {
                     } else {
                         $result['plugins_copied']++;
                         $result['plugins_kept'][] = $plugin_name;
+                        $result['kept'][] = 'plugins/' . $plugin_name;
                         if ($verbose) echo "  Copied preserved plugin: $plugin_name ($reason)\n";
                     }
                 } else {
@@ -1687,6 +1699,7 @@ class DeploymentHelper {
         }
 
         foreach (self::carryReplacedCopies($live_dir, $stage_dir) as $carried => $done) {
+            $result['kept'][] = $carried;
             if (!$done) {
                 $result['errors'][] = "Failed to copy replaced copy: $carried";
                 $result['success'] = false;
@@ -1695,6 +1708,7 @@ class DeploymentHelper {
         }
 
         foreach (self::carryOriginals($live_dir, $stage_dir, $forks, $next_kept) as $carried => $done) {
+            $result['kept'][] = $carried;
             if (!$done) {
                 $result['errors'][] = "Failed to copy kept original: $carried";
                 $result['success'] = false;
@@ -2288,9 +2302,9 @@ class DeploymentHelper {
      * the live VERSION is still the one recorded, whatever the exit code, the
      * files go back; a run can stop without deploying and still exit 0.
      *
-     * Staging is emptied too: the restored (old) upgrade.php would read a staged
-     * VERSION as "the deployment files are already updated" and deploy the
-     * release with old deployment code.
+     * The staging folder is removed too, whole: the restored (old) upgrade.php
+     * would read a staged VERSION as "the deployment files are already updated"
+     * and deploy the release with old deployment code.
      *
      * $in_process is the run that made the copy, still running: it holds the
      * lock and its staging is still in use, so neither is touched. Otherwise
@@ -2360,7 +2374,7 @@ class DeploymentHelper {
         }
 
         if (!$in_process && $stage_location !== '' && is_dir($stage_location)) {
-            exec('rm -rf ' . escapeshellarg($stage_location) . '/*');
+            exec('rm -rf -- ' . escapeshellarg(rtrim($stage_location, '/')));
         }
         $release();
         return ['status' => 'restored', 'failed' => $failed];
@@ -2442,28 +2456,107 @@ class DeploymentHelper {
     }
 
     /**
-     * Download a .tar.gz and unpack it into a directory.
+     * Unpack a .tar.gz into the folder $dir: '' when it is done, else why not.
      *
-     * Used by two callers with nothing else in common: upgrade.php pulling
-     * theme and plugin archives onto an existing site, and install_bundle.php
-     * fetching a fresh site's default plugins. It lives here because the
-     * alternative was a second copy of curl-and-tar that would drift from this
-     * one the first time either grew a timeout, a redirect limit or a checksum.
+     * The one way this platform's PHP unpacks a release or a package, for root
+     * above all. What comes out belongs to this process and nobody else can
+     * write it, whatever owner or mode the archive names, $dir itself keeps
+     * the mode it has, and it is files and folders alone: anything else ends
+     * it. It says nothing about whose archive it is: PackageSignature does.
      *
-     * Never throws: returns ['success' => bool, 'error' => string] so a caller
-     * mid-install can decide for itself whether a failed fetch is fatal.
+     * $dir is the caller's own and new; on a failure what came out is still in
+     * it, and the caller removes the folder.
+     */
+    public static function unpackArchive(string $archive, string $dir): string {
+        $out = array();
+        $exit = 0;
+        exec('umask 022; tar -xzf ' . escapeshellarg($archive) . ' -C ' . escapeshellarg($dir)
+            . ' --no-same-owner --no-same-permissions --no-overwrite-dir 2>&1', $out, $exit);
+        if ($exit !== 0) {
+            return self::plainNames(array_slice($out, 0, 5), ' ');
+        }
+        $odd = array();
+        exec('find ' . escapeshellarg($dir) . ' -mindepth 1 ! -type f ! -type d -printf "%P\n" 2>&1', $odd, $exit);
+        return ($exit !== 0 || $odd)
+            ? 'it holds something that is neither a file nor a folder: ' . self::plainNames(array_slice($odd, 0, 3)) : '';
+    }
+
+    /** Names and messages that came out of an archive, as text a terminal shows and does not obey. */
+    private static function plainNames(array $names, string $glue = ', '): string {
+        return mb_substr((string)preg_replace('/[^\x20-\x7e]/', '?', implode($glue, $names)), 0, 500);
+    }
+
+    /**
+     * Download the archive of one plugin or theme and put its folder, and
+     * nothing else, into $target_dir.
      *
-     * @param string      $url        Absolute URL of the archive.
-     * @param string      $target_dir Directory to unpack into; created if absent.
-     * @param string|null $item_name  Name for messages, when the URL is unhelpful.
+     * It is unpacked in a folder of its own under $work_parent, which nobody
+     * else can enter. The archive must hold exactly the one folder asked for,
+     * $check looks at it there, and only then does it move to its place, where
+     * nothing may be yet. However this returns, the folder it worked in is
+     * gone. A $check that ends the process leaves it for whoever clears
+     * $work_parent.
+     *
+     * upgrade.php is the caller, into staging. To put a package into the live
+     * tree, use PluginManager::refreshFromUpstream().
+     *
+     * @param string   $url         Absolute URL of the archive
+     * @param string   $target_dir  The plugins/ or theme/ folder being filled; made if absent
+     * @param string   $name        The package's folder name
+     * @param string   $work_parent A folder of this process's own, on the same disk as $target_dir
+     * @param callable $check       function(string $dir): string, '' to go on, or why it is left out
      * @return array{success: bool, error?: string}
      */
-    public static function downloadAndExtract($url, $target_dir, $item_name = null) {
-        $label = $item_name !== null ? $item_name : basename(parse_url($url, PHP_URL_PATH) ?: $url);
-        $temp_file = tempnam(sys_get_temp_dir(), 'joinery_dl_');
+    public static function downloadPackage(string $url, string $target_dir, string $name, string $work_parent, callable $check): array {
+        $no = function (string $why) { return array('success' => false, 'error' => $why); };
+        if (preg_match('/^[A-Za-z0-9_][A-Za-z0-9_.-]*\z/', $name) !== 1) {
+            return $no('that is not a package name');
+        }
+        $target = rtrim($target_dir, '/') . '/' . $name;
+        $work = rtrim($work_parent, '/') . '/.package-' . bin2hex(random_bytes(8));
+        if (!@mkdir($work, 0700)) {
+            return $no("There is no folder to unpack {$name} in");
+        }
+        try {
+            $archive = $work . '/archive.tar.gz';
+            $out = $work . '/out';
+            $why = @mkdir($out, 0700) ? self::fetchArchive($url, $archive, $name) : "There is no folder to unpack {$name} in";
+            if ($why !== '') {
+                return $no($why);
+            }
+            $why = self::unpackArchive($archive, $out);
+            @unlink($archive);
+            if ($why !== '') {
+                return $no("Extract of {$name} failed: {$why}");
+            }
+            $found = array_values(array_diff(@scandir($out) ?: array(), array('.', '..')));
+            if ($found !== array($name) || !is_dir($out . '/' . $name)) {
+                return $no('The archive does not hold the folder ' . $name . ' alone; it holds: ' . self::plainNames(array_slice($found, 0, 5)));
+            }
+            $why = (string)$check($out . '/' . $name);
+            if ($why !== '') {
+                return $no($why);
+            }
+            if (!is_dir($target_dir) && !@mkdir($target_dir, 0755, true)) {
+                return $no("The folder {$target_dir} could not be made");
+            }
+            clearstatcache();
+            if (file_exists($target) || is_link($target)) {
+                return $no("There is a {$name} in its place already");
+            }
+            return @rename($out . '/' . $name, $target) ? array('success' => true) : $no("{$name} could not be moved into its place");
+        } finally {
+            exec('rm -rf -- ' . escapeshellarg($work));
+        }
+    }
 
+    /** Fetch $url into the new file $to: '' when it is there, else why not. */
+    private static function fetchArchive(string $url, string $to, string $label): string {
+        $fp = @fopen($to, 'x');
+        if ($fp === false) {
+            return "There is no file to download {$label} into";
+        }
         $ch = curl_init();
-        $fp = fopen($temp_file, 'w');
         curl_setopt_array($ch, [
             CURLOPT_URL => $url,
             CURLOPT_FILE => $fp,
@@ -2475,39 +2568,12 @@ class DeploymentHelper {
         $error = curl_error($ch);
         $http_code = curl_getinfo($ch, CURLINFO_HTTP_CODE);
         fclose($fp);
-
         if (!$success || $http_code !== 200) {
-            @unlink($temp_file);
-            return ['success' => false, 'error' => "Download of {$label} failed: {$error} (HTTP {$http_code})"];
+            return "Download of {$label} failed: {$error} (HTTP {$http_code})";
         }
-
         // A redirect to an HTML error page is still a 200. Anything this small
         // is not an archive, and tar's complaint about it is unreadable.
-        if (filesize($temp_file) < 100) {
-            @unlink($temp_file);
-            return ['success' => false, 'error' => "Downloaded {$label} is too small to be an archive"];
-        }
-
-        if (!is_dir($target_dir)) {
-            mkdir($target_dir, 0755, true);
-        }
-
-        $tar_cmd = sprintf(
-            'tar -xzf %s -C %s 2>&1',
-            escapeshellarg($temp_file),
-            escapeshellarg($target_dir)
-        );
-        $output = [];
-        $exit_code = 0;
-        exec($tar_cmd, $output, $exit_code);
-
-        @unlink($temp_file);
-
-        if ($exit_code !== 0) {
-            return ['success' => false, 'error' => "Extract of {$label} failed: " . implode("\n", $output)];
-        }
-
-        return ['success' => true];
+        return filesize($to) < 100 ? "Downloaded {$label} is too small to be an archive" : '';
     }
 
     /**
