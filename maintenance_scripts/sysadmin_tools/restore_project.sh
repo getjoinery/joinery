@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 
 # restore_project.sh - Complete project restore script
+# Version: 1.11.0 - the archive is unpacked only in a folder nobody else can write to; the web user's folders
+#                  (uploads, static_files, storage) are filled by the web user itself, the rest is never copied
+#                  through a link, and no link at the site root or in config/, device or pipe comes along
 # Version: 1.10.1 - a yes or no is asked with nothing piped into grep -q: under pipefail that now and then read as no
 # Version: 1.10.0 - the data root grows as the restore fills it (keep_data_root_growing): the converger that
 #   grows it is held off until the restore ends, and a large site filled it before that
@@ -299,21 +302,25 @@ hold_host_runner_lock "$(basename "$PROJECT_DIR")" "$PROJECT_DIR" || exit 1
 # The converger also grows the data root as it fills; held off, it cannot.
 keep_data_root_growing "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/../install_tools"
 
-# Create the extraction directory, beside the ARCHIVE rather than in /tmp.
-#
-# The whole site is unpacked here before anything is copied into place. On
-# Ubuntu 26.04 /tmp is a tmpfs sized from RAM, so extracting there fails with
-# "Failed to extract archive. File may be corrupted." for any site larger than
-# it — which is a lie: the archive is fine, the disk is not. Wherever the
-# archive itself is sitting is real disk by definition.
-TEMP_DIR=$(mktemp -d "$(dirname "$BACKUP_FILE")/.restore_XXXXXX" 2>/dev/null) || TEMP_DIR=""
-if [ -z "$TEMP_DIR" ] || [ ! -d "$TEMP_DIR" ]; then
-    print_warning "Could not stage beside the archive; falling back to \$TMPDIR."
-    print_warning "On a box where /tmp is a tmpfs, a site larger than it will not fit."
-    TEMP_DIR=$(mktemp -d)
+# What a restore may write, and where (_restore_guard.sh).
+RESTORE_GUARD="$(cd "$(dirname "${BASH_SOURCE[0]}")/../install_tools" 2>/dev/null && pwd || true)/_restore_guard.sh"
+if [ ! -f "$RESTORE_GUARD" ]; then
+    print_error "install_tools/_restore_guard.sh, which says what a restore may write and where, is missing. Nothing was restored."
+    exit 1
 fi
-if [ ! -d "$TEMP_DIR" ]; then
-    print_error "Failed to create temporary directory"
+# shellcheck source=../install_tools/_restore_guard.sh
+. "$RESTORE_GUARD"
+
+# The folder the whole site is unpacked in before anything is copied into place:
+# on real disk, and where nobody but this restore can write, since root copies
+# from it (restore_stage_dir). Never /tmp: on Ubuntu 26.04 that is a tmpfs sized
+# from RAM, and a larger site extracted there fails with "Failed to extract
+# archive. File may be corrupted." - which is a lie: the archive is fine, the
+# disk is not. Beside the archive for an account that restores with its own
+# rights: wherever the archive itself is sitting is real disk by definition.
+TEMP_DIR=$(restore_stage_dir "$PROJECT_NAME" "$(dirname "$BACKUP_FILE")") || TEMP_DIR=""
+if [ -z "$TEMP_DIR" ] || [ ! -d "$TEMP_DIR" ]; then
+    print_error "There is no folder here to unpack the archive in that only this restore can write to; nothing was restored."
     exit 1
 fi
 
@@ -724,14 +731,41 @@ perform_restore() {
             fi
         done
 
-        # Copy files from backup to project directory.
-        #
-        # The trailing /. copies the directory's contents, dotfiles included, in a
-        # single pass. The glob form needs a second command for hidden entries, and
-        # chaining the two with || reports success whenever the fallback succeeds —
-        # even if the first copy died halfway through. Errors are not discarded
-        # either: a copy that cannot be trusted has to be visible.
-        if ! $SUDO cp -a "$backup_dir/project_files/." "$PROJECT_DIR/"; then
+        # Copy files from backup to project directory, each entry of the site root
+        # by the account whose it is. The web user's folders (RESTORE_WEB_TOP) are
+        # filled by the web user itself: a name in them can become a link at any
+        # moment, and only what the web user may write is then written through it.
+        # The rest is copied as root, over whatever stands there and never through
+        # it (--remove-destination). config/ itself is root's, but a folder in it is
+        # the web user's: one the backup carries is made anew. Errors are not
+        # discarded: a copy that cannot be trusted has to be visible.
+        local staged="$backup_dir/project_files" entry web_entries=() own_entries=()
+        while IFS= read -r -d '' entry; do
+            case " ${RESTORE_WEB_TOP[*]} " in
+                *" ${entry##*/} "*) [ -d "$entry" ] && web_entries+=("${entry##*/}") || own_entries+=("$entry") ;;
+                *) own_entries+=("$entry") ;;
+            esac
+        done < <(find "$staged" -mindepth 1 -maxdepth 1 -print0)
+        if [ "${#web_entries[@]}" -gt 0 ]; then
+            if ! restore_web_user "$PROJECT_DIR"; then
+                print_error "The web user (www-data), who fills the site's uploads, cannot be asked to run anything here."
+                return 1
+            fi
+            if ! restore_web_folders "$PROJECT_DIR" "${web_entries[@]}" \
+                || ! ( set -o pipefail; cd "$PROJECT_DIR" && tar -C "$staged" -cf - -- "${web_entries[@]}" | restore_as_web tar -xf - ); then
+                print_error "Failed to copy ${web_entries[*]} to: $PROJECT_DIR"
+                return 1
+            fi
+        fi
+        if [ -d "$staged/config" ]; then
+            while IFS= read -r -d '' entry; do
+                $SUDO rm -rf -- "${PROJECT_DIR:?}/config/${entry##*/}" || { print_error "Failed to replace config/${entry##*/}"; return 1; }
+            done < <(find "$staged/config" -mindepth 1 -maxdepth 1 -type d -print0)
+        fi
+        for entry in ${own_entries[@]+"${own_entries[@]}"}; do
+            if [ -L "$PROJECT_DIR/${entry##*/}" ]; then $SUDO rm -f -- "$PROJECT_DIR/${entry##*/}" || return 1; fi
+        done
+        if [ "${#own_entries[@]}" -gt 0 ] && ! $SUDO cp -a --remove-destination -t "$PROJECT_DIR" -- "${own_entries[@]}"; then
             print_error "Failed to copy project files to: $PROJECT_DIR"
             return 1
         fi
@@ -839,32 +873,26 @@ fi
 # this machine's own verifier (_restore_guard.sh, specs/host_restrictions.md D5).
 # Before the dry run's exit, so a dry run says so too.
 RESTORE_RESTRICTED=false
-RESTORE_GUARD="$(cd "$(dirname "${BASH_SOURCE[0]}")/../install_tools" 2>/dev/null && pwd)/_restore_guard.sh"
-if [ -f "$RESTORE_GUARD" ]; then
-    # shellcheck source=../install_tools/_restore_guard.sh
-    . "$RESTORE_GUARD"
-    # An upgrade's own trees (deploy/, public_html_last, ...) are the machine's on
-    # every host; an older archive may carry them, and none is restored.
+# An upgrade's own trees (deploy/, public_html_last, ...) are the machine's on
+# every host; an older archive may carry them, and none is restored. Nor is any
+# link, device or pipe (restore_guard_strip).
+if [ "$SKIP_FILES" = false ] && [ -d "$BACKUP_DIR/project_files" ]; then
+    restore_guard_drop_upgrade_trees "$BACKUP_DIR/project_files" \
+        || { print_error "Could not set an upgrade's tree aside from the archive; nothing was restored."; exit 1; }
+    restore_guard_strip "$BACKUP_DIR/project_files" \
+        || { print_error "The unpacked archive could not be checked; nothing was restored."; exit 1; }
+fi
+# This machine's own verifier: the tree this script runs from, never the archive's.
+LIVE_PUBLIC_HTML="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../public_html" 2>/dev/null && pwd || true)"
+if restore_guard_restricted "$LIVE_PUBLIC_HTML"; then
+    RESTORE_RESTRICTED=true
     if [ "$SKIP_FILES" = false ] && [ -d "$BACKUP_DIR/project_files" ]; then
-        restore_guard_drop_upgrade_trees "$BACKUP_DIR/project_files" \
-            || { print_error "Could not set an upgrade's tree aside from the archive; nothing was restored."; exit 1; }
-    fi
-    # This machine's own verifier: the tree this script runs from, never the archive's.
-    LIVE_PUBLIC_HTML="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../public_html" 2>/dev/null && pwd || true)"
-    if restore_guard_restricted "$LIVE_PUBLIC_HTML"; then
-        RESTORE_RESTRICTED=true
-        if [ "$SKIP_FILES" = false ] && [ -d "$BACKUP_DIR/project_files" ]; then
-            if ! restore_guard_check "$BACKUP_DIR/project_files" "$LIVE_PUBLIC_HTML"; then
-                print_error "Refused: this host runs only signed code (see above)."
-                exit 1
-            fi
-            print_info "This host runs only signed code: the archive's code is what was shipped"
+        if ! restore_guard_check "$BACKUP_DIR/project_files" "$LIVE_PUBLIC_HTML"; then
+            print_error "Refused: this host runs only signed code (see above)."
+            exit 1
         fi
+        print_info "This host runs only signed code: the archive's code is what was shipped"
     fi
-elif [ -d /etc/joinery/host_restrictions ]; then
-    print_error "This host restricts what its sites run, and ${RESTORE_GUARD} (which checks a restore"
-    print_error "against that) is missing. Nothing was restored."
-    exit 1
 fi
 
 # If dry run, we're done

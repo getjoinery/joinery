@@ -111,7 +111,7 @@ else
     fail "restore_chain.sh does not take the lock before its first write" "lock at '${lock_at}', write at '${write_at}'"
 fi
 lock_at=$(first_line "$TOOLS/restore_project.sh" 'hold_host_runner_lock ')
-write_at=$(first_line "$TOOLS/restore_project.sh" 'TEMP_DIR=$(mktemp -d')
+write_at=$(first_line "$TOOLS/restore_project.sh" 'TEMP_DIR=$(restore_stage_dir ')
 if [ -n "$lock_at" ] && [ -n "$write_at" ] && [ "$lock_at" -lt "$write_at" ]; then
     pass "restore_project.sh takes the lock (line $lock_at) before its first write (line $write_at)"
 else

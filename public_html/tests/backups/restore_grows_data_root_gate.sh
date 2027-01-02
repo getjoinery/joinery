@@ -127,7 +127,7 @@ echo "== Every restore grows it from the lock on, before its first write =="
 first_line() { grep -n -m1 -F -- "$2" "$1" | cut -d: -f1; }
 for f in restore_chain.sh restore_project.sh; do
     lock_at=$(first_line "$TOOLS/$f" 'hold_host_runner_lock '); grow_at=$(first_line "$TOOLS/$f" 'keep_data_root_growing "')
-    write_at=$(first_line "$TOOLS/$f" "$([ $f = restore_chain.sh ] && echo 'mkdir -p "$PARENT"' || echo 'TEMP_DIR=$(mktemp -d')")
+    write_at=$(first_line "$TOOLS/$f" "$([ $f = restore_chain.sh ] && echo 'mkdir -p "$PARENT"' || echo 'TEMP_DIR=$(restore_stage_dir')")
     if [ -n "$grow_at" ] && [ "$lock_at" -lt "$grow_at" ] && [ "$grow_at" -lt "$write_at" ]; then
         pass "$f grows the data root from the lock on, before its first write"
     else

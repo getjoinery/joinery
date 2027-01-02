@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
 
 # restore_chain.sh - Restore a project from an incremental backup chain
+# Version: 1.18.0 - root unpacks the chain only in a folder nobody else can write to, before anything is
+#   replaced, and lays the code and config/ down from there: no link, device or pipe of a backup's comes along,
+#   and this machine's own files in config/ are never written over. The web user's folders (uploads,
+#   static_files, storage) are filled by the web user itself, and so are the offloaded files
 # Version: 1.17.0 - the database's dump is read (restore_database.sh --check) before any file is replaced: one the
 #   engine refuses stops the restore with nothing changed. The copy of this release's tools takes the perl
 #   helper fix_permissions.sh needs (_own_entry.pl)
@@ -574,69 +578,131 @@ keep_data_root_growing "${SCRIPT_DIR}/../install_tools"
 
 mkdir -p "$PARENT"
 
-# ── On a host that refuses unsigned code, check before anything is written ──
+# ── Unpacked and checked before anything is written ─────────────────────────
 #
-# A copy onto a multi-tenant host brings the source site's whole code tree and
-# its config/, and the extraction below writes straight into the live site,
-# whose code then runs. So on such a host the chain is first extracted into a
-# scratch directory beside the site - everything but the three data folders,
-# which hold nothing that runs - and checked there by THIS machine's verifier,
-# the tree this script runs from, with this machine's keys
-# (_restore_guard.sh, specs/host_restrictions.md D5): no top-level entry a
+# The code, config/ and whatever else the site root holds are first unpacked in
+# a folder nobody but this restore can write to (restore_stage_dir), and laid
+# down from there further below. Not the web user's own folders
+# (RESTORE_WEB_TOP): those are filled by the web user itself, below as well. An
+# archive that cannot be unpacked, or a disk with no room for it, stops the
+# restore here with nothing changed.
+#
+# On a host that refuses unsigned code the unpacked site is checked as well, by
+# THIS machine's verifier, the tree this script runs from, with this machine's
+# keys (_restore_guard.sh, specs/host_restrictions.md D5): no top-level entry a
 # site's backup has no reason to carry, and code that is exactly what was
-# shipped. Refused, nothing is written and the database is not touched.
-# An upgrade's own trees are the machine's on every host: an older whole-tree
-# archive may carry them, and neither pass below writes them.
-# Each with its contents named too: the extraction below runs without recursion
-# in its patterns, so a directory's pattern alone would not reach inside it.
-UPGRADE_TREE_EXCLUDES=(--exclude="${ARCHIVE_ROOT}/deploy" --exclude="${ARCHIVE_ROOT}/deploy/*"
-    --exclude="${ARCHIVE_ROOT}/upgrades" --exclude="${ARCHIVE_ROOT}/upgrades/*"
-    --exclude="${ARCHIVE_ROOT}/upgrade_archives" --exclude="${ARCHIVE_ROOT}/upgrade_archives/*"
-    --exclude="${ARCHIVE_ROOT}/public_html_*")
+# shipped. What is checked is what is laid down.
+#
+# The entry of the site root itself is left out: its deletions are replayed
+# below, and its mode, owner and times are the machine's (its installer made it,
+# or the engine mounts it). An upgrade's own trees are the machine's on every
+# host: an older whole-tree archive may carry them. So is config/backup-ledger,
+# this machine's record of what IT uploaded. Each is named with its contents:
+# an exclude without recursion matches one entry, not what is under it.
 RESTORE_RESTRICTED=false
 LIVE_PUBLIC_HTML="$(cd "${SCRIPT_DIR}/../../public_html" 2>/dev/null && pwd || true)"
 RESTORE_GUARD="${SCRIPT_DIR}/../install_tools/_restore_guard.sh"
-if [ -f "$RESTORE_GUARD" ]; then
-    # shellcheck source=../install_tools/_restore_guard.sh
-    . "$RESTORE_GUARD"
-    if restore_guard_restricted "$LIVE_PUBLIC_HTML"; then
-        RESTORE_RESTRICTED=true
-    fi
-elif [ -d /etc/joinery/host_restrictions ]; then
-    print_error "This host restricts what its sites run, and ${RESTORE_GUARD} (which checks a restore"
-    print_error "against that) is missing. Nothing was restored."
+if [ ! -f "$RESTORE_GUARD" ]; then
+    print_error "${RESTORE_GUARD}, which says what a restore may write and where, is missing. Nothing was restored."
     exit 1
 fi
-if [ "$RESTORE_RESTRICTED" = true ]; then
-    CHECK_PARENT="$(${SUDO} mktemp -d "${PARENT}/.restore_check.XXXXXX")" \
-        || { print_error "Could not make a scratch directory in ${PARENT} to check the chain in; nothing was restored."; exit 1; }
-    CHECK_OK=true
-    for archive in "${FILES_ARCHIVES[@]}"; do
-        ( set -o pipefail
-          openssl enc -aes-256-cbc -d -pbkdf2 -pass fd:3 -in "$archive" 2>/dev/null \
-            | ${SUDO} tar --incremental --warning=no-timestamp -xzf - -C "$CHECK_PARENT" --anchored \
-                --exclude="${ARCHIVE_ROOT}/uploads" --exclude="${ARCHIVE_ROOT}/static_files" --exclude="${ARCHIVE_ROOT}/storage" \
-                "${UPGRADE_TREE_EXCLUDES[@]}" \
-        ) 3< "$KEY_FILE" || CHECK_OK=false
-    done
-    ${SUDO} mkdir -p "${CHECK_PARENT}/${ARCHIVE_ROOT}"
-    for archive in ${CODE_ARCHIVES[@]+"${CODE_ARCHIVES[@]}"}; do
-        ( set -o pipefail
-          openssl enc -aes-256-cbc -d -pbkdf2 -pass fd:3 -in "$archive" 2>/dev/null \
-            | ${SUDO} tar --incremental --warning=no-timestamp -xzf - -C "${CHECK_PARENT}/${ARCHIVE_ROOT}" \
-        ) 3< "$KEY_FILE" || CHECK_OK=false
-    done
-    if [ "$CHECK_OK" != true ]; then
-        ${SUDO} rm -rf "${CHECK_PARENT:?}"
-        print_error "The chain could not be unpacked to check it; nothing was restored."
+# shellcheck source=../install_tools/_restore_guard.sh
+. "$RESTORE_GUARD"
+
+# What the site root held at a run, as "D name" for a folder and "Y name" or
+# "N name" for anything else (an excluded folder among them), one per line: its
+# own entry comes first in each archive. Nothing when it cannot be read to its end.
+archive_root_listing() {  # ARCHIVE
+    { ( openssl enc -aes-256-cbc -d -pbkdf2 -pass fd:3 -in "$1" 2>/dev/null \
+          | tar --list --incremental --verbose --verbose -zf - 2>/dev/null ) 3< "$KEY_FILE" || true; } \
+      | awk -v root="${ARCHIVE_ROOT}/" 'found && /^$/ { printf "%s", names; exit } found && /^[YND] / { names = names $0 "\n" } !found && $NF == root { found = 1 }'
+}
+
+STAGE=""
+KEEP_TMP=""
+META_TMP=""
+cleanup_restore() {
+    [ -z "$STAGE" ] || ${SUDO} rm -rf "${STAGE:?}"
+    [ -z "$KEEP_TMP" ] || rm -rf "${KEEP_TMP:?}"
+    [ -z "$META_TMP" ] || rm -rf "${META_TMP:?}"
+}
+trap cleanup_restore EXIT
+if [ -n "$TARGET_DIR_OVERRIDE" ]; then
+    STAGE="$(restore_stage_dir "" "$PARENT")" || STAGE=""
+else
+    STAGE="$(restore_stage_dir "$PROJECT_NAME" "$PARENT")" || STAGE=""
+fi
+if [ -z "$STAGE" ] || [ ! -d "$STAGE" ]; then
+    STAGE=""
+    print_error "There is no folder here to unpack the chain in that only this restore can write to; nothing was restored."
+    exit 1
+fi
+STAGED="${STAGE}/${ARCHIVE_ROOT}"
+STAGE_EXCLUDES=(--anchored --no-recursion --exclude="${ARCHIVE_ROOT}" --exclude="${ARCHIVE_ROOT}/public_html_*")
+for name in deploy upgrades upgrade_archives config/backup-ledger "${RESTORE_WEB_TOP[@]}"; do
+    STAGE_EXCLUDES+=(--exclude="${ARCHIVE_ROOT}/${name}" --exclude="${ARCHIVE_ROOT}/${name}/*")
+done
+
+print_info "Unpacking the chain beside the site, before anything in it is replaced"
+STAGE_OK=true
+mkdir -p "$STAGED"
+LISTINGS=()
+for archive in "${FILES_ARCHIVES[@]}"; do
+    LISTINGS+=("$(archive_root_listing "$archive")")
+    if [ -z "${LISTINGS[-1]}" ]; then
+        print_error "What $(basename "$archive") holds cannot be read; nothing was restored."
         exit 1
     fi
-    if ! restore_guard_check "${CHECK_PARENT}/${ARCHIVE_ROOT}" "$LIVE_PUBLIC_HTML"; then
-        ${SUDO} rm -rf "${CHECK_PARENT:?}"
+    ( set -o pipefail
+      openssl enc -aes-256-cbc -d -pbkdf2 -pass fd:3 -in "$archive" 2>/dev/null \
+        | ${SUDO} tar --incremental --warning=no-timestamp -xzf - -C "$STAGE" "${STAGE_EXCLUDES[@]}" \
+    ) 3< "$KEY_FILE" || STAGE_OK=false
+done
+
+# The newest run's listing of the site root says what is there at that run. tar
+# would remove the rest by itself, but at the site root that includes what is
+# the machine's and never the site's: the site container engine mounts a volume
+# at each of the site's top-level directories, and one the source never had (an
+# own server has no deploy/) cannot be removed, which stopped the whole restore
+# as busy (B107); and an upgrade's trees, which no restore takes.
+ROOT_NAMES="$(sed 's/^..//' <<< "${LISTINGS[-1]}")"
+if [ -z "$ROOT_NAMES" ]; then
+    print_error "The newest archive's list of the site could not be read; nothing was restored."
+    exit 1
+fi
+
+# Is this name at the site root of that run? Compared here, with no other
+# program: whatever stops one half-way would read as 'not listed', and delete. A
+# name with a line break in it is listed by its first line (held in a variable:
+# written into the pattern, an empty first line matches nothing).
+listed_at_root() {  # NAME
+    local listed_as="${1%%$'\n'*}"
+    case $'\n'"$ROOT_NAMES"$'\n' in *$'\n'"$listed_as"$'\n'*) return 0 ;; esac
+    return 1
+}
+while IFS= read -r -d '' entry; do
+    listed_at_root "${entry##*/}" || ${SUDO} rm -rf -- "${entry:?}"
+done < <(find "$STAGED" -mindepth 1 -maxdepth 1 -print0)
+for archive in ${CODE_ARCHIVES[@]+"${CODE_ARCHIVES[@]}"}; do
+    ( set -o pipefail
+      openssl enc -aes-256-cbc -d -pbkdf2 -pass fd:3 -in "$archive" 2>/dev/null \
+        | ${SUDO} tar --incremental --warning=no-timestamp -xzf - -C "$STAGED" \
+    ) 3< "$KEY_FILE" || STAGE_OK=false
+done
+if [ "$STAGE_OK" != true ]; then
+    print_error "The chain could not be unpacked; nothing was restored. Is there room on the disk of ${STAGE%/*}?"
+    exit 1
+fi
+if ! restore_guard_strip "$STAGED"; then
+    print_error "The unpacked chain could not be checked; nothing was restored."
+    exit 1
+fi
+if restore_guard_restricted "$LIVE_PUBLIC_HTML"; then
+    RESTORE_RESTRICTED=true
+    if ! restore_guard_check "$STAGED" "$LIVE_PUBLIC_HTML"; then
         print_error "Refused: this host runs only signed code (see above)."
         exit 1
     fi
-    ${SUDO} rm -rf "${CHECK_PARENT:?}"
     print_info "This host runs only signed code: the chain's code is what was shipped"
 fi
 
@@ -656,65 +722,21 @@ if [ "$SKIP_DATABASE" = false ] && [ -n "$DB_ARCHIVE" ] && [ -f "${SCRIPT_DIR}/r
     fi
 fi
 
-# ── Keep what belongs to this machine ───────────────────────────────────────
-#
-# Extraction is incremental, which means it overwrites and it deletes — it will
-# happily replace this machine's site config with the source machine's. That
-# config holds the database password for the PostgreSQL on THIS box and the
-# secret_box_key that every secret at rest was encrypted with. Losing either is
-# unrecoverable in the second case and a site-wide SQLSTATE[08006] in the first.
-#
-# So they are copied out first and copied back after, rather than excluded:
-# --exclude on an incremental extract governs what is written, not what the
-# dumpdir listing causes tar to delete.
 KEEP_TMP=$(mktemp -d)
-KEPT_FILES=()
-cleanup_kept() { rm -rf "${KEEP_TMP:?}"; }
-trap cleanup_kept EXIT
 
-# Each held file back where it was; non-zero, naming the file in PUT_BACK_FAILED,
-# at the first that cannot be.
-PUT_BACK_FAILED=""
-put_back_kept() {
-    local rel
-    for rel in ${KEPT_FILES[@]+"${KEPT_FILES[@]}"}; do
-        ${SUDO} mkdir -p "${PROJECT_DIR}/$(dirname "$rel")"
-        if ! ${SUDO} cp -a "${KEEP_TMP}/${rel}" "${PROJECT_DIR}/${rel}"; then
-            PUT_BACK_FAILED="$rel"
-            return 1
-        fi
-    done
-    return 0
-}
-
-# A failure once the extraction has begun: it may already have written the
-# chain's config over this machine's, so this machine's own files go back
-# before the script stops, and the clean-up must never delete the only copy.
+# A failure once something has been replaced.
 stop_part_restored() {
     print_error "$1"
-    if put_back_kept; then
-        if [ "$LEDGER_KEPT" = true ]; then
-            ${SUDO} rm -rf "${PROJECT_DIR:?}/${LEDGER_REL:?}"
-            ${SUDO} mkdir -p "${PROJECT_DIR}/config"
-            ${SUDO} cp -a "${KEEP_TMP}/${LEDGER_REL}" "${PROJECT_DIR}/${LEDGER_REL}" 2>/dev/null || true
-        fi
-        if [ "${#KEPT_FILES[@]}" -gt 0 ]; then
-            print_error "This machine's own ${KEPT_FILES[*]} were put back: the site keeps its database password and keys."
-        fi
-    else
-        trap - EXIT
-        print_error "This machine's own ${PUT_BACK_FAILED} could not be put back; the only copy is at"
-        print_error "${KEEP_TMP}/${PUT_BACK_FAILED}, left there deliberately. Put it back at ${PROJECT_DIR}/${PUT_BACK_FAILED}."
-    fi
+    print_error "This machine's own files in ${PROJECT_DIR}/config were not touched: the site keeps its database password and keys."
     print_error "The tree is part-restored; re-run from the start once the cause is fixed."
     exit 1
 }
 
-# The steps after the extraction (the database, the reconcile) are this
-# release's, so they run with this release's tools, never the ones the
-# extraction puts back beside this script: an older run brings back older
-# tools, which do not know what this release asks of them. One refused
-# --restored-run after the files were already restored (B23).
+# The steps after the files (the database, the reconcile) are this release's, so
+# they run with this release's tools, never the ones the chain puts back beside
+# this script: an older run brings back older tools, which do not know what this
+# release asks of them. One refused --restored-run after the files were already
+# restored (B23).
 TOOLS_TMP="${KEEP_TMP}/tools"
 mkdir -p "${TOOLS_TMP}/sysadmin_tools" "${TOOLS_TMP}/install_tools"
 if ! cp -a "${SCRIPT_DIR}/." "${TOOLS_TMP}/sysadmin_tools/" \
@@ -730,187 +752,110 @@ for _php_tool in "${SCRIPT_DIR}/../install_tools/"*.php "${SCRIPT_DIR}/../instal
     [ -f "$_php_tool" ] && cp -a "$_php_tool" "${TOOLS_TMP}/install_tools/"
 done
 
-# Every file in MACHINE_CONFIG_FILES (_restore_guard.sh) is held the same way:
-# the two above, and the files that decide what this machine trusts. One this
+# ── Keep what belongs to this machine ───────────────────────────────────────
+#
+# Every file in MACHINE_CONFIG_FILES (_restore_guard.sh) that this machine has
+# stays as it is, and the chain's is dropped: its config holds the database
+# password for the PostgreSQL on THIS box and the secret_box_key that every
+# secret at rest was encrypted with, and others decide what it trusts. One this
 # machine has none of comes from the chain (a machine rebuilt from its own
-# backup gets its keys back), except on a host that refuses unsigned code,
-# where the chain's copy is removed after extraction.
-MACHINE_FILES=(config/Globalvars_site.php config/backup_site_key)
-if [ -n "${MACHINE_CONFIG_FILES+x}" ]; then
-    MACHINE_FILES=("${MACHINE_CONFIG_FILES[@]}")
+# backup gets its keys back), except a trust file on a host that refuses
+# unsigned code, where the machine supplies it.
+#
+# config/backup-ledger stays too: this machine's record of what IT uploaded is
+# the only correct one, and every later restore checks its archives against it.
+CONFIG_KEEP=(backup-ledger)
+KEPT_FILES=()
+# The chain's copy of the site config, before it is dropped: --adopt-secret-key
+# reads one value out of it below. In KEEP_TMP (this user's, 0700), because it
+# holds the source machine's database password too and nothing else of it is kept.
+CHAIN_CONFIG=""
+if [ "$ADOPT_SECRET_KEY" = true ] && ${SUDO} test -f "${STAGED}/config/Globalvars_site.php"; then
+    CHAIN_CONFIG="${KEEP_TMP}/chain_Globalvars_site.php"
+    ( umask 077; ${SUDO} cat "${STAGED}/config/Globalvars_site.php" > "$CHAIN_CONFIG" ) || CHAIN_CONFIG=""
 fi
-for rel in "${MACHINE_FILES[@]}"; do
-    if [ -f "${PROJECT_DIR}/${rel}" ]; then
-        mkdir -p "${KEEP_TMP}/$(dirname "$rel")"
-        if cp -a "${PROJECT_DIR}/${rel}" "${KEEP_TMP}/${rel}" 2>/dev/null \
-           || ${SUDO} cp -a "${PROJECT_DIR}/${rel}" "${KEEP_TMP}/${rel}" 2>/dev/null; then
-            KEPT_FILES+=("$rel")
-        else
-            print_error "Could not take a copy of ${PROJECT_DIR}/${rel} before extraction."
-            print_error "Refusing to extract over it — it holds this machine's database password"
-            print_error "and its secret_box_key, and the chain carries the source machine's."
-            exit 1
-        fi
+for rel in "${MACHINE_CONFIG_FILES[@]}"; do
+    if ${SUDO} test -f "${PROJECT_DIR}/${rel}"; then
+        KEPT_FILES+=("$rel")
+        CONFIG_KEEP+=("${rel#config/}")
+    elif [ "$RESTORE_RESTRICTED" = true ] && restore_guard_trust_file "$rel"; then
+        ${SUDO} test ! -e "${STAGED}/${rel}" || print_info "Leaving out the chain's ${rel}: on this host the machine supplies it"
+    else
+        continue
+    fi
+    if ! ${SUDO} rm -rf -- "${STAGED:?}/${rel}"; then
+        print_error "The chain's ${rel} could not be dropped from what is restored. Nothing was restored."
+        exit 1
     fi
 done
 if [ "${#KEPT_FILES[@]}" -gt 0 ]; then
-    print_info "Holding this machine's own ${KEPT_FILES[*]} across the extraction"
-fi
-
-# config/backup-ledger is held across the extraction for a DIFFERENT reason, and
-# it is a directory rather than a file.
-#
-# The incremental extract below replays deletions: each archive carries its
-# directories' full listings and tar removes anything local the listing does not
-# mention. This directory did not exist when the chain's earlier runs were taken,
-# so config/'s listing does not mention it — and tar deletes it. Not overwrites:
-# deletes. The first chain restore would therefore destroy the record every
-# LATER restore checks its archives against, and the second restore would refuse
-# everything with "this node has no upload ledger". A safety file that is only
-# missing on the day it is needed is worse than no safety file at all.
-#
-# Best effort, deliberately, and this is the difference from the two files
-# above. Losing Globalvars_site.php or backup_site_key is unrecoverable or
-# site-breaking, so failing to hold those aborts the restore. Losing the ledger
-# costs the NEXT restore, not this one, and it rebuilds itself from the next
-# backup run — so it must never be the reason a recovery in progress stops.
-LEDGER_REL="config/backup-ledger"
-LEDGER_KEPT=false
-if [ -d "${PROJECT_DIR}/${LEDGER_REL}" ]; then
-    mkdir -p "${KEEP_TMP}/config"
-    if ${SUDO} cp -a "${PROJECT_DIR}/${LEDGER_REL}" "${KEEP_TMP}/${LEDGER_REL}" 2>/dev/null; then
-        LEDGER_KEPT=true
-        print_info "Holding this machine's own ${LEDGER_REL} across the extraction"
-    else
-        print_warning "Could not hold ${LEDGER_REL} across the extraction. The restore continues;"
-        print_warning "archives uploaded before the next backup run may not be restorable over the"
-        print_warning "agent channel until then."
-    fi
+    print_info "Keeping this machine's own ${KEPT_FILES[*]}"
 fi
 
 # ── Apply ───────────────────────────────────────────────────────────────────
 #
-# --incremental on extraction is what replays deletions: each archive carries
-# its directories' full listings, and tar removes anything present locally that
-# the listing does not mention. Without it a restore only ever adds, so a file
-# deleted a month ago comes back from the dead.
-#
-# Every directory but the site root itself: its entry is left out (an anchored
-# exclude without recursion matches that one entry, not what is under it), and
-# its deletions are replayed below, sparing what is the machine's. The root's
-# own mode, owner and times are the machine's too (its installer made it, or the
-# engine mounts it), so none is taken from the archive.
-i=0
-for archive in "${FILES_ARCHIVES[@]}"; do
-    print_info "Applying $(basename "$archive") ($((i+1))/${#FILES_ARCHIVES[@]})"
-    STATUS=0
-    ( set -o pipefail
-      openssl enc -aes-256-cbc -d -pbkdf2 -pass fd:3 -in "$archive" 2>/dev/null \
-        | ${SUDO} tar --incremental --warning=no-timestamp -xzf - -C "$PARENT" \
-            --anchored --no-recursion --exclude="${ARCHIVE_ROOT}" "${UPGRADE_TREE_EXCLUDES[@]}" --no-anchored \
-    ) 3< "$KEY_FILE" || STATUS=$?
-    if [ "$STATUS" -ne 0 ]; then
-        stop_part_restored "Failed applying $(basename "$archive") (exit ${STATUS})."
-    fi
-    i=$((i+1))
-done
-
-# The site root's deletions, from the newest run's listing of it. tar would
-# remove whatever the listing does not name, and at the site root that includes
-# what is the machine's and never the site's: the site container engine mounts
-# a volume at each of the site's top-level directories, and one the source never
-# had (an own server has no deploy/) cannot be removed, which stopped the whole
-# restore as busy (B107); and an upgrade's trees, which no restore takes. A
-# listing that cannot be read removes nothing.
-ROOT_LISTING="$( { ( openssl enc -aes-256-cbc -d -pbkdf2 -pass fd:3 -in "${FILES_ARCHIVES[${#FILES_ARCHIVES[@]}-1]}" 2>/dev/null \
-                       | tar --list --incremental --verbose --verbose -zf - 2>/dev/null ) 3< "$KEY_FILE" || true; } \
-                 | awk -v root="${ARCHIVE_ROOT}/" 'found && /^$/ { exit } found && /^[YND] / { print substr($0, 3) } !found && $NF == root { found = 1 }' )"
-if [ -n "$ROOT_LISTING" ]; then
-    while IFS= read -r -d '' entry; do
-        name="$(basename "$entry")"
-        # Compared here, with no other program: whatever stops one half-way would
-        # read as 'not listed', and delete. A name with a line break in it is
-        # listed by its first line (held in a variable: written into the pattern,
-        # an empty first line matches nothing).
-        listed_as="${name%%$'\n'*}"
-        case $'\n'"$ROOT_LISTING"$'\n' in *$'\n'"$listed_as"$'\n'*) continue ;; esac
-        case "$name" in deploy|upgrades|upgrade_archives|public_html_*) continue ;; esac
-        if command -v mountpoint >/dev/null 2>&1; then
-            mountpoint -q "$entry" 2>/dev/null && continue
-        elif awk -v p="$entry" '$5 == p { found = 1 } END { exit !found }' /proc/self/mountinfo 2>/dev/null; then
-            continue
-        fi
-        ${SUDO} rm -rf -- "${entry:?}"
-    done < <(${SUDO} find "$PROJECT_DIR" -mindepth 1 -maxdepth 1 -print0)
-fi
-i=0
-for archive in ${CODE_ARCHIVES[@]+"${CODE_ARCHIVES[@]}"}; do
-    print_info "Applying $(basename "$archive") into ${PROJECT_DIR} ($((i+1))/${#CODE_ARCHIVES[@]})"
-    STATUS=0
-    ( set -o pipefail
-      openssl enc -aes-256-cbc -d -pbkdf2 -pass fd:3 -in "$archive" 2>/dev/null \
-        | ${SUDO} tar --incremental --warning=no-timestamp -xzf - -C "$PROJECT_DIR" \
-    ) 3< "$KEY_FILE" || STATUS=$?
-    if [ "$STATUS" -ne 0 ]; then
-        stop_part_restored "Failed applying $(basename "$archive") (exit ${STATUS})."
-    fi
-    i=$((i+1))
-done
-print_success "Files restored to ${PROJECT_DIR}"
-
-# The ledger goes back first, and wholesale: this machine's record of what IT
-# uploaded is the only correct one, and a chain from another machine carries
-# hashes of files this machine never wrote. The destination is removed rather
-# than merged for the same reason — a merge would leave the archive's stale
-# entries sitting beside the live ones.
-if [ "$LEDGER_KEPT" = true ]; then
-    ${SUDO} rm -rf "${PROJECT_DIR:?}/${LEDGER_REL:?}"
-    ${SUDO} mkdir -p "${PROJECT_DIR}/config"
-    if ${SUDO} cp -a "${KEEP_TMP}/${LEDGER_REL}" "${PROJECT_DIR}/${LEDGER_REL}"; then
-        print_info "Put this machine's own ${LEDGER_REL} back"
-    else
-        print_warning "Could not put ${LEDGER_REL} back; a copy is at ${KEEP_TMP}/${LEDGER_REL}"
-        print_warning "until this script exits. Restores over the agent channel will refuse until"
-        print_warning "the next backup run rebuilds it."
-    fi
-fi
-
-# The chain's copy of the site config, taken before this machine's is put back
-# over it: --adopt-secret-key reads one value out of it below. Copied, not
-# moved, and into KEEP_TMP (this user's, 0700), because it holds the source
-# machine's database password too and nothing else of it is kept.
-CHAIN_CONFIG=""
-if [ "$ADOPT_SECRET_KEY" = true ] && ${SUDO} test -f "${PROJECT_DIR}/config/Globalvars_site.php"; then
-    CHAIN_CONFIG="${KEEP_TMP}/chain_Globalvars_site.php"
-    ( umask 077; ${SUDO} cat "${PROJECT_DIR}/config/Globalvars_site.php" > "$CHAIN_CONFIG" ) || CHAIN_CONFIG=""
-fi
-
-# Put this machine's own files back over whatever the chain brought.
-if ! put_back_kept; then
-    # The only copy of this machine's secret_box_key is now the one in
-    # KEEP_TMP, so the cleanup trap must not run. Pointing at a path that is
-    # about to be deleted would be worse than saying nothing.
-    trap - EXIT
-    print_error "Could not put this machine's ${PUT_BACK_FAILED} back after extraction."
-    print_error "The only copy is at ${KEEP_TMP}/${PUT_BACK_FAILED} and has been left there deliberately."
-    print_error "Put it back at ${PROJECT_DIR}/${PUT_BACK_FAILED} before the site is used: it holds this"
-    print_error "machine's database password and its secret_box_key, and without the latter"
-    print_error "every secret encrypted at rest on this box is unreadable."
+# First the web user's folders, from each archive in order, unpacked by the web
+# user itself (restore_as_web). --incremental on extraction is what replays
+# deletions: each archive carries its directories' full listings, and tar
+# removes anything present locally that the listing does not mention. Without it
+# a restore only ever adds, so a file deleted a month ago comes back from the
+# dead. Only the folders this archive holds are asked for: one made in the
+# middle of the chain is not in the archives before it, and asking for it there
+# would be an error. An archive may hold a link at one run and files below the
+# same name at the next: tar 1.35 (Ubuntu 26.04) follows no such link while it
+# unpacks, and on a tar that did, the web user is all this step could write as.
+${SUDO} mkdir -p "$PROJECT_DIR"
+if ! restore_web_user "$PROJECT_DIR"; then
+    print_error "The web user (www-data), who fills the site's uploads, cannot be asked to run anything here. Nothing was restored."
     exit 1
 fi
-if [ "${#KEPT_FILES[@]}" -gt 0 ]; then
-    print_success "This machine's own ${KEPT_FILES[*]} kept"
-fi
-if [ "$RESTORE_RESTRICTED" = true ]; then
-    for rel in "${MACHINE_FILES[@]}"; do
-        restore_guard_trust_file "$rel" || continue
-        [[ " ${KEPT_FILES[*]-} " == *" ${rel} "* ]] && continue
-        if ${SUDO} test -e "${PROJECT_DIR}/${rel}"; then
-            ${SUDO} rm -f "${PROJECT_DIR:?}/${rel}"
-            print_info "Removed the chain's ${rel}: on this host the machine supplies it"
-        fi
+i=0
+for archive in "${FILES_ARCHIVES[@]}"; do
+    i=$((i+1))
+    print_info "Applying $(basename "$archive") ($i/${#FILES_ARCHIVES[@]})"
+    WEB_HERE=()
+    for name in "${RESTORE_WEB_TOP[@]}"; do
+        case $'\n'"${LISTINGS[i-1]}"$'\n' in *$'\n'"D ${name}"$'\n'*) WEB_HERE+=("$name") ;; esac
     done
-fi
+    [ "${#WEB_HERE[@]}" -gt 0 ] || continue
+    restore_web_folders "$PROJECT_DIR" "${WEB_HERE[@]}" \
+        || stop_part_restored "Could not make ready ${PROJECT_DIR}/${WEB_HERE[0]}."
+    STATUS=0
+    ( set -o pipefail
+      openssl enc -aes-256-cbc -d -pbkdf2 -pass fd:3 -in "$archive" 2>/dev/null \
+        | { cd "$PARENT" && restore_as_web tar --incremental --warning=no-timestamp -xzf - "${WEB_HERE[@]/#/${ARCHIVE_ROOT}/}"; } \
+    ) 3< "$KEY_FILE" || STATUS=$?
+    if [ "$STATUS" -ne 0 ]; then
+        stop_part_restored "Failed applying $(basename "$archive") (exit ${STATUS})."
+    fi
+done
+
+# Then the site root's deletions, from the newest run's listing of it: what it
+# does not name goes, but for what is the machine's (a mount, an upgrade's
+# trees, config/, whose own deletions come with it below).
+while IFS= read -r -d '' entry; do
+    name="${entry##*/}"
+    listed_at_root "$name" && continue
+    case "$name" in deploy|upgrades|upgrade_archives|public_html_*|config) continue ;; esac
+    if command -v mountpoint >/dev/null 2>&1; then
+        mountpoint -q "$entry" 2>/dev/null && continue
+    elif awk -v p="$entry" '$5 == p { found = 1 } END { exit !found }' /proc/self/mountinfo 2>/dev/null; then
+        continue
+    fi
+    ${SUDO} rm -rf -- "${entry:?}"
+done < <(${SUDO} find "$PROJECT_DIR" -mindepth 1 -maxdepth 1 -print0)
+
+# Last the unpacked rest, each entry in the place of this machine's.
+while IFS= read -r -d '' entry; do
+    name="${entry##*/}"
+    KEEP_HERE=()
+    [ "$name" != "config" ] || KEEP_HERE=("${CONFIG_KEEP[@]}")
+    restore_lay_down "$entry" "${PROJECT_DIR}/${name}" ${KEEP_HERE[@]+"${KEEP_HERE[@]}"} \
+        || stop_part_restored "Could not put ${name} in its place."
+done < <(find "$STAGED" -mindepth 1 -maxdepth 1 -print0)
+${SUDO} rm -rf -- "${STAGE:?}"
+STAGE=""
+print_success "Files restored to ${PROJECT_DIR}"
 
 # ── --adopt-secret-key ──────────────────────────────────────────────────────
 #
@@ -999,7 +944,6 @@ fi
 META_TMP=""
 if [ -n "$META_ARCHIVE" ]; then
     META_TMP=$(mktemp -d)
-    cleanup_kept() { rm -rf "${KEEP_TMP:?}" "${META_TMP:?}"; }
     ( set -o pipefail
       openssl enc -aes-256-cbc -d -pbkdf2 -pass fd:3 -in "$META_ARCHIVE" 2>/dev/null \
         | tar -xzf - -C "$META_TMP" ) 3< "$KEY_FILE" || true
@@ -1032,52 +976,59 @@ fi
 # The archives carry no offloaded file: those are on the shelf under objects/,
 # named by the run's index. Now that the database is back, the restored tree's
 # own restore_objects.php puts them where the site expects them — only the
-# ones the file store cannot serve, unless --objects-mode all. It runs as the
-# account that owns the uploads directory, so what lands there is the web
-# user's and not root's. A failure here does not stop the reconcile below: a
-# site that disagrees with its machine is broken in ways nobody would trace to
-# a missing photo, and this step can be run again on its own.
+# ones the file store cannot serve, unless --objects-mode all. It runs as the web
+# user, whose folders it fills: it is the restored tree's own code, and what
+# lands there is the web user's and not root's. A failure here does not stop the
+# reconcile below: a site that disagrees with its machine is broken in ways
+# nobody would trace to a missing photo, and this step can be run again on its
+# own.
 OBJECTS_FAILED=false
 if [ -n "$OBJECTS_DIR" ]; then
     INDEX_NAME="objects-$(printf '%04d' "$RESTORE_SEQ").json.gz"
     INDEX_FILE="${ARTIFACT_DIR}/${INDEX_NAME}"
     OBJECTS_ENGINE="${PROJECT_DIR}/public_html/utils/restore_objects.php"
+    RUN_AS=()
+    if id -u www-data >/dev/null 2>&1; then
+        if [ "$(id -u)" -eq 0 ]; then RUN_AS=(runuser -u www-data --)
+        elif [ -n "$SUDO" ]; then RUN_AS=(sudo -n -u www-data --)
+        fi
+    fi
+    RUN_IT="${RUN_AS[*]-}${RUN_AS[*]:+ }php"
+    # What this process was started with is not the web user's to read either.
+    if [ ${#RUN_AS[@]} -gt 0 ]; then RUN_AS=(env -i "PATH=$PATH" "${RUN_AS[@]}"); fi
     if [ ! -f "$INDEX_FILE" ]; then
         print_warning "Run ${RESTORE_SEQ} carries no offloaded-files index (${INDEX_NAME} is not in ${ARTIFACT_DIR}),"
         print_warning "so there is nothing to bring home from ${OBJECTS_DIR}."
     elif [ ! -f "$OBJECTS_ENGINE" ]; then
         print_error "The restored tree has no utils/restore_objects.php, so its offloaded files cannot be brought home here."
-        print_error "Once the site is upgraded, run: php public_html/utils/restore_objects.php --index ${INDEX_FILE} --objects ${OBJECTS_DIR} --mode ${OBJECTS_MODE}"
+        print_error "Once the site is upgraded, run: ${RUN_IT} public_html/utils/restore_objects.php --index ${INDEX_FILE} --objects ${OBJECTS_DIR} --mode ${OBJECTS_MODE}"
         OBJECTS_FAILED=true
     else
         OBJECTS_ARGS=(--index "$INDEX_FILE" --objects "$OBJECTS_DIR" --mode "$OBJECTS_MODE")
-        for ek in ${EPOCH_KEYS[@]+"${EPOCH_KEYS[@]}"}; do OBJECTS_ARGS+=(--epoch-key "$ek"); done
-        RUN_AS=()
-        UPLOADS_OWNER="$(stat -c %U "${PROJECT_DIR}/public_html/static_files/uploads" 2>/dev/null || true)"
-        if [ -n "$UPLOADS_OWNER" ] && [ "$UPLOADS_OWNER" != "$(id -un)" ]; then
-            if [ "$(id -u)" -eq 0 ]; then RUN_AS=(runuser -u "$UPLOADS_OWNER" --)
-            elif [ -n "$SUDO" ]; then RUN_AS=(sudo -n -u "$UPLOADS_OWNER")
-            fi
-        fi
+        READABLE=(-r "$INDEX_FILE" -a -r "$OBJECTS_DIR" -a -x "$OBJECTS_DIR")
+        for ek in ${EPOCH_KEYS[@]+"${EPOCH_KEYS[@]}"}; do
+            OBJECTS_ARGS+=(--epoch-key "$ek")
+            READABLE+=(-a -r "${ek#*=}")
+        done
         # The tree and the index were downloaded by whoever is running this,
-        # often root with a private umask; the engine runs as the uploads
-        # owner and has to be able to read them, or it refuses the request
-        # by a message that looks like a missing file.
-        if [ ${#RUN_AS[@]} -gt 0 ] && ! "${RUN_AS[@]}" test -r "$INDEX_FILE" -a -r "$OBJECTS_DIR" -a -x "$OBJECTS_DIR" 9>&- 8>&-; then
-            print_error "The offloaded files at ${OBJECTS_DIR} (or the index ${INDEX_FILE}) are not readable by ${UPLOADS_OWNER},"
-            print_error "who owns the uploads directory and runs this step. Make them readable, then run:"
-            print_error "  php ${OBJECTS_ENGINE} --index ${INDEX_FILE} --objects ${OBJECTS_DIR} --mode ${OBJECTS_MODE}"
+        # often root with a private umask; the engine runs as the web user and
+        # has to be able to read them, or it refuses the request by a message
+        # that looks like a missing file.
+        if [ ${#RUN_AS[@]} -gt 0 ] && ! "${RUN_AS[@]}" test "${READABLE[@]}" 9>&- 8>&-; then
+            print_error "The offloaded files at ${OBJECTS_DIR} (or the index ${INDEX_FILE}, or a key given with --epoch-key)"
+            print_error "are not readable by the web user (www-data), who runs this step. Make them readable, then run:"
+            print_error "  ${RUN_IT} ${OBJECTS_ENGINE} --index ${INDEX_FILE} --objects ${OBJECTS_DIR} --mode ${OBJECTS_MODE}"
             OBJECTS_FAILED=true
         else
         print_info "Bringing offloaded files home from ${OBJECTS_DIR} (${OBJECTS_MODE})"
-        # 9>&-: the engine runs as the uploads owner, who is never handed the
-        # host runner lock this restore holds on 9, nor the pipe on 8.
+        # The engine is never handed the host runner lock this restore holds on
+        # 9, nor the pipe on 8.
         if ${RUN_AS[@]+"${RUN_AS[@]}"} php "$OBJECTS_ENGINE" "${OBJECTS_ARGS[@]}" 9>&- 8>&-; then
             print_success "Offloaded files brought home"
         else
             print_error "Not every offloaded file came home; see the RESTORE_OBJECTS_ lines above."
             print_error "Run it again once the cause is fixed:"
-            print_error "  php ${OBJECTS_ENGINE} --index ${INDEX_FILE} --objects ${OBJECTS_DIR} --mode ${OBJECTS_MODE}"
+            print_error "  ${RUN_IT} ${OBJECTS_ENGINE} --index ${INDEX_FILE} --objects ${OBJECTS_DIR} --mode ${OBJECTS_MODE}"
             OBJECTS_FAILED=true
         fi
         fi

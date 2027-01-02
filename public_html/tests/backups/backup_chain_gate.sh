@@ -5,6 +5,7 @@
 # env: dev-only
 # needs: []
 # timeout: 300
+# slow: true
 # covers: [maintenance_scripts/sysadmin_tools/backup_files.sh, maintenance_scripts/sysadmin_tools/restore_chain.sh, maintenance_scripts/sysadmin_tools/backup_envelope.php, maintenance_scripts/sysadmin_tools/_backup_root_only_files.sh, maintenance_scripts/sysadmin_tools/host_runner_lock.sh, maintenance_scripts/install_tools/_restore_guard.sh, maintenance_scripts/install_tools/_host_restrictions.sh, public_html/includes/BackupChain.php, public_html/includes/MlKem768.php, public_html/includes/XWing.php, public_html/includes/SealedBox.php, public_html/includes/BackupRecoveryKey.php, public_html/includes/Globalvars.php, public_html/includes/DbConnector.php]
 #
 # Incremental chains, end to end, with real tar and real openssl.
@@ -214,15 +215,13 @@ bash "$RESTORE" testsite --target-dir "$M/out/site" --artifacts "$M/arts" \
 chk "every one of 305 entries at the site root is there after a restore, and the stray one is gone" \
     "$(diff -r "$M/site" "$M/out/site" 2>&1 | wc -l)" "0"
 
-# ── A failed extraction puts the machine's own config back (B108) ───────────
+# ── A restore that stops part-way leaves the machine's own config (B108) ────
 #
-# The extraction writes the chain's config/Globalvars_site.php over this
-# machine's (another machine's database password and keys) and only puts this
-# machine's back once it has finished. One that stopped part-way left the
-# chain's in place, and the exit's clean-up deleted the only copy of this
-# machine's own: the site could not reach its own database. A directory the
-# extraction cannot write into stops it here, after config/ is written.
-echo "== A failed extraction keeps this machine's own config =="
+# This machine's config/Globalvars_site.php holds its database password and
+# keys, and the chain's holds another machine's. It is never written over, so a
+# restore that stops part-way leaves the site able to reach its own database. A
+# folder that cannot be written into stops it here.
+echo "== A restore that stops part-way keeps this machine's own config =="
 # A read-only directory stops only a user who is not root.
 if [ "$(id -u)" -ne 0 ]; then
     X="$W/b108"; mkdir -p "$X/site/config" "$X/site/zsub" "$X/arts" "$X/out/site/config" "$X/out/site/zsub"
@@ -242,10 +241,10 @@ JSON
     OUT=$(bash "$RESTORE" testsite --target-dir "$X/out/site" --artifacts "$X/arts" \
             --key-file "$W/chain.key" --force --skip-database 2>&1) && RC=0 || RC=$?
     chmod 755 "$X/out/site/zsub"
-    chk "an extraction that cannot finish fails the restore" "$([ "$RC" -ne 0 ] && echo yes || echo no)" "yes"
-    chk "and this machine's own config is put back, not left as the chain's" \
+    chk "a restore that cannot finish fails" "$([ "$RC" -ne 0 ] && echo yes || echo no)" "yes"
+    chk "and this machine's own config stands, not the chain's" \
         "$(cat "$X/out/site/config/Globalvars_site.php" 2>/dev/null)" "this machine's"
-    chk "and it says so" "$(echo "$OUT" | grep -c 'were put back: the site keeps its database password and keys')" "1"
+    chk "and it says so" "$(echo "$OUT" | grep -c 'were not touched: the site keeps its database password and keys')" "1"
 else
     echo "  SKIP: run as root, a read-only directory cannot stop the extraction"
 fi

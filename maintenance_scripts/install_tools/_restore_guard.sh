@@ -5,6 +5,9 @@
 # (specs/host_restrictions.md D5). Sourced by restore_project.sh and
 # restore_chain.sh, which is what a site copy runs.
 #
+# Version: 1.4 - where a restore unpacks (restore_stage_dir: a folder only the restore can write to), who fills
+#                the web user's folders (restore_as_web: the web user itself), what is taken out of an
+#                unpacked archive (restore_guard_strip), and how a folder is replaced (restore_lay_down)
 # Version: 1.3 - config/db_admin.php and config/admin_credentials.txt are the machine's: no archive
 #                carries them (_backup_root_only_files.sh), so a restore must not delete this machine's
 # Version: 1.2 - config/release_trust is the machine's (specs/release_key_rotation.md R1)
@@ -32,7 +35,15 @@
 #     (utils/verify_package.php --tree from the live tree, with the live tree's
 #     keys) - never by anything inside the archive.
 #
+# What a restore writes as root, and where. The web user owns the site's data
+# folders, and a name in them can become a link between two steps of a restore.
+# So root unpacks an archive only in a folder nobody else can write to
+# (restore_stage_dir), and copies from there only into folders that are not the
+# web user's. The web user's own (RESTORE_WEB_TOP) are filled by the web user
+# (restore_as_web), which reaches nothing it could not reach before.
+#
 # Sourced, never executed:  . "${TOOLS_DIR}/_restore_guard.sh"
+# Reads the caller's SUDO ("" or "sudo").
 
 MACHINE_CONFIG_FILES=(
     config/Globalvars_site.php
@@ -67,9 +78,144 @@ RESTORE_ALLOWED_TOP=(public_html maintenance_scripts config uploads static_files
 RESTORE_UPGRADE_TOP=(deploy upgrades upgrade_archives 'public_html_*')
 RESTORE_CODE_TOP=(public_html maintenance_scripts RELEASE_MANIFEST RELEASE_MANIFEST.sig)
 
+# The web user's folders at the site root: the data set of fix_permissions.sh.
+RESTORE_WEB_TOP=(uploads static_files storage cache logs backups)
+
 _restore_guard_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=_host_restrictions.sh
 . "${_restore_guard_dir}/_host_restrictions.sh"
+
+# Can nobody but root and this account put another entry at this path? Every
+# folder on the way counts; a sticky one (/var/tmp) lets nobody else rename.
+restore_only_ours() {  # DIR
+    local at mode owner
+    at="$(cd "$1" 2>/dev/null && pwd -P)" || return 1
+    while :; do
+        read -r owner mode < <(stat -c '%u %a' -- "$at" 2>/dev/null) || return 1
+        [[ "$owner" == 0 || "$owner" == "$(id -u)" ]] || return 1
+        (( (8#$mode & 8#22) == 0 || (8#$mode & 8#1000) != 0 )) || return 1
+        [[ "$at" == / ]] && return 0
+        at="$(dirname "$at")"
+    done
+}
+
+# A new folder (0700) to unpack an archive in, its path on stdout. For root, and
+# for an account that becomes root with sudo, in the first of these that only
+# they can write to: the site's folder on the data root, a container's deploy
+# volume (the container's own disk is small), BESIDE, /var/www/html, /var/tmp.
+# An account with no more rights than its own unpacks in BESIDE. SITE may be empty.
+# What a restore that was killed left there, a day old or more, goes first.
+restore_stage_dir() {  # SITE BESIDE
+    local site="$1" beside="$2" at own=()
+    if [[ "$(id -u)" != 0 && -z "${SUDO:-}" ]]; then
+        mktemp -d "${beside%/}/.restore_XXXXXX"
+        return
+    fi
+    [[ -z "$site" ]] || own=("/srv/joinery/sites/${site}" "/var/www/html/${site}/deploy")
+    for at in ${own[@]+"${own[@]}"} "${beside%/}" /var/www/html /var/tmp; do
+        case "$at" in */deploy) mountpoint -q "$at" 2>/dev/null || continue ;; esac
+        if [[ -n "$at" && -d "$at" && -w "$at" ]] && restore_only_ours "$at"; then
+            find "$at" -maxdepth 1 -type d -name '.restore_??????' -user "$(id -un)" -mmin +1440 -exec rm -rf -- {} + 2>/dev/null
+            mktemp -d "${at}/.restore_XXXXXX"
+            return
+        fi
+    done
+    return 1
+}
+
+# Who fills the web user's folders of this site: RESTORE_AS_WEB. Empty for an
+# account that restores with its own rights only, on a machine with no web user,
+# and where the web user cannot come (then it can put nothing in root's way).
+# Non-zero when there is a web user and it cannot be asked.
+RESTORE_AS_WEB=()
+restore_web_user() {  # SITE_DIR
+    local as=() at=() name
+    RESTORE_AS_WEB=()
+    if [[ "$(id -u)" == 0 ]]; then as=(runuser -u www-data --)
+    elif [[ -n "${SUDO:-}" ]]; then as=(sudo -n -u www-data --)
+    else return 0; fi
+    id -u www-data > /dev/null 2>&1 || return 0
+    "${as[@]}" true 3<&- 8>&- 9>&- || return 1
+    "${as[@]}" test -x "$1" 3<&- 8>&- 9>&- || return 0
+    RESTORE_AS_WEB=("${as[@]}")
+    # What another account left in them (a command run by hand, say) the web user
+    # could not replace: the live site's permissions are put right first.
+    for name in "${RESTORE_WEB_TOP[@]}"; do
+        if [[ -d "$1/$name" && ! -L "$1/$name" ]]; then at+=("$1/$name"); fi
+    done
+    if [[ ${#at[@]} -gt 0 && "${1%/*}" == /var/www/html ]] \
+       && [[ -n "$(${SUDO:-} find "${at[@]}" ! -type l ! -user www-data -print -quit 2>/dev/null)" ]]; then
+        ${SUDO:-} bash "${_restore_guard_dir}/fix_permissions.sh" "${1##*/}" --production >&2 8>&- \
+            || echo "restore: fix_permissions.sh could not put the site's permissions right; the restore goes on" >&2
+    fi
+    return 0
+}
+
+# Run a command as the account restore_web_user() chose, in the current folder.
+# It is handed nothing of the restore's: not the descriptor a key is read from
+# (3), the runner lock (9) or its pipe (8), and no environment.
+restore_as_web() {  # CMD...
+    if [[ ${#RESTORE_AS_WEB[@]} -gt 0 ]]; then
+        ( umask 007; exec env -i PATH="$PATH" "${RESTORE_AS_WEB[@]}" "$@" ) 3<&- 8>&- 9>&-
+    else
+        ${SUDO:-} "$@" 3<&- 8>&- 9>&-
+    fi
+}
+
+# Make the named data folders ready to be filled by restore_as_web: one that is
+# missing is made, and each is the web user's.
+restore_web_folders() {  # SITE_DIR NAME...
+    local site="${1%/}" name at
+    shift
+    for name in "$@"; do
+        at="${site}/${name}"
+        if [[ -L "$at" || ( -e "$at" && ! -d "$at" ) ]]; then ${SUDO:-} rm -f -- "$at" || return 1; fi
+        [[ -d "$at" ]] || ${SUDO:-} mkdir -m 770 -- "$at" || return 1
+        if [[ ${#RESTORE_AS_WEB[@]} -gt 0 ]]; then ${SUDO:-} chown www-data:www-data -- "$at" || return 1; fi
+    done
+}
+
+# Take out of an unpacked site what no backup of a site has a reason to carry
+# and root must not lay down: devices, pipes and sockets anywhere, a link at the
+# site root or in config/, and the bits that run a file as its owner. Each entry
+# is named on stderr.
+restore_guard_strip() {  # STAGED_SITE_ROOT
+    local staged="${1%/}" gone name
+    gone="$(
+        ${SUDO:-} find "$staged" ! -type f ! -type d ! -type l -delete -printf '%P\n' &&
+        ${SUDO:-} find "$staged" -mindepth 1 -maxdepth 1 -type l -delete -printf '%P\n' &&
+        { ! ${SUDO:-} test -d "$staged/config" || ${SUDO:-} find "$staged/config" -type l -delete -printf 'config/%P\n'; }
+    )" || return 1
+    [[ -z "$gone" ]] || while IFS= read -r name; do
+        printf 'restore: left out %q: a link, a device or a pipe, which no site has a reason to keep there\n' "$name" >&2
+    done <<< "$gone"
+    ${SUDO:-} find "$staged" \( -type f -o -type d \) -perm /6000 -exec chmod ug-s -- {} +
+}
+
+# Put an unpacked entry in a live one's place. A folder's content is brought
+# whole beside the old one first, so a disk that fills up stops it with the live
+# folder as it was; then the old goes and the new is renamed in. The live folder
+# itself stays, since it may be a mount, and so do the entries named after it.
+restore_lay_down() {  # STAGED LIVE [KEEP_NAME...]
+    local staged="$1" live="$2" incoming="$2/.restore_incoming" keep=() name
+    shift 2
+    if [[ ! -d "$staged" || -L "$live" || ! -d "$live" ]]; then
+        ${SUDO:-} rm -rf -- "$live" || return 1
+        ${SUDO:-} mv -fT -- "$staged" "$live"
+        return
+    fi
+    for name in "$@"; do keep+=(! -name "$name"); done
+    ${SUDO:-} rm -rf -- "$incoming" && ${SUDO:-} mkdir -m 700 -- "$incoming" || return 1
+    if ! ${SUDO:-} find "$staged" -mindepth 1 -maxdepth 1 -exec mv -f -t "$incoming" -- {} +; then
+        ${SUDO:-} rm -rf -- "$incoming"
+        return 1
+    fi
+    ${SUDO:-} find "$live" -mindepth 1 -maxdepth 1 ! -name .restore_incoming ${keep[@]+"${keep[@]}"} -exec rm -rf -- {} + || return 1
+    ${SUDO:-} find "$incoming" -mindepth 1 -maxdepth 1 -exec mv -f -t "$live" -- {} + || return 1
+    ${SUDO:-} rmdir -- "$incoming" || return 1
+    ${SUDO:-} chmod --reference="$staged" -- "$live" || return 1
+    if [[ "$(id -u)" == 0 || -n "${SUDO:-}" ]]; then ${SUDO:-} chown --reference="$staged" -- "$live" || return 1; fi
+}
 
 # Remove an upgrade's own trees from a staged site root, saying which. Exit 1
 # if one could not be removed.

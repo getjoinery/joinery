@@ -39,7 +39,7 @@ $calls = array(
 	array('install_tools/_remove_refused_packages.sh', '"$RESOLVER" --refused', '9>&-'),
 	array('install_tools/_install_declared_dependencies.sh', 'php "$RESOLVER" --apt', '9>&-'),
 	array('sysadmin_tools/restore_chain.sh', 'php "$OBJECTS_ENGINE"', '9>&- 8>&-'),
-	array('sysadmin_tools/restore_chain.sh', '"${RUN_AS[@]}" test -r "$INDEX_FILE"', '9>&- 8>&-'),
+	array('sysadmin_tools/restore_chain.sh', '"${RUN_AS[@]}" test "${READABLE[@]}"', '9>&- 8>&-'),
 	array('sysadmin_tools/restore_database.sh', '"$public_html" "$DB_NAME"', '9>&- 8>&-'),
 	array('sysadmin_tools/reconcile_site.sh', 'apache2ctl graceful', '9>&- 8>&-'),
 );

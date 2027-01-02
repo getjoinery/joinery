@@ -164,15 +164,13 @@ chk "restore_project: asks the tree it runs from, never the target" "$(grep -c '
 chk "restore_project: loops over the shared list, and drops the archive's trust file on a restricted host" \
     "$(grep -c 'machine_files=("${MACHINE_CONFIG_FILES\[@\]}")' "$RP")|$(grep -c 'on this host the machine supplies it' "$RP")" "1|1"
 RC="$SYSADMIN/restore_chain.sh"
-chk "restore_chain: the check in a scratch directory comes before anything is held, applied or loaded" \
-    "$([ "$(grep -n 'restore_guard_check "${CHECK_PARENT}/${ARCHIVE_ROOT}"' "$RC" | cut -d: -f1)" -lt "$(grep -n '^# ── Keep what belongs to this machine' "$RC" | cut -d: -f1)" ] \
-       && [ "$(grep -n 'restore_guard_check "${CHECK_PARENT}/${ARCHIVE_ROOT}"' "$RC" | cut -d: -f1)" -lt "$(grep -n '^# ── Apply' "$RC" | cut -d: -f1)" ] && echo yes)" "yes"
-chk "restore_chain: the scratch pass leaves the data folders out, and is removed either way" \
-    "$(grep -c -- '--exclude="${ARCHIVE_ROOT}/uploads" --exclude="${ARCHIVE_ROOT}/static_files" --exclude="${ARCHIVE_ROOT}/storage"' "$RC")|$(grep -c 'rm -rf "${CHECK_PARENT:?}"' "$RC")" "1|3"
-chk "restore_chain: holds every machine file, and removes the chain's trust files on a restricted host" \
-    "$(grep -c 'MACHINE_FILES=("${MACHINE_CONFIG_FILES\[@\]}")' "$RC")|$(grep -c "Removed the chain's \${rel}: on this host the machine supplies it" "$RC")" "1|1"
-chk "both refuse when the guard is missing on a host that has restrictions" \
-    "$(grep -c 'which checks a restore' "$RP")|$(grep -c 'which checks a restore' "$RC")" "1|1"
+line() { grep -n -F -- "$1" "$RC" | head -1 | cut -d: -f1; }
+chk "restore_chain: what is checked is what is laid down, and the check comes before anything is replaced" \
+    "$([ "$(line 'restore_guard_check "$STAGED"')" -lt "$(line '# ── Apply')" ] && [ "$(line '# ── Apply')" -lt "$(line 'restore_lay_down "$entry"')" ] && echo yes)|$(grep -c 'find "$STAGED" -mindepth 1 -maxdepth 1 -print0' "$RC")" "yes|2"
+chk "restore_chain: keeps every machine file this machine has, and leaves the chain's trust files out on a restricted host" \
+    "$(grep -c 'for rel in "${MACHINE_CONFIG_FILES\[@\]}"; do' "$RC")|$(grep -c "Leaving out the chain's \${rel}: on this host the machine supplies it" "$RC")" "1|1"
+chk "both refuse when the guard is missing" \
+    "$(grep -c 'which says what a restore may write and where, is missing' "$RP")|$(grep -c 'which says what a restore may write and where, is missing' "$RC")" "1|1"
 
 echo "=== Every converge on a restricted host writes the code check ==="
 SITE="$T/site/hksite"

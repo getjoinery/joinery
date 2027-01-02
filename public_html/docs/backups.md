@@ -627,6 +627,33 @@ list, `MACHINE_CONFIG_FILES` in `install_tools/_restore_guard.sh`:
   On a host that runs only signed code it never is: the host converger writes
   what belongs there.
 
+**What a restore writes as root, and where.** The web user made the backup and
+owns the site's data folders, so a restore that runs as root trusts neither with
+a path (`_restore_guard.sh`):
+
+- **Unpacked out of reach.** An archive is unpacked only in a folder that root
+  alone can write to (`restore_stage_dir()`): the site's folder on the data
+  root, a container's deploy volume, beside the site or the archive where
+  nobody else can write, else `/var/tmp`. An archive that does not unpack, or a
+  disk with no room for it, stops the restore there, with nothing changed. A
+  chain's data folders are the exception: they go straight to their place, as
+  the next point says.
+- **The web user fills its own folders.** `uploads`, `static_files`, `storage`
+  (and `cache`, `logs`, `backups` should an archive carry them) are written by
+  `www-data`, which reaches nothing through a link there that it could not reach
+  anyway. It is handed neither the key nor the restore's lock. Everything in
+  them is `www-data`'s afterwards.
+- **The rest is laid down by root.** A chain's `public_html`,
+  `maintenance_scripts` and `config/` take the place of the live ones whole, so
+  what the backup does not hold is gone; a whole-site archive is copied over
+  what is there. Nothing is written through a link, and the files of
+  `MACHINE_CONFIG_FILES` and `config/backup-ledger` are never touched.
+- **Left out, each named:** a link at the site root or in `config/`, and a
+  device, pipe or socket anywhere. No file keeps a set-user or set-group bit.
+
+An account that restores with its own rights only (a rehearsal as the web user, a
+developer) does all of it as itself.
+
 **A new name says who loses their passkeys.** A passkey belongs to the domain
 it was made on, so when the restore's domain differs from the one the site
 leaves (the backup's, from `shape.json`, else the one its settings named), the
@@ -664,11 +691,9 @@ is loaded**, and refuse it whole if any check fails:
   fails is named.
 - **The machine's trust files.** The archive's copies are never used (above).
 
-`restore_project.sh` checks the archive it has already unpacked. `restore_chain.sh`
-(which a site copy runs) applies its archives straight into the live site, so on
-such a host it first unpacks the chain into a scratch directory beside the site,
-leaving out `uploads`, `static_files` and `storage`, which hold nothing that
-runs. It checks that copy, removes it, and only then applies. A dry run of
+Both check what they have unpacked out of reach (above), and lay down just that.
+`restore_chain.sh` (which a site copy runs) leaves `uploads`, `static_files` and
+`storage` out of the check: they hold nothing that runs. A dry run of
 `restore_project.sh` reports the same refusal.
 
 The fix for a refusal is on the source: remove what is named (or upgrade it to
@@ -879,6 +904,10 @@ bash maintenance_scripts/sysadmin_tools/restore_chain.sh {project} \
     [--objects-mode missing|all] [--epoch-key epoch-20260901_000000=/tmp/e]
 ```
 
+A restore run as root does this step as the web user (`www-data`), whose folders
+it fills, so that account has to be able to read the chain folder, the objects
+folder and any epoch key. The script says so when it cannot.
+
 The step runs after the database is loaded, because the blob row is what says
 where each file belongs and how big it is. It runs the restored tree's own
 `utils/restore_objects.php`: each object is checked against the index's size
@@ -920,7 +949,7 @@ it as `--epoch-key`. The script can be run on its own, and `--dry-run` says
 how many files would come home and from which epochs:
 
 ```
-php public_html/utils/restore_objects.php --index {chain dir}/objects-0003.json.gz \
+runuser -u www-data -- php public_html/utils/restore_objects.php --index {chain dir}/objects-0003.json.gz \
     --objects {objects dir} [--mode missing|all] [--dry-run]
 ```
 
@@ -1646,9 +1675,9 @@ The address is chosen for two properties that are invisible from the code that
 reads it. `config/` is a named volume on a container node, so the ledger survives
 a container rebuild — a ledger under `/var/lib` would not, and since a ledger
 only records what has been uploaded *since*, restore would stay broken for as
-long as the current chain is old. And `restore_project.sh` drops
-`config/backup-ledger` from a staged archive the same way it drops
-`Globalvars_site.php` and `backup_site_key`: they are the machine's, not the
+long as the current chain is old. And both restore scripts leave out an
+archive's `config/backup-ledger` the same way as its `Globalvars_site.php` and
+`backup_site_key`: they are the machine's, not the
 backup's, so the first restore cannot overwrite the record that vouches for the
 second.
 
@@ -2089,10 +2118,9 @@ database left by a restore that was killed is the one replaced when nothing has
 the site's name; with both present the restore refuses (`RESTORE_DB_BUSY`) and
 touches nothing.
 
-**A chain restore finishes with its own release's tools.** Its extraction puts
-back the `maintenance_scripts/` the backup carried, which for an older run are
+**A chain restore finishes with its own release's tools.** It puts back the `maintenance_scripts/` the backup carried, which for an older run are
 older tools. `restore_chain.sh` copies this release's `sysadmin_tools/` and the
-`install_tools/` scripts aside before extracting, and runs the database restore
+`install_tools/` scripts aside first, and runs the database restore
 and `reconcile_site.sh` from that copy.
 
 **A restore grows the data root as it fills it.** On a server whose data root is
