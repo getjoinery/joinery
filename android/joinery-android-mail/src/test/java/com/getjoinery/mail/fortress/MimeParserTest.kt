@@ -2,9 +2,11 @@ package com.getjoinery.mail.fortress
 
 import com.getjoinery.android.JsonValue
 import com.getjoinery.android.vault.VaultCrypto
+import com.getjoinery.mail.MailSender
 import com.getjoinery.mail.Vectors
 import com.getjoinery.mail.str
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /** The Kotlin MIME parser against mailbox_mime.js's own output
@@ -15,11 +17,33 @@ class MimeParserTest {
         "rfc2047_subject", "rfc2231_filename",
     )
 
+    /** Every From line of the shared list reads as it does on the server and in the browser. */
+    @Test
+    fun oneSenderAsTheServerReadsIt() {
+        val cases = Vectors.json("one_sender_cases.json")["cases"]!!.arrayValue!!
+        assertTrue(cases.size > 30)
+        for (c in cases) {
+            val p = MimeParser.parse(("From: " + c.str("line") + "\r\nSubject: x\r\n\r\nb").toByteArray(Charsets.UTF_8))
+            assertEquals(c.str("what"), c.str("stored"), p.sender)
+            assertEquals(c.str("what"), p.fromAddress, MailSender.storedSender(p.sender)?.email ?: "")
+        }
+        for (c in Vectors.json("one_sender_cases.json")["stored"]!!.arrayValue!!) {
+            assertEquals(c.str("what"), c["email"]?.stringValue, MailSender.storedSender(c.str("text"))?.email)
+        }
+        // Two From lines that differ name no single sender; the same one twice does.
+        fun twice(a: String, b: String) = MimeParser.parse("From: $a\r\nFrom: $b\r\nSubject: x\r\n\r\nb".toByteArray()).sender
+        assertEquals(MailSender.UNREADABLE, twice("Bank <b@bank.example>", "x@evil.example"))
+        assertEquals("\"Ann\" <ann@x.example>", twice("Ann <ann@x.example>", "Ann <ann@x.example>"))
+    }
+
     private fun check(label: String, raw: ByteArray, expected: JsonValue) {
         val want = expected["parsed"]!!
         val p = MimeParser.parse(raw)
         assertEquals("$label headers", want.str("headers"), p.headers)
         assertEquals("$label from", want.str("from"), p.from)
+        assertEquals("$label sender", want.str("sender"), p.sender)
+        assertEquals("$label from_address", want.str("from_address"), p.fromAddress)
+        assertEquals("$label from_name", want.str("from_name"), p.fromName)
         assertEquals("$label to", want.str("to"), p.to)
         assertEquals("$label cc", want.str("cc"), p.cc)
         assertEquals("$label subject", want.str("subject"), p.subject)

@@ -228,8 +228,9 @@ class FortressWork private constructor(
             val rules = rulesFor(item["alias_id"]?.takeUnless { it.isNull }?.intValue)
             if (fortress.lockEpoch != epoch0 || !fortress.isOpen) return "dropped"
             val message = FilterMatch.message(
-                p.from, item["recipient"]?.stringValue ?: "", p.subject, p.textPlain, p.textHtml,
+                p.sender, item["recipient"]?.stringValue ?: "", p.subject, p.textPlain, p.textHtml,
                 (item["size_bytes"]?.intValue ?: raw.size).toLong(), p.attachments.isNotEmpty(),
+                if (p.fromAddress.isEmpty()) p.from else "",
             )
             val matched = rules.filter { FilterMatch.matches(it, message) }
             val forwards = matched.any { it["forwards"]?.boolValue == true }

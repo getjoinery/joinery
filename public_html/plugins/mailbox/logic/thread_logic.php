@@ -21,6 +21,10 @@
  * with no name or URL. The response's own `fortress: true` says some message
  * needs the mail key: a client without it shows that and opens the web reader.
  *
+ * A large message leaves its bodies behind (MailboxService::getThread): it carries
+ * text_left_out {size_bytes, alone}, and message_id asks for that one alone.
+ *
+ * @version 1.6.0 - message_id: one message of the thread
  * @version 1.5.0 - the thread's messages count against the person's read budget; a paused budget answers the refusal (MailReadBudget)
  * @version 1.4.0 - a thread with a Fortress message counts as a content read (VaultUnlock::noteClientContentRead)
  * @version 1.3.0 - Fortress messages travel sealed; `fortress` on the response
@@ -47,17 +51,19 @@ function thread_logic(array $input): LogicResult {
 	$alias_id = MailboxService::parseAliasParam($input['alias_id'] ?? null);
 
 	$trashed = !empty($input['trash']);
+	$only = max(0, intval($input['message_id'] ?? 0));
 
 	// The read budget (mail_access_hardening WP2): the thread's messages are
 	// counted against this person on this credential before the thread is
 	// opened, so a paused session drives neither the parse-on-open nor the
 	// mark-read, and a paused budget answers the refusal in place of the content.
+	$ids = $service->messageIdsInThread($alias_id, $thread_key, $trashed);
 	$budget = MailReadBudget::messages((int)$session->get_user_id(),
-		$service->messageIdsInThread($alias_id, $thread_key, $trashed));
+		$only > 0 ? array_intersect($ids, array($only)) : $ids);
 	if ($budget['paused']) {
 		return MailReadBudget::refusal($budget);
 	}
-	$messages = $service->getThread($alias_id, $thread_key, $trashed);
+	$messages = $service->getThread($alias_id, $thread_key, $trashed, $only);
 	$messages = $service->withSignedTransport($messages);
 
 	// Reading a thread does NOT touch the contact store. A contact is something the
@@ -97,11 +103,13 @@ function thread_logic_descriptor() {
 			. 'An end-to-end (Fortress) message has empty content fields, its sealed columns under `sealed` '
 			. '(key, sealed_scope, sealed_dek, sealed_ad_prefix, iem_* ciphertext) for the owner\'s browser to '
 			. 'open, `fortress: true`, and attachments without names or URLs; `fortress` on the response says '
-			. 'some message needs the mail key.',
+			. 'some message needs the mail key. A large message leaves its bodies out and carries '
+			. '`text_left_out` {size_bytes, alone}; `alone` true: ask for it with `message_id`.',
 		'input' => [
 			'thread_key' => ['type' => 'string', 'required' => true, 'label' => 'Thread key'],
 			'alias_id' => ['type' => 'string', 'required' => false, 'label' => 'Mailbox alias ID, unmatched, or unmatched:{domain_id}'],
 			'trash' => ['type' => 'bool', 'required' => false, 'label' => 'Read from Trash'],
+			'message_id' => ['type' => 'int', 'required' => false, 'label' => 'Only this message of the thread'],
 		],
 	];
 }

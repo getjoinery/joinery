@@ -18,12 +18,38 @@ package main
 import (
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"syscall"
 	"time"
 )
+
+// directDiskReserve stays free on the relay's disk whatever Direct asks for.
+// The relay puts mail off below 512 MB (queue_minfree, provision_relay.sh), and
+// a refused Direct delivery goes as mail: so Direct stops well before mail does.
+const directDiskReserve = int64(1) << 30
+
+// errDirectSpoolFull is a finished delivery the spool has no room for.
+var errDirectSpoolFull = errors.New("no room in the Direct spool")
+
+// directSpoolWrite holds one finished delivery at a time between the question
+// whether there is room and the bytes on the disk, so that two of them never
+// take the same room.
+var directSpoolWrite sync.Mutex
+
+// diskFree is what the disk under path still takes, or -1 when it cannot be
+// read. A variable for the tests.
+var diskFree = func(path string) int64 {
+	var fs syscall.Statfs_t
+	if err := syscall.Statfs(path, &fs); err != nil {
+		return -1
+	}
+	return int64(fs.Bavail) * int64(fs.Bsize)
+}
 
 // directSpoolPart is one delivered part inside the container.
 type directSpoolPart struct {
@@ -77,12 +103,17 @@ type directSpoolEnvelope struct {
 // metadata ONLY — never a subject or a body, neither of which the relay has or
 // could have.
 type directSpoolMeta struct {
-	SpoolID     string `json:"spool_id"`
-	Kind        string `json:"kind"`
-	Artifact    string `json:"artifact"`
-	Recipient   string `json:"recipient"`
-	Sender      string `json:"envelope_sender"`
-	Size        int    `json:"size"`
+	SpoolID   string `json:"spool_id"`
+	Kind      string `json:"kind"`
+	Artifact  string `json:"artifact"`
+	Recipient string `json:"recipient"`
+	Sender    string `json:"envelope_sender"`
+	Size      int    `json:"size"`
+	// What the site asks of a delivery that waits, before it fetches it again:
+	// the bytes its limits charge (each part as it came or as declared, whichever
+	// is more), and the key that signed it.
+	Charge      int64  `json:"charge"`
+	KeyID       string `json:"key_id"`
 	KeyKind     string `json:"key_kind"`
 	MapVersion  int64  `json:"map_version"`
 	ReceivedUTC string `json:"received_utc"`
@@ -93,8 +124,26 @@ type directSpoolMeta struct {
 // Ordering mirrors the mail path: the .meta is committed FIRST and the
 // artifact second, because the pull consumer treats the artifact as the commit
 // marker — so by the time a .direct is visible its .meta is guaranteed present.
+//
+// The caps are asked again here, for what arrived: between its preflight and its
+// commit any number of other deliveries may have been finished. A decoy is asked
+// the same question and then dropped, so its sender hears the same answer.
 func writeDirectSpoolEntry(spoolDir string, sess *directSession, parts [][]byte,
-	sealed bool, keyGeneration int, mapVersion int64, transferSignature string) error {
+	sealed bool, keyGeneration int, mapVersion int64, transferSignature string, tc tenantConfig) error {
+
+	sizes := make([]int64, len(parts))
+	for i, raw := range parts {
+		sizes[i] = int64(len(raw))
+	}
+	directSpoolWrite.Lock()
+	defer directSpoolWrite.Unlock()
+	if why := directSpoolCapRefusal(spoolDir, sess.Recipient, domainOfAddress(sess.Recipient),
+		directContainerBytes(sess.Manifest, sizes), tc); why != "" {
+		return fmt.Errorf("%w: %s", errDirectSpoolFull, why)
+	}
+	if sess.IsDecoy {
+		return nil
+	}
 
 	spoolID := newSpoolID()
 	container := directSpoolEnvelope{
@@ -117,9 +166,11 @@ func writeDirectSpoolEntry(spoolDir string, sess *directSession, parts [][]byte,
 		TransferSignature:  transferSignature,
 	}
 	total := 0
+	charge := int64(0)
 	for i, entry := range sess.Manifest {
 		raw := parts[i]
 		total += len(raw)
+		charge += max(entry.Size, int64(len(raw)))
 		container.Parts = append(container.Parts, directSpoolPart{
 			Sequence:    i,
 			Role:        entry.Role,
@@ -149,6 +200,8 @@ func writeDirectSpoolEntry(spoolDir string, sess *directSession, parts [][]byte,
 		Recipient:   sess.Recipient,
 		Sender:      sess.Sender,
 		Size:        total,
+		Charge:      charge,
+		KeyID:       sess.SenderKeyID,
 		KeyKind:     keyKind,
 		MapVersion:  mapVersion,
 		ReceivedUTC: container.ReceivedUTC,
@@ -175,65 +228,96 @@ func writeDirectSpoolEntry(spoolDir string, sess *directSession, parts [][]byte,
 }
 
 // directSpoolCapRefusal bounds what all senders together can park before a
-// human sees it — in BYTES, because counts alone do not bound storage.
+// human sees it — in BYTES on the disk, because counts alone do not bound storage.
 //
-// Two layers: a per-domain cap on the whole spool, and a per-address cap
-// beneath it so one flooded recipient cannot consume the domain's budget. Both
-// are absolute recipient-side bounds, so no number of cheap sending domains
-// raises the ceiling the way Sybil multiplies a per-instance rate limit. A cap
-// refusal costs a legitimate sender only the downgrade — for mail, SMTP, which
-// behind a relay is the edge-sealing ingest relay, so the message still
-// arrives.
-func directSpoolCapRefusal(spoolDir, recipient, domain string, declared int64, tc tenantConfig) string {
+// Four layers. The relay's disk keeps a reserve whatever a tenant allows. What a
+// tenant's Direct files take together stays within the room the relay's operator
+// gave it for mail (spool_max_mib), counted apart from its mail, so that a flood
+// of one never stops the other. Within that the tenant's own two: a per-domain
+// cap on the whole spool, and a per-address cap beneath it so one flooded
+// recipient cannot consume the domain's budget. All are absolute recipient-side
+// bounds, so no number of cheap sending domains raises the ceiling the way Sybil
+// multiplies a per-instance rate limit. A cap refusal costs a legitimate sender
+// only the downgrade — for mail, SMTP, which behind a relay is the edge-sealing
+// ingest relay, so the message still arrives.
+func directSpoolCapRefusal(spoolDir, recipient, domain string, bytes int64, tc tenantConfig) string {
+	if free := diskFree(spoolDir); free >= 0 && free-bytes < directDiskReserve {
+		return "Direct spool is full"
+	}
+	tenantCap := int64(tc.SpoolMaxMiB) << 20
 	domainCap := tc.DirectSpoolDomainCap
 	addressCap := tc.DirectSpoolAddressCap
-	if domainCap <= 0 && addressCap <= 0 {
+	if tenantCap <= 0 && domainCap <= 0 && addressCap <= 0 {
 		return ""
 	}
 
-	byDomain, byAddress := directSpoolBytes(spoolDir, recipient, domain)
-	if domainCap > 0 && byDomain+declared > domainCap {
+	total, byDomain, byAddress := directSpoolBytes(spoolDir, recipient, domain)
+	if tenantCap > 0 && total+bytes > tenantCap {
+		return "Direct spool is full"
+	}
+	if domainCap > 0 && byDomain+bytes > domainCap {
 		return "Direct spool is full for this domain"
 	}
-	if addressCap > 0 && byAddress+declared > addressCap {
+	if addressCap > 0 && byAddress+bytes > addressCap {
 		return "Direct spool is full for this address"
 	}
 	return ""
 }
 
-// directSpoolBytes sums what is already held, for the domain and for one
-// address within it. The spool IS the storage being capped, so it is measured
-// rather than tracked — a counter that drifted from the disk would cap the
-// wrong thing.
-func directSpoolBytes(spoolDir, recipient, domain string) (int64, int64) {
+// directContainerBytes is the room a delivery takes in the spool: its parts in
+// base64, its manifest twice (the signed one and the parts' own), and what
+// stands around them.
+func directContainerBytes(manifest []directManifestEntry, sizes []int64) int64 {
+	total := int64(4096)
+	for _, n := range sizes {
+		total += (n+2)/3*4 + 256
+	}
+	if text, err := json.Marshal(manifest); err == nil {
+		total += 2 * int64(len(text))
+	}
+	return total
+}
+
+// directSpoolBytes sums what is already held, in all, for the domain and for
+// one address within it. The spool IS the storage being capped, so the files
+// are measured rather than tracked — a counter that drifted from the disk would
+// cap the wrong thing.
+func directSpoolBytes(spoolDir, recipient, domain string) (int64, int64, int64) {
 	entries, err := os.ReadDir(spoolDir)
 	if err != nil {
-		return 0, 0
+		return 0, 0, 0
 	}
 	recipient = strings.ToLower(recipient)
 	domain = strings.ToLower(domain)
 
-	var byDomain, byAddress int64
+	var total, byDomain, byAddress int64
 	for _, e := range entries {
-		if e.IsDir() || !strings.HasSuffix(e.Name(), ".meta") {
+		id, isDirect := strings.CutSuffix(e.Name(), ".direct")
+		if e.IsDir() || !isDirect {
 			continue
 		}
-		raw, err := os.ReadFile(filepath.Join(spoolDir, e.Name()))
+		info, err := e.Info()
+		if err != nil {
+			continue // pulled and deleted meanwhile
+		}
+		total += info.Size()
+
+		raw, err := os.ReadFile(filepath.Join(spoolDir, id+".meta"))
 		if err != nil {
 			continue
 		}
 		var meta directSpoolMeta
-		if json.Unmarshal(raw, &meta) != nil || meta.Artifact != "direct" {
+		if json.Unmarshal(raw, &meta) != nil {
 			continue
 		}
 		addr := strings.ToLower(meta.Recipient)
 		if domainOfAddress(addr) != domain {
 			continue
 		}
-		byDomain += int64(meta.Size)
+		byDomain += info.Size()
 		if addr == recipient {
-			byAddress += int64(meta.Size)
+			byAddress += info.Size()
 		}
 	}
-	return byDomain, byAddress
+	return total, byDomain, byAddress
 }

@@ -6,7 +6,7 @@
 # env: any
 # needs: [node]
 # timeout: 60
-# covers: [public_html/plugins/mailbox/tests/mime_parser.mjs, public_html/plugins/mailbox/assets/mailbox_mime.js, public_html/tests/lib/whatwg_text_decoder.js, public_html/plugins/mailbox/tests/fixtures/mime/**]
+# covers: [public_html/plugins/mailbox/tests/mime_parser.mjs, public_html/plugins/mailbox/assets/mail_addresses.js, public_html/plugins/mailbox/assets/mailbox_mime.js, public_html/tests/lib/whatwg_text_decoder.js, public_html/plugins/mailbox/tests/fixtures/mime/**]
 #
 # Runs the browser MIME parser (assets/mailbox_mime.js) under Node over the
 # hand-written messages in fixtures/mime/ and checks exact decoded values:

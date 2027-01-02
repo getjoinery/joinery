@@ -19,6 +19,7 @@
  * sender in either case — the sender was answered `accept` at receive, and the
  * no-bounce rule holds for every kind.
  *
+ * @version 1.5 - clearAbandoned(), for the sweep and for a delivery that finds no room
  * @version 1.4 - the sweep takes a part's file that no part names any more (purgeStrayFiles())
  * @version 1.3 - a held-mail window that is no whole number fails the rule, once the rest is swept (B543)
  * @version 1.2 - an account removed for good removes its spool rows through their own
@@ -149,21 +150,8 @@ class DirectSpool extends SystemBase {
 		$nonces   = DirectNonce::purgeExpired();
 		DirectCapabilityCache::purgeExpired();
 
-		// A staging row with no OPEN, unexpired session is an abandoned delivery.
-		// Its parts go with it, and so does its charge against the caps.
-		//
-		// The session must be open, not merely present: a session consumed by a
-		// terminal failure leaves a staging row that will never advance, and
-		// treating "a row exists" as "still in flight" would keep those charged
-		// against the caps until their TTL ran out for no reason.
 		$db = DbConnector::get_instance()->get_db_link();
-		$abandoned = self::purgeRows($db->prepare(
-			'SELECT jdp_direct_spool_id FROM jdp_direct_spool
-			  WHERE jdp_state = ?
-			    AND NOT EXISTS (SELECT 1 FROM jds_direct_sessions
-			                     WHERE jds_nonce = jdp_nonce
-			                       AND jds_state = ? AND jds_expires_time >= now())'
-		), array(self::STATE_STAGING, DirectSession::STATE_OPEN));
+		$abandoned = self::clearAbandoned();
 
 		// A drained row has already released its parts; the row itself is kept
 		// only briefly, for the operator surface.
@@ -197,6 +185,26 @@ class DirectSpool extends SystemBase {
 			$abandoned . ' abandoned, ' . $held . ' expired held, ' . $drained . ' drained, '
 			. $stray . ' file(s) no delivery names; '
 			. $sessions . ' session(s) and ' . $nonces . ' nonce(s) cleared');
+	}
+
+	/**
+	 * Remove abandoned deliveries: a staging row with no OPEN, unexpired session.
+	 * Its parts go with it, and so does its charge against the caps.
+	 *
+	 * The session must be open, not merely present: a session consumed by a
+	 * terminal failure leaves a staging row that will never advance. A commit also
+	 * consumes the session first and then finishes the delivery, so a young row is
+	 * left alone. The nightly sweep calls this, and so does a delivery that finds
+	 * no room (DirectReceiver::preflight()).
+	 */
+	public static function clearAbandoned(): int {
+		return self::purgeRows(DbConnector::get_instance()->get_db_link()->prepare(
+			"SELECT jdp_direct_spool_id FROM jdp_direct_spool
+			  WHERE jdp_state = ? AND jdp_received_time < now() - interval '20 minutes'
+			    AND NOT EXISTS (SELECT 1 FROM jds_direct_sessions
+			                     WHERE jds_nonce = jdp_nonce
+			                       AND jds_state = ? AND jds_expires_time >= now())"
+		), array(self::STATE_STAGING, DirectSession::STATE_OPEN));
 	}
 
 	/**

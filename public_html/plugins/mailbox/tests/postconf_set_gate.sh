@@ -97,7 +97,7 @@ echo "== the installer writes main.cf only through postconf_set or a guarded wri
 # A postconf -e at the start of a line runs on every run; the guarded ones sit
 # inside an if (indented), after a read that found the value different.
 chk "no unguarded postconf -e" "$(grep -cE '^postconf -e' "$SCRIPT")" "0"
-chk "and the fixed settings go through postconf_set" "$(grep -cE '^ *postconf_set ' "$SCRIPT")" "9"
+chk "and the fixed settings go through postconf_set" "$(grep -cE '^ *postconf_set ' "$SCRIPT")" "12"
 
 echo ""
 echo "postconf_set gate: $passed passed, $failed failed"

@@ -20,6 +20,7 @@
  * is for). Anything a kind needs to say travels in its parts, never in new
  * envelope fields; that is what keeps the envelope kind-independent.
  *
+ * @version 1.6 - the header part gives a name, never an address
  * @version 1.5 - the message is filed on the domain of the mailbox the preflight named (a handoff's end mailbox)
  * @version 1.4 - the header part's Reply-To is read, so a reply goes where the sender asked
  * @version 1.3
@@ -191,11 +192,7 @@ class MailDirectHandler implements DirectKindHandler {
 				// stamp, which is likewise the receiver's clock, never the sender's.
 				case 'from':
 					// Kept only for the display name; the address is the envelope's.
-					$display = trim(preg_replace('/<[^>]*>/', '', $value));
-					$display = trim($display, " \t\"");
-					$out['sender'] = $display !== ''
-						? $display . ' <' . $envelope->sender() . '>'
-						: $envelope->sender();
+					$out['from_name'] = MailAddressList::oneSender($value)['name'] ?? '';
 					break;
 			}
 		}
@@ -310,8 +307,6 @@ class MailDirectHandler implements DirectKindHandler {
 	}
 
 	private static function fromHeader(EmailMessage $message): string {
-		$name = trim((string)$message->getFromName());
-		$address = (string)$message->getFrom();
-		return $name !== '' ? $name . ' <' . $address . '>' : $address;
+		return MailAddressList::format(array(array('name' => (string)$message->getFromName(), 'email' => (string)$message->getFrom())));
 	}
 }

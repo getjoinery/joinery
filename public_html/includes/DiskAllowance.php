@@ -6,8 +6,9 @@
  * A site on a multi-tenant host has a disk allowance: one XFS project over all
  * of its volumes, whose hard limit is the allowance plus 10%. The host writes
  * the allowance to config/disk_allowance (docker_disk_pool.sh allow). A site
- * with no such file has no allowance, and everything here answers as if the
- * disk were its own: nothing refused, no figure.
+ * with no such file has no allowance: the disk is its own, with no figure and
+ * no upload refused here (DiskSpace keeps the reserve for uploads). Arriving
+ * mail alone stops short of the end of that disk too (FLOOR_BYTES).
  *
  * WHY THE SITE REFUSES BEFORE THE DISK DOES. At the XFS hard limit every write
  * fails. PostgreSQL stops when it cannot write its log; with the database down
@@ -21,6 +22,7 @@
  * uploads directory gives the whole site's figure: everything its volumes hold
  * but backups and deploy, which are the platform's.
  *
+ * @version 1.2 - isFull() is also true with no allowance and less than FLOOR_BYTES free
  * @version 1.1 - an allowance whose limit is not in force (the disk seen is far bigger than it) is no
  *                allowance: the disk seen is then the whole pool (reviewer2 B1)
  * @version 1.0
@@ -33,6 +35,16 @@ class DiskAllowance {
 	 * one much bigger than that is the pool, seen because the limit is gone.
 	 */
 	const IN_FORCE_FACTOR = 1.25;
+
+	/**
+	 * With no allowance, arriving mail is put off while the disk of uploads/ has
+	 * less free than this (isFull()): mail comes from anybody, at any rate, and
+	 * the database stops when it cannot write its log. Under the reserve uploads
+	 * keep (DiskSpace::DEFAULT_FLOOR_BYTES), and the same figure the mail server
+	 * keeps for its queue (queue_minfree, the mailbox plugin's install_email.sh).
+	 * Not within an allowance: the 10% above a small one is less than this.
+	 */
+	const FLOOR_BYTES = 536870912;
 
 	/** The file, relative to the site root, the host writes the allowance to. */
 	const ALLOWANCE_FILE = 'config/disk_allowance';
@@ -79,10 +91,17 @@ class DiskAllowance {
 		);
 	}
 
-	/** Is this site at or over its allowance? False with none, or when unknown. */
+	/**
+	 * Is there no room for more mail: this site at or over its allowance, or,
+	 * with none, its disk under FLOOR_BYTES free? False when unknown.
+	 */
 	public static function isFull(): bool {
 		$s = self::state();
-		return $s !== null && $s['full'];
+		if ($s !== null) {
+			return $s['full'];
+		}
+		$free = DiskSpace::freeBytes(rtrim(PathHelper::getSiteRoot(), '/') . '/uploads');
+		return $free !== null && $free < self::FLOOR_BYTES;
 	}
 
 	/**

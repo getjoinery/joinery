@@ -228,7 +228,7 @@ class FortressOpener(
             m.copy(
                 sender = o["iem_sender"] ?: "",
                 subject = o["iem_subject"] ?: "",
-                bodyPlain = o["iem_body_plain"] ?: "",
+                bodyPlain = o["iem_body_plain"] ?: m.bodyPlain,   // a large message says there that its text stayed behind
                 bodyHtml = if (html.isNotEmpty() && inline.isNotEmpty()) inlineRewrite(inline, html) else html,
                 bodyHtmlSource = html,
                 to = o["iem_to"] ?: "",

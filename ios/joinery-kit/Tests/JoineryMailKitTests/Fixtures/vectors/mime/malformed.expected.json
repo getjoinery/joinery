@@ -5,6 +5,9 @@
 	"parsed": {
 		"headers": "From: alice@example.com\r\nSubject: Broken\r\nContent-Type: multipart/mixed; boundary=\"never-closed\"\r\n",
 		"from": "alice@example.com",
+		"sender": "alice@example.com",
+		"from_address": "alice@example.com",
+		"from_name": "",
 		"to": "",
 		"cc": "",
 		"subject": "Broken",

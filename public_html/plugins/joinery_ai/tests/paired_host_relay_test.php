@@ -282,8 +282,9 @@ $mac = function (string $mode, int $after = 0) use ($H, $ready) {
 				$f = api_request('POST', '/api/v1/action/joinery_ai/ai_host_finish', $H, array('job_id' => $id, 'ok' => true));
 				$ok = $sent && ($a['json']['data']['status'] ?? '') === 'running' && ($b['json']['data']['status'] ?? '') === 'running'
 					&& !empty($f['json']['data']['finished']);
-			} elseif ($mode === 'fail') {
-				$f = api_request('POST', '/api/v1/action/joinery_ai/ai_host_finish', $H, array('job_id' => $id, 'ok' => false, 'error' => 'the model ran out of memory'));
+			} elseif ($mode === 'fail' || $mode === 'refuse') {
+				$f = api_request('POST', '/api/v1/action/joinery_ai/ai_host_finish', $H, array('job_id' => $id, 'ok' => false,
+					'error' => $mode === 'fail' ? 'the model ran out of memory' : 'the model refused the request (400): prompt is too long'));
 				$ok = !empty($f['json']['data']['finished']);
 			} elseif ($mode === 'slow') {
 				// Working before its first word (a model loading): ask every
@@ -364,6 +365,13 @@ try {
 } catch (LlmProviderException $e) { $err = $e->getMessage(); }
 $mac_went_right($pid);
 check(strpos($err, 'the model ran out of memory') !== false, 'the Mac\'s reason is the error', $err);
+$pid = $mac('refuse');
+$code = '';
+try {
+	$provider->createMessage(array('model' => $MODEL, 'messages' => array(array('role' => 'user', 'content' => 'x'))));
+} catch (LlmProviderException $e) { $code = LlmProviderException::classify($e); $err = $e->getMessage(); }
+$mac_went_right($pid);
+check($code === 'api_request_too_large', 'a request its model refused reads as that refusal, not as a broken server', $code . ' ' . $err);
 
 // ===========================================================================
 section('A stop reaches the Mac');

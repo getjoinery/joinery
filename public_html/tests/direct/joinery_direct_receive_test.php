@@ -224,6 +224,18 @@ function direct_test_set_raw(string $name, ?string $value): void {
 	$prop->setValue(Globalvars::get_instance(), $live);
 }
 
+/** A limit for this process alone: a run that is cut off leaves nothing behind in the settings. */
+function direct_test_limit(string $name, int $value): void {
+	$prop = new ReflectionProperty('Globalvars', 'settings');
+	$live = $prop->getValue(Globalvars::get_instance());
+	$live[$name] = (string)$value;
+	$prop->setValue(Globalvars::get_instance(), $live);
+}
+// The suite's own limits, whatever this box has.
+direct_test_limit('joinery_direct_spool_domain_cap_bytes', 10737418240);
+direct_test_limit('joinery_direct_spool_address_cap_bytes', 1073741824);
+direct_test_limit('joinery_direct_spool_sender_cap_bytes', 536870912);
+
 $was_enabled = DirectSettings::enabled();
 $receiver = new DirectReceiver();
 if (!$was_enabled) {
@@ -323,6 +335,15 @@ check(count(DirectTestHandler::$ingested) === 0,
 // ---------------------------------------------------------------------------
 section('Request-level refusals stay in their own indistinguishable bucket');
 // ---------------------------------------------------------------------------
+
+foreach (array('sender' => array('service@bank.example>' . str_repeat(' ', 40) . '@sender-test.invalid', "pe\0er@sender-test.invalid", 'peer@sender-test.invalid '."\u{202E}"),
+		'recipient' => array("re\0al" . strstr($REAL, '@'), '"real box"' . strstr($REAL, '@'), strstr($REAL, '@'))) as $field => $odd) {
+	foreach ($odd as $value) {
+		$refused = $receiver->preflight(array($field => $value) + direct_test_envelope($REAL), $manifest, $LOOPBACK);
+		check($refused['answer'] === 'refused' && (int)$refused['status'] === 400,
+			'a ' . $field . ' that is not written as an address is refused: ' . json_encode($value), json_encode($refused));
+	}
+}
 
 direct_test_setup(false);
 $receiver = new DirectReceiver();
@@ -629,24 +650,18 @@ section('One sending domain cannot be the whole of a recipient\'s allowance');
 // counts the VERIFIED sending domain's held bytes across every recipient, and it
 // refuses on instance configuration alone, so it discloses nothing about the
 // recipient either.
-$s21_db = DbConnector::get_instance()->get_db_link();
-$s21_prior = $s21_db->query(
-	"SELECT stg_value FROM stg_settings WHERE stg_name = 'joinery_direct_spool_sender_cap_bytes'")->fetchColumn();
-harness_defer(function () use ($s21_prior) {
-	direct_test_set_raw('joinery_direct_spool_sender_cap_bytes', $s21_prior === false ? null : (string)$s21_prior);
-});
 direct_test_setup(true);
 $receiver = new DirectReceiver();
 
 $s21_body = str_repeat('held for the sender cap ', 8);
-$s21_size = strlen($s21_body);
+$s21_size = DirectSpoolService::charge(strlen($s21_body), json_encode(DirectProtocol::canonicalManifest(direct_test_manifest($s21_body))));
 // Room for one more delivery from either sender, not two. Earlier sections of
 // this run (and abandoned staging rows awaiting their TTL) already charge the
 // test sender, so the cap is set relative to what is held right now.
 $s21_held_before = DirectSpool::bytesForSenderDomain('sender-test.invalid');
 $s21_other_before = DirectSpool::bytesForSenderDomain('other-sender.invalid');
-direct_test_set_raw('joinery_direct_spool_sender_cap_bytes',
-	(string)(max($s21_held_before, $s21_other_before) + $s21_size + intdiv($s21_size, 2)));
+direct_test_limit('joinery_direct_spool_sender_cap_bytes',
+	intval(max($s21_held_before, $s21_other_before) + $s21_size + intdiv($s21_size, 2)));
 
 $s21_first = direct_test_envelope($REAL);
 $s21_pre = $receiver->preflight($s21_first, direct_test_manifest($s21_body), $LOOPBACK);
@@ -702,6 +717,8 @@ check($before > 0, 'an accepted-but-untransferred delivery is charged against th
 $db = DbConnector::get_instance()->get_db_link();
 $db->prepare('UPDATE jds_direct_sessions SET jds_expires_time = now() - interval \'1 minute\'
 	WHERE jds_nonce = ?')->execute(array($abandoned_envelope['nonce']));
+$db->prepare('UPDATE jdp_direct_spool SET jdp_received_time = now() - interval \'30 minutes\'
+	WHERE jdp_nonce = ?')->execute(array($abandoned_envelope['nonce']));
 
 $swept = DirectSpool::purgeSpool(30);
 check(is_array($swept) && isset($swept['removed']) && isset($swept['message']),
@@ -777,6 +794,88 @@ check((int)$b7_there === 1 && strpos($b7_said, 'is not a whole number') !== fals
 	'"3 months" removes no held delivery and says so, and the rest is swept', json_encode(array($b7_there, $b7_said)));
 $b7_refused = SettingsWriter::validate(array('joinery_direct_spool_retention_days' => '3 months'));
 check(count($b7_refused) === 1 && !SettingsWriter::validate(array('joinery_direct_spool_retention_days' => '0')), 'and a save of words is refused', json_encode($b7_refused));
+
+// ---------------------------------------------------------------------------
+section('What an accepted delivery keeps is what it announced');
+// ---------------------------------------------------------------------------
+
+direct_test_setup(true);
+direct_test_limit('joinery_direct_spool_sender_cap_bytes', 536870912);
+$receiver = new DirectReceiver();
+$kept_of = function (string $nonce): array {
+	$row = (new MultiDirectSpool(array('nonce' => $nonce)))->first();
+	if ($row === null) { return array('row' => null, 'parts' => array(), 'files' => 0); }
+	harness_defer(function () use ($row) { try { $row->permanent_delete(); } catch (Throwable $e) {} });
+	$parts = DirectSpoolPart::forSpool(intval($row->key));
+	return array('row' => $row, 'parts' => $parts, 'files' => count(array_filter($parts, function ($p) { return (bool)$p->get('jda_fil_file_id'); })));
+};
+$stored_files = function (): int {
+	return (int)DbConnector::get_instance()->get_db_link()->query("SELECT COUNT(*) FROM fil_files WHERE fil_source = '" . File::SOURCE_DIRECT_PART . "'")->fetchColumn();
+};
+
+$once_body = str_repeat('made up ', 50000);   // 400 KB: kept as a file
+$files_before = $stored_files();
+$once = direct_test_envelope($REAL);
+$receiver->preflight($once, direct_test_manifest($once_body), $LOOPBACK);
+$answers = array();
+for ($i = 0; $i < 3; $i++) { $answers[] = $receiver->acceptPart($once['nonce'], 0, $once_body); }
+$kept = $kept_of($once['nonce']);
+check($answers === array(true, true, true) && count($kept['parts']) === 1 && $kept['files'] === 1 && $stored_files() === $files_before + 1,
+	'a part sent three times is taken each time and kept once', json_encode(array($answers, count($kept['parts']), $stored_files() - $files_before)));
+check($receiver->commit($once['nonce'], array(DirectProtocol::hashBytes($once_body)), false, 0, $LOOPBACK) === true,
+	'and the delivery is finished: an honest sender that missed an answer loses nothing');
+
+$other = direct_test_envelope($REAL);
+$receiver->preflight($other, direct_test_manifest($once_body), $LOOPBACK);
+$receiver->acceptPart($other['nonce'], 0, $once_body);
+check($receiver->acceptPart($other['nonce'], 0, strrev($once_body)) === false && $kept_of($other['nonce'])['row'] === null
+	&& $stored_files() === $files_before + 1, 'other bytes under the same number end the delivery and leave nothing');
+
+$write = new ReflectionMethod('DirectSpoolService', 'writeBytes');
+$threw = false;
+try { $write->invoke(null, 0, $once_body, 0); } catch (Throwable $e) { $threw = true; }
+check($threw && $stored_files() === $files_before + 1, 'a file whose row is gone is not kept');
+
+$named = direct_test_manifest('hi');
+$named[0]['filename'] = str_repeat('n', 501);
+$r = $receiver->preflight(direct_test_envelope($REAL), $named, $LOOPBACK);
+check($r['answer'] === 'refused' && (int)$r['status'] === 413, 'a file name longer than its column is refused at the announcement', json_encode($r));
+$named[0]['filename'] = str_repeat('é', 500);
+$long = direct_test_envelope($REAL);
+$r = $receiver->preflight($long, $named, $LOOPBACK);
+$kept = $kept_of($long['nonce']);
+check($r['answer'] === DirectProtocol::ANSWER_ACCEPT && $kept['row'] !== null && (int)$kept['row']->get('jdp_bytes') > 1000,
+	'one that fits is taken, and the list counts toward the caps', $kept['row'] === null ? 'no row' : (string)$kept['row']->get('jdp_bytes'));
+
+section('The site\'s own disk is asked, and abandoned deliveries make room');
+
+DiskAllowance::readWith(function () { return array(1000000, 1000000, 1100000); });
+$full = array($receiver->preflight(direct_test_envelope($REAL), direct_test_manifest('hi'), $LOOPBACK),
+	$receiver->preflight(direct_test_envelope($ABSENT), direct_test_manifest('hi'), $LOOPBACK));
+DiskAllowance::readWith(null);
+check((int)$full[0]['status'] === 507 && $full[0] === $full[1], 'a site at its disk share takes no delivery, whoever it is for', json_encode($full));
+$late = direct_test_envelope($REAL);
+$receiver->preflight($late, direct_test_manifest('hi'), $LOOPBACK);
+DiskAllowance::readWith(function () { return array(1000000, 1000000, 1100000); });
+$taken = $receiver->acceptPart($late['nonce'], 0, 'hi');
+DiskAllowance::readWith(null);
+check($taken === false && $kept_of($late['nonce'])['row'] === null, 'nor a part of one announced before');
+
+$left = direct_test_envelope($REAL);
+$receiver->preflight($left, direct_test_manifest('hi'), $LOOPBACK);
+$young = direct_test_envelope($REAL);
+$receiver->preflight($young, direct_test_manifest('hi'), $LOOPBACK);
+$db = DbConnector::get_instance()->get_db_link();
+$db->prepare("UPDATE jds_direct_sessions SET jds_expires_time = now() - interval '1 minute' WHERE jds_nonce IN (?, ?)")->execute(array($left['nonce'], $young['nonce']));
+$db->prepare("UPDATE jdp_direct_spool SET jdp_received_time = now() - interval '30 minutes' WHERE jdp_nonce = ?")->execute(array($left['nonce']));
+direct_test_limit('joinery_direct_spool_sender_cap_bytes', DirectSpool::bytesForSenderDomain('sender-test.invalid'));
+$next = direct_test_envelope($REAL);
+$r = $receiver->preflight($next, direct_test_manifest('hi'), $LOOPBACK);
+check($r['answer'] === DirectProtocol::ANSWER_ACCEPT && $kept_of($left['nonce'])['row'] === null,
+	'a delivery nobody finished is cleared when the next one finds no room', json_encode($r));
+check($kept_of($young['nonce'])['row'] !== null, 'a young one is left: it may be finishing now');
+$kept_of($next['nonce']);
+direct_test_limit('joinery_direct_spool_sender_cap_bytes', 536870912);
 
 // ---------------------------------------------------------------------------
 section('An unreadable decoy secret fails closed instead of silently rotating every decoy');

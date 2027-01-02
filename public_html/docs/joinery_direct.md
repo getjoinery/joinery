@@ -142,16 +142,20 @@ The endpoint is a route (`ajax/joinery_direct.php`, built in the shape of the
 inbound email webhook, not a service). For every kind, identically, the framework
 runs:
 
-1. Protocol version, then instance signature verification against the sender
-   domain's capability record — resolved through a cached, negative-cached,
-   peer-rate-limited lookup.
+1. Protocol version, and the envelope's shape: sender and recipient each written as
+   one plain email address (`LibraryFunctions::IsEmailShaped()`), the nonce hex — a
+   delivery pulled from a relay is held to the same. Then instance signature
+   verification against the sender domain's capability record — resolved through a
+   cached, negative-cached, peer-rate-limited lookup.
 2. A per-instance rate limit on the identity the signature established.
 3. Freshness and replay: the signed timestamp must be within −5/+1 minutes, the
    nonce unseen (10-minute replay cache holding only opaque nonces, so it works
    while a vault is locked).
 4. Manifest bounds: the declared parts and sizes are checked against declared caps
-   (max parts, bytes per part, total bytes) — exceeding any is a request-level
-   refusal, identical for every recipient and kind.
+   (max parts, bytes per part, total bytes), and each name and type against the
+   length it is kept in; then the site's own disk is asked
+   (`FileUpload::space_refusal()`). Each is a request-level refusal, identical for
+   every recipient and kind. An announcement or commit over 512 KB is refused unread.
 5. Kind dispatch from the registry; a kind this instance does not serve — or an
    unimplemented protocol version — is refused at request level.
 6. Recipient resolution. A domain this deployment does not host is a request-level
@@ -408,7 +412,13 @@ like any other.
 The pull takes Direct deliveries after the ordinary mail. One it cannot store says
 what it waits for (`DirectRelayIngest::heldFor()`): the sender's key, which has three
 days to come back to its DNS; a kind this site does not serve, or an address it does
-not know, which wait as long as mail for a disabled domain does. Many deliveries of
+not know, which wait as long as mail for a disabled domain does; room, where the
+deliveries waiting here for that person's unlock have reached a spool cap. That one is
+taken in once the person unlocks. Until then it counts on the relay, whose own caps
+send the next ones the ordinary way. One that waits is fetched once: when it is due again
+the pull reads the small `.meta` beside it, which names its recipient, sender, kind, size
+and signing key, and leaves the delivery where it is while that is still missing
+(`DirectRelayIngest::stillWaits()`). Many deliveries of
 one sender ask that sender's DNS once a pull.
 
 **The relay never signs, and the box never trusts it to.** The instance signing key
@@ -418,6 +428,16 @@ tampered part's signature. With sender sealing it also forwards ciphertext it ca
 read, which makes it a pure address-hiding forwarder rather than a component that
 must be trusted with content — the worst a compromised relay can do is drop or delay
 a delivery.
+
+**Room on the relay.** Before it accepts a delivery, and again when the delivery is
+finished, the relay asks whether its spool has room (`directSpoolCapRefusal()`,
+`direct_spool.go`). It counts the files on its disk. Four limits apply: 1 GB of its
+disk stays free, twice what mail needs to go on coming in; one tenant's Direct files take at most
+what its operator allows that tenant for waiting mail (`spool_max_mib`), counted apart from
+the mail; and the site's own caps for each domain and each address, which travel in the relay
+map. A refusal is a `507`, the same for an address that does not exist, and the sender goes
+on by ordinary mail. The texts of a manifest (role, type, file name, content id) have the
+lengths the site keeps.
 
 The relay is **kind-agnostic in code**. The tenant's served-kind list, decoy
 secret, rate limits and spool caps all travel in the relay map as data, and the
@@ -463,9 +483,15 @@ of enabling Direct for a domain, never the first.
   hold, and per verified sending domain
   (`joinery_direct_spool_sender_cap_bytes`) bounds how much of that any one
   stranger can be — per domain, not per address, because addresses under a
-  domain are free to invent. Decoy addresses accrue phantom bytes, so a full
+  domain are free to invent. A delivery is charged its parts and its manifest.
+  Decoy addresses accrue phantom bytes, so a full
   spool refuses identically for real and nonexistent addresses; a cap refusal
-  downgrades mail to the provider path, losing nothing.
+  downgrades mail to the provider path, losing nothing. Before it refuses, deliveries
+  nobody finished are cleared (`DirectSpool::clearAbandoned()`).
+- A part is kept once (`DirectSpoolService::storePart()`). The same bytes sent again
+  are answered as taken and store nothing, so a sender that missed an answer loses
+  nothing; other bytes under the same number end the delivery. The site's disk is
+  asked at each part as well.
 - Nothing is silent to the operator: request-level refusals and send-side
   downgrades are counted in Direct's request log and surfaced on the mailbox admin
   **Logs** tab, so a clock-drifted box that quietly loses Direct is diagnosable.

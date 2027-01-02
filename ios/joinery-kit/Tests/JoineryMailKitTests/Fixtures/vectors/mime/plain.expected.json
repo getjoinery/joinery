@@ -5,6 +5,9 @@
 	"parsed": {
 		"headers": "Return-Path: <alice@example.com>\r\nFrom: Alice Example <alice@example.com>\r\nTo: Bob <bob@example.org>, carol@example.org\r\nSubject: A plain message whose subject\r\n is folded across two lines\r\nDate: Mon, 28 Sep 2026 10:00:00 +0000\r\nMessage-ID: <plain-1@example.com>\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: 8bit\r\n",
 		"from": "Alice Example <alice@example.com>",
+		"sender": "\"Alice Example\" <alice@example.com>",
+		"from_address": "alice@example.com",
+		"from_name": "Alice Example",
 		"to": "Bob <bob@example.org>, carol@example.org",
 		"cc": "",
 		"subject": "A plain message whose subject is folded across two lines",
@@ -27,7 +30,7 @@
 	},
 	"store": {
 		"fields": {
-			"iem_sender": "Alice Example <alice@example.com>",
+			"iem_sender": "\"Alice Example\" <alice@example.com>",
 			"iem_subject": "A plain message whose subject is folded across two lines",
 			"iem_body_plain": "Hello Bob, this is naïve café text.\r\nSecond line.\r\n",
 			"iem_body_html": "",

@@ -5,6 +5,9 @@
 	"parsed": {
 		"headers": "From: Sender <sender@example.com>\r\nTo: You <you@example.com>\r\nSubject: cid and disposition\r\nMessage-ID: <cid-disposition@example.com>\r\nDate: Thu, 05 Nov 2026 03:00:00 +0000\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=\"outer\"\r\n",
 		"from": "Sender <sender@example.com>",
+		"sender": "\"Sender\" <sender@example.com>",
+		"from_address": "sender@example.com",
+		"from_name": "Sender",
 		"to": "You <you@example.com>",
 		"cc": "",
 		"subject": "cid and disposition",
@@ -68,7 +71,7 @@
 	},
 	"store": {
 		"fields": {
-			"iem_sender": "Sender <sender@example.com>",
+			"iem_sender": "\"Sender\" <sender@example.com>",
 			"iem_subject": "cid and disposition",
 			"iem_body_plain": "",
 			"iem_body_html": "<p>Logo: <img src=\"cid:logo%40example.com\"> and <img src=\"CID:<pic2@example.com>\"></p>",

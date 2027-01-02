@@ -19,12 +19,16 @@
  *     size_op ('' | 'gt' | 'lt'), size_bytes, has_attachment}}, as
  *     mailbox/device_rules lists it. A rule with no criterion matches every
  *     message, as matches() does (a rule cannot be saved that way).
+ *     `lets_through` marks a rule that keeps mail out of Spam.
  *   message: {sender, recipient, subject, body_plain, body_html, size_bytes,
- *     has_attachment} - the parse's plaintext, the row's clear recipient and
- *     size, and whether the parse found any part at all.
+ *     has_attachment, from_line} - the parse's plaintext, the row's clear
+ *     recipient and size, and whether the parse found any part at all.
+ *     from_line is the From line as it came, given only when no single sender
+ *     could be read from it: a rule that files or removes mail looks at it too.
  *
  * No DOM, no network: the same file runs under Node.
  *
+ * @version 1.1 - from_line: an unreadable sender does not slip past a rule that files or removes its mail
  * @version 1.0
  */
 (function (root) {
@@ -83,7 +87,7 @@
 		var c = (rule && rule.match) || {};
 		m = m || {};
 		var senderRaw = str(m.sender), subjectRaw = str(m.subject);
-		var sender = lower(senderRaw);
+		var sender = lower(senderRaw + (rule && rule.lets_through ? '' : ' ' + str(m.from_line)));
 		var recipient = lower(m.recipient);
 		var subject = lower(subjectRaw);
 		var hay = lower(senderRaw + ' ' + subjectRaw + ' ' + str(m.body_plain) + ' ' + str(m.body_html));
@@ -100,7 +104,7 @@
 		var words = trim(c.has_words);
 		if (words !== '') {
 			var w = tokens(words);
-			for (var i = 0; i < w.length; i++) if (hay.indexOf(w[i]) === -1) return false;
+			for (var i = 0; i < w.length; i++) if (hay.indexOf(w[i]) === -1 && sender.indexOf(w[i]) === -1) return false;
 		}
 
 		var excl = trim(c.excludes);

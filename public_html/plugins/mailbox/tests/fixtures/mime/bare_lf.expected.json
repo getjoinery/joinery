@@ -5,6 +5,9 @@
 	"parsed": {
 		"headers": "From: alice@example.com\nTo: bob@example.org\nSubject: Bare\n  LF\nMIME-Version: 1.0\nContent-Type: multipart/alternative; boundary=b1\n",
 		"from": "alice@example.com",
+		"sender": "alice@example.com",
+		"from_address": "alice@example.com",
+		"from_name": "",
 		"to": "bob@example.org",
 		"cc": "",
 		"subject": "Bare  LF",

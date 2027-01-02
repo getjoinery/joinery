@@ -10,19 +10,21 @@
  * at its disk allowance, before the disk refuses every write
  * (specs/multi_tenant_docker_hosts.md WP4, S13).
  *
- *  - A site with no allowance (every self-hosted site) is never refused, and
- *    has no figure.
+ *  - A site with no allowance (every self-hosted site) has no figure, and no
+ *    upload is refused here. Arriving mail is put off while its disk has under
+ *    DiskAllowance::FLOOR_BYTES free; a member's draft and sent copy are not.
  *  - Not knowing what is used is not full: nothing is refused on a guess.
  *  - Something that would take the site past its allowance is refused, in
  *    words naming what is used and the way out; at the allowance, everything is.
  *  - The refusal reaches each way bytes come in: a chunked upload's
  *    space_refusal(), a form upload's validate(), and storing a message.
  *
- * The allowance and its use are held (DiskAllowance::readWith()), so nothing
- * here reads or writes the disk.
+ * The allowance and its use are held (DiskAllowance::readWith()), and so is the
+ * free space (DiskSpace::readWith()), so nothing here reads or writes the disk.
  *
  * Run: php tests/run.php safe --filter=disk_allowance
  *
+ * @version 1.1 - the floor of a site with no allowance
  * @version 1.0
  */
 
@@ -34,6 +36,9 @@ $set = function ($allowance, $used) {
 	DiskAllowance::readWith(function () use ($allowance, $used) { return array($allowance, $used); });
 };
 harness_defer(function () { DiskAllowance::readWith(null); });
+$free = function ($bytes) { DiskSpace::readWith(function ($dir) use ($bytes) { return $bytes; }); };
+harness_defer(function () { DiskSpace::readWith(null); });
+$free(20000 * $MB);
 
 section('A site with no allowance');
 
@@ -74,6 +79,40 @@ section('Not knowing is not full');
 $set(1000 * $MB, null);
 check(DiskAllowance::isFull() === false && DiskAllowance::refusal(5000 * $MB) === '',
 	'an allowance whose use the disk will not say refuses nothing');
+
+section('A site with no allowance puts arriving mail off before its disk is full');
+
+$set(null, null);
+$free(DiskAllowance::FLOOR_BYTES - 1);
+check(DiskAllowance::isFull() === true, 'under the floor: no more mail');
+check(DiskAllowance::state() === null && DiskAllowance::refusal(5000 * $MB) === '', 'and still no figure and no allowance to name');
+$free(DiskAllowance::FLOOR_BYTES);
+check(DiskAllowance::isFull() === false, 'at the floor: mail is taken');
+$free(false);
+check(DiskAllowance::isFull() === false, 'a disk that will not say refuses nothing');
+$free(DiskAllowance::FLOOR_BYTES - 1);
+$set(400 * $MB, 100 * $MB);
+check(DiskAllowance::isFull() === false, 'within an allowance, the allowance is the measure: a small one is never full from its first day');
+if (class_exists('InboundEmailMessage')) {
+	$set(null, null);
+	// The model's own rules are the first thing a save runs: reached, the floor let the
+	// row through, and it stops there, so none is ever written.
+	$save = function (?string $direction): string {
+		$m = new class(NULL) extends InboundEmailMessage {
+			function prepare() { throw new LogicException('let through'); }
+		};
+		if ($direction !== null) { $m->set('iem_direction', $direction); }
+		try { $m->save(); } catch (\Throwable $e) { return ($e instanceof LogicException) ? $e->getMessage() : get_class($e); }
+		return 'saved';
+	};
+	check($save(null) === 'MailboxAtDiskAllowance' && $save('inbound') === 'MailboxAtDiskAllowance',
+		'an arriving message is refused under the floor, as at the allowance: every road that brings one tries again later');
+	$wrote = array($save('draft'), $save('outbound'));
+	check($wrote === array('let through', 'let through'), 'a member\'s own draft and the copy of what they sent are not', implode(', ', $wrote));
+	$set(1000 * $MB, 1000 * $MB);
+	check($save('draft') === 'MailboxAtDiskAllowance', 'at an allowance they are too');
+}
+$free(20000 * $MB);
 
 section('Each way bytes come in is refused at the allowance');
 

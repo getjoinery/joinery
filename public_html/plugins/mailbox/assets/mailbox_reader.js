@@ -1,5 +1,6 @@
 /*
  * Mailbox Reader — vanilla-JS Gmail-style inbox over the scoped AJAX endpoints.
+ * @version 3.34 - who a message is from is read by mail_addresses.js, name and address in boxes of their own
  * @version 3.33 - the attachment preview is the site's one preview window (assets/js/file-preview.js);
  *   Esc in an open <dialog> closes it alone, never the message under it
  * @version 3.32 - an end-to-end draft sent or deleted elsewhere says so too, where its saved files went with it
@@ -55,7 +56,7 @@
  * @version 3.4 - a list read hands its fortress_pending count to MailboxFortress.showPending: the waiting line
  *   shows it, and mail that arrived while the page was open is opened now
  * @version 3.3 - its page settings come from a JSON block the page writes (no inline script); a read before the block exists is not kept
- * No framework. @version 3.3 — a link can name the mailbox to show (CFG.openMailbox, ?mailbox=N); @version 3.2 — an AI run (done.ai_pipeline) redraws the list like a parse does; @version 3.1 — a drain's redraw leaves a list opened past its first page alone; @version 3.0 — one trip to the step-up ceremony per read budget pause (reviewer2 B2); @version 2.99 — a level-10 account reads every mailbox only after confirming a second factor: the rail offers "Every mailbox (confirm it is you)" or the way to add a factor (mail_access_hardening WP3); @version 2.98 — a read budget pause (requires_stepup) sends the page to confirm it is this person and back; a wait is said where the content would be; @version 2.97 — an all-access viewer with no mailboxes is linked to where one is added; @version 2.96 — Download .eml on every message the server can read (a lean record is rebuilt); @version 2.95 — the conversation's label control acts on the conversation's own mailbox (in the all-mailboxes view too); @version 2.94 — a link from another feature can open a conversation (CFG.openMessage, ?open=N); @version 2.93 — the Spam view offers no "Always allow" or "Not spam" for a message its
+ * No framework. @version 3.4 — a large message comes without its text and is asked for alone (text_left_out); @version 3.3 — a link can name the mailbox to show (CFG.openMailbox, ?mailbox=N); @version 3.2 — an AI run (done.ai_pipeline) redraws the list like a parse does; @version 3.1 — a drain's redraw leaves a list opened past its first page alone; @version 3.0 — one trip to the step-up ceremony per read budget pause (reviewer2 B2); @version 2.99 — a level-10 account reads every mailbox only after confirming a second factor: the rail offers "Every mailbox (confirm it is you)" or the way to add a factor (mail_access_hardening WP3); @version 2.98 — a read budget pause (requires_stepup) sends the page to confirm it is this person and back; a wait is said where the content would be; @version 2.97 — an all-access viewer with no mailboxes is linked to where one is added; @version 2.96 — Download .eml on every message the server can read (a lean record is rebuilt); @version 2.95 — the conversation's label control acts on the conversation's own mailbox (in the all-mailboxes view too); @version 2.94 — a link from another feature can open a conversation (CFG.openMessage, ?open=N); @version 2.93 — the Spam view offers no "Always allow" or "Not spam" for a message its
  *   sender's domain disowned (spam_disowned): it explains that the domain says the message is not from them
  * @version 2.92 — the contacts pane lists contacts with a pencil each (and one in its
  * header) to the Contacts page; its add/import form and delete button moved there; a quieter locked note
@@ -1698,13 +1699,13 @@
 	// address, or one below the provider's own domain, is the company writing.
 	function senderName(raw) {
 		if (!raw) return '(unknown)';
-		raw = String(raw).trim();
-		var m = /^\s*"?([^"<]*?)"?\s*<[^>]+>\s*$/.exec(raw);
-		if (m && m[1].trim()) return m[1].trim();
-
-		var addr = raw.replace(/^[^<]*</, '').replace(/>.*$/, '').trim() || raw;
+		var one = MailAddresses.storedSender(raw);
+		if (!one) return unreadable(raw);
+		// A name that reads as an address is no name: the address itself stands there.
+		if (one.name) return /\S[@\uFF20\uFE6B]\S/.test(one.name) ? one.email : one.name;
+		var addr = one.email;
 		var at = addr.lastIndexOf('@');
-		if (at < 1) return addr.replace(/[<>]/g, '').trim() || '(unknown)';
+		if (at < 1) return addr;
 
 		var local = addr.slice(0, at);
 		var host = addr.slice(at + 1);
@@ -1714,25 +1715,43 @@
 		return personal ? (titleCase(local) || local) : titleCase(org);
 	}
 
-	// The open message shows name AND address — the address is what survived DKIM,
-	// and a display name is only ever as trustworthy as the domain behind it. The
-	// stored form quotes the name; render it unquoted.
+	// Stored text that holds no address to show as one. Words without an @ claim
+	// none and stand as they are; anything else would show an address nobody checked.
+	function unreadable(raw) {
+		raw = String(raw || '').trim();
+		return raw.indexOf('@') === -1 ? raw : '(unreadable address)';
+	}
+
 	// The bare address out of a From header, lowercased — what an "allow this
 	// sender" rule matches on, and what the Spam banner names so the user sees the
 	// address rather than only the display name a spoofer chooses freely.
 	function senderAddress(raw) {
-		if (!raw) return '';
-		raw = String(raw).trim();
-		var m = /<([^>]+)>/.exec(raw);
-		var addr = (m ? m[1] : raw).trim();
-		return addr.indexOf('@') > 0 ? addr.toLowerCase() : '';
+		var addr = extractEmail(raw).toLowerCase();
+		return addr.indexOf('@') > 0 ? addr : '';
 	}
 
-	function senderFull(raw) {
-		if (!raw) return '(unknown)';
-		raw = String(raw).trim();
-		var m = /^\s*"([^"]*)"\s*(<[^>]+>)\s*$/.exec(raw);
-		return m ? (m[1].trim() + ' ' + m[2]) : raw;
+	// Name and address as one line of plain text (a tooltip, a quote).
+	function senderLine(raw) {
+		var one = MailAddresses.storedSender(raw);
+		return one ? MailAddresses.senderText(one) : unreadable(raw);
+	}
+
+	// The open message shows name AND address — the address is what survived DKIM,
+	// and a display name is only ever as trustworthy as the domain behind it. Each
+	// stands in a box of its own (bdi), so nothing in a name can turn the address.
+	function senderFull(tag, cls, raw) {
+		var node = el(tag, cls);
+		var one = raw ? MailAddresses.storedSender(raw) : null;
+		if (!one) {
+			node.textContent = raw ? unreadable(raw) : '(unknown)';
+			return node;
+		}
+		if (one.name) {
+			node.appendChild(el('bdi', 'mbx-sender-name', one.name));
+			node.appendChild(document.createTextNode(' '));
+		}
+		node.appendChild(el('bdi', 'mbx-sender-address', one.name ? '<' + one.email + '>' : one.email));
+		return node;
 	}
 
 	function threadRow(t) {
@@ -1812,9 +1831,10 @@
 		var from = el('span', 'mbx-thread-from', sentTo.length
 			? 'To: ' + sentTo.map(senderName).join(', ')
 			: senderName(t.sender || t.senders));
-		// Hover keeps the address reachable without widening the column. Ingest
-		// strips quotes out of names, so the only quotes here are the stored form's.
-		from.title = String(sentTo.length ? 'To: ' + sentTo.join(', ') : (t.senders || '')).replace(/"/g, '');
+		// Hover keeps the address reachable without widening the column. A name
+		// holds no quotes, so the only ones here are the stored form's.
+		from.title = ((sentTo.length ? 'To: ' : '')
+			+ (sentTo.length ? sentTo : splitEntries(t.senders || '')).map(senderLine).join(', ')).replace(/"/g, '');
 		li.appendChild(from);
 
 		// Subject + snippet share one clipped line: "Subject — preview text…".
@@ -2588,7 +2608,7 @@
 
 		var head = el('div', 'mbx-message-head');
 		var left = el('div', 'mbx-message-left');
-		var from = el('div', 'mbx-message-from', senderFull(m.sender));
+		var from = senderFull('div', 'mbx-message-from', m.sender);
 		appendContactIcon(from, m.sender || '', m.alias_id);
 		if (outbound) from.appendChild(el('span', 'mbx-sent-tag', 'Sent'));
 		left.appendChild(from);
@@ -2671,7 +2691,7 @@
 		// An opened Fortress message: the owner's own model can summarize or scan
 		// it now (specs/fortress_mail_device_ai.md § R6). The AI panel's module
 		// builds the bar, or nothing when no model is set up in this browser.
-		if (m.sealed && !m.fortress_placeholder && window.MailboxDeviceAi && window.MailboxDeviceAi.messageActions) {
+		if (m.sealed && !m.fortress_placeholder && !m.text_left_out && window.MailboxDeviceAi && window.MailboxDeviceAi.messageActions) {
 			var aiBar = window.MailboxDeviceAi.messageActions(m);
 			if (aiBar) wrap.appendChild(aiBar);
 		}
@@ -2681,7 +2701,10 @@
 		if (reason) wrap.appendChild(reason);
 
 		var body = el('div', 'mbx-message-body');
-		if (m.body_html) {
+		if (m.text_left_out && !m.fortress_placeholder) {
+			body.appendChild(el('p', null, m.body_plain));
+			if (m.text_left_out.alone) body.appendChild(showAloneButton(m, threadKey, wrap, onReply));
+		} else if (m.body_html) {
 			// Render the sender-authored (untrusted) HTML in a locked-down
 			// iframe: no allow-scripts and no allow-same-origin, so no JS runs
 			// and the frame can't reach the session or the surrounding page.
@@ -2713,6 +2736,43 @@
 		}
 
 		return wrap;
+	}
+
+	// A large message comes without its text, and without an address list that is
+	// long (MailboxService::getThread). This asks for it alone and completes the
+	// same object, so that a reply quotes what is shown and goes to everybody.
+	function loadAlone(m, threadKey) {
+		return apiGet(CFG.threadUrl + '?thread_key=' + encodeURIComponent(threadKey) + '&message_id=' + encodeURIComponent(m.id)
+			+ (state.aliasId != null ? '&alias_id=' + encodeURIComponent(state.aliasId) : '')
+			+ (state.trashView ? '&trash=1' : ''))
+		.then(fortressThread).then(function (data) {
+			var one = (data.messages || [])[0];
+			if (!one) throw new Error('This message could not be shown.');
+			delete m.text_left_out;
+			m.asked_alone = true;
+			return Object.assign(m, one);
+		});
+	}
+
+	function showAloneButton(m, threadKey, wrap, onReply) {
+		var b = el('button', 'btn btn-secondary btn-sm', 'Show this message');
+		b.type = 'button';
+		b.addEventListener('click', function () {
+			b.disabled = true;
+			b.textContent = 'Loading…';
+			loadAlone(m, threadKey).then(function () {
+				if (m.text_left_out) throw new Error('This message could not be shown.');
+				if (wrap.parentNode) wrap.parentNode.replaceChild(messageBlock(m, true, threadKey, onReply), wrap);
+			}).catch(function (err) {
+				if (readBudgetPaused(err)) return;
+				b.disabled = false;
+				b.textContent = 'Show this message';
+				box.appendChild(el('p', null, (err && err.message) || 'This message could not be shown.'));
+			});
+		});
+		var box = el('div');
+		box.appendChild(b);
+		return box;
 	}
 
 	// A row of chips for a message's attachments. Each chip is a container, not
@@ -3897,16 +3957,16 @@
 	// The quote's HTML for a source message as this browser holds it ('' when
 	// it holds no readable body: an end-to-end message not opened here).
 	function quoteHtmlFor(mode, source) {
-		if (!source || source.fortress_placeholder) return '';
+		if (!source || source.fortress_placeholder || source.text_left_out) return '';
 		var body = source.body_html ? cleanQuoteHtml(source.body_html) : plainQuoteHtml(source.body_plain);
 		var esc = function (v) { return plainQuoteHtml(String(v || '').replace(/\s+/g, ' ').trim()); };
 		if (mode === 'forward') {
-			return '<div>---------- Forwarded message ----------<br>From: ' + esc(source.sender)
+			return '<div>---------- Forwarded message ----------<br>From: ' + esc(senderLine(source.sender))
 				+ '<br>Date: ' + esc(quoteDate(source.received_time)) + '<br>Subject: ' + esc(source.subject)
 				+ '<br>To: ' + esc(source.to || source.recipient)
 				+ (source.cc ? '<br>Cc: ' + esc(source.cc) : '') + '</div><br><div>' + body + '</div>';
 		}
-		return '<div>On ' + esc(quoteDate(source.received_time)) + ', ' + esc(source.sender) + ' wrote:</div>'
+		return '<div>On ' + esc(quoteDate(source.received_time)) + ', ' + esc(senderLine(source.sender)) + ' wrote:</div>'
 			+ '<blockquote>' + body + '</blockquote>';
 	}
 
@@ -4999,11 +5059,10 @@
 
 	// ---- compose (reply / reply all / forward) ----
 
-	// Pull the email out of a "Name <email>" display string (or a bare address).
+	// The address a stored "Name <email>" (or a bare address) holds, '' when it holds none to rely on.
 	function extractEmail(s) {
-		if (!s) return '';
-		var m = /<([^>]+)>/.exec(s);
-		return (m ? m[1] : s).trim();
+		var one = s ? MailAddresses.storedSender(s) : null;
+		return one ? one.email : '';
 	}
 
 	// Split a stored address list into its entries. A comma or semicolon
@@ -5043,7 +5102,7 @@
 		var line = el('div', 'mbx-message-meta mbx-address-line', label + ' ');
 		splitEntries(list).forEach(function (entry, i) {
 			if (i > 0) line.appendChild(document.createTextNode(', '));
-			var span = el('span', 'mbx-address', senderFull(entry));
+			var span = senderFull('span', 'mbx-address', entry);
 			span.title = extractEmail(entry);
 			appendContactIcon(span, entry, aliasId);
 			line.appendChild(span);
@@ -5097,7 +5156,14 @@
 		if (toggle) toggle.hidden = show;
 	}
 
-	function openCompose(mode, t, source) {
+	function openCompose(mode, t, source, incomplete) {
+		// A message that came without its text may lack some of the people it
+		// went to: it is asked for alone first.
+		if (source.text_left_out && !source.asked_alone && !incomplete) {
+			var open = function (failed) { if (state.threadKey === t.thread_key) openCompose(mode, t, source, failed); };
+			loadAlone(source, t.thread_key).then(function () { open(false); }, function () { open(true); });
+			return;
+		}
 		saveOnLeaving();   // a compose already open gives its place
 		var titles = { reply: 'Reply', reply_all: 'Reply All', forward: 'Forward' };
 		$('#mbx-compose-title').textContent = titles[mode] || 'Reply';
@@ -5188,6 +5254,9 @@
 		$('#mbx-thread').appendChild(compose);   // under the conversation it answers
 		compose.hidden = false;
 		compose.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+		if (incomplete) {
+			showComposeError('The message you answer could not be loaded whole: its text is not quoted, and some of its recipients may be missing here.');
+		}
 		document.getElementById('mbx_to').focus();
 	}
 

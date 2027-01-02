@@ -10,11 +10,14 @@
  * the gate (plugins/mailbox/tests/mime_parser_gate.sh).
  *
  *   MailboxMime.parse(bytes)  bytes: a Uint8Array holding the whole message.
- *     Returns {headers, from, to, cc, subject, date, messageId, inReplyTo,
- *     references, textPlain, textHtml, attachments: [{filename, contentType,
+ *     Returns {headers, from, sender, fromAddress, fromName, to, cc, subject,
+ *     date, messageId, inReplyTo, references, textPlain, textHtml, attachments: [{filename, contentType,
  *     contentId, mimePart, inline, bytes}]}. It never throws: a part that
  *     cannot be read becomes an opaque attachment or is dropped, and input that
  *     is not bytes at all yields the same shape with every field empty.
+ *     from is the line as sent, decoded; who the message is from is sender (the
+ *     text iem_sender holds), fromAddress and fromName, read by mail_addresses.js,
+ *     which is loaded before this file.
  *
  *   MailboxMime.headerValue(parsed, name)  the first top-level header called
  *     `name` (any case), unfolded and with its RFC 2047 words decoded, or ''.
@@ -37,6 +40,7 @@
  *     as a text/plain body, so a broken message still shows its words.
  *   - Body text keeps the message's own line endings.
  *
+ * @version 1.3 - sender, fromAddress, fromName: the one address the From line names
  * @version 1.2 - replyTo: the Reply-To header, decoded
  * @version 1.1 - a part is inline only when the HTML body shows it by cid: (inlineIds/isInline,
  *   the rule InlineParts.php applies on the server), whatever its disposition says (B5)
@@ -365,6 +369,12 @@
 		return null;
 	}
 
+	/** The From header as one line. Two that differ are two senders, so they name none. */
+	function fromLine(fields) {
+		return fields.filter(function (f) { return f.name === 'from'; }).map(function (f) { return f.value.trim(); })
+			.filter(function (v, i, all) { return v !== '' && all.indexOf(v) === i; }).join(', ');
+	}
+
 	/** Splits on a delimiter outside quoted strings. */
 	function splitOutsideQuotes(s, delim) {
 		var parts = [], cur = '', inQ = false;
@@ -608,7 +618,7 @@
 
 	function emptyResult() {
 		return {
-			headers: '', from: '', to: '', cc: '', replyTo: '', subject: '', date: '', messageId: '',
+			headers: '', from: '', sender: '', fromAddress: '', fromName: '', to: '', cc: '', replyTo: '', subject: '', date: '', messageId: '',
 			inReplyTo: '', references: '', textPlain: '', textHtml: '', attachments: []
 		};
 	}
@@ -641,7 +651,13 @@
 			var fields = parseHeaderFields(result.headers);
 			var dec = function (n) { var v = firstField(fields, n); return v === null ? '' : decodeWords(v).trim(); };
 			var raw = function (n) { var v = firstField(fields, n); return v === null ? '' : v; };
-			result.from = dec('from');
+			var from = fromLine(fields);
+			result.from = decodeWords(from).trim();
+			if (from !== '') {
+				var one = root.MailAddresses.oneSender(from, decodeWords);
+				result.sender = root.MailAddresses.senderText(one);
+				if (one) { result.fromAddress = one.email; result.fromName = one.name; }
+			}
 			result.to = dec('to');
 			result.cc = dec('cc');
 			result.replyTo = dec('reply-to');

@@ -58,6 +58,9 @@ case "\$1" in
     -h)  sed -n "s/^\$2 = //p" "\$D/main.cf" ;;
     -X)  grep -v "^\$2 = " "\$D/main.cf" > "\$D/main.cf.new"; mv "\$D/main.cf.new" "\$D/main.cf" ;;
     -e)  k="\${2%% = *}"; grep -v "^\$k = " "\$D/main.cf" > "\$D/main.cf.new"; mv "\$D/main.cf.new" "\$D/main.cf"; echo "\$2" >> "\$D/main.cf" ;;
+    -n)  # a service's own setting is a known name only while the service is in master.cf
+         case "\$2" in joinery_*) grep -q '^joinery ' "\$D/master" || exit 0 ;; esac
+         grep "^\$2 = " "\$D/main.cf" ;;
     -M)  grep "^\${2%/*} " "\$D/master" ;;
     -MX) grep -v "^\${2%/*} " "\$D/master" > "\$D/master.new"; mv "\$D/master.new" "\$D/master" ;;
 esac
@@ -154,7 +157,7 @@ site() {   # $1 = deployment_environment or empty
     : > "$FS/usr/local/sbin/joinery-mail-listener"; : > "$FS/usr/local/sbin/joinery-dkim-remove"; : > "$FS/usr/local/sbin/joinery-dkim-add"; : > "$FS/etc/sudoers.d/joinery-relay"; : > "$FS/etc/sudoers.d/joinery-dkim-add"
     # The machine's Postfix and PostgreSQL as the installer left them.
     : > "$D/log"; rm -f "$D/pgdown" "$D/postconf_fail" "$D/pgpass"; touch "$D/postfix_running" "$D/table" "$D/peer"
-    printf 'virtual_mailbox_domains = proxy:pgsql:/etc/postfix/joinery-domains.cf\nvirtual_transport = joinery\nsmtpd_recipient_restrictions = permit_mynetworks, reject_unauth_destination, reject_rbl_client zen.spamhaus.org=127.0.0.[2..11], check_recipient_access proxy:pgsql:/etc/postfix/joinery-recipient-access.cf, permit\nproxy_read_maps = $local_recipient_maps $mydestination proxy:pgsql:/etc/postfix/joinery-recipient-access.cf\nmyhostname = mail.gee.example\n' > "$D/main.cf"
+    printf 'virtual_mailbox_domains = proxy:pgsql:/etc/postfix/joinery-domains.cf\nvirtual_transport = joinery\njoinery_destination_recipient_limit = 1\nsmtpd_recipient_restrictions = permit_mynetworks, reject_unauth_destination, reject_rbl_client zen.spamhaus.org=127.0.0.[2..11], check_recipient_access proxy:pgsql:/etc/postfix/joinery-recipient-access.cf, reject\nproxy_read_maps = $local_recipient_maps $mydestination proxy:pgsql:/etc/postfix/joinery-recipient-access.cf\nmyhostname = mail.gee.example\n' > "$D/main.cf"
     printf 'joinery unix - n n - 5 pipe flags=DRh user=www-data argv=/usr/bin/php handler\nsmtp inet n - y - - smtpd\n' > "$D/master"
     printf 'gee\ntest_gee\npostgres\n' > "$D/databases"
     printf 'iemap_gee\niemap_other\niemap_elsewhere\n' > "$D/roles"
@@ -182,9 +185,10 @@ chk "the site's domains are read as the site's own user, and that user does noth
 chk "the two maps are gone" "$(there /etc/postfix/joinery-domains.cf)|$(there /etc/postfix/joinery-recipient-access.cf)" "no|no"
 chk "virtual_mailbox_domains and virtual_transport are unset" "$(grep -c '^virtual_' "$D/main.cf")" "0"
 chk "the recipient lookup left smtpd_recipient_restrictions, the RBL checks beside it stay" \
-    "$(sed -n 's/^smtpd_recipient_restrictions = //p' "$D/main.cf")" "permit_mynetworks, reject_unauth_destination, reject_rbl_client zen.spamhaus.org=127.0.0.[2..11], permit"
+    "$(sed -n 's/^smtpd_recipient_restrictions = //p' "$D/main.cf")" "permit_mynetworks, reject_unauth_destination, reject_rbl_client zen.spamhaus.org=127.0.0.[2..11], reject"
 chk "and proxy_read_maps" "$(sed -n 's/^proxy_read_maps = //p' "$D/main.cf")" '$local_recipient_maps $mydestination'
 chk "the joinery pipe service left master.cf, the others stay" "$(grep -c '^joinery ' "$D/master")|$(grep -c '^smtp ' "$D/master")" "0|1"
+chk "and its recipient limit left main.cf" "$(grep -c '^joinery_' "$D/main.cf")" "0"
 chk "the machine's own hostname setting is untouched" "$(sed -n 's/^myhostname = //p' "$D/main.cf")" "mail.gee.example"
 chk "a running Postfix is reloaded, once" "$(logged '^postfix reload')" "1"
 chk "the site's domain's DKIM key goes, another domain's stays" "$(there /etc/rspamd/dkim/gee.example)|$(there /etc/rspamd/dkim/other.example/mail.private)" "no|yes"

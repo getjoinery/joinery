@@ -35,6 +35,7 @@
  * sealed to their vault (MailboxContactIndexKey) and opened in-window like any row DEK, so
  * a vault rotation moves its wrapping and every hash survives.
  *
+ * @version 2.10 - an address is read as a stored sender is (MailAddressList::storedSender)
  * @version 2.9 - an import gives a contact the user already has the name it lacks, and never changes one it has
  * @version 2.8 - export: toVcard() and toGoogleCsv(), which import() reads back as written. The CSV is read
  *   as whole records (a quoted line break no longer splits a row) and takes First/Last Name; the vCard is
@@ -165,26 +166,18 @@ class MailboxContacts {
 	/**
 	 * Normalize a raw "Name <email>" / bare-address token to [address, name] with a
 	 * lowercased, trimmed, validated address — or null when there is no valid email.
+	 * Read as a stored sender is (MailAddressList::storedSender), which is what most
+	 * callers hand in.
 	 *
 	 * @return array{0:string,1:string}|null
 	 */
 	public static function parseAddress(string $raw): ?array {
-		$raw = trim($raw);
-		if ($raw === '') {
-			return null;
-		}
-		$name = '';
-		if (preg_match('/^\s*"?([^"<]*?)"?\s*<([^>]+)>\s*$/', $raw, $m)) {
-			$name = trim($m[1]);
-			$addr = trim($m[2]);
-		} else {
-			$addr = $raw;
-		}
-		$addr = strtolower(trim($addr));
+		$one = MailAddressList::storedSender($raw);
+		$addr = strtolower($one['email'] ?? '');
 		if (!filter_var($addr, FILTER_VALIDATE_EMAIL)) {
 			return null;
 		}
-		return array($addr, $name);
+		return array($addr, $one['name']);
 	}
 
 	// ── write ────────────────────────────────────────────────────────────────

@@ -34,6 +34,8 @@ public enum MailMime {
 
     public struct Parsed: Equatable {
         public var headers = "", from = "", to = "", cc = "", subject = "", date = ""
+        /// Who it is from: the text iem_sender holds, the one address, its name. `from` is the line as sent, decoded.
+        public var sender = "", fromAddress = "", fromName = ""
         public var messageID = "", inReplyTo = "", references = ""
         public var textPlain = "", textHTML = ""
         public var attachments: [Attachment] = []
@@ -335,6 +337,16 @@ public enum MailMime {
         return fields.first { $0.name == n }.map { jsTrim($0.value) }
     }
 
+    /// The From header as one line. Two that differ are two senders, so they name none.
+    static func fromLine(_ fields: [Field]) -> String {
+        var lines: [String] = []
+        for f in fields where f.name == "from" {
+            let v = jsTrim(f.value)
+            if !v.isEmpty && !lines.contains(v) { lines.append(v) }
+        }
+        return lines.joined(separator: ", ")
+    }
+
     /// JavaScript's String.prototype.trim (Unicode white space and line terminators).
     static func jsTrim(_ s: String) -> String {
         let ws: (Unicode.Scalar) -> Bool = { ($0.properties.isWhitespace && $0 != "\u{85}") || $0 == "\u{FEFF}" }
@@ -556,7 +568,14 @@ public enum MailMime {
         let fields = parseHeaderFields(result.headers)
         func dec(_ n: String) -> String { firstField(fields, n).map { jsTrim(decodeWords($0)) } ?? "" }
         func raw(_ n: String) -> String { firstField(fields, n) ?? "" }
-        result.from = dec("from")
+        let from = fromLine(fields)
+        result.from = jsTrim(decodeWords(from))
+        if !from.isEmpty {
+            let one = MailSender.oneSender(from, decode: decodeWords)
+            result.sender = MailSender.senderText(one)
+            result.fromAddress = one?.email ?? ""
+            result.fromName = one?.name ?? ""
+        }
         result.to = dec("to")
         result.cc = dec("cc")
         result.subject = dec("subject")

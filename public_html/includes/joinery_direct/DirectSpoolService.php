@@ -23,6 +23,7 @@
  * was considered and rejected: it could lose a legitimate contact's sealed mail,
  * where a request-level refusal loses nothing.
  *
+ * @version 1.4 - a part is kept once, whatever is sent again (storePart()); the list of parts counts toward the caps
  * @version 1.3.2 - gateFor() runs the gate as its own hot-turn unit: reading a sealed contact
  *   book no longer leaves the ingest after it hot (a long attachment name was refused)
  * @version 1.3.1 - comment wording: the sealed tier is Private; relay-fronted is a topology
@@ -81,6 +82,11 @@ class DirectSpoolService {
 		return null;
 	}
 
+	/** What a delivery counts toward the caps: its parts, and the list of them, which is kept as well. */
+	public static function charge(int $part_bytes, string $manifest): int {
+		return max(0, $part_bytes) + strlen($manifest);
+	}
+
 	/**
 	 * Open the staging row for an accepted delivery. Its declared byte weight is
 	 * charged from this moment, not at commit — an in-flight transfer is real
@@ -101,7 +107,7 @@ class DirectSpoolService {
 		$row->set('jdp_recipient_domain_id', ($resolved['domain_id'] ?? 0) > 0 ? (int)$resolved['domain_id'] : null);
 		$row->set('jdp_manifest', (string)$session->get('jds_manifest'));
 		$row->set('jdp_key_generation', intval($session->get('jds_key_generation')));
-		$row->set('jdp_bytes', intval($session->get('jds_total_bytes')));
+		$row->set('jdp_bytes', self::charge(intval($session->get('jds_total_bytes')), (string)$session->get('jds_manifest')));
 		$row->set('jdp_state', DirectSpool::STATE_STAGING);
 
 		// Charge and verify as ONE critical section. capRefusal at preflight is a
@@ -185,13 +191,36 @@ class DirectSpoolService {
 			? $resolved['vault_public_key'] : null;
 	}
 
-	/** Persist one delivered part against its staging row. */
+	/**
+	 * Persist one delivered part against its staging row. A part is kept once: the
+	 * same bytes sent again (a sender that missed the answer) store nothing, other
+	 * bytes under the same number throw. One transfer of a part at a time, so two
+	 * at the same moment cannot both find it missing.
+	 */
 	public static function storePart(DirectSession $session, int $index, array $manifest_entry, string $bytes): void {
 		$spool = self::spoolFor($session);
 		if ($spool === null) {
 			throw new RuntimeException('No staging row for nonce ' . $session->get('jds_nonce'));
 		}
+		$db = DbConnector::get_instance()->get_db_link();
+		$lock = 'joinery_direct_part:' . intval($spool->key) . ':' . $index;
+		$db->prepare('SELECT pg_advisory_lock(hashtext(?))')->execute(array($lock));
+		try {
+			$kept = (new MultiDirectSpoolPart(array('spool_id' => intval($spool->key), 'sequence' => $index)))->first();
+			if ($kept === null) {
+				self::storeNewPart($spool, $index, $manifest_entry, $bytes);
+			} elseif (!hash_equals((string)$kept->get('jda_hash'), DirectProtocol::hashBytes($bytes))) {
+				throw new RuntimeException('Part ' . $index . ' came twice with different bytes');
+			} elseif (!$kept->get('jda_fil_file_id') && $kept->get('jda_content') === null) {
+				// Its row was written and the process ended before the bytes were.
+				self::writeBytes(intval($kept->key), $bytes, intval($spool->get('jdp_usr_user_id')));
+			}
+		} finally {
+			$db->prepare('SELECT pg_advisory_unlock(hashtext(?))')->execute(array($lock));
+		}
+	}
 
+	private static function storeNewPart(DirectSpool $spool, int $index, array $manifest_entry, string $bytes): void {
 		$part = new DirectSpoolPart(NULL);
 		$part->set('jda_jdp_direct_spool_id', intval($spool->key));
 		$part->set('jda_sequence', $index);
@@ -526,5 +555,10 @@ class DirectSpoolService {
 		);
 		$stmt = $db->prepare('UPDATE jda_direct_spool_parts SET jda_fil_file_id = ? WHERE jda_direct_spool_part_id = ?');
 		$stmt->execute(array(intval($file->key), $part_id));
+		if ($stmt->rowCount() === 0) {
+			// The delivery was thrown away meanwhile: no file stays without its row.
+			$file->permanent_delete();
+			throw new RuntimeException('Part row ' . $part_id . ' is gone');
+		}
 	}
 }

@@ -5,6 +5,9 @@
 	"parsed": {
 		"headers": "From: =?UTF-8?B?SsO8cmdlbiBNw7xsbGVy?= <juergen@example.de>\r\nTo: \"=?iso-8859-1?q?Andr=E9?=\" <andre@example.fr>\r\nSubject: =?UTF-8?B?w4dh?= =?ISO-8859-1?Q?_va_tr=E8s?=\r\n  =?ISO-8859-1?Q?_bien?= et =?utf-8?q?fin_=E2=82=AC?=\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=utf-8\r\n",
 		"from": "Jürgen Müller <juergen@example.de>",
+		"sender": "\"Jürgen Müller\" <juergen@example.de>",
+		"from_address": "juergen@example.de",
+		"from_name": "Jürgen Müller",
 		"to": "\"André\" <andre@example.fr>",
 		"cc": "",
 		"subject": "Ça va très bien et fin €",
@@ -27,7 +30,7 @@
 	},
 	"store": {
 		"fields": {
-			"iem_sender": "Jürgen Müller <juergen@example.de>",
+			"iem_sender": "\"Jürgen Müller\" <juergen@example.de>",
 			"iem_subject": "Ça va très bien et fin €",
 			"iem_body_plain": "Body.\r\n",
 			"iem_body_html": "",

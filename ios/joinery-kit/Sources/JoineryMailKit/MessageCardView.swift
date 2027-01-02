@@ -62,6 +62,13 @@ struct MessageCardView: View {
                         .foregroundStyle(.secondary)
                 }
                 if isExpanded {
+                    // The address under the name: a name is only text the sender chose.
+                    if !message.isOutbound {
+                        let address = MailDisplay.address(message.sender)
+                        Text("from \(address.isEmpty ? MailSender.plainWords(message.sender) : address)")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
                     Text("to \(MailDisplay.address(message.recipient))")
                         .font(.caption)
                         .foregroundStyle(.secondary)

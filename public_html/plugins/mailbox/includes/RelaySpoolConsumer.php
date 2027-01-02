@@ -39,6 +39,8 @@
  * pinned to the relay's identity, and the relay scopes every path to this
  * tenant's own spool: ids only, no paths, no root.
  *
+ * @version 2.2 - a Direct delivery whose recipient has no room left here waits on the relay (HELD_ROOM). One that
+ *                waits is fetched once; then its .meta is asked (stillWaits())
  * @version 2.1 - a run on the command line takes at most RUN_MEMORY; an error's first line is cut at a line's end only
  * @version 2.0 - a message that ends the program, or fails for a day, steps aside and is kept on this server; each
  *   entry is written down before it is fetched and confirmed in small groups; Joinery Direct comes last, and one
@@ -702,6 +704,11 @@ class RelaySpoolConsumer {
 		// a visible .direct is complete — a missing sidecar means it was deleted
 		// afterwards (an older joinery-ack removed only .seal + .meta), and the
 		// nonce dedup inside DirectRelayIngest::store makes re-processing safe.
+		if (!is_file($data_path)) {
+			// fetch() asked its .meta, and what it waits for has not come.
+			$meta = (array)json_decode((string)file_get_contents($meta_path), true);
+			return $this->directWaits(array('sender' => $meta['envelope_sender'] ?? '') + $meta, $spool_id);
+		}
 		$container = json_decode((string)file_get_contents($data_path), true);
 		if (!is_array($container) || empty($container['recipient'])) {
 			error_log('RelaySpoolConsumer: malformed .direct container ' . $spool_id . ' — dropping');
@@ -726,6 +733,9 @@ class RelaySpoolConsumer {
 	private function directWaits(array $container, string $spool_id): string {
 		$sender = strtolower(trim((string)($container['sender'] ?? '')));
 		$recipient = strtolower(trim((string)$container['recipient']));
+		if (DirectRelayIngest::heldFor() === DirectRelayIngest::HELD_ROOM) {
+			return $this->holdOrAgeOut($container, $spool_id, 'Too many Joinery Direct messages wait here already: for ' . $recipient . ', for the whole domain, or from the same sender. This one is taken in once those are read.');
+		}
 		if (DirectRelayIngest::heldFor() !== DirectRelayIngest::HELD_KEY) {
 			return $this->holdOrAgeOut($container, $spool_id, DirectRelayIngest::heldFor() === DirectRelayIngest::HELD_KIND
 				? 'This kind of Joinery Direct delivery is not served here: ' . (string)($container['kind'] ?? '')
@@ -1268,6 +1278,10 @@ class RelaySpoolConsumer {
 		$this->fetching = $row;
 		$there = true;
 		try {
+			if ($kind === 'direct' && !$new && $this->stillWaits($client, $row, $size, $stage . '/' . $id . '.meta')) {
+				$this->fetching = null;
+				return true;
+			}
 			$got = $client->spoolFetch($id, $kind, $stage . '/' . $id . '.' . $kind);
 			if ($size !== null && $got !== $size) {
 				throw new RelayClientException(RelayClient::FAIL_LOCAL, $got . ' of its ' . $size . ' bytes are in ' . $stage);
@@ -1292,6 +1306,28 @@ class RelaySpoolConsumer {
 		}
 		$this->fetching = null;
 		return $there;
+	}
+
+	/**
+	 * Does a Direct delivery that waited at its last try still wait? Its .meta is
+	 * asked, and the delivery itself is then not fetched (ingestDirect() goes by
+	 * the .meta). One that ended the program so often that it is taken home as it
+	 * is, is fetched.
+	 */
+	private function stillWaits(RelayClient $client, RelayWaiting $row, ?int $size, string $meta_path): bool {
+		if ($row->get('mrw_why') !== RelayWaiting::WHY_NAME || intval($row->get('mrw_deaths')) >= self::MAX_DEATHS) {
+			return false;
+		}
+		try {
+			$client->spoolFetch((string)$row->get('mrw_spool_id'), 'meta', $meta_path);
+		} catch (RelayClientException $e) {
+			if ($e->http_status !== 404) {
+				throw $e;
+			}
+			return false; // an older relay deleted it: the delivery says everything itself
+		}
+		$meta = json_decode((string)file_get_contents($meta_path), true);
+		return is_array($meta) && DirectRelayIngest::stillWaits($meta, (int)$size);
 	}
 
 	/**

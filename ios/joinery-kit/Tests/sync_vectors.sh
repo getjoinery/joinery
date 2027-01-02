@@ -20,6 +20,7 @@ pairs=(
   "$PH/plugins/mailbox/tests/fixtures/device_hits_vector.json|$MAIL/device_hits_vector.json"
   "$PH/plugins/mailbox/tests/fixtures/device_ai_vectors.json|$MAIL/device_ai_vectors.json"
   "$PH/plugins/mailbox/tests/fixtures/filter_match_cases.json|$MAIL/filter_match_cases.json"
+  "$PH/plugins/mailbox/tests/fixtures/one_sender_cases.json|$MAIL/one_sender_cases.json"
 )
 mkdir -p "$MAIL/fortress_api"
 for f in "$PH"/plugins/mailbox/tests/fixtures/fortress_api/*.json; do

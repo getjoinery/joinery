@@ -394,6 +394,14 @@ applies the **fixed** base configuration, idempotently:
   `mydestination`, and `smtpd_recipient_restrictions`: the Spamhaus block
   lists, then the recipient lookup (see **Unknown recipients are refused
   during the SMTP conversation** below);
+- `queue_minfree` at 512 MB: while the disk that holds Postfix's queue has less
+  free, a connecting server is answered `452` and tries again later. A site whose
+  `smtp_host` is its own Postfix cannot send then either; what is handed to
+  `sendmail`, or to an outside provider, still goes. The router puts arriving mail
+  off in the same way while the disk of the site's `uploads` folder has under
+  512 MB free (`DiskAllowance::isFull()`);
+- `mailbox_size_limit` at 50 MB, for one system account's own file under
+  `/var/mail`;
 - `virtual_mailbox_domains` wired to a PostgreSQL map (see below) so Postfix
   reads the live inbound-domain list straight from the database;
 - rspamd, the one program that checks mail — a milter on `localhost:11332`
@@ -491,6 +499,16 @@ anyone else are discarded, and the trusted name differs by path:
   deployment's own `mailbox_mail_hostname` is **not** trusted on a pulled
   message; nothing on the relay strips lines carrying it.
 
+**What a result line is worth.** The line also repeats words the sender chose: the
+envelope address and the greeting name of the sending server. So a pass counts only
+on a line written the way a verifier writes one (no stray quote or backslash, SPF and
+DMARC answered once each); on any other line only a `fail` is taken. And a DMARC `pass`
+vouches for the domain it names (`header.from=`), not for the message: when the `From`
+line shows an address outside that domain, or names no single sender, `iem_dmarc_result`
+is `none` (`InboundEmailRouter::forShownSender()`). A webhook provider names no domain,
+and its pass stands while the line names one sender. Mail the relay sealed to a Private
+mailbox shows its `From` line only when it is opened; the verdict is settled then.
+
 **The `unverified` state is normal, not a failure.** When neither a provider
 verdict nor a trusted `Authentication-Results` header is present — rspamd
 stopped or not installed, or mail that arrived some other way — the verdicts read
@@ -508,7 +526,7 @@ plain-language state every display surface shares:
 
 | `state` | Headline | When |
 |---|---|---|
-| `verified` | Sender verified | DMARC `pass`, or no DMARC verdict with SPF and DKIM both `pass` |
+| `verified` | Sender verified | DMARC `pass`; where the service that took the mail in reports no DMARC (Mailgun, SendGrid), SPF and DKIM both `pass` |
 | `failed` | Sender could NOT be verified | DMARC `fail`, or no DMARC verdict with SPF and DKIM both `fail` |
 | `partial` | Sender partly verified | a trusted source, mixed results |
 | `unchecked` | Sender not checked | no trusted source — with the reason: imported from an archive, collected over IMAP, or simply never received here |
@@ -611,7 +629,8 @@ a report and drops anything else, as the router does.
 
 `install_email.sh` writes a second map, `/etc/postfix/joinery-recipient-access.cf`,
 and ends `smtpd_recipient_restrictions` with
-`check_recipient_access proxy:pgsql:/etc/postfix/joinery-recipient-access.cf`.
+`check_recipient_access proxy:pgsql:/etc/postfix/joinery-recipient-access.cf, reject`:
+this server takes mail for the addresses the lookup names, and for no other.
 Every smtpd process asks it, so it is always read through proxymap, which
 shares a few connections between them. It reads the rows
 `InboundEmailRouter::processEmail()` reads and answers as the router would decide:
@@ -625,7 +644,8 @@ shares a few connections between them. It reads the rows
 | `postmaster` (every mail domain must accept it; the DMARC `rua` we prescribe points at it) | accepted |
 | anything else on a domain with `ied_reject_unmatched` on | refused, `550 5.1.1` |
 | anything but an SRS bounce on a forwarding subdomain | refused, `550 5.1.1` |
-| anything else | no answer: the router decides (a domain that discards unmatched mail) |
+| anything else on one of our domains (it discards unmatched mail) | accepted, and the router discards it |
+| an address on no domain of ours | no answer, so it is refused (`reject` comes next) |
 
 A connected Gmail/Outlook feed's anchor domain (`gmail.com`, `ied_is_imap_source`)
 is in neither map: this box does not receive that domain's mail, so Postfix
@@ -701,7 +721,7 @@ smtpd_recipient_restrictions =
     reject_rhsbl_helo dbl.spamhaus.org=127.0.1.[2..99],
     reject_rhsbl_sender dbl.spamhaus.org=127.0.1.[2..99],
     check_recipient_access proxy:pgsql:/etc/postfix/joinery-recipient-access.cf,
-    permit
+    reject
 ```
 
 Spamhaus is the only list rejected on. Zen and DBL are built for it — low
@@ -3051,7 +3071,8 @@ mailbox the recipe covers):
 **The browser's half.** `assets/js/email-digest.js` ports
 `EmailSecurityDigest` and `EmailAttachmentDigest` (headers from the opened
 `iem_raw_headers`, `AUTHENTICATION` from the clear results, `URLS FOUND`,
-`BODY` capped at 4096, `ATTACHMENTS` from the manifest's metadata);
+`BODY` and every other part at the same greatest lengths, `ATTACHMENTS` from the
+manifest's metadata);
 `device_ai_digest_parity_test.php` requires byte-equal output against
 `EmailSecurityDigest::buildFromColumns()` and
 `EmailAttachmentDigest::buildFromManifest()`. `assets/js/verdict-check.js`
@@ -3515,7 +3536,7 @@ For each accepted message it:
   one. Where that one asks for a forward itself, its stored mail still flows and
   the rest is answered `450` at RCPT, so it waits at the sender.
 - **Sends nothing.** Every merge drops outbound port 25 at the firewall and sets
-  Postfix's `default_transport` to an error, which also turns any bounce Postfix
+  Postfix's `default_transport` and `relay_transport` to an error, which also turns any bounce Postfix
   would generate into a double bounce for the local postmaster
   (`relay_outbound.go`).
 - Stores SRS bounces: a delivery-failure notice returning to `SRS0=…@forwardingdomain`
@@ -3542,10 +3563,16 @@ unit — never a resident daemon) is **where the domain-claim boundary is mechan
 enforced**: every domain a fragment names must sit inside that tenant's
 root-owned allowlist (`/opt/joinery-relay/tenants/<slug>/allowed_domains` — `*`
 on a self-hosted fleet of one, the explicit TXT-verified list on a fleet
-shard), and must not be claimed by another tenant on the relay. A fragment
-violating either is rejected whole — nothing from it is installed, and the
+shard), and must not be claimed by another tenant on the relay. Every name in it
+must be a plain one: a domain, or an address whose local part has the letters an
+alias may have (`InboundEmailAlias::prepare()`), for each becomes a line of a table
+all tenants of the relay share. Names are checked in the form they are written in,
+lower case. A fragment
+violating any of this is rejected whole — nothing from it is installed, and the
 tenant's **last accepted** fragment keeps serving so a bad push never erases
-working routing. From the validated fragments the merge derives all the Postfix
+working routing (an accepted one that holds a name of another form serves without
+that name). A domain stands for itself: a name below it is the relay's only when it
+is listed too (`parent_domain_matches_subdomains` is empty). From the validated fragments the merge derives all the Postfix
 artifacts — `relay_domains`, `check_recipient_access` (preserving
 `reject_unmatched`: listed aliases, and `postmaster@` on every refusing domain,
 match before a domain REJECT, so no backscatter), `transport_maps`, the SRS-bounce accept `regexp` map — plus the
@@ -3605,7 +3632,7 @@ Stored entries are confirmed in groups of 50, or every 10 seconds.
 | Why an entry is not stored | What happens to it |
 |---|---|
 | **This site**: the volume cap, a full disk or allowance, a protected mailbox with no key, the database away | Stays on the relay, asked for again within ten minutes, without an end |
-| **The name**: the domain is disabled or unknown, the owner does not resolve; for Direct also a kind this site does not serve | Stays on the relay for `mailbox_relay_orphan_grace_days`, then ends with a line in the mail log |
+| **The name**: the domain is disabled or unknown, the owner does not resolve; for Direct also a kind this site does not serve, and an address whose waiting deliveries have reached a spool cap | Stays on the relay for `mailbox_relay_orphan_grace_days`, then ends with a line in the mail log |
 | **A Direct sender's key is not in its DNS** | Stays for three days from when it was first seen here; then it ends with a line in the mail log, if the sender's DNS answers and still has no such key. When that DNS does not answer, it ends as in the row above |
 | **The message itself**: it cannot be opened, or storing it fails | Tried again after 2 minutes, 4, 8, up to an hour. After a day and six tries it is set aside, if other relay mail was stored meanwhile; otherwise the fault may be this site's, and it is set aside after three days |
 | **The program ended on it**, in the timed pull (work on one entry is limited to 120 seconds of the program's own time) | Tried again the same way; after three times it is set aside without being opened again. A page that ended on it (*Refresh*) is no strike: the timed pull reads it next |
@@ -4532,6 +4559,16 @@ Threading is by `iem_thread_key`, computed at store time by
 own Message-ID → null; a null key is a singleton, keyed client-side as `m:<id>`).
 Subject-based grouping for header-less mail is a deliberate non-goal.
 
+**What a page costs does not grow with the size of the mails on it.** The size of a body is
+asked before the body is read. For a preview the list reads a body whole only up to 512 KB; of a
+larger readable one it reads the first letters, and a larger sealed one shows `Large message`. An
+opened conversation carries bodies and address lists from the newest message back, 12 MB in all
+(`MailboxService::textsLeftOut()`). A message that did not fit says so where its text would be and
+carries `text_left_out` (`size_bytes`, `alone`); with `alone` true the reader offers **Show this
+message**, which asks for it by `message_id`. Of such a message a list of addresses over 4 KB stays
+behind too, so a reply asks for the message first. One over 8 MB is not shown. Nothing that is
+stored is cut.
+
 The row's **preview** is the plain body when there is one, and otherwise the
 reading text of the HTML via `MailboxHtmlSanitizer::toReadableText()`. That is a
 DOM walk, not a `strip_tags()`: received bulk mail carries its stylesheet inside
@@ -4573,22 +4610,46 @@ granted access to it.
 
 ### Sender names
 
-`iem_sender` holds the `From` display name beside the address, in the form
-`"Name" <addr>`. `InboundEmailRouter::senderDisplayString()` builds it for the
-Postfix and webhook paths (both the immediate store and the deferred parse a
-sealed mailbox uses); the IMAP and archive paths get the same shape from Horde's
-envelope. Encoded words are decoded, a name identical to the address is dropped,
-and the name — attacker-chosen text arriving over SMTP — is stripped of quotes,
-angle brackets and CR/LF before being quoted. When the column limit bites, the
-**name** is what gets cut: an address short of bytes is an unreplyable sender.
+`iem_sender` holds who a message is from, as `"Name" <addr>` or the bare address.
+One rule reads it on every road a message comes in by, `MailAddressList::oneSender()`:
+a `From` line names exactly one address, or it names none.
 
-The `From` addr-spec is the **last** angle-addr in the header, not the first. A
-display name may legally be a quoted string containing angle brackets, so
-`From: "Support <billing@paypal.com>" <thief@evil.example>` is a valid header
-whose real address is `thief@evil.example`. Reading the first one would let a
-sender choose the address used for `iem_sender`, the reply address, the contact
-lookup, filter matching and the SRS envelope, while the authentication results
-still described the domain that actually sent the message.
+- Quoted text and comments are blanked first, and the address is what is left: one
+  `<...>`, or one bare address. `From: "Support <billing@paypal.com>"
+  <thief@evil.example>` is from `thief@evil.example`; so is the same line with the
+  false address in a comment behind the real one, or in an encoded word. Decoding
+  comes last.
+- Two addresses, two `From` lines that differ, a quote or comment that never ends, or
+  a space, hidden mark or sign that draws nothing inside the address: the line names no
+  single sender. `iem_sender` is then `(unreadable sender)`, the message itself is kept
+  as it came (Show original), and the address is empty for everything that would use it:
+  reply, contact lookup, sender record, a forward's `Reply-To`. A forward carries the
+  line on as `X-Original-From`. A mail rule that files or removes mail looks at the line
+  as it came as well; one that lets mail through does not.
+- An address may have its front in quotes (`"ab..c"@x.example`), as long as nothing in
+  the quotes could be taken for more than that.
+- `senderText()` writes the stored text. The name is a stranger's: quotes, angle
+  brackets, backslashes, control characters and the marks that turn or hide text
+  (U+202E and its kind) are taken out of it, and a name that is the address is
+  dropped. At 496 bytes it is the name that is cut, never the address.
+
+| Road | What is read |
+|---|---|
+| Postfix, provider webhook, relay, archive import | the `From` header, in `parseEmail()` |
+| Collected mail (IMAP) | the `From` header of the fetched header block |
+| Joinery Direct | the address the sending site signed (the envelope's), with the name from the header part; an envelope address not written as one is stored as `(unreadable sender at DOMAIN)` and never counts as a contact |
+| Fortress mail from a relay | the `From` header, by the browser or phone that opens it: `assets/mail_addresses.js`, `MailSender.swift`, `MailSender.kt` |
+
+`tests/fixtures/one_sender_cases.json` is the list of lines all four copies of the rule
+must read alike; change them together.
+
+What is shown comes back through a stricter reading (`storedSender()`), because a stored
+text may also be a decoded line, in which a quote or bracket out of the name looks like
+one of the line's own. It takes what `senderText()` writes, a plain name before one
+bracket with no other address in front, or a bare address; a text longer than 496 bytes
+was cut, and shows no address. Contacts read their addresses the same way. Name and address stand in a `<bdi>`
+each, so nothing in a name can turn the address beside it, and a name that is itself
+written as an address gives way to the real one in the list.
 
 The reader's list column shows the name and keeps the address on the row's hover
 title. With no display name at all, the **sending organization** is the label —
@@ -4749,7 +4810,7 @@ cookie + `X-Joinery-Csrf`). The reader consumes the response envelope's `data`.
 |--------|---------|
 | `mailbox/mailboxes` | switcher: accessible mailboxes + unread |
 | `mailbox/thread_list` | thread list (`alias_id`, filters, `page`) |
-| `mailbox/thread` | messages in a `thread_key` (with bodies) |
+| `mailbox/thread` | messages in a `thread_key` (with bodies), or one of them by `message_id` |
 | `mailbox/thread_action` | mark read/unread, star/unstar, delete — accepts `ids[]`, a `thread_key`, or a whole selection as `thread_keys[]` — each expanded server-side |
 | `mailbox/send` | multipart: send a reply / reply-all / forward / new message AS the mailbox; stores the sent copy (`sent`, `outbound_id`, optional `warning`) |
 | `mailbox/message_source` | the original RFC822 source of one message, for **Show original** |
@@ -5713,6 +5774,12 @@ that fails to parse keeps its raw in the report row for diagnosis (cut at 4 MB,
 and `dvr_raw_cut` says so), and a kind with no parser is recorded and counted
 rather than dropped. Every filing is a `report_filed` row in the transaction log.
 
+**Anybody can mail a report, so a day has a limit.** Of one report the 1,000 sources that
+sent the most are kept (`dvr_source_count` is the real number). A hosted domain files
+50 reports in 24 hours, 10 of them unread ones, and 5,000 source rows
+(`DeliverabilityReportIngest::withinDay()`). A report over that goes the way of any other
+mail to the address: into the mailbox that takes it, or nowhere when none does.
+
 **An unread report says why.** `dvr_unread_reason` holds one compiled word for
 what happened to the last candidate part tried: `no_candidate_part`,
 `part_empty_or_too_big`, `jail_failed`, `not_extractable` (not zip, gzip or
@@ -5837,7 +5904,13 @@ domain, every extracted `URLS FOUND` — each with its visible anchor text when
 it differs from the href, so the classic link-text/destination mismatch
 survives tag-stripping, preceded by a `DOMAINS:` per-host count summary (top
 15, most frequent first) so a small model never has to aggregate the raw URL
-list itself — and the decoded `BODY`). Headers not
+list itself — and the decoded `BODY`). Every part has a greatest length, so one
+mail has a greatest price: 1,024 characters of subject, 4,096 of body, 1,000 of
+each other header line, 20 links of up to 2,048 characters, and past 16,000
+characters of links together 100 of each further one, which still names its
+host. A value cut short ends in `[cut]` with no space before it, so a cut link
+is never taken for a whole one. A raw header that is not proper UTF-8 is read in
+the encoding its bytes suggest, each by itself. Headers not
 already stored as columns (Reply-To, Return-Path, Date) are read from the raw
 message when available; From/To/Subject fall back to the already-decoded
 `iem_sender`/`iem_recipient`/`iem_subject` columns when raw is unavailable

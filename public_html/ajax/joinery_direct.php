@@ -25,6 +25,7 @@
  * recipient, a WAF, a proxy and a dead host all mean the same thing to a
  * correctly written client, which is to fall back.
  *
+ * @version 1.2 - an announcement or a commit is read up to 512 KB
  * @version 1.1 - the receiver writes as the server (server_initiated_write)
  * @version 1.0
  */
@@ -33,6 +34,19 @@ require_once(__DIR__ . '/../includes/PathHelper.php');
 require_once(PathHelper::getIncludePath('includes/joinery_direct/DirectReceiver.php'));
 require_once(PathHelper::getIncludePath('includes/joinery_direct/DirectProtocol.php'));
 require_once(PathHelper::getIncludePath('includes/joinery_direct/DirectSettings.php'));
+
+/** The longest announcement or commit read: a full manifest of the longest names is a fifth of it. */
+const JOINERY_DIRECT_JSON_BYTES = 524288;
+
+/** An announcement or a commit, null when it is no JSON object; a longer one is refused unread. */
+function joinery_direct_json(): ?array {
+	$body = (string)file_get_contents('php://input', false, null, 0, JOINERY_DIRECT_JSON_BYTES + 1);
+	if (strlen($body) > JOINERY_DIRECT_JSON_BYTES) {
+		joinery_direct_answer(413, array('error' => 'Refused'));
+	}
+	$payload = json_decode($body, true);
+	return is_array($payload) ? $payload : null;
+}
 
 /** One JSON answer and nothing else — no session, no cookies, no HTML. */
 function joinery_direct_answer(int $status, array $body): void {
@@ -61,8 +75,8 @@ try {
 	// server's own (spec declared_permissions 3.2).
 	SystemBase::server_initiated_write(function () use ($step, $receiver) {
 		if ($step === 'preflight') {
-			$payload = json_decode((string)file_get_contents('php://input'), true);
-			if (!is_array($payload)) {
+			$payload = joinery_direct_json();
+			if ($payload === null) {
 				joinery_direct_answer(400, array('error' => 'Malformed preflight'));
 			}
 			$answer = $receiver->preflight(
@@ -100,8 +114,8 @@ try {
 		}
 
 		if ($step === 'commit') {
-			$payload = json_decode((string)file_get_contents('php://input'), true);
-			if (!is_array($payload)) {
+			$payload = joinery_direct_json();
+			if ($payload === null) {
 				joinery_direct_answer(400, array('error' => 'Malformed commit'));
 			}
 			$committed = $receiver->commit(

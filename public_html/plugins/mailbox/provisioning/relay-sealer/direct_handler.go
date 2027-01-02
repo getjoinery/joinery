@@ -24,6 +24,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -32,6 +33,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 const (
@@ -191,7 +193,12 @@ func (h *directHandler) handlePreflight(w http.ResponseWriter, r *http.Request) 
 	if spoolDir == "" {
 		spoolDir = h.defaultSpool
 	}
-	if why := directSpoolCapRefusal(spoolDir, env.Recipient, recipientDomain, declared, tc); why != "" {
+	sizes := make([]int64, len(req.Manifest))
+	for i, e := range req.Manifest {
+		sizes[i] = sealedSizeCeiling(e.Size)
+	}
+	if why := directSpoolCapRefusal(spoolDir, env.Recipient, recipientDomain,
+		directContainerBytes(req.Manifest, sizes), tc); why != "" {
 		refuse(w, http.StatusInsufficientStorage, why)
 		return
 	}
@@ -346,16 +353,6 @@ func (h *directHandler) handleCommit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// A decoy delivery is discarded here: nobody could ever open it, and the
-	// bytes it declared were already charged against the address cap, which is
-	// what makes a full spool refuse identically for a real and a made-up
-	// address. The sender is told nothing — it was answered accept, and it was
-	// delivered, into nowhere.
-	if sess.IsDecoy {
-		answerJSON(w, http.StatusOK, map[string]any{"ok": true})
-		return
-	}
-
 	m, err := loadRoutingMap(h.routingPath)
 	if err != nil {
 		refuse(w, http.StatusServiceUnavailable, "Routing unavailable")
@@ -371,7 +368,15 @@ func (h *directHandler) handleCommit(w http.ResponseWriter, r *http.Request) {
 		spoolDir = h.defaultSpool
 	}
 
-	if err := writeDirectSpoolEntry(spoolDir, sess, ordered, req.Sealed, req.KeyGeneration, m.Version, req.Signature); err != nil {
+	// A decoy delivery ends in there: nobody could ever open it. Its sender is
+	// told nothing — it was answered accept, and it was delivered, into nowhere —
+	// and hears of a full spool as the sender to a real address does.
+	err = writeDirectSpoolEntry(spoolDir, sess, ordered, req.Sealed, req.KeyGeneration, m.Version, req.Signature, tc)
+	if errors.Is(err, errDirectSpoolFull) {
+		refuse(w, http.StatusInsufficientStorage, "Direct spool is full")
+		return
+	}
+	if err != nil {
 		fmt.Fprintf(os.Stderr, "relay-sealer: direct spool write failed: %v\n", err)
 		refuse(w, http.StatusServiceUnavailable, "Temporary failure")
 		return
@@ -397,6 +402,19 @@ func freshnessError(timestamp string) string {
 	return ""
 }
 
+// manifestTextMax is how long, in characters, each text of a manifest entry may
+// be: what the site keeps (DirectReceiver::manifestTextError()).
+var manifestTextMax = []struct {
+	field   string
+	longest int
+	text    func(directManifestEntry) string
+}{
+	{"role", 20, func(e directManifestEntry) string { return e.Role }},
+	{"content_type", 255, func(e directManifestEntry) string { return e.ContentType }},
+	{"filename", 500, func(e directManifestEntry) string { return e.Filename }},
+	{"content_id", 255, func(e directManifestEntry) string { return e.ContentID }},
+}
+
 // manifestBoundsError checks the declared manifest against the tenant's caps
 // and returns the declared total.
 func manifestBoundsError(manifest []directManifestEntry, tc tenantConfig) (int64, string) {
@@ -411,6 +429,11 @@ func manifestBoundsError(manifest []directManifestEntry, tc tenantConfig) (int64
 	for _, e := range manifest {
 		if e.Size < 0 || e.Size > perPart {
 			return 0, "Part exceeds the per-part byte cap"
+		}
+		for _, t := range manifestTextMax {
+			if utf8.RuneCountInString(t.text(e)) > t.longest {
+				return 0, "A part's " + t.field + " is too long"
+			}
 		}
 		total += e.Size
 	}

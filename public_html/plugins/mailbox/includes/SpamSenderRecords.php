@@ -18,6 +18,7 @@
  * the arriving message refers to is one the user's own send minted
  * (MailboxSender records each one on mst_mailbox_send_attempts).
  *
+ * @version 1.1 - an unreadable sender has no record
  * @version 1.0
  */
 
@@ -43,6 +44,9 @@ class SpamSenderRecords {
 			// still gets a fingerprint of what it is, so the same malformed sender
 			// still accumulates history.
 			$sender = trim($sender);
+			if (str_starts_with($sender, MailAddressList::UNREADABLE)) {
+				return '';   // no sender to keep a history of: these messages share only the words
+			}
 			if (preg_match_all('/<([^<>]*)>/', $sender, $m) && count($m[1])) {
 				$sender = (string)end($m[1]);
 			}

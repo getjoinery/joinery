@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -408,6 +409,108 @@ func deliverForTest(t *testing.T, recipient string) int {
 	defer func() { os.Args, os.Stdin = args, stdin }()
 	os.Args, os.Stdin = []string{"relay-sealer", recipient, "a@b.test"}, in
 	return run()
+}
+
+// Every name of a map becomes a line of a table all tenants share: a push with a
+// name that is no plain address or domain is refused whole.
+func TestMergeTakesPlainNamesOnly(t *testing.T) {
+	store := routingEntry{Mode: modeStore, PublicKey: testPubKeyB64, KeyKind: keyKindTransport}
+	reject := domainEntry{CatchAllMode: "none", RejectUnmatched: true}
+	f := newMergeFixture(t)
+	f.addTenant(t, "alpha", []string{"alpha.test"})
+	good := simpleFragment("alpha", "alpha.test")
+	good.Recipients["Two.Words-and_more@Alpha.test"] = store
+	good.ForwardingDomains = []string{" FWD.alpha.test "}
+	f.pushFragment(t, "alpha", good)
+	if rc := runMerge(); rc != 0 {
+		t.Fatalf("runMerge rc=%d", rc)
+	}
+	if v := f.verdict(t, "alpha"); v.Status != "ok" {
+		t.Fatalf("plain names are taken, in any case, got %+v", v)
+	}
+	tables := []string{"joinery-relay-domains", "joinery-recipients", "joinery-transport", "joinery-srs"}
+	before := map[string]string{}
+	for _, name := range tables {
+		before[name] = f.postfixMap(t, name)
+	}
+	if got := before["joinery-recipients"]; !strings.Contains(got, "two.words-and_more@alpha.test\tOK\n") {
+		t.Fatalf("written in lower case:\n%s", got)
+	}
+	if got := before["joinery-srs"]; !strings.Contains(got, `@fwd\.alpha\.test$/ OK`) {
+		t.Fatalf("the forwarding domain is written as it was checked:\n%s", got)
+	}
+
+	bad := map[string]func(*mapFragment){
+		"an empty local part":      func(m *mapFragment) { m.Recipients["@alpha.test"] = store },
+		"two @":                    func(m *mapFragment) { m.Recipients["a@b@alpha.test"] = store },
+		"a domain with a space":    func(m *mapFragment) { m.Domains["a alpha.test"] = reject },
+		"a forwarding line":        func(m *mapFragment) { m.ForwardingDomains = []string{"fwd\n.alpha.test"} },
+		"a recipient's odd domain": func(m *mapFragment) { m.Recipients["a@b_c.alpha.test"] = store },
+	}
+	for _, c := range []string{" ", "\t", "\n", "\r", "+", "/", ":", "#", "$", "ü"} {
+		c := c
+		bad["a local part with "+strconv.Quote(c)] = func(m *mapFragment) { m.Recipients["a"+c+"b@alpha.test"] = store }
+	}
+	for what, change := range bad {
+		push := simpleFragment("alpha", "alpha.test")
+		push.Version = 2
+		change(&push)
+		f.pushFragment(t, "alpha", push)
+		if rc := runMerge(); rc != 0 {
+			t.Fatalf("%s: runMerge rc=%d", what, rc)
+		}
+		if v := f.verdict(t, "alpha"); v.Status != "rejected" || v.FragmentVersion != 1 {
+			t.Errorf("%s: refused, and the map before it stays, got %+v", what, v)
+		}
+		for _, name := range tables {
+			if got := f.postfixMap(t, name); got != before[name] {
+				t.Errorf("%s: %s changed:\n%s", what, name, got)
+			}
+		}
+	}
+}
+
+// A map taken before that rule goes on without such a name, so the tenant's
+// other addresses go on receiving.
+func TestMergeServesAnAcceptedMapWithoutItsOddNames(t *testing.T) {
+	f := newMergeFixture(t)
+	f.addTenant(t, "alpha", []string{"alpha.test"})
+	f.pushFragment(t, "alpha", simpleFragment("alpha", "alpha.test"))
+	if rc := runMerge(); rc != 0 {
+		t.Fatalf("runMerge rc=%d", rc)
+	}
+	want := f.postfixMap(t, "joinery-recipients")
+
+	old := simpleFragment("alpha", "alpha.test")
+	old.Recipients["a b@alpha.test"] = old.Recipients["info@alpha.test"]
+	old.Domains["c\td.alpha.test"] = old.Domains["alpha.test"]
+	old.ForwardingDomains = append(old.ForwardingDomains, "e f.alpha.test")
+	data, _ := json.Marshal(old)
+	if err := os.WriteFile(filepath.Join(f.home, "tenants", "alpha", "fragment.accepted.json"), data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(f.home, "home", "alpha", "fragments", "fragment.json")); err != nil {
+		t.Fatal(err)
+	}
+	if rc := runMerge(); rc != 0 {
+		t.Fatalf("runMerge rc=%d", rc)
+	}
+	if v := f.verdict(t, "alpha"); v.Status != "ok" {
+		t.Fatalf("the map serves on, got %+v", v)
+	}
+	if got := f.postfixMap(t, "joinery-recipients"); got != want {
+		t.Fatalf("with its plain names only:\n%s\nwant:\n%s", got, want)
+	}
+}
+
+// The writer of a table holds to one line a rule whatever it is handed.
+func TestJoinSortedUniqueKeepsOneRuleALine(t *testing.T) {
+	if got := joinSortedUnique([]string{"b\tOK", "a\tOK", "b\tOK", "c\nd\tOK", "e\tf\tOK"}); got != "a\tOK\nb\tOK\n" {
+		t.Fatalf("got %q", got)
+	}
+	if got := joinSortedUnique([]string{"c\nd"}) + joinSortedUnique(nil); got != "" {
+		t.Fatalf("got %q", got)
+	}
 }
 
 // Limits are shard policy: stamped from the root-owned limits.json, and a

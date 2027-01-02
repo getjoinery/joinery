@@ -31,6 +31,9 @@
  * signature over the ordered hashes of the SEALED bytes before anything is
  * ingested.
  *
+ * @version 1.6 - the site's disk is asked at the announcement and at each part, for every address alike; a manifest text
+ *                longer than its column is refused; abandoned deliveries are cleared before a full spool refuses
+ * @version 1.5 - a sender or recipient that is not written as an address is refused before anything reads it
  * @version 1.4.1 - comment: the old-key note is gone with the X25519 keys
  * @version 1.4 - a vault on an old X25519 key is answered with that key, so the sender falls back to SMTP and the
  *                mail waits for the rotation rather than going to a decoy (owner, 2026-10-31)
@@ -102,8 +105,10 @@ class DirectReceiver {
 		// is not one a Joinery sender mints, and letting it through would let the DB
 		// truncate two distinct nonces to the same row — refuse it here so PHP and
 		// the Go relay reject the identical set.
-		if ($sender_domain === '' || $recipient === '' || $nonce === ''
-				|| strlen($nonce) > 64 || !ctype_xdigit($nonce)) {
+		// Both addresses are written as addresses: what the recipient is shown, and
+		// what the database is asked for, holds no bracket, space or NUL.
+		if (!LibraryFunctions::IsEmailShaped($sender) || !LibraryFunctions::IsEmailShaped($recipient)
+				|| $nonce === '' || strlen($nonce) > 64 || !ctype_xdigit($nonce)) {
 			return self::refuse(400, 'Malformed envelope');
 		}
 
@@ -152,6 +157,13 @@ class DirectReceiver {
 		if ($bounds_error !== null) {
 			return self::refuse(413, $bounds_error);
 		}
+		$declared_bytes = self::declaredBytes($manifest);
+		// The site's own disk, asked before the recipient is looked at: the same
+		// answer for every address.
+		$no_room = FileUpload::space_refusal($declared_bytes);
+		if ($no_room !== '') {
+			return self::refuse(507, $no_room);
+		}
 
 		// 5. Kind dispatch. A kind this instance does not serve — including one
 		//    whose plugin is deactivated — refuses before any handler code runs.
@@ -166,7 +178,6 @@ class DirectReceiver {
 			return self::refuse(404, 'Recipient domain is not hosted here');
 		}
 
-		$declared_bytes = self::declaredBytes($manifest);
 		$sealed_tier = $resolved['seals_content'];
 
 		if ($sealed_tier) {
@@ -188,7 +199,12 @@ class DirectReceiver {
 			// address — and the per-address cap charges decoy deliveries too, so a
 			// full spool refuses identically whether the address exists or not.
 			// The verified sending domain rides along for the per-sender cap.
-			$cap_error = DirectSpoolService::capRefusal($resolved, $recipient, $declared_bytes, $verified_domain);
+			$charge = DirectSpoolService::charge($declared_bytes, json_encode(DirectProtocol::canonicalManifest($manifest)));
+			$cap_error = DirectSpoolService::capRefusal($resolved, $recipient, $charge, $verified_domain);
+			if ($cap_error !== null && DirectSpool::clearAbandoned() > 0) {
+				// Deliveries nobody finished take no one's room.
+				$cap_error = DirectSpoolService::capRefusal($resolved, $recipient, $charge, $verified_domain);
+			}
 			if ($cap_error !== null) {
 				return self::refuse(507, $cap_error);
 			}
@@ -326,6 +342,12 @@ class DirectReceiver {
 			$ceiling = DirectProtocol::sealedSizeCeiling($ceiling);
 		}
 		if (strlen($bytes) > $ceiling) {
+			self::burn($session);
+			return false;
+		}
+		$no_room = FileUpload::space_refusal(strlen($bytes));
+		if ($no_room !== '') {
+			error_log('DirectReceiver: part ' . $index . ' refused: ' . $no_room);
 			self::burn($session);
 			return false;
 		}
@@ -498,7 +520,34 @@ class DirectReceiver {
 		if ($total > DirectSettings::maxTotalBytes()) {
 			return 'Message exceeds the total byte cap';
 		}
+		return self::manifestTextError($manifest);
+	}
+
+	/** The lengths a part's texts are kept in (DirectSpoolPart). */
+	private const TEXT_LENGTHS = array('role' => 20, 'content_type' => 255, 'filename' => 500, 'content_id' => 255);
+
+	/** Null when every text of the manifest fits where it is kept; the reason otherwise. */
+	private static function manifestTextError(array $manifest): ?string {
+		foreach ($manifest as $part) {
+			foreach (self::TEXT_LENGTHS as $field => $longest) {
+				if (mb_strlen((string)($part[$field] ?? ''), 'UTF-8') > $longest) {
+					return 'A part\'s ' . $field . ' is too long';
+				}
+			}
+		}
 		return null;
+	}
+
+	/** The manifest with every text cut to the length it is kept in: for a delivery already accepted. */
+	public static function cutManifestTexts(array $manifest): array {
+		foreach ($manifest as &$part) {
+			foreach (self::TEXT_LENGTHS as $field => $longest) {
+				if (isset($part[$field])) {
+					$part[$field] = mb_substr((string)$part[$field], 0, $longest, 'UTF-8');
+				}
+			}
+		}
+		return $manifest;
 	}
 
 	private static function declaredBytes(array $manifest): int {

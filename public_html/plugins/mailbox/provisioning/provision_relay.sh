@@ -14,6 +14,12 @@
 # comment text changed in them, no setting, so they moved no RELAY_VERSION; a
 # relay picks up the text when it is next rebuilt.
 #
+# Version: 3.25 - the recipient lists have the last word: an address they do not name is refused. Mail is put off
+#                while the queue's disk has under 512 MB free (queue_minfree), and a mailbox file of Postfix's own
+#                holds at most 50 MB (mailbox_size_limit). Mail to two people of one domain reaches both
+#                (joinery_destination_recipient_limit). A name below a tenant's domain is no domain of this relay's
+#                (parent_domain_matches_subdomains, relay_transport). A pushed map holds plain addresses and domains
+#                only, and a finished Direct delivery asks for room again, beside 1 GB kept free on the disk
 # Version: 3.24 - the sealer is built with Go 1.27.5 and newer golang.org/x modules, which close known ways to slow
 #                its web server down; a relay gets a new sealer only by being rebuilt
 # Version: 3.23 - a yes or no is asked with nothing piped into grep -q: under pipefail that now and then read as no
@@ -142,7 +148,7 @@
 set -euo pipefail
 
 # --- shared definitions --------------------------------------------------------
-RELAY_VERSION="3.24"
+RELAY_VERSION="3.25"
 RELAY_HOME="/opt/joinery-relay"
 SEALER_BIN="${RELAY_HOME}/relay-sealer"
 SPOOL_ROOT="/var/spool/joinery-relay"
@@ -578,8 +584,8 @@ postconf_set "myhostname" "${MAIL_HOSTNAME}"
 postconf_set "inet_interfaces" "all"
 postconf_set "mydestination" "localhost, localhost.localdomain"
 
-# The relay sends nothing: the merge sets default_transport to an error and drops
-# outbound 25 at the firewall (relay-sealer relay_outbound.go).
+# The relay sends nothing: the merge sets default_transport and relay_transport to
+# an error and drops outbound 25 at the firewall (relay-sealer relay_outbound.go).
 
 # Box-level acceptance flood control (anvil). Per-tenant enforcement lives in
 # the sealer (spool quota from the tenant's routing block);
@@ -591,6 +597,15 @@ postconf_set "smtpd_client_message_rate_limit" "300"
 # envelope records in the limit, so what it lets through is always under the
 # sealer's cap and an oversized message is refused during the SMTP conversation.
 postconf_set "message_size_limit" "26214400"
+
+# Mail is put off (452, the sender tries again) while the disk that holds the
+# queue has under 512 MB free: the spool of sealed mail is on that disk too.
+postconf_set "queue_minfree" "536870912"
+
+# What one file under /var/mail may hold: mail for a system account, never a
+# tenant's, which the sealer takes. It must be at least message_size_limit, or
+# Postfix delivers no local mail at all.
+postconf_set "mailbox_size_limit" "52428800"
 
 # SMTP smuggling (CVE-2023-51764): a line ending in a bare line feed must never
 # end a message, or one message can carry a second with a forged sender. "yes"
@@ -609,8 +624,17 @@ postconf_set "mynetworks" "127.0.0.0/8, [::1]/128"
 # The relay is authoritative for the hosted domains (merged from tenant
 # fragments) and routes each to the sealer pipe. reject_unauth_destination then
 # accepts recipients in these and rejects relay attempts for anything else.
+# A listed domain stands for itself, not for the names below it: the merge lists
+# every name a tenant receives at, its forwarding subdomains included, and a name
+# it does not list has no way to the sealer.
+postconf_set "parent_domain_matches_subdomains" ""
 postconf_set "relay_domains" "hash:${MAP_DOMAINS}"
 postconf_set "transport_maps" "hash:${MAP_TRANSPORT}"
+
+# One recipient at a time: flags=D in the sealer's service writes the recipient
+# into the message, and Postfix runs no program with that flag for two at once.
+# Mail to two people of one domain would wait in the queue and go to neither.
+postconf_set "joinery_destination_recipient_limit" "1"
 
 # RBL block — verbatim from install_email.sh — plus SMTP-time recipient
 # validation against the merged access map (preserving reject_unmatched: listed
@@ -632,7 +656,11 @@ postconf_set "transport_maps" "hash:${MAP_TRANSPORT}"
 # one over its quota): every sender would then be refused. With the filter such
 # an answer refuses nobody, and the status report says Spamhaus is not
 # answering this relay (relay_status.go).
-postconf_set "smtpd_recipient_restrictions" "reject_unauth_destination, reject_rbl_client zen.spamhaus.org=127.0.0.[2..11], reject_rhsbl_helo dbl.spamhaus.org=127.0.1.[2..99], reject_rhsbl_sender dbl.spamhaus.org=127.0.1.[2..99], check_recipient_access hash:${MAP_DEFERRED}, check_recipient_access regexp:${MAP_SRS}, check_recipient_access hash:${MAP_RECIPIENTS}, permit"
+#
+# The last word is reject: the merge writes an answer for every domain it lists
+# (relay-sealer merge.go, derivePostfixMaps), so an address with none belongs to
+# no tenant.
+postconf_set "smtpd_recipient_restrictions" "reject_unauth_destination, reject_rbl_client zen.spamhaus.org=127.0.0.[2..11], reject_rhsbl_helo dbl.spamhaus.org=127.0.1.[2..99], reject_rhsbl_sender dbl.spamhaus.org=127.0.1.[2..99], check_recipient_access hash:${MAP_DEFERRED}, check_recipient_access regexp:${MAP_SRS}, check_recipient_access hash:${MAP_RECIPIENTS}, reject"
 # No address-extension stripping. Ubuntu's stock main.cf sets recipient_delimiter to +,
 # and with it the recipient access map above looks up plain+anything@ as plain@ and
 # accepts it, when the answer for an address that is not a mailbox is a refusal at SMTP

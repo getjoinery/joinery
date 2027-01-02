@@ -66,9 +66,14 @@ section('The From header is display-only; the address is the envelope\'s');
 // ---------------------------------------------------------------------------
 
 $spoof = parse_header("From: Totally Legit <president@whitehouse.gov>", $envelope);
-check(($spoof['sender'] ?? '') === 'Totally Legit <alice@example.com>',
-	'a From claiming another address keeps only its display name, bound to the verified envelope sender',
-	$spoof['sender'] ?? '');
+check(($spoof['from_name'] ?? '') === 'Totally Legit' && !isset($spoof['sender']),
+	'a From claiming another address gives its display name only, never a sender',
+	json_encode($spoof));
+$named = new EmailMessage();
+$named->from('ann@x.example', 'Ford, "Tom" (Sales');
+$sent = MailDirectHandler::buildParts($named)[0]['bytes'];
+check((parse_header($sent, $envelope)['from_name'] ?? '') === 'Ford, Tom (Sales',
+	'a name with a comma, a quote and an open bracket survives the crossing', $sent);
 
 // ---------------------------------------------------------------------------
 section('The outbound header block carries Reply-To and always a Message-ID');

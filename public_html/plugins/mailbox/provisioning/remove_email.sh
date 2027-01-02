@@ -31,7 +31,8 @@
 #       1. Postfix is told to stop looking the site up: virtual_mailbox_domains
 #          and virtual_transport are unset when they are ours, the recipient
 #          lookup leaves smtpd_recipient_restrictions and proxy_read_maps, the
-#          joinery pipe service leaves master.cf, the two pgsql map files go,
+#          joinery pipe service leaves master.cf and its recipient limit main.cf,
+#          the two pgsql map files go,
 #          and a running Postfix is reloaded;
 #       2. the lookup roles go: every iemap_* role granted CONNECT on one of the
 #          site's databases (its own, and its test database when the config
@@ -197,6 +198,10 @@ if command -v postconf >/dev/null 2>&1; then
     if [[ "${current}" == *"${RCPT_MAP}"* ]]; then
         rewritten="$(printf '%s' "${current}" | sed -E "s#[[:space:]]*${RCPT_MAP}##")"
         postfix_apply "the recipient lookup left proxy_read_maps" -e "proxy_read_maps = ${rewritten}"
+    fi
+    # Before the service: Postfix knows the setting's name only while the service is there.
+    if [[ -n "$(postconf -n joinery_destination_recipient_limit 2>/dev/null || true)" ]]; then
+        postfix_apply "the joinery service's recipient limit left main.cf" -X joinery_destination_recipient_limit
     fi
     if [[ -n "$(postconf -M joinery/unix 2>/dev/null || true)" ]]; then
         postfix_apply "the joinery pipe service left master.cf" -MX joinery/unix

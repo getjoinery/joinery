@@ -23,6 +23,11 @@ object EmailDigest {
     private const val URL_CAP = 20
     private const val DOMAIN_CAP = 15
     private const val ANCHOR_TEXT_CAP_CHARS = 120
+    private const val HEADER_CAP_CHARS = 1000
+    private const val HOST_CAP_CHARS = 253
+    private const val URL_CAP_CHARS = 2048
+    private const val URLS_CAP_CHARS = 16000
+    private const val URL_SHORT_CHARS = 100
     private const val WHITESPACE_ANNOTATE_THRESHOLD = 200
     private const val ATT_MAX_PARTS = 10
     private const val ATT_FILENAME_CAP_CHARS = 120
@@ -278,6 +283,9 @@ object EmailDigest {
         return mbSub(text, cap) + "\n[truncated, $total characters total]"
     }
 
+    /** A one-line value cut to [cap] characters, marked where it was cut. */
+    private fun cut(text: String, cap: Int): String = if (mbLen(text) > cap) mbSub(text, cap) + "[cut]" else text
+
     private fun annotation(removed: Int): String =
         if (removed <= WHITESPACE_ANNOTATE_THRESHOLD) "" else "; preprocessor removed $removed invisible/whitespace characters"
 
@@ -327,7 +335,7 @@ object EmailDigest {
         }
         if (counts.isEmpty()) return ""
         val list = counts.entries.map { it.key to it.value }.sortedByDescending { it.second } // stable, as PHP 8's arsort
-        val parts = list.take(DOMAIN_CAP).map { "${it.first} (${it.second})" }.toMutableList()
+        val parts = list.take(DOMAIN_CAP).map { "${cut(it.first, HOST_CAP_CHARS)} (${it.second})" }.toMutableList()
         if (list.size > DOMAIN_CAP) parts.add("+${list.size - DOMAIN_CAP} more domains")
         return parts.joinToString(", ")
     }
@@ -591,12 +599,12 @@ object EmailDigest {
 
         val lines = ArrayList<String>()
         lines.add("=== EMAIL DIGEST ===")
-        lines.add("FROM: $from")
-        lines.add("REPLY-TO: $replyTo")
-        lines.add("RETURN-PATH: $returnPath")
-        lines.add("TO: $to")
-        lines.add("DATE: $date")
-        lines.add("AUTHENTICATION: spf=$spf dkim=$dkim (d=${dDomain.ifEmpty { "none" }}) dmarc=$dmarc")
+        lines.add("FROM: ${cut(from, HEADER_CAP_CHARS)}")
+        lines.add("REPLY-TO: ${cut(replyTo, HEADER_CAP_CHARS)}")
+        lines.add("RETURN-PATH: ${cut(returnPath, HEADER_CAP_CHARS)}")
+        lines.add("TO: ${cut(to, HEADER_CAP_CHARS)}")
+        lines.add("DATE: ${cut(date, HEADER_CAP_CHARS)}")
+        lines.add("AUTHENTICATION: spf=$spf dkim=$dkim (d=${cut(dDomain, HOST_CAP_CHARS).ifEmpty { "none" }}) dmarc=$dmarc")
         lines.add("")
         lines.add("SUBJECT (decoded${annotation(subj.second)}):")
         lines.add(subjectText)
@@ -608,8 +616,11 @@ object EmailDigest {
             val summary = domainSummary(urls)
             if (summary != "") lines.add("DOMAINS: $summary")
             val shown = urls.take(URL_CAP)
+            var room = URLS_CAP_CHARS
             shown.forEachIndexed { i, (url, text) ->
-                var line = "${i + 1}. $url"
+                val said = cut(url, if (room > 0) URL_CAP_CHARS else URL_SHORT_CHARS)
+                room -= mbLen(said)
+                var line = "${i + 1}. $said"
                 if (text != "" && text != url) line += " — link text: \"$text\""
                 lines.add(line)
             }

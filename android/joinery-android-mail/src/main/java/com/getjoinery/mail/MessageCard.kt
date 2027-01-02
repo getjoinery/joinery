@@ -94,6 +94,14 @@ internal fun MessageCard(
                     )
                 }
                 if (isExpanded) {
+                    // The address under the name: a name is only text the sender chose.
+                    if (!message.isOutbound) {
+                        Text(
+                            "from ${MailDisplay.address(message.sender).ifEmpty { MailSender.unreadable(message.sender) }}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                     Text(
                         "to ${MailDisplay.address(message.recipient)}",
                         style = MaterialTheme.typography.labelSmall,

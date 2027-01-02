@@ -25,6 +25,7 @@ require_once(PathHelper::getIncludePath('data/users_class.php'));
  * panel contract all live in EmailPipelineJobBase, shared with the other two
  * email jobs.
  *
+ * @version 1.11 - a link the digest shows cut is not taken
  * @version 1.10 - last_day: whole days (a trip, a conference) are proposed with their last day
  * @version 1.9 - a date without a year is the next one; an end the same as the start is no end stated
  * @version 1.8 - a time zone by an old name is taken, not swapped for the owner's
@@ -98,6 +99,9 @@ class EmailScheduleJob extends EmailPipelineJobBase {
             return null;
         }
         if ($link === null) return null;
+        // One the digest had to cut leads nowhere (EmailSecurityDigest::CUT_MARK,
+        // with or without its closing bracket).
+        if (strpos($link, rtrim(EmailSecurityDigest::CUT_MARK, ']')) !== false) return null;
         // Whole-URL match: the link must end where the digest's URL ends
         // (a newline, whitespace, or a closing quote/bracket), so a prefix
         // of a listed URL — a URL the model shortened — is not admitted.

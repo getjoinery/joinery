@@ -509,25 +509,56 @@ func TestIsPublicIPMatchesThePlatformTable(t *testing.T) {
 	}
 }
 
-func TestSpoolCapsCountHeldBytes(t *testing.T) {
-	dir := t.TempDir()
-	write := func(id, recipient string, size int) {
-		meta, _ := json.Marshal(directSpoolMeta{
-			SpoolID: id, Artifact: "direct", Recipient: recipient, Size: size,
-		})
-		if err := writeDurable(dir+"/tmp", dir+"/"+id+".meta", meta); err != nil {
-			t.Fatalf("write meta: %v", err)
+func TestManifestTextsHaveALength(t *testing.T) {
+	tc := tenantConfig{}
+	for _, c := range []struct {
+		entry directManifestEntry
+		ok    bool
+	}{
+		{directManifestEntry{Role: "attachment", Filename: strings.Repeat("ü", 500), ContentID: strings.Repeat("c", 255), ContentType: strings.Repeat("t", 255)}, true},
+		{directManifestEntry{Filename: strings.Repeat("a", 501)}, false},
+		{directManifestEntry{Role: strings.Repeat("a", 21)}, false},
+		{directManifestEntry{ContentID: strings.Repeat("a", 256)}, false},
+		{directManifestEntry{ContentType: strings.Repeat("a", 256)}, false},
+	} {
+		if _, why := manifestBoundsError([]directManifestEntry{c.entry}, tc); (why == "") != c.ok {
+			t.Errorf("taken=%v, want %v: %q %+v", why == "", c.ok, why, c.entry)
 		}
 	}
+}
+
+// roomyDisk answers for the relay's disk in every test that does not set its own.
+var realDiskFree = diskFree
+
+func init() { diskFree = func(string) int64 { return 1 << 40 } }
+
+func TestSpoolCapsCountHeldBytes(t *testing.T) {
+	dir := t.TempDir()
 	if err := mkdirAll(dir + "/tmp"); err != nil {
 		t.Fatalf("tmp: %v", err)
 	}
-	write("a", "held@example.com", 100)
-	write("b", "other@example.com", 50)
+	write := func(name string, data []byte) {
+		if err := writeDurable(dir+"/tmp", dir+"/"+name, data); err != nil {
+			t.Fatalf("write %s: %v", name, err)
+		}
+	}
+	hold := func(id, recipient string, size int) {
+		// The size a sidecar names is not asked: the file is.
+		meta, _ := json.Marshal(directSpoolMeta{SpoolID: id, Artifact: "direct", Recipient: recipient, Size: 1})
+		write(id+".meta", meta)
+		write(id+".direct", bytes.Repeat([]byte("x"), size))
+	}
+	hold("a", "held@example.com", 100)
+	hold("b", "other@example.com", 50)
+	hold("c", "other@second.example", 1000)
+	// Mail, and a sidecar whose delivery was never finished, are not Direct's.
+	write("mail.seal", bytes.Repeat([]byte("x"), 5000))
+	half, _ := json.Marshal(directSpoolMeta{SpoolID: "d", Artifact: "direct", Recipient: "held@example.com", Size: 5000})
+	write("d.meta", half)
 
-	byDomain, byAddress := directSpoolBytes(dir, "held@example.com", "example.com")
-	if byDomain != 150 || byAddress != 100 {
-		t.Fatalf("held bytes: domain=%d address=%d", byDomain, byAddress)
+	total, byDomain, byAddress := directSpoolBytes(dir, "held@example.com", "example.com")
+	if total != 1150 || byDomain != 150 || byAddress != 100 {
+		t.Fatalf("held bytes: total=%d domain=%d address=%d", total, byDomain, byAddress)
 	}
 
 	tc := tenantConfig{DirectSpoolDomainCap: 200, DirectSpoolAddressCap: 120}
@@ -539,6 +570,120 @@ func TestSpoolCapsCountHeldBytes(t *testing.T) {
 	}
 	if why := directSpoolCapRefusal(dir, "fresh@example.com", "example.com", 100, tc); why == "" {
 		t.Fatal("a delivery over the DOMAIN cap must be refused")
+	}
+
+	// The operator's room for one tenant holds whatever the tenant allows itself.
+	tc = tenantConfig{SpoolMaxMiB: 1}
+	if why := directSpoolCapRefusal(dir, "fresh@example.com", "example.com", 1<<20-1150, tc); why != "" {
+		t.Fatalf("a delivery inside the tenant's room must be accepted: %q", why)
+	}
+	if why := directSpoolCapRefusal(dir, "fresh@example.com", "example.com", 1<<20-1149, tc); why == "" {
+		t.Fatal("a delivery over the tenant's room must be refused")
+	}
+
+	// And the relay keeps its reserve with no cap set at all.
+	defer func(was func(string) int64) { diskFree = was }(diskFree)
+	diskFree = func(string) int64 { return directDiskReserve + 100 }
+	if why := directSpoolCapRefusal(dir, "fresh@example.com", "example.com", 100, tenantConfig{}); why != "" {
+		t.Fatalf("a delivery that leaves the reserve free must be accepted: %q", why)
+	}
+	if why := directSpoolCapRefusal(dir, "fresh@example.com", "example.com", 101, tenantConfig{}); why == "" {
+		t.Fatal("a delivery that takes from the reserve must be refused")
+	}
+	diskFree = func(string) int64 { return -1 }
+	if why := directSpoolCapRefusal(dir, "fresh@example.com", "example.com", 101, tenantConfig{}); why != "" {
+		t.Fatalf("a disk that cannot be read refuses nothing: %q", why)
+	}
+	if realDiskFree(dir) <= 0 || realDiskFree(dir+"/none") != -1 {
+		t.Fatalf("free space of this disk: %d, of none: %d", realDiskFree(dir), realDiskFree(dir+"/none"))
+	}
+}
+
+// Two deliveries announced while there was room for either: the one that is
+// finished second is refused, and so is one to an address that does not exist.
+func TestSpoolCapsAreAskedAgainWhenADeliveryIsFinished(t *testing.T) {
+	dir := t.TempDir()
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := &routingMap{
+		Version: 1,
+		Tenants: map[string]tenantConfig{"main": {
+			DirectEnabled: true, DirectDecoySecret: "a-decoy-seed", DirectKinds: []string{"mail"}, SpoolDir: dir,
+			TransportPublicKey: testXWingKey, DirectSpoolDomainCap: 20000,
+		}},
+		Domains:    map[string]domainEntry{"served.example": {Tenant: "main", CatchAllMode: "none", RejectUnmatched: true}},
+		Recipients: map[string]routingEntry{"one@served.example": {Tenant: "main"}, "two@served.example": {Tenant: "main"}},
+	}
+	data, _ := json.Marshal(m)
+	mapPath := filepath.Join(dir, "routing.json")
+	if err := os.WriteFile(mapPath, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	h := newDirectHandler(mapPath, dir, filepath.Join(dir, "nonces"))
+	h.capabilities.resolver = noKeyResolver{}
+	h.capabilities.entries["sender.example"] = &capabilityRecord{
+		Keys: map[string]string{"k1": base64.StdEncoding.EncodeToString(pub)}, present: true, expiresAt: time.Now().Add(time.Hour),
+	}
+	post := func(query string, body []byte) int {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, directEndpointPath+"?step="+query, bytes.NewReader(body)))
+		return rec.Code
+	}
+	part := bytes.Repeat([]byte("x"), 8000)
+	announce := func(recipient, nonce string) int {
+		env := directEnvelope{
+			ProtocolVersion: 1, Kind: "mail", Sender: "me@sender.example", Recipient: recipient,
+			KeyID: "k1", Nonce: nonce, Timestamp: time.Now().UTC().Format("2006-01-02 15:04:05"),
+		}
+		manifest := []directManifestEntry{{Role: "body_text", ContentType: "text/plain", Size: int64(len(part))}}
+		signed, _ := preflightSigningBytes(env, manifest)
+		body, _ := json.Marshal(directPreflight{Envelope: env, Manifest: manifest, Signature: base64.StdEncoding.EncodeToString(ed25519.Sign(priv, signed))})
+		return post("preflight", body)
+	}
+	finish := func(nonce string) int {
+		if code := post("part&index=0&nonce="+nonce, part); code != http.StatusOK {
+			t.Fatalf("part: %d", code)
+		}
+		hashes := []string{hashBytes(part)}
+		signed, _ := transferSigningBytes(nonce, hashes)
+		body, _ := json.Marshal(directCommit{Nonce: nonce, Hashes: hashes, Signature: base64.StdEncoding.EncodeToString(ed25519.Sign(priv, signed))})
+		return post("commit", body)
+	}
+	nonces := map[string]string{"one": strings.Repeat("1", 32), "two": strings.Repeat("2", 32), "nobody": strings.Repeat("3", 32)}
+	for who, nonce := range nonces {
+		if code := announce(who+"@served.example", nonce); code != http.StatusOK {
+			t.Fatalf("%s: announced while there is room, got %d", who, code)
+		}
+	}
+	if code := finish(nonces["one"]); code != http.StatusOK {
+		t.Fatalf("the first fits, got %d", code)
+	}
+	for _, who := range []string{"two", "nobody"} {
+		if code := finish(nonces[who]); code != http.StatusInsufficientStorage {
+			t.Fatalf("%s: no room is left when it is finished, got %d", who, code)
+		}
+	}
+	held, _ := filepath.Glob(filepath.Join(dir, "*.direct"))
+	if sidecars, _ := filepath.Glob(filepath.Join(dir, "*.meta")); len(held) != 1 || len(sidecars) != 1 {
+		t.Fatalf("one delivery is stored, got %v %v", held, sidecars)
+	}
+	raw, _ := os.ReadFile(strings.TrimSuffix(held[0], ".direct") + ".meta")
+	var beside directSpoolMeta
+	if err := json.Unmarshal(raw, &beside); err != nil || beside.Charge != int64(len(part)) || beside.KeyID == "" {
+		t.Fatalf("the small file says what the site is charged and which key signed, got %s", raw)
+	}
+	info, err := os.Stat(held[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	manifest := []directManifestEntry{{Role: "body_text", ContentType: "text/plain", Size: int64(len(part))}}
+	if room := directContainerBytes(manifest, []int64{int64(len(part))}); info.Size() > room || room-info.Size() > 8192 {
+		t.Fatalf("the room asked for, %d, is that of the file, %d", room, info.Size())
+	}
+	if code := announce("two@served.example", strings.Repeat("4", 32)); code != http.StatusInsufficientStorage {
+		t.Fatalf("and a new announcement is refused, got %d", code)
 	}
 }
 

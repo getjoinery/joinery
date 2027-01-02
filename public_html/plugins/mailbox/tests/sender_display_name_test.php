@@ -214,11 +214,13 @@ class SenderDisplayNameTest {
 		$this->eq('hello@fireworks.ai', is_array($parsed_mb) ? $parsed_mb[0] : null,
 			'the address is intact after a multibyte truncation');
 
-		// An address long enough to leave no room for a name keeps the address whole.
-		$long_addr = str_repeat('a', 480) . '@example.test';
-		$stored_addr = $this->stored($this->msg('Someone <' . $long_addr . '>'));
-		$this->eq(substr($long_addr, 0, 500), $stored_addr,
-			'no room for a name → the address alone, uncorrupted');
+		// The longest address mail can carry is kept whole; a longer one is no address.
+		$long_addr = str_repeat('a', 64) . '@' . str_repeat('b', 242) . '.example.test';
+		$stored_addr = $this->stored($this->msg('"' . $long . '" <' . $long_addr . '>'));
+		$this->ok(str_ends_with($stored_addr, ' <' . $long_addr . '>') && strlen($stored_addr) <= 500,
+			'a long name gives way to the longest address');
+		$this->eq('(unreadable sender)', $this->stored($this->msg('Someone <' . str_repeat('a', 480) . '@example.test>')),
+			'an address longer than mail can carry is not shown in part');
 	}
 }
 

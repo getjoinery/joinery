@@ -31,6 +31,7 @@
  * live there. A failure of any kind is recorded rather than ever aborting
  * ingest of the carrying message.
  *
+ * @version 1.6 - a domain files so many reports and source rows a day (withinDay()); the rest is delivered as ordinary mail
  * @version 1.5 - at most three attachments of a message are tried, those named like a report first, within thirty seconds
  * @version 1.4 - text is cut between characters, never inside one: the database refuses half a character, and the save recording a failure failed itself.
  * @version 1.3 - a report the jail failed on keeps the launcher's own refusal words (jailFailureText())
@@ -50,6 +51,16 @@ class DeliverabilityReportIngest {
 	const MAX_DECOMPRESSED_BYTES = DeliverabilityReportParser::MAX_DECOMPRESSED_BYTES;
 	/** Cap on the raw carrier message kept for an unparseable report. */
 	const RAW_KEEP_CAP_BYTES = 4194304;        // 4 MB
+
+	/** Of one report, the sources kept: those that sent the most. */
+	const MAX_SOURCES = 1000;
+
+	/** What one hosted domain files in a day: reports, among them unread ones, and the source
+	 *  rows of all. Anybody can mail a report; one over these goes the way of any other mail to
+	 *  the address, and ends there when no mailbox takes it. */
+	const DAY_REPORTS = 50;
+	const DAY_UNREAD = 10;
+	const DAY_SOURCES = 5000;
 
 	/** D7 escalation: a known source is re-notified when a single report's
 	 *  count reaches BOTH this floor and this multiple of its prior maximum. */
@@ -95,7 +106,7 @@ class DeliverabilityReportIngest {
 	 * caller delivers it normally, untouched. Returns an outcome string when
 	 * the message was consumed: 'filed', 'failed_kept', 'unparsed_kept',
 	 * 'dedup', or 'discarded' (a report about a domain this platform does not
-	 * host, D9). Never throws: any internal failure logs and returns null so
+	 * host, D9). A report over its domain's day (withinDay()) is null too. Never throws: any internal failure logs and returns null so
 	 * the carrying message falls back to ordinary delivery.
 	 *
 	 * @param InboundEmailRouter $router  for MIME part enumeration
@@ -402,9 +413,10 @@ class DeliverabilityReportIngest {
 
 	/**
 	 * Parse the detected report and persist it. Returns the outcome string
-	 * for intercept(). The carrying message is never stored as mail.
+	 * for intercept(), null when the domain has had its reports for the day.
+	 * The carrying message of a filed report is never stored as mail.
 	 */
-	private static function file(array $detection, string $raw_email, array $parsed, $arriving_domain, string $recipient): string {
+	private static function file(array $detection, string $raw_email, array $parsed, $arriving_domain, string $recipient): ?string {
 		$kind = $detection['kind'];
 		$extract = null;
 		$parse_error = null;
@@ -458,6 +470,19 @@ class DeliverabilityReportIngest {
 			$domain = $hosted;
 		}
 
+		$source_count = 0;
+		if ($extract !== null) {
+			$source_count = count($extract['sources']);
+			if ($source_count > self::MAX_SOURCES) {
+				usort($extract['sources'], function ($a, $b) { return (int)$b['count'] <=> (int)$a['count']; });
+				$extract['sources'] = array_slice($extract['sources'], 0, self::MAX_SOURCES);
+			}
+		}
+		if (!self::withinDay($domain, $extract === null, $extract === null ? 0 : count($extract['sources']))) {
+			error_log('DeliverabilityReportIngest: domain ' . intval($domain->key) . ' has had its reports for the day, delivering normally');
+			return null;
+		}
+
 		$status = ($extract !== null) ? DeliverabilityReport::PARSE_PARSED
 			: ($kind === DeliverabilityReport::KIND_UNKNOWN ? DeliverabilityReport::PARSE_UNPARSED
 				: DeliverabilityReport::PARSE_FAILED);
@@ -478,8 +503,8 @@ class DeliverabilityReportIngest {
 		if ($extract !== null) {
 			if ($extract['begin'] !== null) { $row->set('dvr_begin_time', $extract['begin']); }
 			if ($extract['end'] !== null)   { $row->set('dvr_end_time', $extract['end']); }
-			if (!empty($extract['policy'])) { $row->set('dvr_policy_published', json_encode($extract['policy'])); }
-			$row->set('dvr_source_count', count($extract['sources']));
+			if (!empty($extract['policy'])) { $row->set('dvr_policy_published', json_encode(self::shortDetail($extract['policy']))); }
+			$row->set('dvr_source_count', $source_count);
 			$row->set('dvr_message_count', $extract['message_count']);
 		} else {
 			$row->set('dvr_parse_error', mb_substr(mb_scrub((string)$parse_error, 'UTF-8'), 0, 4000, 'UTF-8'));
@@ -519,7 +544,7 @@ class DeliverabilityReportIngest {
 					$src->set('dvs_aligned', $s['aligned']);
 					if ($s['header_from'] !== '')   { $src->set('dvs_header_from', mb_substr($s['header_from'], 0, 255)); }
 					if ($s['envelope_from'] !== '') { $src->set('dvs_envelope_from', mb_substr($s['envelope_from'], 0, 255)); }
-					if (!empty($s['auth_detail'])) { $src->set('dvs_auth_detail', json_encode($s['auth_detail'])); }
+					if (!empty($s['auth_detail'])) { $src->set('dvs_auth_detail', json_encode(self::shortDetail($s['auth_detail']))); }
 					if ($extract['end'] !== null) { $src->set('dvs_end_time', $extract['end']); }
 					$src->save();
 				}
@@ -537,7 +562,7 @@ class DeliverabilityReportIngest {
 
 		self::logOutcome($parsed, $recipient, $domain,
 			$kind . ' from ' . ($extract !== null ? $extract['org_name'] : 'unknown reporter')
-			. ' (' . $status . ($extract !== null ? ', ' . count($extract['sources']) . ' sources' : '') . ')');
+			. ' (' . $status . ($extract !== null ? ', ' . $source_count . ' sources' : '') . ')');
 
 		if (!empty($notify)) {
 			self::sendNewSourceNotice($domain, $notify);
@@ -547,6 +572,38 @@ class DeliverabilityReportIngest {
 			return $status === DeliverabilityReport::PARSE_UNPARSED ? 'unparsed_kept' : 'failed_kept';
 		}
 		return 'filed';
+	}
+
+	/**
+	 * Whether $domain files one more report today: see DAY_REPORTS. The sender
+	 * is no measure, since a stranger writes that line.
+	 */
+	private static function withinDay($domain, bool $unread, int $sources): bool {
+		$q = DbConnector::get_instance()->get_db_link()->prepare(
+			"SELECT COUNT(*) AS reports, COUNT(*) FILTER (WHERE dvr_parse_status <> ?) AS unread,
+					COALESCE(SUM(LEAST(dvr_source_count, " . self::MAX_SOURCES . ")), 0) AS sources
+				FROM dvr_deliverability_reports
+				WHERE dvr_ied_inbound_email_domain_id = ? AND dvr_create_time > ?");
+		$q->execute(array(DeliverabilityReport::PARSE_PARSED, intval($domain->key), gmdate('Y-m-d H:i:s', time() - 86400)));
+		$day = $q->fetch(PDO::FETCH_ASSOC);
+		return intval($day['reports']) < self::DAY_REPORTS
+			&& (!$unread || intval($day['unread']) < self::DAY_UNREAD)
+			&& intval($day['sources']) + $sources <= self::DAY_SOURCES;
+	}
+
+	/** A reporter's own words in the length a real report has: eight entries, 200 letters each. */
+	private static function shortDetail(array $detail, bool $inner = false): array {
+		$out = array();
+		foreach (array_slice($detail, 0, 8, true) as $key => $value) {
+			if (is_array($value)) {
+				if ($inner) { continue; }
+				$value = self::shortDetail($value, true);
+			} else {
+				$value = mb_substr(mb_scrub((string)$value, 'UTF-8'), 0, 200, 'UTF-8');
+			}
+			$out[is_int($key) ? $key : mb_substr(mb_scrub($key, 'UTF-8'), 0, 40, 'UTF-8')] = $value;
+		}
+		return $out;
 	}
 
 	// ── Parsers (one per kind, D5) ──────────────────────────────────────

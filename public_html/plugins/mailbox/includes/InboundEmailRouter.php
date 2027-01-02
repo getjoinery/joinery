@@ -83,6 +83,8 @@
  * dedup return adopts from the raw in hand, storeDirectMessage's from the
  * delivered parts. See AttachmentByteCustody.
  *
+ * @version 1.78 - a From line names one address or none (MailAddressList::oneSender); a forward without one leaves from the site address
+ *   and carries the line as X-Original-From; a DMARC pass counts only for the address shown (forShownSender())
  * @version 1.77 - a message that cannot be forwarded is stored in the mailbox it came for, logged `kept` with why;
  *   the domain's limit holds the catch-all's forwards too, and a limit of 0 is no limit
  * @version 1.76 - a message that cannot be taken apart at a bounded cost is stored with its text and itself as its one
@@ -1141,9 +1143,9 @@ class InboundEmailRouter {
 		$window = intval($this->settings->get_setting('mailbox_forwarding_rate_limit_window')) ?: 3600;
 		if (!$this->storeCapLoggedInWindow($domain->key, $window)) {
 			$this->logTransaction($parsed, $alias, InboundEmailLog::STATUS_STORE_CAPPED, $envelope_recipient, null,
-				'This site is at its disk allowance; deferring for retry', $domain->key);
+				'There is no room for it on this server; deferring for retry', $domain->key);
 		}
-		return $this->later(true, 'This site is at its disk allowance');
+		return $this->later(true, 'There is no room for it on this server');
 	}
 
 	public function storeMessage($raw_email, $parsed, $alias, $domain, $envelope_recipient, $auth = null, $content_spam = null, array $options = array()) {
@@ -1169,7 +1171,7 @@ class InboundEmailRouter {
 		// Before any work: InboundEmailMessage::save() refuses the new row at
 		// the allowance anyway, on every path that stores.
 		if (DiskAllowance::isFull()) {
-			throw new MailboxAtDiskAllowance('This site is at its disk allowance; the message is not stored');
+			throw new MailboxAtDiskAllowance('There is no room for it on this server; the message is not stored');
 		}
 		if ($auth === null) {
 			$auth = $this->readAuthResults($raw_email);
@@ -1449,7 +1451,7 @@ class InboundEmailRouter {
 			try {
 				require_once(PathHelper::getIncludePath('plugins/mailbox/data/inbound_email_filters_class.php'));
 				InboundEmailFilter::runForMessage($msg, $parsed, $alias, [
-					'sender' => $sender, 'subject' => $subject,
+					'sender' => $sender, 'from_line' => $parsed['from'] ?? '', 'subject' => $subject,
 					'body_plain' => $bodies['plain'], 'body_html' => $bodies['html'],
 				], $raw_email, $this);
 			} catch (\Throwable $e) {
@@ -1562,7 +1564,10 @@ class InboundEmailRouter {
 		// does — the relay stamps X-Spam inside the sealed raw, and the auth
 		// verdicts were stored at pull time. Reuse the row's stored verdicts as the
 		// auth signal so classifySpam sees the same inputs receive-time ingest
-		// would. (specs/mailbox_relay_fix_pack.md § Fix 8.)
+		// would. (specs/mailbox_relay_fix_pack.md § Fix 8.) Only here is the From
+		// line known that a DMARC pass has to be for. The domain of the pass stands
+		// in the first result line: the relay takes out every one a message arrives
+		// with and puts its own on top.
 		$auth = array(
 			'dkim'   => (string)$msg->get('iem_dkim_result'),
 			'spf'    => (string)$msg->get('iem_spf_result'),
@@ -1570,6 +1575,12 @@ class InboundEmailRouter {
 			'dmarc_policy' => $msg->get('iem_dmarc_policy') ?: null,
 			'source' => (string)$msg->get('iem_auth_source'),
 		);
+		$stamped = AuthenticationResults::extractHeaders($raw, 'authentication-results');
+		$stamper = strtok((string)($stamped[0] ?? ''), " \t;");
+		$auth = self::forShownSender(array(
+			'dmarc_domain' => $stamper === false ? null : $this->authFromRelayMeta(
+				array('authentication_results' => $stamped[0]), $stamper)['dmarc_domain'],
+		) + $auth, $raw);
 		$content_spam = $this->resolveContentSpam($raw);
 		$decision = $this->spamDecision($alias, $auth, $content_spam, $parsed, $bodies);
 
@@ -1581,6 +1592,7 @@ class InboundEmailRouter {
 			'iem_pending_parse'      => false,
 			'iem_relay_sealed_raw'   => null,
 			'iem_seal_attempt_time'  => null,   // DeferredIngest's note of the try
+			'iem_dmarc_result'       => $auth['dmarc'],
 			'iem_spam_verdict'       => $decision['verdict'],
 			'iem_spam_reason'        => $decision['reason'],
 			'iem_spam_meta'          => $decision['meta'],
@@ -1608,7 +1620,7 @@ class InboundEmailRouter {
 			$fresh = new InboundEmailMessage(intval($msg->key), TRUE);
 			require_once(PathHelper::getIncludePath('plugins/mailbox/data/inbound_email_filters_class.php'));
 			InboundEmailFilter::runForMessage($fresh, $parsed, $alias, [
-				'sender' => $sender, 'subject' => $subject,
+				'sender' => $sender, 'from_line' => $parsed['from'] ?? '', 'subject' => $subject,
 				'body_plain' => $bodies['plain'], 'body_html' => $bodies['html'],
 			], $raw, $this);
 		} catch (\Throwable $e) {
@@ -1734,7 +1746,8 @@ class InboundEmailRouter {
 	 * tiers, at unlock), where it opens the sealed parts. On the live path the
 	 * parts arrived plaintext under TLS and it is null.
 	 *
-	 * @param array $meta  sender, subject, recipient, message_id, references,
+	 * @param array $meta  sender (the envelope's bare address), from_name, subject,
+	 *                     recipient, message_id, references,
 	 *                     in_reply_to, to, cc, reply_to, received_time
 	 * @param array $parts ['body_plain'=>string, 'body_html'=>string,
 	 *                      'attachments'=>[['filename','content_type','content_id',
@@ -1743,7 +1756,15 @@ class InboundEmailRouter {
 	 */
 	public function storeDirectMessage(array $meta, array $parts, $alias, $domain, string $envelope_recipient,
 			bool $verified_direct): array {
-		$sender = DocumentText::clip((string)(trim((string)($meta['sender'] ?? ''))), 500);
+		// The address is the one the sending site signed; the header part gives
+		// only a name to put beside it. An envelope sender that is not written as
+		// an address is never shown as one.
+		$envelope_sender = trim((string)($meta['sender'] ?? ''));
+		$readable = LibraryFunctions::IsEmailShaped($envelope_sender);
+		$verified_direct = $verified_direct && $readable;
+		$sender = MailAddressList::senderText(
+			$readable ? array('name' => (string)($meta['from_name'] ?? ''), 'email' => $envelope_sender) : null,
+			DirectProtocol::domainOf($envelope_sender));
 		$subject = DocumentText::clip((string)((string)($meta['subject'] ?? '')), 4000);
 		$body_plain = (string)($parts['body_plain'] ?? '');
 		$body_html  = (string)($parts['body_html'] ?? '');
@@ -1783,7 +1804,7 @@ class InboundEmailRouter {
 		// classifier here is the first thing to read the content, which is
 		// inherent to the guarantee.
 		$content_spam = array('signal' => 'none', 'score' => null, 'source' => null);
-		$direct_parsed = array('from' => $sender, 'from_email' => (MailboxContacts::parseAddress($sender)[0] ?? $sender),
+		$direct_parsed = array('from' => $sender, 'from_email' => $readable ? $envelope_sender : '',
 			'headers' => array('references' => (string)($meta['references'] ?? ''),
 				'in-reply-to' => (string)($meta['in_reply_to'] ?? '')));
 		$decision = $this->spamDecision($alias, $auth, $content_spam, $direct_parsed,
@@ -2044,11 +2065,15 @@ class InboundEmailRouter {
 	 * own name, so callers holding the relay row must pass it; otherwise nothing
 	 * ever matches and every relayed message records 'unverified'.
 	 *
+	 * `dmarc_domain` in the answer is the domain the relay names beside a DMARC
+	 * pass. What the pass is worth is decided where the From line is known
+	 * (forShownSender).
+	 *
 	 * @param array       $meta        The .meta sidecar the sealer wrote.
 	 * @param string|null $authserv_id The relay's mail hostname; null = this box's.
 	 */
 	public function authFromRelayMeta(array $meta, ?string $authserv_id = null): array {
-		$default = array('dkim'=>'unverified','spf'=>'unverified','dmarc'=>'unverified','dmarc_policy'=>null,'source'=>'none');
+		$default = array('dkim'=>'unverified','spf'=>'unverified','dmarc'=>'unverified','dmarc_policy'=>null,'dmarc_domain'=>null,'source'=>'none');
 
 		// The relay records EVERY Authentication-Results header in document order.
 		// Milters prepend, so the trusted (milter-stamped) verdicts are the earliest
@@ -2074,9 +2099,10 @@ class InboundEmailRouter {
 			return $default; // nothing to match against; trust nothing
 		}
 		$verdict = array('dkim'=>null, 'spf'=>null, 'dmarc'=>null);
-		// The DMARC policy belongs to the dmarc verdict it came with: taken from the
-		// same first line that supplied the dmarc verdict, never from a later one.
+		// The DMARC policy and domain belong to the dmarc verdict they came with: taken
+		// from the same first line that supplied the dmarc verdict, never from a later one.
 		$dmarc_policy = null;
+		$dmarc_domain = null;
 		$matched = false;
 
 		foreach ($list as $ar) {
@@ -2097,6 +2123,7 @@ class InboundEmailRouter {
 						$verdict[$method] = $val;
 						if ($method === 'dmarc') {
 							$dmarc_policy = $parsed->dmarcPolicy();
+							$dmarc_domain = $parsed->dmarcDomain();
 						}
 					}
 				}
@@ -2114,8 +2141,36 @@ class InboundEmailRouter {
 			'spf'    => $verdict['spf']   ?: 'none',
 			'dmarc'  => $verdict['dmarc'] ?: 'none',
 			'dmarc_policy' => $dmarc_policy,
+			'dmarc_domain' => $dmarc_domain,
 			'source' => 'relay',
 		);
+	}
+
+	/**
+	 * A DMARC pass says that the domain it names stands behind the message. It
+	 * says nothing about another address, so where the message shows one that is
+	 * not of that domain, or names no single sender, the pass counts as none. A
+	 * fail stays a fail, and nothing becomes one here.
+	 *
+	 * The relay and our own milter name the domain. A webhook provider does not:
+	 * its pass is for the From line it read, and stands while that line names one
+	 * sender.
+	 *
+	 * @param array $auth readAuthResults() or authFromRelayMeta()
+	 */
+	private static function forShownSender(array $auth, string $raw_email): array {
+		$domain = (string)($auth['dmarc_domain'] ?? '');
+		unset($auth['dmarc_domain']);
+		if (strtolower((string)$auth['dmarc']) !== 'pass') {
+			return $auth;
+		}
+		$one = MailAddressList::oneSender(MailAddressList::fromLine(AuthenticationResults::extractHeaders($raw_email, 'from')));
+		$shown = strtolower((string)substr((string)strrchr($one['email'] ?? '', '@'), 1));
+		$named = in_array($auth['source'], array('milter', 'relay'), true);
+		if ($shown === '' || ($named && ($domain === '' || !str_ends_with('.' . $shown, '.' . $domain)))) {
+			$auth['dmarc'] = 'none';
+		}
+		return $auth;
 	}
 
 	/**
@@ -3298,7 +3353,9 @@ class InboundEmailRouter {
 	 * Parse a raw email into structured data.
 	 *
 	 * @param string $raw_email Raw email content
-	 * @return array Parsed email with: from, to, subject, headers, body
+	 * @return array Parsed email with: from (the line as it came), from_email and
+	 *         from_name ('' when the line names no single address), to, subject,
+	 *         headers, body
 	 */
 	public function parseEmail($raw_email) {
 		// Handle both \r\n and \n line endings
@@ -3307,7 +3364,7 @@ class InboundEmailRouter {
 		// Split headers from body at first blank line
 		$split_pos = strpos($normalized, "\n\n");
 		if ($split_pos === false) {
-			return array('from' => '', 'to' => '', 'subject' => '', 'headers' => array(), 'body' => $normalized);
+			return array('from' => '', 'from_email' => '', 'from_name' => '', 'to' => '', 'subject' => '', 'headers' => array(), 'body' => $normalized);
 		}
 
 		// Real header blocks are a few KB. What a longer one says past the limit is not read.
@@ -3347,28 +3404,19 @@ class InboundEmailRouter {
 			$headers[$key] = is_array($value) ? array_map(array('MailHeaderText', 'block'), $value) : MailHeaderText::block($value);
 		}
 
-		$from = is_array($headers['from'] ?? '') ? ($headers['from'][0] ?? '') : ($headers['from'] ?? '');
+		$from = MailAddressList::fromLine($headers['from'] ?? '');
 		$to = is_array($headers['to'] ?? '') ? ($headers['to'][0] ?? '') : ($headers['to'] ?? '');
 		$subject = is_array($headers['subject'] ?? '') ? ($headers['subject'][0] ?? '') : ($headers['subject'] ?? '');
 
-		// Extract plain email from From header (may contain "Name <email>").
-		// The addr-spec is the LAST angle-addr, not the first: a display name is
-		// allowed to be a quoted string, so a sender can put angle brackets inside
-		// it — From: "Support <billing@paypal.com>" <thief@evil.example> is a valid
-		// header whose real address is thief@evil.example. Taking the first match
-		// hands that sender the address of their choice for iem_sender, the reply
-		// address, the contact lookup, filter matching and the SRS envelope.
-		$from_email = $from;
-		if (preg_match_all('/<([^<>]*)>/', $from, $mm) && count($mm[1])) {
-			$last = trim((string)end($mm[1]));
-			if ($last !== '') {
-				$from_email = $last;
-			}
-		}
+		// Who it is from: one address or none (MailAddressList::oneSender), so the
+		// reply address, the contact lookup, the filters and the forward's envelope
+		// all see the address the reader shows.
+		$one = MailAddressList::oneSender($from);
 
 		return array(
 			'from' => $from,
-			'from_email' => $from_email,
+			'from_email' => $one['email'] ?? '',
+			'from_name' => $one['name'] ?? '',
 			'to' => $to,
 			'subject' => $subject,
 			'headers' => $headers,
@@ -3754,18 +3802,23 @@ class InboundEmailRouter {
 		// the bare domain — today's behavior.
 		$forwarding_domain = $domain->forwarding_subdomain();
 
-		// SRS rewrite envelope sender
-		$envelope_sender = $parsed['from_email'];
+		$default_from = $this->settings->get_setting('defaultemail');
+
+		// SRS rewrite envelope sender. A message whose From line names no single
+		// address leaves from the site's own, which then hears of a bounce; so does
+		// one whose address has its front in quotes, which SRS cannot carry.
+		$original_from = (string)($parsed['from_email'] ?? '');
+		$has_address = strpos($original_from, '@') !== false;
+		$envelope_sender = $has_address && $original_from[0] !== '"' ? $original_from : $default_from;
 		if (SRSRewriter::ready()) {
 			$srs = new SRSRewriter();
-			$envelope_sender = $srs->rewrite($parsed['from_email'], $forwarding_domain);
+			$envelope_sender = $srs->rewrite($envelope_sender, $forwarding_domain);
 		}
 
-		$default_from = $this->settings->get_setting('defaultemail');
 		// The sender chose this name, so it goes out as one quoted or encoded
 		// phrase: a comma, a quote or an accent in it must not change the field.
-		$original_sender_name = DocumentText::clip($this->decodeMimeHeader($this->extractName($parsed['from'])), 200);
-		$from_field = 'From: ' . MessageRebuild::encodePhrase($this->forwardedFromDisplay($original_sender_name))
+		$original_sender_name = DocumentText::clip((string)($parsed['from_name'] ?? ''), 200);
+		$from_field = 'From: ' . MessageRebuild::encodePhrase($this->forwardedFromDisplay($original_sender_name, $original_from === ''))
 			. ' <' . $default_from . '>';
 
 		$normalized = str_replace("\r\n", "\n", $raw_email);
@@ -3781,8 +3834,9 @@ class InboundEmailRouter {
 		}
 
 		// From becomes the verified sender (for deliverability), and Reply-To goes:
-		// ours is added below. Every other field keeps its bytes.
-		$header_block = self::replaceFromAndReplyTo($header_block, str_replace("\r\n", "\n", $from_field));
+		// ours is added below. Every other field keeps its bytes, and so does a From
+		// line that names no single sender, as X-Original-From.
+		$header_block = self::replaceFromAndReplyTo($header_block, str_replace("\r\n", "\n", $from_field), $original_from === '');
 
 		// Add forwarding headers and Reply-To. X-Forwarded-By is the marker
 		// forwardLoopRefusal() recognises as our own; Auto-Submitted is the
@@ -3790,7 +3844,7 @@ class InboundEmailRouter {
 		// already declares itself auto-submitted (auto-replied, auto-generated)
 		// keeps that declaration — a second would be noise, and a foreign
 		// responder honours either value.
-		$extra_headers = "Reply-To: " . $parsed['from_email'] . "\n";
+		$extra_headers = $has_address ? "Reply-To: " . $original_from . "\n" : '';
 		$extra_headers .= "X-Original-To: " . $original_to_address . "\n";
 		$extra_headers .= "X-Forwarded-For: " . $original_to_address . "\n";
 		$extra_headers .= "X-Forwarded-By: " . self::FORWARD_MARKER;
@@ -3811,13 +3865,17 @@ class InboundEmailRouter {
 	 * A header block (LF line ends) with its From field replaced by $from_field
 	 * and its Reply-To taken out. A field is its first line and every folded line
 	 * under it, so both are handled whole: a fold left behind would read as part
-	 * of the field above it. The other fields are kept as they are.
+	 * of the field above it. The other fields are kept as they are, and with
+	 * $keep_from the From lines too, each as an X-Original-From.
 	 */
-	private static function replaceFromAndReplyTo(string $header_block, string $from_field): string {
+	private static function replaceFromAndReplyTo(string $header_block, string $from_field, bool $keep_from = false): string {
 		$fields = array();
 		$from_written = false;
 		foreach (preg_split('/\n(?![ \t])/', trim($header_block, "\n")) as $field) {
 			$name = preg_match('/^([^:\s]+)[ \t]*:/', $field, $m) ? strtolower($m[1]) : '';
+			if ($keep_from && $name === 'from') {
+				$fields[] = 'X-Original-From' . substr($field, strlen($m[1]));
+			}
 			if ($field === '' || $name === 'reply-to' || ($name === 'from' && $from_written)) {
 				continue;
 			}
@@ -4123,7 +4181,8 @@ class InboundEmailRouter {
 	 *      iem_auth_source = 'milter'.
 	 *   3. Neither present → 'unverified' (never a hand-rolled 'fail').
 	 *
-	 * In tiers 1 and 2, a method the source did not assert reads 'none'.
+	 * In tiers 1 and 2, a method the source did not assert reads 'none', and a
+	 * DMARC pass counts only for the address the message shows (forShownSender).
 	 *
 	 * The app NEVER computes these verdicts itself.
 	 *
@@ -4135,26 +4194,28 @@ class InboundEmailRouter {
 	private function readAuthResults($raw_email, $provider_auth = null) {
 		// 1. Provider-supplied verdicts (only honored with a non-empty source).
 		if (is_array($provider_auth) && !empty($provider_auth['source'])) {
-			return array(
+			return self::forShownSender(array(
 				'dkim'   => ($provider_auth['dkim']  ?? null) ?: 'none',
 				'spf'    => ($provider_auth['spf']   ?? null) ?: 'none',
 				'dmarc'  => ($provider_auth['dmarc'] ?? null) ?: 'none',
 				'dmarc_policy' => $provider_auth['dmarc_policy'] ?? null,
+				'dmarc_domain' => $provider_auth['dmarc_domain'] ?? null,
 				'source' => (string)$provider_auth['source'],
-			);
+			), (string)$raw_email);
 		}
 
 		// 2. Standard Authentication-Results (Postfix milter path).
 		$authserv_id = strtolower(trim((string)$this->settings->get_setting('mailbox_mail_hostname')));
 		$ar = AuthenticationResults::fromMessage($raw_email, $authserv_id);
 		if ($ar) {
-			return array(
+			return self::forShownSender(array(
 				'dkim'   => $ar->dkim()  ?: 'none',
 				'spf'    => $ar->spf()   ?: 'none',
 				'dmarc'  => $ar->dmarc() ?: 'none',
 				'dmarc_policy' => $ar->dmarcPolicy(),
+				'dmarc_domain' => $ar->dmarcDomain(),
 				'source' => 'milter',
-			);
+			), (string)$raw_email);
 		}
 
 		// 3. Nothing trusted.
@@ -4925,7 +4986,8 @@ class InboundEmailRouter {
 	 * really from. The mailing-list style "via <site>" suffix can be turned
 	 * off with the mailbox_from_show_via setting.
 	 */
-	private function forwardedFromDisplay($original_sender_name) {
+	private function forwardedFromDisplay($original_sender_name, bool $unreadable = false) {
+		$original_sender_name = $unreadable ? 'Unreadable sender' : $original_sender_name;
 		$site = $this->settings->get_setting('defaultemailname') ?: 'Inbound Email';
 		if ((string)$this->settings->get_setting('mailbox_from_show_via') === '0') {
 			return $original_sender_name ? $original_sender_name : 'Forwarded';
@@ -4936,63 +4998,16 @@ class InboundEmailRouter {
 	}
 
 	/**
-	 * Build the sender string stored in iem_sender: the From display name beside
-	 * the address as "Name" <addr>, or the bare address when the header carries no
-	 * usable name.
+	 * The sender string stored in iem_sender: '"Name" <addr>', or the bare
+	 * address when the header carries no usable name.
 	 *
 	 * The reader shows the name and keeps the address on hover, so keeping only
 	 * the address left recipients reading local parts — "no-reply", "meet",
-	 * "product". Every consumer of iem_sender already accepts this shape:
-	 * MailboxContacts::parseAddress(), the reader's senderName(), the reply
-	 * builder's address extraction, and the filter engine's substring match on a
-	 * From criterion (a term that matched the address still matches).
-	 *
-	 * The name is attacker-chosen text arriving over SMTP, so it is treated as
-	 * hostile: encoded words are decoded for display, then the characters that
-	 * would let it forge a second address or fold into another header — quotes,
-	 * angle brackets, CR/LF, tabs — are stripped, and the result is quoted. The
-	 * name is what gets truncated to fit the column, never the address.
+	 * "product". The name is text a stranger chose: MailAddressList reads the
+	 * line strictly and cleans the name before it goes beside the address.
 	 */
 	private function senderDisplayString(array $parsed): string {
-		$address = trim((string)($parsed['from_email'] ?? ''));
-		$from    = trim((string)($parsed['from'] ?? ''));
-		if ($address === '') {
-			return DocumentText::clip((string)($from), 500);
-		}
-		$address = DocumentText::clip((string)($address), 500);
-
-		$name = $this->decodeMimeHeader($this->extractName($from));
-		$name = preg_replace('/[\r\n\t"<>]+/', ' ', (string)$name);
-		$name = trim(preg_replace('/\s+/', ' ', $name));
-		// A name equal to the address (common on bulk senders) adds nothing.
-		if ($name === '' || strcasecmp($name, $address) === 0) {
-			return $address;
-		}
-
-		$budget = 500 - strlen($address) - 5; // ' <' . addr . '>' plus the two quotes
-		if ($budget < 4) {
-			return $address;
-		}
-		if (strlen($name) > $budget) {
-			// Byte-limited but character-safe, so a truncated UTF-8 name stays valid.
-			$name = rtrim(function_exists('mb_strcut')
-				? mb_strcut($name, 0, $budget, 'UTF-8')
-				: substr($name, 0, $budget));
-			if ($name === '') {
-				return $address;
-			}
-		}
-		return '"' . $name . '" <' . $address . '>';
-	}
-
-	/**
-	 * Extract display name from a From header value.
-	 */
-	private function extractName($from_header) {
-		if (preg_match('/^"?([^"<]+)"?\s*</', $from_header, $m)) {
-			return trim($m[1]);
-		}
-		return '';
+		return MailAddressList::senderFromHeader((string)($parsed['from'] ?? ''));
 	}
 }
 ?>

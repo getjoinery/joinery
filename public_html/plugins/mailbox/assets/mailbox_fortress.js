@@ -47,6 +47,8 @@
  * @version 1.29 - a confirmation goes to the confirmation page where this account has no passkey to give it with
  * @version 1.28 - what an attachment can be shown as is the preview window's rule (JoineryFilePreview.kindFor)
  * @version 1.27 - mail opened here, or moved by a rule run here, brings the unread numbers up to date with the list
+ * @version 1.27 - a message opened here is stored with the one sender its From line names (mail_addresses.js); when it
+ *   names none, the rules that file or remove mail see the line itself; a message whose text stayed on the server keeps the note that says so
  * @version 1.26 - saveDraft fails when the server does not hold a part it posted
  * @version 1.25 - an opened list row of a message the member sent carries recipients (its sealed To list)
  * @version 1.24 - a PDF attachment offers the page preview (preview_kind pdf), drawn on this device
@@ -278,7 +280,7 @@ window.MailboxFortress = (function () {
 		var o = await JoinerySealed.open(m.sealed);
 		m.sender = o.iem_sender || '';
 		m.subject = o.iem_subject || '';
-		m.body_plain = o.iem_body_plain || '';
+		if (!m.text_left_out) m.body_plain = o.iem_body_plain || '';
 		m.body_html = o.iem_body_html || '';
 		m.to = o.iem_to || '';
 		m.cc = o.iem_cc || '';
@@ -847,9 +849,10 @@ window.MailboxFortress = (function () {
 		var rules = await rulesFor(item.alias_id);
 		if (!rules.length) return { ids: [], forwards: false };
 		var ids = MailboxFilterMatch.matchingIds(rules, {
-			sender: p.from, recipient: item.recipient || '', subject: p.subject,
+			sender: p.sender, recipient: item.recipient || '', subject: p.subject,
 			body_plain: p.textPlain, body_html: p.textHtml,
-			size_bytes: item.size_bytes || rawLength, has_attachment: p.attachments.length > 0
+			size_bytes: item.size_bytes || rawLength, has_attachment: p.attachments.length > 0,
+			from_line: p.fromAddress ? '' : p.from
 		});
 		var forwards = rules.some(function (r) { return r.forwards && ids.indexOf(r.id) !== -1; });
 		return { ids: ids, forwards: forwards };
@@ -859,7 +862,7 @@ window.MailboxFortress = (function () {
 		var readable = readableText(p.textHtml);
 		var names = p.attachments.map(function (a) { return a.filename; }).filter(function (n) { return n; });
 		var values = {
-			iem_sender: p.from,
+			iem_sender: p.sender,
 			iem_subject: p.subject,
 			iem_body_plain: p.textPlain,
 			iem_body_html: p.textHtml,
@@ -868,7 +871,7 @@ window.MailboxFortress = (function () {
 			iem_cc: p.cc,
 			iem_reply_to: p.replyTo || '',
 			iem_snippet: snippetOf(p.textPlain) || readable.replace(/\s+/g, ' ').trim().slice(0, 240),
-			iem_search_text: await packSearchText([p.from, p.subject, names.join(' '), p.textPlain, readable].join(' ')),
+			iem_search_text: await packSearchText([p.sender, p.subject, names.join(' '), p.textPlain, readable].join(' ')),
 			iem_attachment_manifest: p.attachments.length ? JSON.stringify(p.attachments.map(function (a) {
 				return { mime_part: a.mimePart, filename: a.filename, content_type: a.contentType,
 					content_id: a.contentId, inline: !!a.inline, size: a.bytes.length };
@@ -1815,13 +1818,13 @@ window.MailboxFortress = (function () {
 				{ id: 6, match: { to: 'box@', size_op: 'gt', size_bytes: 100 }, forwards: true },
 				{ id: 7, match: { from: 'nobody@' }, forwards: true }
 			]) };
-			var p = { from: 'Billing <billing@example.com>', subject: 'Your Invoice', textPlain: 'Pay.', textHtml: '',
+			var p = { sender: 'Billing <billing@example.com>', subject: 'Your Invoice', textPlain: 'Pay.', textHtml: '',
 				attachments: [] };
 			var m = await ruleMatches({ alias_id: 99, recipient: 'box@example.com', size_bytes: 500 }, p, 0);
 			note('the parse names the rules it matched, in order, and asks for the raw for a forward',
 				m.ids.join(',') === '5,6' && m.forwards === true);
 			var none = await ruleMatches({ alias_id: 99, recipient: 'box@example.com', size_bytes: 50 },
-				{ from: 'x@y', subject: 'hello', textPlain: '', textHtml: '', attachments: [] }, 0);
+				{ sender: 'x@y', subject: 'hello', textPlain: '', textHtml: '', attachments: [] }, 0);
 			note('and nothing when nothing matched', none.ids.length === 0 && none.forwards === false);
 		} catch (e) {
 			note('the parse names the rules it matched, in order, and asks for the raw for a forward', false);

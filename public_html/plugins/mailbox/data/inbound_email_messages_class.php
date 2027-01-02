@@ -106,6 +106,10 @@
  * cleared last). aliasSealedContentActive() is the search-path key: the sealed FTS index
  * serves a mailbox only while sealed content actually remains.
  *
+ * @version 1.71 - authReadout(): SPF and DKIM stand in for DMARC only where the service reports none; senderAttested() asks
+ *                AuthenticationResults::passedDomains()
+ * @version 1.70 - save() refuses a new row while the site's own disk is nearly full too, but not a member's draft
+ *                or sent copy there
  * @version 1.69 - every column the sender's words reach is marked for the AI
  * @version 1.68 - a stopped lowering's row put right on a page view too, as the server's own write
  * @version 1.67 - an opened raw copy and the row that names it change under the row's lock (B565); a lowering says on the row
@@ -243,15 +247,20 @@ class MailboxBrowserSealedException extends RuntimeException {}
 class InboundEmailMessage extends SystemBase {
 
 	/**
-	 * A new message row is refused while this site is at its disk allowance on
-	 * a shared host (DiskAllowance, specs/multi_tenant_docker_hosts.md WP4): the
-	 * one write every way mail arrives shares (the router, the IMAP feed, Direct,
-	 * an import). Each caller defers on MailboxStoreDeclined, so the message
-	 * waits at its source and lands once room is made. An existing row saves.
+	 * A new message row is refused while there is no room for more mail
+	 * (DiskAllowance::isFull()): this site at its disk allowance on a shared host
+	 * (specs/multi_tenant_docker_hosts.md WP4), or its own disk nearly full. This
+	 * is the one write every way mail arrives shares (the router, the IMAP feed,
+	 * Direct, an import). Each caller defers on MailboxStoreDeclined, so the
+	 * message waits at its source and lands once room is made. An existing row
+	 * saves, and so does what a member writes on a site with no allowance: a
+	 * draft, and the copy of what they sent.
 	 */
 	function save($debug = false) {
-		if (!$this->key && DiskAllowance::isFull()) {
-			throw new MailboxAtDiskAllowance('This site is at its disk allowance; the message is not stored');
+		if (!$this->key && DiskAllowance::isFull()
+				&& (DiskAllowance::state() !== null
+					|| !in_array($this->get('iem_direction'), array('draft', 'outbound'), true))) {
+			throw new MailboxAtDiskAllowance('This site has no room for more mail; the message is not stored');
 		}
 		return parent::save($debug);
 	}
@@ -827,6 +836,9 @@ class InboundEmailMessage extends SystemBase {
 		'ses'      => 'Amazon SES',
 	);
 
+	/** The services that take mail in and report no DMARC verdict of their own. */
+	private static $AUTH_SOURCES_WITHOUT_DMARC = array('mailgun', 'sendgrid');
+
 	/**
 	 * Whether a stored verdict came from something trusted, i.e. whether the
 	 * SPF/DKIM/DMARC columns mean anything on this row.
@@ -1019,12 +1031,14 @@ class InboundEmailMessage extends SystemBase {
 		$checked_by = self::$AUTH_SOURCE_NAMES[$norm($source)];
 
 		// DMARC is alignment-based and subsumes the other two, so where it has an
-		// opinion it is the whole answer. Otherwise fall back to the pair.
+		// opinion it is the whole answer. SPF and DKIM passing say only that SOME
+		// domain sent it, which need not be the one shown, so they stand in for
+		// DMARC only where the service that took the mail in reports none.
 		if ($dmarc === 'pass') {
 			$state = 'verified';
 		} elseif ($dmarc === 'fail') {
 			$state = 'failed';
-		} elseif ($spf === 'pass' && $dkim === 'pass') {
+		} elseif ($spf === 'pass' && $dkim === 'pass' && in_array($norm($source), self::$AUTH_SOURCES_WITHOUT_DMARC, true)) {
 			$state = 'verified';
 		} elseif ($spf === 'fail' && $dkim === 'fail') {
 			$state = 'failed';
@@ -3133,30 +3147,21 @@ class InboundEmailMessage extends SystemBase {
 			$trusted_line = AuthenticationResults::fromMessage($headers, $authserv);
 		}
 
+		if ($trusted_line !== null) {
+			return in_array($from_domain, $trusted_line->passedDomains(), true);
+		}
 		if ($dkim_pass) {
-			if ($trusted_line !== null) {
-				if ($domainOf($trusted_line->dkimDomain()) === $from_domain) {
+			foreach (AuthenticationResults::extractHeaders($headers, 'dkim-signature') as $sig) {
+				if (preg_match('/(?:^|[;\s])d\s*=\s*([^;\s]+)/i', $sig, $m) && strtolower(trim($m[1])) === $from_domain) {
 					return true;
-				}
-			} else {
-				foreach (AuthenticationResults::extractHeaders($headers, 'dkim-signature') as $sig) {
-					if (preg_match('/(?:^|[;\s])d\s*=\s*([^;\s]+)/i', $sig, $m) && strtolower(trim($m[1])) === $from_domain) {
-						return true;
-					}
 				}
 			}
 		}
 		if ($spf_pass) {
-			if ($trusted_line !== null) {
-				if ($domainOf($trusted_line->spfDomain()) === $from_domain) {
+			foreach (AuthenticationResults::extractHeaders($headers, 'return-path') as $rp) {
+				$parsed = MailboxContacts::parseAddress(trim($rp));
+				if ($parsed !== null && $domainOf($parsed[0]) === $from_domain) {
 					return true;
-				}
-			} else {
-				foreach (AuthenticationResults::extractHeaders($headers, 'return-path') as $rp) {
-					$parsed = MailboxContacts::parseAddress(trim($rp));
-					if ($parsed !== null && $domainOf($parsed[0]) === $from_domain) {
-						return true;
-					}
 				}
 			}
 		}

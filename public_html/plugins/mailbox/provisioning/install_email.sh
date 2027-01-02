@@ -2,6 +2,10 @@
 #
 # install_email.sh - host installer + base configurator for Mailbox.
 #
+# Version: 2.45 - the recipient lookup has the last word: an address it does not name is refused. Mail is put off
+#                while the queue's disk has under 512 MB free (queue_minfree), and a mailbox file of Postfix's own
+#                holds at most 50 MB (mailbox_size_limit). Mail to two people of one domain reaches both
+#                (joinery_destination_recipient_limit)
 # Version: 2.44 - the lookup role is made in the postgres database, with the session settings PG_ADMIN_PINS
 # Version: 2.43 - a yes or no is asked with nothing piped into grep -q: under pipefail that now and then read as no;
 #                a warning psql prints before its answer is not taken for the answer
@@ -170,7 +174,7 @@
 # What it configures (fixed, deployment-independent):
 #   - Installs postfix, postfix-pgsql and rspamd.
 #   - master.cf : the `joinery` pipe transport (appended once).
-#   - main.cf   : virtual_transport = joinery
+#   - main.cf   : virtual_transport = joinery, one recipient at a time
 #   - main.cf   : inet_interfaces = all - with one site per host, this site's
 #                 Postfix IS the host's mail server.
 #   - main.cf   : mydestination = localhost, localhost.localdomain
@@ -179,12 +183,16 @@
 #   - main.cf   : message_size_limit = 26214400 (the 25 MiB the router stores)
 #                 and smtpd_forbid_bare_newline = yes (a bare line feed cannot
 #                 end a message: the SMTP smuggling guard).
+#   - main.cf   : queue_minfree = 536870912 (senders are asked to try later
+#                 while the queue's disk has less free) and
+#                 mailbox_size_limit = 52428800 (a system account's own mail).
 #   - main.cf   : smtpd_recipient_restrictions with RBL clients and a
 #                 check_recipient_access lookup against
 #                 /etc/postfix/joinery-recipient-access.cf, so an address the
 #                 site does not have is refused while the sender is still
 #                 connected (5.1.1), never bounced afterwards to a sender
-#                 address spam has forged.
+#                 address spam has forged. The list ends in reject: this
+#                 server takes mail for the addresses the lookup names.
 #   - main.cf   : virtual_mailbox_domains = pgsql:/etc/postfix/joinery-domains.cf
 #                 Postfix asks the database whether a recipient domain is an
 #                 active inbound domain, so adding or removing a domain in
@@ -444,6 +452,11 @@ section_mark "3. main.cf: fixed settings"
 # --- 3. main.cf: fixed settings -----------------------------------------------
 postconf_set "virtual_transport" "joinery"
 echo "main.cf: virtual_transport = joinery"
+# One recipient at a time: flags=D of the joinery service writes the recipient into
+# the message, and Postfix runs no program with that flag for two at once. Mail to
+# two people of one domain would wait in the queue and go to neither.
+postconf_set "joinery_destination_recipient_limit" "1"
+echo "main.cf: joinery_destination_recipient_limit = 1"
 
 # One site per host: this site's Postfix is the host's mail server, so it
 # listens on every interface (spec §6.1 / decision 2).
@@ -466,6 +479,18 @@ fi
 # conversation, never accepted and then bounced.
 postconf_set "message_size_limit" "26214400"
 echo "main.cf: message_size_limit = 26214400"
+
+# Mail from outside is put off (452, the sender tries again) while the disk that
+# holds the queue has under 512 MB free, so the database and the logs beside it
+# keep room to write. What a program here hands to sendmail is still taken.
+postconf_set "queue_minfree" "536870912"
+echo "main.cf: queue_minfree = 536870912"
+
+# What one file under /var/mail may hold: mail for a system account (cron's
+# output), never the site's own, which the joinery pipe takes. It must be at
+# least message_size_limit, or Postfix delivers no local mail at all.
+postconf_set "mailbox_size_limit" "52428800"
+echo "main.cf: mailbox_size_limit = 52428800"
 
 # Mail this box sends (a bounce, a forward) leaves over IPv4, as it does from the
 # relay (provision_relay.sh). A box's IPv6 address has no reverse DNS and no SPF
@@ -811,6 +836,10 @@ fi
 # one. proxymap reads only maps proxy_read_maps names; its default covers
 # $smtpd_recipient_restrictions, and a box whose setting does not gets the map
 # added rather than a lookup that fails on every recipient.
+#
+# The last word is reject: the lookup answers OK for every address this site
+# takes, so one it has no answer for belongs to nobody here. This machine's own
+# programs are let through by permit_mynetworks, first in the list.
 RCPT_MAP="proxy:pgsql:${RCPT_MAP_FILE}"
 PROXY_READ_MAPS="$(postconf -h proxy_read_maps 2>/dev/null || true)"
 if [[ "${PROXY_READ_MAPS}" != *'$smtpd_recipient_restrictions'* && "${PROXY_READ_MAPS}" != *"${RCPT_MAP}"* ]]; then
@@ -818,7 +847,7 @@ if [[ "${PROXY_READ_MAPS}" != *'$smtpd_recipient_restrictions'* && "${PROXY_READ
     echo "main.cf: proxy_read_maps += ${RCPT_MAP}"
 fi
 if [[ "${RCPT_WIRE}" -eq 1 ]]; then
-    postconf_set "smtpd_recipient_restrictions" "permit_mynetworks, reject_unauth_destination, reject_rbl_client zen.spamhaus.org=127.0.0.[2..11], reject_rhsbl_helo dbl.spamhaus.org=127.0.1.[2..99], reject_rhsbl_sender dbl.spamhaus.org=127.0.1.[2..99], check_recipient_access ${RCPT_MAP}, permit"
+    postconf_set "smtpd_recipient_restrictions" "permit_mynetworks, reject_unauth_destination, reject_rbl_client zen.spamhaus.org=127.0.0.[2..11], reject_rhsbl_helo dbl.spamhaus.org=127.0.1.[2..99], reject_rhsbl_sender dbl.spamhaus.org=127.0.1.[2..99], check_recipient_access ${RCPT_MAP}, reject"
     echo "main.cf: smtpd_recipient_restrictions set (RBL clients, recipient lookup ${RCPT_MAP})"
 else
     echo "main.cf: smtpd_recipient_restrictions left as they are (recipient lookup not re-asked)"

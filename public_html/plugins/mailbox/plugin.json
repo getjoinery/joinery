@@ -1,8 +1,10 @@
 {
     "name": "Mailbox",
     "description": "Self-hosted email: receiving, forwarding, local mailboxes, webmail reader, IMAP sync, DKIM/SRS",
-    "version": "1.0.67",
+    "version": "1.0.69",
     "security_fixes": {
+        "1.0.69": "What the AI is shown of one mail has a greatest length, whatever its links and headers hold.",
+        "1.0.68": "No message can show a sender that is not its own, whichever way it came in. Very large mail no longer keeps a mailbox from opening, and mail for unknown addresses is refused at the door.",
         "1.0.66": "A message that an address cannot forward is kept in its mailbox, and the people of the mailbox are told.",
         "1.0.65": "A message made to keep the mail reader busy, or to use up its memory, is stored without being taken apart.",
         "1.0.64": "A message from the mail relay that cannot be stored no longer stands before the ones behind it: it steps aside, and is kept sealed on this server when it goes on failing.",

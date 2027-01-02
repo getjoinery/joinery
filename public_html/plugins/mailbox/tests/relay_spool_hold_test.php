@@ -66,13 +66,14 @@ class HoldStubClient extends RelayClient {
 		foreach (array_map('strval', array_keys($this->spool)) as $id) {
 			if ($this->stuck || $after === '' || strcmp($id, $after) > 0) { $ids[] = $id; }
 		}
-		return array('entries' => array_map(function ($id) { return array('id' => $id, 'kind' => 'seal', 'size' => 4); }, array_slice($ids, 0, $limit)),
+		return array('entries' => array_map(function ($id) { return array('id' => $id, 'kind' => is_array($this->spool[$id]) ? ($this->spool[$id]['listed_as'] ?? 'seal') : 'seal', 'size' => strlen(is_array($this->spool[$id]) ? ($this->spool[$id]['container'] ?? 'BLOB') : 'BLOB')); }, array_slice($ids, 0, $limit)),
 			'more' => $this->stuck || count($ids) > $limit);
 	}
 	public function spoolFetch(string $id, string $kind, string $dest_path): int {
 		if ($kind !== 'meta') { $this->fetched[] = $id; }
+		if ($kind === 'meta' && is_array($this->spool[$id]) && !empty($this->spool[$id]['torn'])) { throw new RelayClientException(self::FAIL_HTTP, 'harnesstest: no such file', 404); }
 		if ($id === $this->fail_on) { throw new RelayClientException($this->fail_class, 'harnesstest: gone'); }
-		$bytes = $kind === 'meta' ? json_encode($this->spool[$id]) : 'BLOB';
+		$bytes = $kind === 'meta' ? json_encode($this->spool[$id]) : (is_array($this->spool[$id]) ? ($this->spool[$id]['container'] ?? 'BLOB') : 'BLOB');
 		file_put_contents($dest_path, $bytes);
 		$this->staged_most = max($this->staged_most, count(glob(dirname($dest_path) . '/*')));
 		return strlen($bytes);
@@ -106,6 +107,7 @@ class RelaySpoolHoldTest {
 			$this->testPullReadsPastHeld();
 			$this->testPullEnds();
 			$this->testFailingStepAside();
+			$this->testWaitingDirectIsNotFetchedAgain();
 		} catch (\Throwable $e) {
 			check(false, 'EXCEPTION', $e->getMessage() . ' @ ' . $e->getFile() . ':' . $e->getLine());
 		} finally {
@@ -253,6 +255,36 @@ class RelaySpoolHoldTest {
 		check($r['status'] === 'error' && $r['acked'] === 1, 'an entry the relay does not hand over ends the pull', json_encode($r));
 		$r = (new RelaySpoolConsumer($relay))->pull();
 		check($r['acked'] === 1 && $r['held'] + $r['errors'] === 1 && count($relay->client->spool) === 1, 'the next pull reads past it', json_encode($r));
+	}
+
+	/** A Direct delivery that waits says what for in its small file: the delivery itself is fetched once. */
+	private function testWaitingDirectIsNotFetchedAgain() {
+		section('A Direct delivery that waits is fetched once');
+		$says = array('kind' => 'mail', 'recipient' => 'nobody@rsh-none-' . $this->suffix . '.example', 'received_utc' => gmdate('c'));
+		$entry = array('listed_as' => 'direct', 'envelope_sender' => 'peer@remote.example', 'size' => 4,
+			'container' => json_encode($says + array('sender' => 'peer@remote.example', 'nonce' => bin2hex(random_bytes(16)), 'key_id' => 'k1'))) + $says;
+		$relay = $this->stubRelay(0, 0);
+		$relay->client->spool = array('1700000401-aa' => $entry, '1700000402-bb' => array('torn' => true) + $entry);
+		$reasons = function () use ($relay): array {
+			return array_map(function ($row) { return $row->get('mrw_why') . ': ' . $row->get('mrw_reason'); }, RelayWaiting::ofRelay($relay->key));
+		};
+		$r = (new RelaySpoolConsumer($relay))->pull();
+		$before = $reasons();
+		check(count($relay->client->fetched) === 2 && $r['held'] === 2 && $r['errors'] === 0, 'two for an address not known here are fetched and wait', json_encode($r));
+
+		$this->endWaits($relay);
+		$relay->client->fetched = array();
+		$r = (new RelaySpoolConsumer($relay))->pull();
+		check($relay->client->fetched === array('1700000402-bb'), 'due again, only the one whose small file is gone is fetched', json_encode($relay->client->fetched));
+		check($r['held'] === 2 && $r['errors'] === 0 && count($relay->client->spool) === 2 && $reasons() === $before && strpos(reset($before), 'nobody@') !== false,
+			'both wait on, for the same', json_encode($reasons()));
+
+		$this->endWaits($relay);
+		$relay->client->spool['1700000401-aa']['received_utc'] = gmdate('c', time() - 40 * 86400);
+		$relay->client->fetched = array();
+		(new RelaySpoolConsumer($relay))->pull();
+		check(!isset($relay->client->spool['1700000401-aa']) && !in_array('1700000401-aa', $relay->client->fetched, true),
+			'its days of grace over, it ends without being fetched');
 	}
 
 	private function testUnroutable() {

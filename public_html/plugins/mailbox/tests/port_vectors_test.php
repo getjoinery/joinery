@@ -45,11 +45,12 @@ function pv_php_ids(array $rules, array $m): array {
 	$msg->set('iem_recipient', $m['recipient']);
 	$msg->set('iem_size_bytes', $m['size_bytes']);
 	$plaintext = array('sender' => $m['sender'], 'subject' => $m['subject'],
-		'body_plain' => $m['body_plain'], 'body_html' => $m['body_html']);
+		'body_plain' => $m['body_plain'], 'body_html' => $m['body_html'], 'from_line' => $m['from_line'] ?? '');
 	$ids = array();
 	foreach ($rules as $r) {
 		$c = $r['match'];
 		$f = new InboundEmailFilter(NULL);
+		$f->set('ief_action_never_spam', !empty($r['lets_through']));
 		$f->set('ief_match_from', $c['from']);
 		$f->set('ief_match_to', $c['to']);
 		$f->set('ief_match_subject', $c['subject']);

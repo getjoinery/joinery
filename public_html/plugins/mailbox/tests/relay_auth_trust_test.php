@@ -28,8 +28,11 @@
  *   - an unasserted method reads 'none'; no list and no name read 'unverified'
  *   - the legacy single-string meta shape still parses
  *
+ *   - a DMARC pass counts only for the address the message shows
+ *
  * Run: php plugins/mailbox/tests/relay_auth_trust_test.php
  *
+ * @version 1.2 - a DMARC pass for another address than the one shown is none
  * @version 1.1 - the DMARC policy rides with its verdict on the relay path
  * @version 1.0
  */
@@ -184,6 +187,69 @@ $via_provider = $read->invoke($router, '', array('source' => 'relay', 'dmarc' =>
 check($via_provider['dmarc_policy'] === 'none',
 	'readAuthResults passes the relay policy through the provider branch',
 	'policy=' . var_export($via_provider['dmarc_policy'], true));
+
+section('a DMARC pass counts for the address the message shows');
+
+$judge = function (string $head, array $auth) use ($read, $router): string {
+	return $read->invoke($router, $head . "\r\nSubject: x\r\n\r\nb", $auth)['dmarc'];
+};
+$stamp = function (string $domain) use ($router): array {
+	return relay_auth($router, array(RELAY_HOST . '; spf=pass; dkim=pass; dmarc=pass' . ($domain === '' ? '' : ' header.from=' . $domain)), RELAY_HOST);
+};
+foreach (array(
+	array('pass', 'From: Shop <news@shop.example>', 'shop.example', 'the domain itself'),
+	array('pass', 'From: Shop <news@Mail.Shop.example>', 'shop.example', 'a name under it'),
+	array('none', 'From: Bank <service@bank.example>', 'evil.example', 'another domain'),
+	array('none', 'From: Bank <service@notshop.example>', 'shop.example', 'a domain that only ends the same way'),
+	array('none', 'From: Shop <news@shop.example>', 'mail.shop.example', 'a name above the one that passed'),
+	array('none', 'From: <a@shop.example>, <b@bank.example>', 'shop.example', 'a line with two senders'),
+	array('none', "From: a@shop.example\r\nFrom: b@bank.example", 'shop.example', 'two From lines'),
+	array('none', 'From: Shop <news@shop.example>', '', 'a pass that names no domain'),
+) as list($want, $head, $domain, $what)) {
+	$got = $judge($head, $stamp($domain));
+	check($got === $want, $what . ': ' . $want, $got);
+}
+$got = $judge('From: Shop <news@shop.example>', array('source' => 'ses', 'dmarc' => 'pass'));
+check($got === 'pass', 'a provider that names no domain is believed for the one sender shown', $got);
+$got = $judge('From: <a@shop.example>, <b@bank.example>', array('source' => 'ses', 'dmarc' => 'pass'));
+check($got === 'none', 'and for no line that shows two', $got);
+$got = $judge('From: <a@shop.example>, <b@bank.example>', array('source' => 'relay', 'dmarc' => 'fail'));
+check($got === 'fail', 'a fail stays a fail whatever the line shows', $got);
+
+section('from the message as it arrived to what its reader is told');
+
+$own = strtolower(trim((string)Globalvars::get_instance()->get_setting('mailbox_mail_hostname'))) ?: 'mx.test.example';
+harness_set_setting_mem('mailbox_mail_hostname', $own);
+$told = function (string $head, string $line) use ($read, $router, $own): string {
+	$auth = $read->invoke($router, "Authentication-Results: $own; $line\r\n$head\r\nSubject: x\r\n\r\nb", null);
+	return InboundEmailMessage::authReadout($auth['source'], $auth['spf'], $auth['dkim'], $auth['dmarc'])['state'];
+};
+$passes = function (string $domain): string {
+	return "dkim=pass header.d=$domain header.s=s header.b=abc; spf=pass ($domain: designates 192.0.2.1) smtp.mailfrom=x@$domain; dmarc=pass (policy=none) header.from=$domain";
+};
+foreach (array(
+	array('verified', 'From: Shop <news@shop.example>', $passes('shop.example'), 'mail of the sender it shows'),
+	array('partial', 'From: Bank <service@bank.example>', $passes('evil.example'), 'mail checked for another domain'),
+	array('partial', 'From: Bank <service@bank.example>', preg_replace('/; dmarc=.*/', '', $passes('evil.example')), 'the same without a DMARC answer'),
+	array('partial', "From: a@bank.example\r\nFrom: x@evil.example", $passes('evil.example'), 'mail with two From lines'),
+	array('partial', 'From: <a@bank.example>, <x@evil.example>', $passes('evil.example'), 'mail with two senders'),
+) as list($want, $head, $line, $what)) {
+	$got = $told($head, $line);
+	check($got === $want, $what . ': ' . $want, $got);
+}
+
+// The same question, as a handler asks it of a stored message without a DMARC pass.
+$attested = function (string $line) use ($own): bool {
+	$m = new InboundEmailMessage(NULL);
+	$m->set('iem_sender', '"Bank" <service@bank.example>');
+	$m->set('iem_raw_headers', "Authentication-Results: $own; $line");
+	foreach (array('iem_auth_source' => 'milter', 'iem_spf_result' => 'pass', 'iem_dkim_result' => 'none', 'iem_dmarc_result' => 'none') as $c => $v) { $m->set($c, $v); }
+	return $m->senderAttested();
+};
+$spf = function (string $from): string { return "dkim=none; dmarc=none; spf=pass ($from designates 192.0.2.1 as permitted sender) smtp.mailfrom=$from"; };
+check($attested($spf('service@bank.example')) === true, 'an envelope sender of the domain shown vouches for it');
+check($attested($spf('x@evil.example')) === false, 'one of another domain does not');
+check($attested($spf('"x smtp.mailfrom=bank.example "@evil.example')) === false, 'nor one that writes the domain into its own name');
 
 section('legacy meta shape');
 

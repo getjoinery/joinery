@@ -53,6 +53,7 @@
  * interactive fetch (the reader's Refresh, the admin's Fetch now) stays inside
  * the time a browser, and the proxy in front of it, will wait.
  *
+ * @version 1.31 - the sender is read from the From header by MailAddressList
  * @version 1.30 - a picture the database refuses never takes the message it belongs to with it (savepoints)
  * @version 1.29 - what the source answered (its folders and capabilities, where a message is now, a fresh token) is
  *                 written as the server's own, on a page view too
@@ -1762,7 +1763,7 @@ class ImapIngestor {
 
 		$flags = $this->sourceFlags($data);
 		$msg = array(
-			'sender'  => $this->addrString($envelope->from),
+			'sender'  => MailAddressList::senderFromHeader($headers['from'] ?? ''),
 			'subject' => (string)$envelope->subject,
 			'body_plain' => $plain,
 			'body_html'  => $html,
@@ -2641,17 +2642,6 @@ class ImapIngestor {
 			$ref = new ReflectionProperty('Horde_Mime_Part', '_transferEncoding');
 			$enc = (string)$ref->getValue($part);
 			return $enc !== '' ? $enc : '7bit';
-		} catch (Throwable $e) {
-			return '';
-		}
-	}
-
-	/** Render a Horde address list to a display string. */
-	private function addrString($list): string {
-		if ($list === null) { return ''; }
-		try {
-			$s = (string)$list;
-			return substr($s, 0, 500);
 		} catch (Throwable $e) {
 			return '';
 		}

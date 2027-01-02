@@ -19,7 +19,8 @@
  *   attachments(manifest) the ATTACHMENTS section, metadata only ('' for none)
  *   wrapBlock(text, nonce), neutralize(text)   the untrusted-input envelope
  *
- * Vanilla JS, no framework. @version 1.3.1 - a Q word's trailing lone '=' is dropped; bare UTF-16 honours a BE mark
+ * Vanilla JS, no framework. @version 1.4 - a link, the links together, a header and a host name have a greatest length
+ * @version 1.3.1 - a Q word's trailing lone '=' is dropped; bare UTF-16 honours a BE mark
  * @version 1.3 - every encoded word decodes as iconv_mime_decode does: lenient base64,
  *   a bad Q escape or unconvertible bytes keep the word (losing its '=' at the end of the value)
  * @version 1.2 - encoded words in ISO-8859-1 and US-ASCII decode as iconv decodes them
@@ -33,6 +34,11 @@
 	var URL_CAP = 20;
 	var DOMAIN_CAP = 15;
 	var ANCHOR_TEXT_CAP_CHARS = 120;
+	var HEADER_CAP_CHARS = 1000;
+	var HOST_CAP_CHARS = 253;
+	var URL_CAP_CHARS = 2048;
+	var URLS_CAP_CHARS = 16000;
+	var URL_SHORT_CHARS = 100;
 	var WHITESPACE_ANNOTATE_THRESHOLD = 200;
 	var ATT_MAX_PARTS = 10;
 	var ATT_FILENAME_CAP_CHARS = 120;
@@ -262,6 +268,9 @@
 		return [mbSub(text, cap) + '\n[truncated, ' + total + ' characters total]', total];
 	}
 
+	/** A one-line value cut to cap characters, marked where it was cut. */
+	function cut(text, cap) { return mbLen(text) > cap ? mbSub(text, cap) + '[cut]' : text; }
+
 	function annotation(removed) {
 		if (removed <= WHITESPACE_ANNOTATE_THRESHOLD) return '';
 		return '; preprocessor removed ' + removed + ' invisible/whitespace characters';
@@ -322,7 +331,7 @@
 		var list = [];
 		counts.forEach(function (nn, host) { list.push([host, nn]); });
 		list.sort(function (x, y) { return y[1] - x[1]; }); // stable, as PHP 8's arsort
-		var parts = list.slice(0, DOMAIN_CAP).map(function (p) { return p[0] + ' (' + p[1] + ')'; });
+		var parts = list.slice(0, DOMAIN_CAP).map(function (p) { return cut(p[0], HOST_CAP_CHARS) + ' (' + p[1] + ')'; });
 		if (list.length > DOMAIN_CAP) parts.push('+' + (list.length - DOMAIN_CAP) + ' more domains');
 		return parts.join(', ');
 	}
@@ -560,12 +569,12 @@
 
 		var lines = [];
 		lines.push('=== EMAIL DIGEST ===');
-		lines.push('FROM: ' + from);
-		lines.push('REPLY-TO: ' + replyTo);
-		lines.push('RETURN-PATH: ' + returnPath);
-		lines.push('TO: ' + to);
-		lines.push('DATE: ' + date);
-		lines.push('AUTHENTICATION: spf=' + spf + ' dkim=' + dkim + ' (d=' + (dDomain !== '' ? dDomain : 'none') + ') dmarc=' + dmarc);
+		lines.push('FROM: ' + cut(from, HEADER_CAP_CHARS));
+		lines.push('REPLY-TO: ' + cut(replyTo, HEADER_CAP_CHARS));
+		lines.push('RETURN-PATH: ' + cut(returnPath, HEADER_CAP_CHARS));
+		lines.push('TO: ' + cut(to, HEADER_CAP_CHARS));
+		lines.push('DATE: ' + cut(date, HEADER_CAP_CHARS));
+		lines.push('AUTHENTICATION: spf=' + spf + ' dkim=' + dkim + ' (d=' + (dDomain !== '' ? cut(dDomain, HOST_CAP_CHARS) : 'none') + ') dmarc=' + dmarc);
 		lines.push('');
 		lines.push('SUBJECT (decoded' + annotation(subj[1]) + '):');
 		lines.push(subjectText);
@@ -577,8 +586,11 @@
 			var summary = domainSummary(urls);
 			if (summary !== '') lines.push('DOMAINS: ' + summary);
 			var shown = urls.slice(0, URL_CAP);
+			var room = URLS_CAP_CHARS;
 			shown.forEach(function (e, i) {
-				var line = (i + 1) + '. ' + e.url;
+				var url = cut(e.url, room > 0 ? URL_CAP_CHARS : URL_SHORT_CHARS);
+				room -= mbLen(url);
+				var line = (i + 1) + '. ' + url;
 				if (e.text !== '' && e.text !== e.url) line += ' — link text: "' + e.text + '"';
 				lines.push(line);
 			});

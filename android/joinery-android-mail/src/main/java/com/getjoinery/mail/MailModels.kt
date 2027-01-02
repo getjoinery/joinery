@@ -395,17 +395,12 @@ object MailDisplay {
     fun senderName(raw: String): String {
         val trimmed = raw.trim()
         if (trimmed.isEmpty()) return "(unknown)"
-        val lt = trimmed.indexOf('<')
-        if (lt > -1) {
-            val name = trimmed.substring(0, lt).trim(' ', '"', '\'')
-            if (name.isNotEmpty()) return name
-        }
-        val addr = address(trimmed)
+        val one = MailSender.storedSender(raw) ?: return MailSender.unreadable(raw)
+        // A name that reads as an address is no name: the address itself stands there.
+        if (one.name.isNotEmpty()) return if (Regex("\\S[@\uFF20\uFE6B]\\S").containsMatchIn(one.name)) one.email else one.name
+        val addr = one.email
         val at = addr.lastIndexOf('@')
-        if (at < 1) {
-            val bare = addr.trim('<', '>', ' ')
-            return if (bare.isEmpty()) "(unknown)" else bare
-        }
+        if (at < 1) return addr
         val local = addr.substring(0, at)
         val host = addr.substring(at + 1)
         val org = orgLabel(host)
@@ -417,12 +412,12 @@ object MailDisplay {
         return if (personal) asPerson() else titleCase(org)
     }
 
-    /** The bare address inside an RFC-style sender string. */
+    /** The address a stored sender or recipient holds (several, when it is a row of
+     *  bare ones), "" when it holds none to rely on. */
     fun address(raw: String): String {
-        val lt = raw.indexOf('<')
-        val gt = raw.indexOf('>')
-        if (lt > -1 && gt > lt) return raw.substring(lt + 1, gt)
-        return raw.trim()
+        MailSender.storedSender(raw)?.let { return it.email }
+        val each = raw.split(',').map { MailSender.storedSender(it.trim()) }
+        return if (each.all { it != null && it.name.isEmpty() }) each.joinToString(", ") { it!!.email } else ""
     }
 
     private fun dbFormatter(): SimpleDateFormat =

@@ -15,11 +15,14 @@
  * an invite's own title/start/end/timezone instead of inferring them from
  * prose. Binary extraction (PDF text, OCR, Office docs) is out of scope.
  *
- * Never throws — an unreadable or malformed part degrades to a bracketed
- * marker after its metadata line and the loop moves on to the next part.
+ * An unreadable or malformed part degrades to a bracketed marker after its
+ * metadata line and the loop moves on to the next part. One that is locked
+ * (the vault closed) throws VaultLockedException: the message is not ready
+ * to be judged, rather than one without that part.
  *
  * specs/joinery_ai_email_attachments.md
  *
+ * @version 1.6 - a text attachment or invitation in an older encoding is read in it
  * @version 1.5 - an invitation for whole days says its last day, not the day after
  * @version 1.4 - buildFromManifest(): metadata lines from a Fortress manifest, for the
  *   owner's browser to mirror (specs/fortress_mail_device_ai.md § R5)
@@ -174,10 +177,10 @@ class EmailAttachmentDigest {
 				throw new RuntimeException('attachment bytes could not be read');
 			}
 			// read_bytes() returns raw on-disk bytes, bypassing File's decrypt
-			// hook — open explicitly. Should be unreachable: nextItem() already
-			// excludes sealed messages and attachments seal only when their
-			// message does, but this is a defensive catch, not an assumption.
+			// hook — open explicitly.
 			$bytes = InboundEmailMessage::openSealedAttachment($msg, $att, $bytes, $file);
+		} catch (VaultLockedException $e) {
+			throw $e; // not "unreadable": a digest without it would be judged as the whole message
 		} catch (Throwable $e) {
 			return '[content unreadable]';
 		}
@@ -194,7 +197,7 @@ class EmailAttachmentDigest {
 		}
 
 		if (self::isTextPlain($content_type)) {
-			return self::capText($bytes, $text_used);
+			return self::capText(DocumentText::toUtf8($bytes, self::charset($content_type)), $text_used);
 		}
 
 		return '';
@@ -217,12 +220,21 @@ class EmailAttachmentDigest {
 		return stripos(trim($content_type), 'text/plain') === 0;
 	}
 
+	/** The charset a content type names, '' for none (the text is then told by its bytes). */
+	private static function charset(string $content_type): string {
+		return preg_match('/;\s*charset\s*=\s*"?([^";\s]+)/i', $content_type, $m) === 1 ? $m[1] : '';
+	}
+
 	/**
 	 * Parse with IcsImporter::parse() and render each VEVENT as a
 	 * deterministic block. Throws (caller renders the malformed marker)
 	 * when parsing finds no VEVENT at all.
 	 */
 	private static function renderIcsEvents(string $bytes, int &$text_used): string {
+		if (!mb_check_encoding($bytes, 'UTF-8')) {
+			// Unfolded first: a fold may stand inside one letter of proper UTF-8.
+			$bytes = DocumentText::toUtf8((string)preg_replace("/\r?\n[ \t]/", '', $bytes));
+		}
 		$parsed = IcsImporter::parse($bytes);
 		$events = $parsed['events'] ?? [];
 		if (empty($events)) {

@@ -22,7 +22,8 @@
  *   MailboxMimeBuild.marked(bytes)   // X-Joinery-Rebuilt: yes in front
  *   MailboxMimeBuild.mboxEntry(bytes, headers, envelopeOf(sender), unixTime)   // MailExport::mboxEntry's bytes
  *
- * Vanilla JS; runs under node too (module.exports). @version 1.3 - FORMAT 2: a part that arrived with no name is written with none (B67)
+ * Vanilla JS; runs under node too (module.exports). @version 1.4 - addresses are read by mail_addresses.js
+ * @version 1.3 - FORMAT 2: a part that arrived with no name is written with none (B67)
  */
 (function (root) {
 	'use strict';
@@ -123,57 +124,6 @@
 		});
 	}
 
-	// ── addresses (MailAddressList::parse) ─────────────────────────────────
-
-	function splitTopLevel(s) {
-		var pieces = [], buf = '', inQuote = false, depth = 0, inAngle = false;
-		for (var i = 0; i < s.length; i++) {
-			var c = s[i];
-			if (inQuote) {
-				if (c === '\\' && i + 1 < s.length) { buf += c + s[++i]; continue; }
-				if (c === '"') inQuote = false;
-				buf += c; continue;
-			}
-			if (depth > 0) {
-				if (c === '\\' && i + 1 < s.length) { buf += c + s[++i]; continue; }
-				if (c === '(') depth++; else if (c === ')') depth--;
-				buf += c; continue;
-			}
-			if (c === '"') { inQuote = true; buf += c; }
-			else if (c === '(') { depth = 1; buf += c; }
-			else if (c === '<') { inAngle = true; buf += c; }
-			else if (c === '>') { inAngle = false; buf += c; }
-			else if (c === ':') { if (inAngle) buf += c; else buf = ''; }
-			else if (c === ',' || c === ';') { if (inAngle) buf += c; else { pieces.push(buf); buf = ''; } }
-			else buf += c;
-		}
-		pieces.push(buf);
-		return pieces;
-	}
-
-	function stripComments(s) {
-		var out = '', inQuote = false, depth = 0;
-		for (var i = 0; i < s.length; i++) {
-			var c = s[i];
-			if (inQuote) {
-				if (c === '\\' && i + 1 < s.length) { out += c + s[++i]; continue; }
-				if (c === '"') inQuote = false;
-				out += c; continue;
-			}
-			if (depth > 0) {
-				if (c === '\\' && i + 1 < s.length) { i++; continue; }
-				if (c === '(') depth++; else if (c === ')') depth--;
-				continue;
-			}
-			if (c === '"') inQuote = true;
-			else if (c === '(') { depth = 1; continue; }
-			out += c;
-		}
-		return out;
-	}
-
-	function cleanName(name) { return name.replace(/[\r\n\t"<>]+/g, ' ').replace(/\s+/g, ' ').trim(); }
-
 	function trimChars(s, chars) {
 		var a = 0, b = s.length;
 		while (a < b && chars.indexOf(s[a]) !== -1) a++;
@@ -181,39 +131,10 @@
 		return s.slice(a, b);
 	}
 
-	function parseEntry(piece) {
-		var name = '', email = '';
-		var re = /<([^<>]*)>/g, m, last = null;
-		while ((m = re.exec(piece)) !== null) last = m;
-		if (last) {
-			email = last[1].trim();
-			name = piece.slice(0, last.index);
-		} else {
-			email = stripComments(piece).trim();
-		}
-		email = trimChars(email, ' \t"\'');
-		if (email === '' || email.indexOf('@') === -1) return null;
-		name = stripComments(name).trim();
-		if (name.length >= 2 && name[0] === '"' && name[name.length - 1] === '"') {
-			name = name.slice(1, -1).replace(/\\(.)/g, '$1');
-		}
-		return { name: cleanName(name), email: email };
-	}
+	// ── addresses ──────────────────────────────────────────────────────────
 
-	function parseAddresses(header) {
-		var out = [], seen = {};
-		splitTopLevel(String(header || '')).forEach(function (piece) {
-			piece = piece.trim();
-			if (!piece) return;
-			var e = parseEntry(piece);
-			if (!e) return;
-			var key = e.email.toLowerCase();
-			if (seen[key]) return;
-			seen[key] = true;
-			out.push(e);
-		});
-		return out;
-	}
+	/** mail_addresses.js, loaded before this file. */
+	var parseAddresses = (typeof module !== 'undefined' && module.exports ? require('./mail_addresses.js') : root.MailAddresses).parse;
 
 	function addressList(entries) {
 		return entries.map(function (e) {

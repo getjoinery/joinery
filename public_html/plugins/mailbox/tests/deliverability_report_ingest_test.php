@@ -128,7 +128,7 @@ function dvi_file_one(PDO $db, InboundEmailRouter $router, InboundEmailDomain $d
 	if (count($new) !== 1) {
 		return null;
 	}
-	$q = $db->prepare("SELECT dvr_parse_status, dvr_kind, dvr_unread_reason, dvr_parse_error, dvr_sender_domain, dvr_payload_name,"
+	$q = $db->prepare("SELECT dvr_deliverability_report_id, dvr_source_count, dvr_parse_status, dvr_kind, dvr_unread_reason, dvr_parse_error, dvr_sender_domain, dvr_payload_name,"
 		. " dvr_payload_type, dvr_payload_size, dvr_payload_magic, dvr_raw_cut, length(dvr_raw_report) AS raw_len"
 		. " FROM dvr_deliverability_reports WHERE dvr_deliverability_report_id = ?");
 	$q->execute(array($new[0]));
@@ -329,6 +329,81 @@ check(count($freports) === 1, 'the report filed for the relay-sealed domain — 
 $q = $db->prepare("SELECT COUNT(*) FROM iem_inbound_email_messages WHERE iem_inbound_email_message_id = ?");
 $q->execute(array($pending_id));
 check((int)$q->fetchColumn() === 0, 'and the pending message row is gone');
+
+// The same moment is the first at which the From line of waiting mail is known,
+// so a DMARC pass stored at the pull is held against it here.
+$reader = make_user('DviReader', 0);
+$kp = vault_fixture_server_vault((int)$reader->key);
+$dmarc_after = function (string $from, string $passed) use ($router, $fdom, $fname, $kp, $reader): string {
+	$id = bin2hex(random_bytes(6));
+	$line = 'relay.example; spf=pass smtp.mailfrom=' . $passed . '; dmarc=pass header.from=' . $passed;
+	$raw = 'Authentication-Results: ' . $line . "\r\nFrom: " . $from . "\r\nTo: postmaster@" . $fname
+		. "\r\nSubject: Hello\r\nMessage-ID: <" . $id . "@x.example>\r\n\r\nHello\r\n";
+	$stored = $router->storeRelayPending(array('recipient' => 'postmaster@' . $fname, 'message_id' => '<' . $id . '@x.example>',
+		'size' => strlen($raw), 'received_utc' => gmdate('Y-m-d H:i:s'), 'spool_id' => 'dvi-' . $id, 'authentication_results' => array($line)),
+		(new SealedBox())->sealDek($raw, $kp['public']), $fdom, null, (int)$reader->key, 'relay.example');
+	$row_id = intval($stored['message']->key);
+	harness_register_model('InboundEmailMessage', $row_id);
+	$before = (string)(new InboundEmailMessage($row_id, TRUE))->get('iem_dmarc_result');
+	$error = '';
+	try {
+		$router->parsePendingMessage(new InboundEmailMessage($row_id, TRUE), vault_fixture_key($kp['secret']));
+	} catch (\Throwable $e) { $error = ' ' . $e->getMessage(); }
+	return $before . ' ' . (new InboundEmailMessage($row_id, TRUE))->get('iem_dmarc_result') . $error;
+};
+$got = $dmarc_after('Shop <news@shop.example>', 'shop.example');
+check($got === 'pass pass', 'waiting mail keeps a pass for the address it shows', $got);
+$got = $dmarc_after('Bank <service@bank.example>', 'shop.example');
+check($got === 'pass none', 'and loses one for another address when it is opened', $got);
+
+section('What one day files has a limit');
+
+$ldom = dvi_domain();
+$lname = strtolower($ldom->get('ied_domain'));
+$records = '';
+for ($i = 1; $i <= 1200; $i++) {
+	$records .= '<record><row><source_ip>203.0.' . intdiv($i, 250) . '.' . ($i % 250) . '</source_ip><count>' . $i . '</count>'
+		. '<policy_evaluated><disposition>none</disposition><dkim>pass</dkim><spf>pass</spf></policy_evaluated></row>'
+		. '<identifiers><header_from>' . $lname . '</header_from></identifiers><auth_results><spf><domain>' . str_repeat('d', 500)
+		. '</domain><result>pass</result></spf></auth_results></record>';
+}
+$large = '<?xml version="1.0"?><feedback><report_metadata><org_name>big.example</org_name><report_id>big-1</report_id>'
+	. '<date_range><begin>1787356800</begin><end>1787443199</end></date_range></report_metadata><policy_published><domain>'
+	. $lname . '</domain><p>reject</p></policy_published>' . $records . '</feedback>';
+$row = dvi_file_one($db, $router, $ldom, dvi_carrier($lname, 'big.example', 'big-1', $large));
+$q = $db->prepare("SELECT COUNT(*) AS n, MIN(dvs_count) AS least, MAX(octet_length(dvs_auth_detail::text)) AS detail
+	FROM dvs_deliverability_report_sources WHERE dvs_dvr_deliverability_report_id = ?");
+$q->execute(array(intval($row['dvr_deliverability_report_id'] ?? 0)));
+$kept = $q->fetch(PDO::FETCH_ASSOC);
+check((int)$kept['n'] === DeliverabilityReportIngest::MAX_SOURCES && (int)$kept['least'] === 201 && (int)($row['dvr_source_count'] ?? 0) === 1200,
+	'of 1,200 sources the 1,000 that sent the most are kept, and the real number', json_encode(array($kept, $row['dvr_source_count'] ?? null)));
+check((int)$kept['detail'] < 400, 'a reporter\'s words are kept in a usual length', (string)$kept['detail']);
+
+// The day is filled with rows of made-up reports; the next real one goes on as mail.
+$fill = function (int $reports, int $sources, string $status) use ($db, $ldom): void {
+	$db->prepare("DELETE FROM dvr_deliverability_reports WHERE dvr_ied_inbound_email_domain_id = ? AND dvr_org_name = 'fill'")->execute(array(intval($ldom->key)));
+	$db->prepare("INSERT INTO dvr_deliverability_reports (dvr_ied_inbound_email_domain_id, dvr_kind, dvr_org_name, dvr_report_id, dvr_domain, dvr_parse_status, dvr_source_count, dvr_create_time)
+		SELECT ?, 'dmarc_aggregate', 'fill', 'fill-' || g, 'x', ?, ?, now() AT TIME ZONE 'UTC' - interval '2 hours' FROM generate_series(1, ?) g")
+		->execute(array(intval($ldom->key), $status, $sources, $reports));
+};
+$small = function (string $id) use ($lname): string { return dvi_carrier($lname, 'small.example', $id, dvi_xml($lname, 'small.example', $id, '203.0.113.90', 1)); };
+$mails = function () use ($db, $ldom): int {
+	$q = $db->prepare("SELECT iem_inbound_email_message_id FROM iem_inbound_email_messages WHERE iem_ied_inbound_email_domain_id = ?");
+	$q->execute(array(intval($ldom->key)));
+	$ids = $q->fetchAll(PDO::FETCH_COLUMN);
+	foreach ($ids as $id) { harness_register_model('InboundEmailMessage', intval($id)); }
+	return count($ids);
+};
+$fill(DeliverabilityReportIngest::DAY_REPORTS - 2, 1, DeliverabilityReport::PARSE_PARSED);
+check(dvi_file_one($db, $router, $ldom, $small('day-50')) !== null && $mails() === 0, 'the fiftieth report of a day is filed');
+check(dvi_file_one($db, $router, $ldom, $small('day-51')) === null && $mails() === 1, 'the next is delivered as ordinary mail');
+$fill(4, 1000, DeliverabilityReport::PARSE_PARSED);
+check(dvi_file_one($db, $router, $ldom, $small('src')) === null && $mails() === 2, 'so is one over the day\'s source rows');
+$fill(DeliverabilityReportIngest::DAY_UNREAD, 0, DeliverabilityReport::PARSE_FAILED);
+check(dvi_file_one($db, $router, $ldom, dvi_carrier($lname, 'broken.example', 'broken', 'not a report')) === null && $mails() === 3,
+	'and an unread one over the day\'s unread');
+check(dvi_file_one($db, $router, $ldom, $small('read')) !== null && $mails() === 3, 'while one that can be read is still filed');
+$fill(0, 0, DeliverabilityReport::PARSE_PARSED);
 
 section('WP4: an unread report says why, one word per way a part fails');
 

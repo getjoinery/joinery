@@ -388,16 +388,13 @@ public enum MailDisplay {
     public static func senderName(_ raw: String) -> String {
         let trimmed = raw.trimmingCharacters(in: .whitespaces)
         if trimmed.isEmpty { return "(unknown)" }
-        if let lt = trimmed.firstIndex(of: "<") {
-            let name = String(trimmed[..<lt])
-                .trimmingCharacters(in: CharacterSet(charactersIn: " \"'"))
-            if !name.isEmpty { return name }
+        guard let one = MailSender.storedSender(raw) else { return MailSender.plainWords(raw) }
+        // A name that reads as an address is no name: the address itself stands there.
+        if !one.name.isEmpty {
+            return one.name.range(of: "\\S[@\u{FF20}\u{FE6B}]\\S", options: .regularExpression) != nil ? one.email : one.name
         }
-        let addr = address(trimmed)
-        guard let at = addr.lastIndex(of: "@"), at != addr.startIndex else {
-            let bare = addr.trimmingCharacters(in: CharacterSet(charactersIn: "<> "))
-            return bare.isEmpty ? "(unknown)" : bare
-        }
+        let addr = one.email
+        guard let at = addr.lastIndex(of: "@"), at != addr.startIndex else { return addr }
         let local = String(addr[addr.startIndex..<at])
         let host = String(addr[addr.index(after: at)...])
         let org = orgLabel(host)
@@ -409,12 +406,12 @@ public enum MailDisplay {
         return personal ? asPerson() : titleCase(org)
     }
 
-    /// The bare address inside an RFC-style sender string.
+    /// The address a stored sender or recipient holds (several, when it is a row of
+    /// bare ones), "" when it holds none to rely on.
     public static func address(_ raw: String) -> String {
-        if let lt = raw.firstIndex(of: "<"), let gt = raw.firstIndex(of: ">"), lt < gt {
-            return String(raw[raw.index(after: lt)..<gt])
-        }
-        return raw.trimmingCharacters(in: .whitespaces)
+        if let one = MailSender.storedSender(raw) { return one.email }
+        let each = raw.components(separatedBy: ",").map { MailSender.storedSender($0.trimmingCharacters(in: .whitespaces)) }
+        return each.allSatisfy { $0?.name.isEmpty == true } ? each.compactMap { $0?.email }.joined(separator: ", ") : ""
     }
 
     private static let dbFormatter: DateFormatter = {

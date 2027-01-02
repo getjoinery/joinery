@@ -165,6 +165,9 @@ final class PortVectorTests: XCTestCase {
         let e = exp["parsed"]
         XCTAssertEqual(p.headers, e?["headers"]?.stringValue, "\(label) headers")
         XCTAssertEqual(p.from, e?["from"]?.stringValue, "\(label) from")
+        XCTAssertEqual(p.sender, e?["sender"]?.stringValue, "\(label) sender")
+        XCTAssertEqual(p.fromAddress, e?["from_address"]?.stringValue, "\(label) from_address")
+        XCTAssertEqual(p.fromName, e?["from_name"]?.stringValue, "\(label) from_name")
         XCTAssertEqual(p.to, e?["to"]?.stringValue, "\(label) to")
         XCTAssertEqual(p.cc, e?["cc"]?.stringValue, "\(label) cc")
         XCTAssertEqual(p.subject, e?["subject"]?.stringValue, "\(label) subject")
@@ -216,6 +219,27 @@ final class PortVectorTests: XCTestCase {
         }
     }
 
+    /// Every From line of the shared list reads as it does on the server and in the browser.
+    func testOneSenderAsTheServerReadsIt() throws {
+        let cases = try Self.vector("one_sender_cases.json")["cases"]?.arrayValue ?? []
+        XCTAssertGreaterThan(cases.count, 30)
+        for c in cases {
+            let what = c["what"]?.stringValue ?? "?"
+            let p = MailMime.parse(Data("From: \(c["line"]?.stringValue ?? "")\r\nSubject: x\r\n\r\nb".utf8))
+            XCTAssertEqual(p.sender, c["stored"]?.stringValue, what)
+            XCTAssertEqual(MailSender.storedSender(p.sender)?.email ?? "", p.fromAddress, what)
+        }
+        for c in try Self.vector("one_sender_cases.json")["stored"]?.arrayValue ?? [] {
+            XCTAssertEqual(MailSender.storedSender(c["text"]?.stringValue ?? "")?.email, c["email"]?.stringValue, c["what"]?.stringValue ?? "?")
+        }
+        // Two From lines that differ name no single sender; the same one twice does.
+        func twice(_ a: String, _ b: String) -> String { MailMime.parse(Data("From: \(a)\r\nFrom: \(b)\r\nSubject: x\r\n\r\nb".utf8)).sender }
+        XCTAssertEqual(twice("Bank <b@bank.example>", "x@evil.example"), MailSender.unreadable)
+        XCTAssertEqual(twice("Ann <ann@x.example>", "Ann <ann@x.example>"), "\"Ann\" <ann@x.example>")
+        // A mark that joins itself to a bracket does not hide the bracket.
+        XCTAssertNil(MailSender.oneSender("PayPal <\u{301}support@paypal.example> <x@evil.example>"))
+    }
+
     func testMimeBuiltinCasesNeverThrowAndAgree() throws {
         for c in try Self.vector("mime/builtin.expected.json")["cases"]?.arrayValue ?? [] {
             let raw = Data(base64Encoded: c["raw_b64"]?.stringValue ?? "") ?? Data()
@@ -234,7 +258,7 @@ final class PortVectorTests: XCTestCase {
                 subject: MailRuleMatch.str(m?["subject"]), bodyPlain: MailRuleMatch.str(m?["body_plain"]),
                 bodyHTML: MailRuleMatch.str(m?["body_html"]),
                 sizeBytes: m?["size_bytes"].map { MailRuleMatch.intval($0) } ?? 0,
-                hasAttachment: m?["has_attachment"] == .bool(true))
+                hasAttachment: m?["has_attachment"] == .bool(true), fromLine: MailRuleMatch.str(m?["from_line"]))
             XCTAssertEqual(MailRuleMatch.matchingIDs(rules, msg), Self.ints(c["expected_ids"]),
                            c["name"]?.stringValue ?? "?")
         }

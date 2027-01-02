@@ -32,6 +32,7 @@ require_once(PathHelper::getIncludePath('plugins/joinery_ai/includes/llm/OpenAiC
  * Chat turns go ahead of background work on the computer: ChatTurn runs its
  * turn inside asInteractive().
  *
+ * @version 1.3.1 - a request the model itself refused (400, 413) carries that status
  * @version 1.3.0 - the wait to be taken is AiHostWait's, shared with AiUse
  * @version 1.2.0 - a request waits for a busy computer instead of failing at 30 seconds; the first-word limit counts from the hand-over
  * @version 1.1.0 - the first-word wait counts from when the computer was last heard from
@@ -145,8 +146,12 @@ class PairedHostProvider extends OpenAiCompatibleProvider {
 						break 2;
 					case AiHostJob::STATUS_FAILED:
 						$finished = true;
-						throw new LlmProviderException('Your own computer could not answer: '
-							. ($r['error'] ?? 'it did not say why') . ' (server error)', 502);
+						$why = (string)($r['error'] ?? 'it did not say why');
+						// What the model refused about the request itself it would
+						// refuse again; anything else is the computer's trouble.
+						$refused = preg_match('/^the model refused the request \((400|413)\)/', $why, $m) === 1;
+						throw new LlmProviderException('Your own computer could not answer: ' . $why
+							. ($refused ? '' : ' (server error)'), $refused ? (int)$m[1] : 502);
 					case AiHostJob::STATUS_WAITING:
 						$over = $wait->over();
 						if ($over === AiHostWait::NOBODY) {

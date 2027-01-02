@@ -182,7 +182,7 @@ check(!InboundPersonalAddress::senderIs($store($alice_mail, null, $ar_other . $f
 $ar_own = "Authentication-Results: " . $host . "; dkim=pass header.d=example.test; spf=none; dmarc=none\r\n";
 check(InboundPersonalAddress::senderIs($store($alice_mail, null, $ar_own), $alice_user),
 	'a milter line saying the pass was for the From domain is attested');
-$ar_dmarc = "Authentication-Results: " . $host . "; dkim=pass header.d=example.test; spf=pass smtp.mailfrom=example.test; dmarc=pass\r\n";
+$ar_dmarc = "Authentication-Results: " . $host . "; dkim=pass header.d=example.test; spf=pass smtp.mailfrom=example.test; dmarc=pass header.from=example.test\r\n";
 check(InboundPersonalAddress::senderIs($store($alice_mail, null, $ar_dmarc), $alice_user), 'and a milter DMARC pass');
 check(!InboundPersonalAddress::senderIs($store($alice_mail, null, "Authentication-Results: elsewhere.example; dmarc=pass\r\n"), $alice_user),
 	'a pass claimed by some other server\'s line is nobody\'s verdict');

@@ -149,6 +149,7 @@ $generic_failures = [
     ['api_no_response',    0,   'The model did not start responding within 60 seconds'],
     ['api_quota_exceeded', 429, 'Anthropic 4xx: rate_limit_error: Number of request tokens has exceeded your per-minute rate limit'],
     ['api_quota_exceeded', 0,   'Anthropic API 4xx: rate_limit_error'],
+    ['api_quota_exceeded', 429, 'Hosted AI credit 4xx: Too many tokens, please wait before trying again.'],
     ['api_server_error',   0,   'Anthropic API 5xx: overloaded_error'],
     ['api_server_error',   0,   'Anthropic stream error: overloaded_error: Overloaded'],
 ];
@@ -181,6 +182,8 @@ $worded_failures = [
     ['api_model_not_found',   0,   'Fireworks 4xx: The model accounts/fireworks/models/gone does not exist', 'Fireworks', 'does not exist'],
     ['api_request_too_large', 413, 'Anthropic 4xx: request_too_large: Request exceeds the maximum allowed number of bytes.', 'Anthropic', 'maximum allowed number of bytes'],
     ['api_request_too_large', 400, 'Anthropic 4xx: invalid_request_error: prompt is too long: 250000 tokens > 200000 maximum', 'Anthropic', 'prompt is too long'],
+    ['api_request_too_large', 400, 'Local model 4xx: exceed_context_size_error: request (9000 tokens) exceeds the available context size (8192 tokens), try increasing it',
+        'Local model', 'available context size'],
 ];
 foreach ($worded_failures as [$expected_code, $status, $message, $provider, $words]) {
     $e = new LlmProviderException($message, $status);

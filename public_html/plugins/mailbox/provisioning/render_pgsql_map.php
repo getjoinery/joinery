@@ -8,7 +8,8 @@
  *                     (virtual_mailbox_domains)
  *   recipient_access  the verdict on one recipient address while the sender
  *                     is still connected (check_recipient_access): accepted,
- *                     refused as "no such address", or left to the router
+ *                     refused as "no such address", or no row for a domain
+ *                     that is not ours, which Postfix refuses
  *
  * Standalone CLI helper, invoked by install_email.sh. The Postfix map
  * authenticates as a dedicated least-privilege PostgreSQL role (not the
@@ -31,6 +32,8 @@
  * query-shape change, or, with the map files deleted first, to rotate the role
  * password.
  *
+ * @version 1.7 - every address on a domain of ours has an answer: one on a domain that discards
+ *                unmatched mail is accepted, for the router to discard
  * @version 1.6 - `base+tag` is accepted when base is an enabled handler alias (InboundEmailAlias::resolveRecipient)
  * @version 1.5 - neither map answers for an IMAP-feed anchor domain (gmail.com): this box does not
  *                receive its mail
@@ -146,8 +149,10 @@ function domains_query(): string {
  *   550     the domain refuses unmatched mail and nothing above matched
  *   550     a forwarding subdomain, for anything but an SRS bounce: the router
  *           routes nothing else there
- *   (none)  anything else: the router decides, as for a domain that discards
- *           unmatched mail
+ *   OK      anything else on one of our domains: it discards unmatched mail,
+ *           which the router does
+ *   (none)  a domain that is not ours. The rule in main.cf ends in reject, so
+ *           Postfix refuses the address: an address we take has an OK here
  *
  * A lookup Postfix cannot complete (the database is down) is a 4xx, so the
  * sender retries and nothing bounces. Postfix runs the query once per lookup
@@ -174,5 +179,5 @@ function recipient_access_query(): string {
 		. " WHEN EXISTS (SELECT 1 FROM d WHERE d.ied_catch_all_mode = 'store' OR coalesce(d.ied_catch_all_address, '') <> '') THEN 'OK'"
 		. " WHEN lower('%u') = 'postmaster' THEN 'OK'"
 		. " WHEN EXISTS (SELECT 1 FROM d WHERE d.ied_reject_unmatched = true) THEN " . $refuse
-		. " END AS v) r WHERE v IS NOT NULL";
+		. " ELSE 'OK' END AS v) r WHERE v IS NOT NULL";
 }

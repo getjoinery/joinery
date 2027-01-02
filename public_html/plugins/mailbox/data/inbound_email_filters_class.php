@@ -37,6 +37,7 @@
  * wrapper differs.
  *
  * @see specs/implemented/inbound_email_filters.md
+ * @version 1.18 - a rule that files or removes mail sees the From line of a message whose sender could not be read; one that lets mail through does not
  * @version 1.17 - no new forwarding filter in the 30 days after a DNS recovery (MailboxAccessChanges::recoveryRefusal())
  * @version 1.16 - save() writes down a filter that starts forwarding mail to an address (MailboxAccessChanges)
  * @version 1.15 - switching a stored filter off is never refused
@@ -368,7 +369,7 @@ class InboundEmailFilter extends SystemBase {
 	 * All non-empty criteria must match (AND across fields — Gmail's model).
 	 *
 	 * $plaintext, when supplied, carries the sender/subject/body_plain/body_html
-	 * the caller already has in hand from the ingest parse (InboundEmailRouter::
+	 * and the From line (from_line) the caller already has in hand from the ingest parse (InboundEmailRouter::
 	 * storeMessage) rather than reading them back off $msg — ingest runs with no
 	 * unlock window, so a sealed row's content columns would raise
 	 * VaultLockedException on read (specs/implemented/inbound_email_encryption_
@@ -388,7 +389,19 @@ class InboundEmailFilter extends SystemBase {
 		$body_plain_raw  = $plaintext['body_plain']  ?? (string)$msg->get('iem_body_plain');
 		$body_html_raw   = $plaintext['body_html']   ?? (string)$msg->get('iem_body_html');
 
-		$sender    = mb_strtolower($sender_raw);
+		// A sender that could not be read must not slip past a rule that files or
+		// removes its mail, so such a rule looks at the From line as it came too.
+		// A rule that lets mail through does not: anybody can write a second
+		// address into that line.
+		$from_line = '';
+		if (str_starts_with($sender_raw, MailAddressList::UNREADABLE) && !$this->get('ief_action_never_spam')) {
+			$from_line = $plaintext === null
+				? MailAddressList::fromLine(AuthenticationResults::extractHeaders((string)$msg->get('iem_raw_headers'), 'from'))
+				: (string)($plaintext['from_line'] ?? '');
+			$from_line = ' ' . MailHeaderText::decode(MailHeaderText::block($from_line));
+		}
+
+		$sender    = mb_strtolower($sender_raw . $from_line);
 		$recipient = mb_strtolower((string)$msg->get('iem_recipient')); // never sealed
 		$subject   = mb_strtolower($subject_raw);
 		// The "has the words" / "doesn't have" field set mirrors the reader's
@@ -417,7 +430,7 @@ class InboundEmailFilter extends SystemBase {
 		$words = trim((string)$this->get('ief_match_has_words'));
 		if ($words !== '') {
 			foreach ($this->tokens($words) as $tok) {
-				if (mb_strpos($haystack, $tok) === false) {
+				if (mb_strpos($haystack, $tok) === false && mb_strpos($sender, $tok) === false) {
 					return false;
 				}
 			}
@@ -514,6 +527,8 @@ class InboundEmailFilter extends SystemBase {
 			// Whether a match needs the opened message posted with it: a forward
 			// is the one action the server cannot take from ciphertext.
 			'forwards' => $this->buildActionSet()['forward_to'] ? true : false,
+			// A rule that lets mail through is not matched against from_line (matches()).
+			'lets_through' => (bool)$this->get('ief_action_never_spam'),
 		);
 	}
 

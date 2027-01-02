@@ -162,7 +162,7 @@ public final class FortressSession: ObservableObject {
         let o = try open(row)
         m.sender = o["iem_sender"] ?? ""
         m.subject = o["iem_subject"] ?? ""
-        m.bodyPlain = o["iem_body_plain"] ?? ""
+        m.bodyPlain = o["iem_body_plain"] ?? m.bodyPlain   // a large message says there that its text stayed behind
         m.bodyHTML = o["iem_body_html"] ?? ""
         m.to = o["iem_to"] ?? ""
         m.cc = o["iem_cc"] ?? ""

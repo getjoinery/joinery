@@ -66,7 +66,7 @@ object RelayParse {
             )
         }).encoded()
         val values = linkedMapOf(
-            "iem_sender" to p.from,
+            "iem_sender" to p.sender,
             "iem_subject" to p.subject,
             "iem_body_plain" to p.textPlain,
             "iem_body_html" to p.textHtml,
@@ -74,7 +74,7 @@ object RelayParse {
             "iem_to" to p.to,
             "iem_cc" to p.cc,
             "iem_snippet" to snippetOf(p.textPlain).ifEmpty { readable.replace(JS_SPACE, " ").trim(*JS_TRIM).take(240) },
-            "iem_search_text" to packSearchText(listOf(p.from, p.subject, names.joinToString(" "), p.textPlain, readable).joinToString(" ")),
+            "iem_search_text" to packSearchText(listOf(p.sender, p.subject, names.joinToString(" "), p.textPlain, readable).joinToString(" ")),
             "iem_attachment_manifest" to manifest,
         )
         val fields = LinkedHashMap<String, String>()

@@ -44,6 +44,18 @@ require_once(PathHelper::getIncludePath('data/direct_spool_parts_class.php'));
 require_once(PathHelper::getIncludePath('includes/joinery_direct/DirectEnvelope.php'));
 require_once(PathHelper::getIncludePath('includes/joinery_direct/DirectHandler.php'));
 
+/** A limit for this process alone. */
+function relay_test_limit(string $name, int $value): void {
+	$prop = new ReflectionProperty('Globalvars', 'settings');
+	$live = $prop->getValue(Globalvars::get_instance());
+	$live[$name] = (string)$value;
+	$prop->setValue(Globalvars::get_instance(), $live);
+}
+// The suite's own limits, whatever this box has.
+relay_test_limit('joinery_direct_spool_domain_cap_bytes', 10737418240);
+relay_test_limit('joinery_direct_spool_address_cap_bytes', 1073741824);
+relay_test_limit('joinery_direct_spool_sender_cap_bytes', 536870912);
+
 /** A stub kind handler, so the gate-at-commit relay path has something to ingest into. */
 class RelayTestHandler implements DirectKindHandler {
 	public static $ingested = array();
@@ -228,7 +240,7 @@ $make_container = function (string $body, string $nonce, array $over = array())
 	$ts        = $over['timestamp'] ?? gmdate('Y-m-d H:i:s');
 	$manifest  = DirectProtocol::canonicalManifest(array(array(
 		'role' => DirectProtocol::ROLE_BODY_TEXT, 'content_type' => 'text/plain',
-		'filename' => '', 'content_id' => '', 'is_inline' => false, 'size' => strlen($body),
+		'filename' => $over['filename'] ?? '', 'content_id' => '', 'is_inline' => false, 'size' => strlen($body),
 	)));
 	$envelope = array(
 		'protocol_version' => DirectProtocol::PROTOCOL_VERSION, 'kind' => $kind,
@@ -383,6 +395,46 @@ $row = $spool_by($c['nonce']);
 $held = $row !== null ? DirectSpoolPart::forSpool(intval($row->key)) : array();
 check(count($held) === 1 && $held[0]->bytes() === base64_decode($c['parts'][0]['content']), 'one already sealed to the owner is stored as it came');
 
+// What waits for an unlock meets the limits a delivery meets at the site's own door.
+relay_test_limit('joinery_direct_spool_address_cap_bytes', DirectSpool::bytesForAddress($REAL) + 50);
+$c = $seal_to_site($REAL);
+check(DirectRelayIngest::store($c, $open_transport) === 'hold' && DirectRelayIngest::heldFor() === DirectRelayIngest::HELD_ROOM && $spool_by($c['nonce']) === null,
+	'over the limit for an address it stays on the relay, and says why', DirectRelayIngest::heldFor());
+RelayTestHandler::$ingested = array();
+$c = $seal_to_site($GROUP);
+check(DirectRelayIngest::store($c, $open_transport) === 'pending' && count(RelayTestHandler::$ingested) === 1, 'one that waits for nobody is delivered all the same');
+$spool_by($c['nonce']);
+relay_test_limit('joinery_direct_spool_address_cap_bytes', 1073741824);
+$named = $make_container($plain, DirectProtocol::newNonce(), array('filename' => str_repeat('n', 501), 'sealed' => false));
+check(DirectRelayIngest::store($named) === 'pending' && ($row_named = $spool_by($named['nonce'])) !== null
+	&& (string)DirectSpoolPart::forSpool(intval($row_named->key))[0]->get('jda_filename') === str_repeat('n', 500),
+	'the relay has accepted it: a file name longer than its column is cut, not the delivery dropped');
+
+// What waits is asked of the small file beside it, so nothing is fetched whole at each try.
+$of = array('envelope_sender' => 'peer@' . $SENDER_DOMAIN, 'recipient' => $REAL, 'kind' => 'mail', 'size' => 3000, 'charge' => 3000, 'key_id' => $named['key_id']);
+$waits = function (array $over, int $file = 4500) use ($of): string {
+	return DirectRelayIngest::stillWaits($over + $of, $file) ? DirectRelayIngest::heldFor() : 'no';
+};
+check($waits(array()) === 'no', 'the small file says: nothing stands in the way', $waits(array()));
+check($waits(array('kind' => 'no_such_kind')) === DirectRelayIngest::HELD_KIND
+	&& $waits(array('recipient' => 'nobody@' . $TEST_DOMAIN)) === DirectRelayIngest::HELD_RECIPIENT
+	&& $waits(array('envelope_sender' => 'peer@no-key.' . $TEST_DOMAIN)) === DirectRelayIngest::HELD_KEY, 'or a kind, an address, a key that is not there');
+relay_test_limit('joinery_direct_spool_address_cap_bytes', DirectSpool::bytesForAddress($REAL) + 4000);
+check($waits(array()) === 'no' && $waits(array('charge' => 4001)) === DirectRelayIngest::HELD_ROOM
+	&& $waits(array(), 4501) === DirectRelayIngest::HELD_ROOM, 'or room: its parts as declared, and the list of them',
+	$waits(array()) . ' ' . $waits(array('charge' => 4001)) . ' ' . $waits(array(), 4501));
+$emoji = $make_container($plain, DirectProtocol::newNonce(), array('filename' => str_repeat("\u{1F4CE}", 500), 'sealed' => false));
+$emoji['parts'][0]['filename'] = $emoji['signed_manifest'][0]['filename'];
+$emoji_file = strlen(json_encode($emoji, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES));
+$emoji_weight = strlen($plain) + strlen(json_encode($emoji['signed_manifest']));
+relay_test_limit('joinery_direct_spool_address_cap_bytes', DirectSpool::bytesForAddress($REAL) + $emoji_weight - 1);
+check(DirectRelayIngest::store($emoji) === 'hold' && DirectRelayIngest::heldFor() === DirectRelayIngest::HELD_ROOM
+	&& $waits(array('size' => strlen($plain), 'charge' => strlen($plain)), $emoji_file) === DirectRelayIngest::HELD_ROOM,
+	'what store() holds for room waits, whatever letters its names are written in', $emoji_file . ' for ' . $emoji_weight);
+check($waits(array('recipient' => $GROUP, 'size' => 900000000)) === 'no', 'which one that waits for nobody does not need');
+check($waits(array('envelope_sender' => 'no address')) === 'no' && $waits(array('key_id' => '')) === 'no', 'a file that says too little: the delivery is fetched');
+relay_test_limit('joinery_direct_spool_address_cap_bytes', 1073741824);
+
 // One taken before the pull opened such parts waits sealed to the transport key.
 $owner_bytes = $held[0]->bytes();
 $owner_spool = $row;
@@ -441,6 +493,11 @@ section('What the relay path refuses at request level, and how');
 
 $missing_recipient = $make_container('x', DirectProtocol::newNonce());
 $missing_recipient['recipient'] = '';
+foreach (array('a sender with a bracket in it' => array('sender' => 'service@bank.example>  @' . $SENDER_DOMAIN),
+		'a recipient with a NUL in it' => array('recipient' => "in\0box" . strstr($REAL, '@'))) as $what => $over) {
+	check(DirectRelayIngest::store($make_container('x', DirectProtocol::newNonce(), $over)) === 'unroutable',
+		$what . ' is no envelope, however well it is signed');
+}
 check(DirectRelayIngest::store($missing_recipient) === 'unroutable',
 	'a container with no recipient is undeliverable, not retried forever');
 

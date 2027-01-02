@@ -20,6 +20,8 @@ public enum MailRuleMatch {
         public let hasAttachment: Bool
         /// A forward rule: the opened message goes back with the outcome.
         public let forwards: Bool
+        /// A rule that keeps mail out of Spam.
+        public let letsThrough: Bool
 
         public init?(json: JSONValue?) {
             guard let json, let id = json["id"].map({ MailRuleMatch.intval($0) }) else { return nil }
@@ -34,6 +36,7 @@ public enum MailRuleMatch {
             sizeBytes = m["size_bytes"].map { MailRuleMatch.intval($0) } ?? 0
             hasAttachment = m["has_attachment"] == .bool(true)
             forwards = json["forwards"] == .bool(true)
+            letsThrough = json["lets_through"] == .bool(true)
         }
     }
 
@@ -42,12 +45,15 @@ public enum MailRuleMatch {
         public var sender = "", recipient = "", subject = "", bodyPlain = "", bodyHTML = ""
         public var sizeBytes = 0
         public var hasAttachment = false
+        /// The From line as it came, given only when no single sender could be read
+        /// from it: a rule that files or removes mail looks at it too.
+        public var fromLine = ""
 
         public init(sender: String = "", recipient: String = "", subject: String = "", bodyPlain: String = "",
-                    bodyHTML: String = "", sizeBytes: Int = 0, hasAttachment: Bool = false) {
+                    bodyHTML: String = "", sizeBytes: Int = 0, hasAttachment: Bool = false, fromLine: String = "") {
             self.sender = sender; self.recipient = recipient; self.subject = subject
             self.bodyPlain = bodyPlain; self.bodyHTML = bodyHTML
-            self.sizeBytes = sizeBytes; self.hasAttachment = hasAttachment
+            self.sizeBytes = sizeBytes; self.hasAttachment = hasAttachment; self.fromLine = fromLine
         }
     }
 
@@ -145,7 +151,7 @@ public enum MailRuleMatch {
     }
 
     public static func matches(_ c: Rule, _ m: Message) -> Bool {
-        let sender = lower(m.sender)
+        let sender = lower(m.sender + (c.letsThrough ? "" : " " + m.fromLine))
         let recipient = lower(m.recipient)
         let subject = lower(m.subject)
         let hay = lower(m.sender + " " + m.subject + " " + m.bodyPlain + " " + m.bodyHTML)
@@ -158,7 +164,7 @@ public enum MailRuleMatch {
         if !subj.isEmpty && !has(subject, lower(subj)) { return false }
         let words = trim(c.hasWords)
         if !words.isEmpty {
-            for w in tokens(words) where !has(hay, w) { return false }
+            for w in tokens(words) where !has(hay, w) && !has(sender, w) { return false }
         }
         let excl = trim(c.excludes)
         if !excl.isEmpty {

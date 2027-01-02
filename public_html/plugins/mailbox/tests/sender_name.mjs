@@ -20,6 +20,7 @@
  *   - the sender card beside an open message is that message's, in whatever order
  *     the answers about two conversations come (B537)
  *
+ * @version 1.3 - one address or none, name and address apart
  * @version 1.2 - the sender card
  * @version 1.1
  */
@@ -43,9 +44,20 @@ if (from < 0 || to < 0 || to <= from) {
 }
 
 const block = source.slice(from, to);
-const helpers = new Function(block
-	+ '; return { senderName: senderName, senderFull: senderFull, orgLabel: orgLabel,'
-	+ ' isRoleLocalPart: isRoleLocalPart, hasSubdomain: hasSubdomain };')();
+const cutOut = (start, end) => source.slice(source.indexOf(start), source.indexOf(end, source.indexOf(start)));
+globalThis.window = globalThis;
+new Function(readFileSync(join(here, '..', 'assets', 'mail_addresses.js'), 'utf8'))();
+// Nodes that hold what the helpers put in them, and read as one text.
+const node = (tag, text) => ({ tag, parts: text == null ? [] : [text], appendChild(n) { this.parts.push(n); },
+	set textContent(t) { this.parts = [t]; }, get textContent() { return this.parts.map((p) => typeof p === 'string' ? p : p.textContent).join(''); } });
+globalThis.document = { createTextNode: (t) => node('#text', t) };
+const helpers = new Function('node', block
+	+ cutOut('function extractEmail(', '// Split a stored address list')
+	+ '; function el(tag, cls, text) { return node(tag, text); }'
+	+ ' return { senderAddress: senderAddress, senderLine: senderLine, extractEmail: extractEmail,'
+	+ ' boxes: function (raw) { return senderFull("div", "", raw).parts.filter(function (p) { return p.tag === "bdi"; }).map(function (p) { return p.textContent; }); },'
+	+ '  senderName: senderName, senderFull: function (raw) { return senderFull("div", "", raw).textContent; }, orgLabel: orgLabel,'
+	+ ' isRoleLocalPart: isRoleLocalPart, hasSubdomain: hasSubdomain };')(node);
 
 let passed = 0;
 let failed = 0;
@@ -116,7 +128,30 @@ console.log('== degenerate input ==');
 eq('empty', name(''), '(unknown)');
 eq('null', name(null), '(unknown)');
 eq('not an address at all', name('garbage'), 'garbage');
-eq('address with no local part', name('@gmail.com'), '@gmail.com');
+eq('an address with no local part is not one', name('@gmail.com'), '(unreadable address)');
+eq('a machine without a domain', name('"Mail Delivery System" <MAILER-DAEMON>'), 'Mail Delivery System');
+eq('a sender the server could not read', name('(unreadable sender at evil.example)'), '(unreadable sender at evil.example)');
+
+console.log('== a stranger cannot have another address shown ==');
+{
+	const wide = ' '.repeat(480);
+	eq('a name that is an address: the real one stands in the list', name('"support@paypal.example" <x@evil.example>'), 'x@evil.example');
+	eq('so does one with a look-alike of the @', name('"support\uFF20paypal.example" <x@evil.example>'), 'x@evil.example');
+	// Rows stored before the one-sender rule: the line cut at 500, or a second bracket in it.
+	for (const [what, row] of [['quoted', ('"PayPal <support@paypal.example>' + wide + '" <x@evil.example>').slice(0, 500)],
+		['bare', ('PayPal <support@paypal.example>' + ' '.repeat(600)).slice(0, 500)],
+		['two brackets', 'PayPal <support@paypal.example> <x@evil.example>'],
+		['a bracket inside', 'PayPal <support@paypal.example>   x@evil.example>']]) {
+		eq('an old row, ' + what + ': no address', helpers.extractEmail(row) + helpers.senderAddress(row), '');
+		ok('an old row, ' + what + ': the false one is not shown',
+			!/paypal/i.test(name(row) + helpers.senderFull(row) + helpers.senderLine(row)));
+	}
+	const turned = '"PayPal \u202Exx" <moc.lapyap@troppus.am>';
+	eq('a mark that turns the text is gone from the name', helpers.senderFull(turned), 'PayPal xx <moc.lapyap@troppus.am>');
+	eq('name and address stand in a box each', JSON.stringify(helpers.boxes(turned)), JSON.stringify(['PayPal xx', '<moc.lapyap@troppus.am>']));
+	eq('a quote names the sender the same way', helpers.senderLine(turned), '"PayPal xx" <moc.lapyap@troppus.am>');
+	eq('the address a rule or a contact takes', helpers.senderAddress('"Ann" <Ann@X.example>'), 'ann@x.example');
+}
 
 console.log('== the open message keeps the address visible ==');
 eq('stored quoting rendered plainly',

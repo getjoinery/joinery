@@ -36,6 +36,7 @@
  * mailbox is open. See plugins/mailbox/docs/overview.md § The list toolbar and
  * multi-select.
  *
+ * @version 1.44.0 - loads mail_addresses.js
  * @version 1.43.0 - open_mailbox takes unmatched:D, a domain's mail for addresses nobody created
  * @version 1.42.0 - the Fortress banner links to where the messages that could not move are listed
  * @version 1.41.0 - compose_to: an address to open a new message to
@@ -511,6 +512,7 @@ function mailbox_render_mailbox_reader($page, array $opts): void {
 <?php if (!empty($config['attachmentOpeners'])): ?>
 <script src="/assets/js/drive-upload.js?v=<?php echo @filemtime(PathHelper::getIncludePath('assets/js/drive-upload.js')) ?: '1'; ?>"></script>
 <?php endif; ?>
+<script src="<?php echo htmlspecialchars($asset_ver('mail_addresses.js')); ?>"></script>
 <?php if (!empty($opts['fortress'])): ?>
 <script src="<?php echo htmlspecialchars($asset_ver('mailbox_mime.js')); ?>"></script>
 <script src="<?php echo htmlspecialchars($asset_ver('mailbox_filter_match.js')); ?>"></script>

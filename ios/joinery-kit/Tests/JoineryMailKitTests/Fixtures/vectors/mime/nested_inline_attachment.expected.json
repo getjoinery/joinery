@@ -5,6 +5,9 @@
 	"parsed": {
 		"headers": "From: alice@example.com\r\nTo: bob@example.org\r\nSubject: Nested\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=outer\r\n",
 		"from": "alice@example.com",
+		"sender": "alice@example.com",
+		"from_address": "alice@example.com",
+		"from_name": "",
 		"to": "bob@example.org",
 		"cc": "",
 		"subject": "Nested",

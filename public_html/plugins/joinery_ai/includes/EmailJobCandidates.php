@@ -27,6 +27,8 @@
  *     would produce a verdict on nothing AND log it as handled, so it would
  *     never be judged again once the mail was parsed. Mail parsing runs ahead
  *     of AI work in the same drain, so waiting costs nothing;
+ *   - READABLE BY THE OWNER. A mailbox handed to a new member still holds the
+ *     mail sealed to the one before, which this recipe can never open;
  *   - UNREAD. A summary helps you decide whether to open something and a danger
  *     score is no use after you have read it, so read mail needs neither;
  *   - RECENT: received within the recipe's `lookback_days` (default
@@ -47,6 +49,7 @@
  * the standard addresses on the same list are unaffected — instead of anything
  * reading ciphertext as if it were text.
  *
+ * @version 1.6 - never selects a message sealed to another member
  * @version 1.5 - assertAiProcessingAllowed() names the mailbox's own AI switch when that is the one that is off
  * @version 1.4 - inbound mail only: never the owner's own sent mail
  * @version 1.3 - never selects a Fortress message
@@ -166,8 +169,9 @@ class EmailJobCandidates {
 			int $lookback_days = self::DEFAULT_LOOKBACK_DAYS): ?int {
 		if (empty($alias_ids)) return null;
 		$db = DbConnector::get_instance()->get_db_link();
-		$q = $db->prepare(self::sql($alias_ids, $owner_id, $lookback_days, 'SELECT iem_inbound_email_message_id', 'LIMIT 1'));
-		$q->execute(self::params($alias_ids, $recipe_id, $lookback_days));
+		$sealed_to = self::sealedTo($owner_id);
+		$q = $db->prepare(self::sql($alias_ids, $sealed_to, $lookback_days, 'SELECT iem_inbound_email_message_id', 'LIMIT 1'));
+		$q->execute(self::params($alias_ids, $recipe_id, $sealed_to, $lookback_days));
 		$id = (int)$q->fetchColumn();
 		return $id > 0 ? $id : null;
 	}
@@ -181,8 +185,9 @@ class EmailJobCandidates {
 			int $lookback_days = self::DEFAULT_LOOKBACK_DAYS): bool {
 		if (empty($alias_ids)) return false;
 		$db = DbConnector::get_instance()->get_db_link();
-		$q = $db->prepare(self::sql($alias_ids, $owner_id, $lookback_days, 'SELECT 1', 'LIMIT 1'));
-		$q->execute(self::params($alias_ids, $recipe_id, $lookback_days));
+		$sealed_to = self::sealedTo($owner_id);
+		$q = $db->prepare(self::sql($alias_ids, $sealed_to, $lookback_days, 'SELECT 1', 'LIMIT 1'));
+		$q->execute(self::params($alias_ids, $recipe_id, $sealed_to, $lookback_days));
 		return (bool)$q->fetchColumn();
 	}
 
@@ -195,14 +200,23 @@ class EmailJobCandidates {
 			int $lookback_days = self::DEFAULT_LOOKBACK_DAYS): int {
 		if (empty($alias_ids)) return 0;
 		$db = DbConnector::get_instance()->get_db_link();
-		$q = $db->prepare(self::sql($alias_ids, $owner_id, $lookback_days, 'SELECT count(*)', ''));
-		$q->execute(self::params($alias_ids, $recipe_id, $lookback_days));
+		$sealed_to = self::sealedTo($owner_id);
+		$q = $db->prepare(self::sql($alias_ids, $sealed_to, $lookback_days, 'SELECT count(*)', ''));
+		$q->execute(self::params($alias_ids, $recipe_id, $sealed_to, $lookback_days));
 		return (int)$q->fetchColumn();
 	}
 
-	/** Named placeholders for the alias set, the log-exclusion recipe id, and the age floor. */
-	private static function params(array $alias_ids, int $recipe_id, int $lookback_days): array {
+	/** Whose sealed mail may be read in this request: the owner's while their window is open, else nobody's. */
+	private static function sealedTo(int $owner_id): ?int {
+		return $owner_id > 0 && VaultUnlock::isOpen($owner_id, UserEncryptionVault::SCOPE_USER) ? $owner_id : null;
+	}
+
+	/** Named placeholders for the alias set, the log-exclusion recipe id, the sealed mail's owner, and the age floor. */
+	private static function params(array $alias_ids, int $recipe_id, ?int $sealed_to, int $lookback_days): array {
 		$params = ['aip_recipe_id' => $recipe_id];
+		if ($sealed_to !== null) {
+			$params['sealed_to'] = $sealed_to;
+		}
 		foreach (array_values($alias_ids) as $i => $alias_id) {
 			$params["alias_$i"] = (int)$alias_id;
 		}
@@ -214,17 +228,14 @@ class EmailJobCandidates {
 	}
 
 	/**
-	 * The shared selection, across the union of the given aliases. $owner_id
-	 * decides only whether sealed ROWS are in scope — alias-level sealed
-	 * filtering already happened in readableAliasIds(); this row-level guard
-	 * stays as defense in depth so a sealed row on a nominally standard alias
-	 * (a domain mid-flip) can never be judged without the window.
+	 * The shared selection, across the union of the given aliases. $sealed_to
+	 * (sealedTo()) decides only whether sealed ROWS are in scope, and whose —
+	 * alias-level sealed filtering already happened in readableAliasIds(); this
+	 * row-level guard stays as defense in depth so a sealed row on a nominally
+	 * standard alias (a domain mid-flip) can never be judged without the window.
 	 */
-	private static function sql(array $alias_ids, int $owner_id, int $lookback_days,
+	private static function sql(array $alias_ids, ?int $sealed_to, int $lookback_days,
 			string $select, string $limit): string {
-		$sealed_readable = $owner_id > 0
-			&& VaultUnlock::isOpen($owner_id, UserEncryptionVault::SCOPE_USER);
-
 		$placeholders = [];
 		foreach (array_values($alias_ids) as $i => $unused) {
 			$placeholders[] = ":alias_$i";
@@ -242,7 +253,8 @@ class EmailJobCandidates {
 			  AND (iem_sealed_key IS NULL OR iem_sealed_key NOT LIKE 'v_.edgeseal.mail.%')
 			  AND iem_is_read = false
 			  " . ($lookback_days > 0 ? 'AND iem_received_time >= :received_since' : '') . "
-			  " . ($sealed_readable ? '' : 'AND iem_content_sealed IS NOT TRUE') . "
+			  AND (iem_content_sealed IS NOT TRUE"
+				. ($sealed_to === null ? '' : ' OR iem_sealed_owner_user_id IS NULL OR iem_sealed_owner_user_id = :sealed_to') . ")
 			  AND " . MultiAipRecipeItemLog::notExistsClause('iem_inbound_email_message_id::text') . "
 			" . ($limit === '' ? '' : 'ORDER BY iem_received_time DESC, iem_inbound_email_message_id DESC')
 			. ' ' . $limit;

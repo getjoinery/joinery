@@ -49,6 +49,8 @@
  * File::is_viewable() (its owner alone), so a session-gated /uploads URL can
  * never authorize this content.
  *
+ * @version 1.78 - a page of the list and an opened thread cost the same whatever the size of the mails on them: a preview
+ *                reads only what it needs, a thread carries bodies up to a limit (text_left_out, $only)
  * @version 1.77 - what an attachment can be shown as is FilePreview::kindFor(), the rule for every file on the site
  * @version 1.76 - purgeFromTrash() ends the drain of a lowered mailbox whose last sealed message it deleted
  * @version 1.75 - text cut to a length is cut between characters, never inside one
@@ -317,6 +319,27 @@ class MailboxService {
 	 * `locked` flag to offer a one-tap unlock, never a third visible state.
 	 */
 	const SEALED_PLACEHOLDER = 'Sealed message';
+
+	/** The list preview of a sealed message too large to be opened for one line. */
+	const LARGE_PLACEHOLDER = 'Large message';
+
+	/** A body up to this many bytes as stored is read whole for a list preview. */
+	const PREVIEW_READ_BYTES = 524288;
+
+	/** The letters of a plain body a preview is made from. */
+	const PREVIEW_PLAIN = 4000;
+
+	/** The bodies, address lists and header blocks one thread answer carries, in bytes as stored. */
+	const THREAD_TEXT_BYTES = 12582912;
+
+	/** A message whose bodies and lists are larger is not shown. */
+	const MESSAGE_TEXT_BYTES = 8388608;
+
+	/** An address list up to this long comes even where the message's text stays behind: about 100 addresses. */
+	const LIST_BYTES = 4096;
+
+	/** A larger header block is not read for a thread. */
+	const HEADER_BLOCK_BYTES = 262144;
 
 	/** @var MailboxViewer */
 	private $viewer;
@@ -1421,9 +1444,9 @@ class MailboxService {
 		// Previews first, for the whole page: the plain part in place, and every
 		// HTML-only message through ONE extraction subprocess (received HTML
 		// opens in the parser jail — specs/parser_jail.md — and fifty spawns
-		// would be fifty times the cost of one). The HTML is passed whole — the
-		// preview extractor caps its own input, and a fixed prefix of a
-		// marketing email is all stylesheet. The plain prefix must clear a
+		// would be fifty times the cost of one). The HTML is passed up to the
+		// extractor's own limit: a short prefix of a marketing email is all
+		// stylesheet. The plain prefix must clear a
 		// preheader padding run (commonly over a thousand characters of
 		// entities), or the cleaner sees only padding and a cut mid-entity
 		// leaves a fragment as the whole preview.
@@ -1431,8 +1454,8 @@ class MailboxService {
 		$html_needed = array();
 		foreach ($rows as $i => $r) {
 			$latest = $content[intval($r['latest_id'])] ?? $empty_latest;
-			$text = MailboxHtmlSanitizer::previewText(mb_substr((string)$latest['body_plain'], 0, 4000));
-			if ($text === '' && trim((string)$latest['body_html']) !== '') {
+			$text = MailboxHtmlSanitizer::previewText((string)$latest['body_plain']);
+			if ($text === '' && (string)$latest['body_html'] !== '') {
 				$html_needed[$i] = (string)$latest['body_html'];
 			}
 			$preview[$i] = $text;
@@ -1592,10 +1615,10 @@ class MailboxService {
 	 * Only what the list shows is fetched and opened. A thread row shows its
 	 * newest message's subject, snippet and AI summary, and the senders of
 	 * every message in it — so every id in $ids yields its sender, and only
-	 * the ids in $full_ids (the newest per thread) yield the rest. The HTML
-	 * body is opened only when the plain part gives no preview, which is the
-	 * same rule buildSnippet() applies. A page of fifty Inbox threads was
-	 * opening 2.4 MB of HTML bodies to print fifty one-line snippets.
+	 * the ids in $full_ids (the newest per thread) yield the rest. Of a body
+	 * only what a preview needs comes back, and the HTML body is fetched only
+	 * when the plain part gives no preview. What a page costs does not grow
+	 * with the size of the mails on it (previewTextSql()).
 	 *
 	 * Every entry carries all six keys, so callers never branch on shape.
 	 * recipients is the To list of a shown message the member sent (the whole
@@ -1617,8 +1640,8 @@ class MailboxService {
 					iem_content_sealed, iem_sealed_key, iem_sealed_owner_user_id, iem_pending_parse,
 					iem_key_generation, iem_sender,
 					CASE WHEN iem_inbound_email_message_id IN ($in_full) THEN iem_subject END AS iem_subject,
-					CASE WHEN iem_inbound_email_message_id IN ($in_full) THEN iem_body_plain END AS iem_body_plain,
-					CASE WHEN iem_inbound_email_message_id IN ($in_full) THEN iem_body_html END AS iem_body_html,
+					CASE WHEN iem_inbound_email_message_id IN ($in_full) THEN " . self::previewTextSql('iem_body_plain', self::PREVIEW_PLAIN) . " END AS iem_body_plain,
+					COALESCE(octet_length(iem_body_plain), 0) AS plain_bytes,
 					-- An AI summary of the member's own sent mail is never shown:
 					-- as a thread's preview it reads as the other side replying.
 					CASE WHEN iem_inbound_email_message_id IN ($in_full) AND iem_direction = 'inbound'
@@ -1631,12 +1654,11 @@ class MailboxService {
 					CASE WHEN iem_inbound_email_message_id IN ($in_full) AND iem_direction = 'outbound'
 						THEN iem_recipient END AS iem_recipient
 				FROM iem_inbound_email_messages WHERE iem_inbound_email_message_id IN ($in)";
-		$rows = $this->db()->query($sql)->fetchAll(PDO::FETCH_ASSOC);
 
 		$fields = array('iem_sender' => 'sender', 'iem_subject' => 'subject',
-			'iem_body_plain' => 'body_plain', 'iem_body_html' => 'body_html',
-			'iem_ai_summary' => 'ai_summary');
-		foreach ($rows as $row) {
+			'iem_body_plain' => 'body_plain', 'iem_ai_summary' => 'ai_summary');
+		$html_wanted = array();
+		foreach ($this->db()->query($sql, PDO::FETCH_ASSOC) as $row) {
 			$mid = intval($row['iem_inbound_email_message_id']);
 			$entry = array();
 			// A relay-sealed pending-parse row is sealed to the owner and not yet
@@ -1676,14 +1698,16 @@ class MailboxService {
 					$this->content_locked = true;
 					continue;
 				}
-				if ($col === 'iem_body_html'
-						&& MailboxHtmlSanitizer::previewText(mb_substr((string)$entry['body_plain'], 0, 4000)) !== '') {
-					// The plain part already yields the snippet; the HTML —
-					// routinely the largest column on the row — stays sealed.
-					$entry[$key] = '';
+				if ($col === 'iem_body_plain' && $row[$col] === null && intval($row['plain_bytes']) > 0) {
+					$entry[$key] = self::LARGE_PLACEHOLDER;
 					continue;
 				}
 				$entry[$key] = $this->openListColumn($col, $row[$col], $row, $mid);
+			}
+			$entry['body_plain'] = mb_substr($entry['body_plain'], 0, self::PREVIEW_PLAIN);
+			$entry['body_html'] = '';
+			if (isset($full[$mid]) && !$pending && MailboxHtmlSanitizer::previewText($entry['body_plain']) === '') {
+				$html_wanted[] = $mid;
 			}
 			// Both columns are NULL unless this is a shown message the member sent.
 			$recipients = $this->openListColumn('iem_to', $row['iem_to'], $row, $mid);
@@ -1694,7 +1718,35 @@ class MailboxService {
 			$entry['recipients'] = ($recipients === self::SEALED_PLACEHOLDER) ? '' : $recipients;
 			$out[$mid] = $entry;
 		}
+		if ($html_wanted) {
+			$sql = "SELECT iem_inbound_email_message_id, iem_iea_inbound_email_alias_id, iem_direction,
+						iem_content_sealed, iem_sealed_key, iem_sealed_owner_user_id, iem_key_generation,
+						" . self::previewTextSql('iem_body_html', MailboxHtmlSanitizer::READABLE_INPUT_LIMIT) . " AS iem_body_html,
+						COALESCE(octet_length(iem_body_html), 0) AS html_bytes
+					FROM iem_inbound_email_messages WHERE iem_inbound_email_message_id IN (" . implode(',', $html_wanted) . ")";
+			foreach ($this->db()->query($sql, PDO::FETCH_ASSOC) as $row) {
+				$mid = intval($row['iem_inbound_email_message_id']);
+				if ($row['iem_body_html'] === null && intval($row['html_bytes']) > 0) {
+					$out[$mid]['body_plain'] = self::LARGE_PLACEHOLDER;
+					continue;
+				}
+				$out[$mid]['body_html'] = mb_substr($this->openListColumn('iem_body_html', $row['iem_body_html'], $row, $mid),
+					0, MailboxHtmlSanitizer::READABLE_INPUT_LIMIT);
+			}
+		}
 		return $out;
+	}
+
+	/**
+	 * SQL: as much of a text column as a list preview needs. PostgreSQL knows a
+	 * text's stored size without reading it, so a large one costs the page
+	 * nothing: of a readable text its first $letters, of a sealed one, which
+	 * opens whole or not at all, NULL.
+	 */
+	private static function previewTextSql(string $col, int $letters): string {
+		return "CASE WHEN " . InboundEmailMessage::mailKeySql() . " THEN NULL
+				WHEN octet_length($col) <= " . self::PREVIEW_READ_BYTES . " THEN $col
+				WHEN iem_content_sealed IS NOT TRUE THEN left($col, $letters) END";
 	}
 
 	/**
@@ -1793,11 +1845,20 @@ class MailboxService {
 	 * flags AND its plain/HTML body (rendered client-side in a sandboxed iframe).
 	 * Empty if the thread is outside scope.
 	 *
+	 * The bodies come from the newest message back, as many as one answer carries
+	 * (textsLeftOut()). A message whose bodies stayed behind says so in its plain
+	 * body, and carries text_left_out: {size_bytes, alone}. alone means that it is
+	 * shown when it is asked for by itself ($only).
+	 *
+	 * @param int $only  one message of the thread, 0 for all of them
 	 * @return array[]  message rows
 	 */
-	public function getThread(?int $aliasId, string $thread_key, bool $trashed = false): array {
+	public function getThread(?int $aliasId, string $thread_key, bool $trashed = false, int $only = 0): array {
 		$this->content_locked = false;
 		$ids = $this->messageIdsInThread($aliasId, $thread_key, $trashed);
+		if ($only > 0) {
+			$ids = array_values(array_intersect(array_map('intval', $ids), array($only)));
+		}
 		if (!count($ids)) {
 			return array();
 		}
@@ -1818,11 +1879,11 @@ class MailboxService {
 		}
 		$in = implode(',', array_map('intval', $ids));
 		$db = $this->db();
-		$sql = "SELECT " . self::threadColumnsSql() . "
+		$left_out = $this->textsLeftOut($ids);
+		$sql = "SELECT " . self::threadColumnsSql(array_keys($left_out), $only > 0 ? self::MESSAGE_TEXT_BYTES : self::LIST_BYTES) . "
 				FROM iem_inbound_email_messages
 				WHERE iem_inbound_email_message_id IN ($in)
 				ORDER BY iem_received_time ASC, iem_inbound_email_message_id ASC";
-		$rows = $db->query($sql)->fetchAll(PDO::FETCH_ASSOC);
 
 		// Scope decided, content about to leave: an all-access viewer opening a
 		// thread they hold no grant on is written down (mail_access_hardening WP1).
@@ -1833,15 +1894,15 @@ class MailboxService {
 		$att_by_msg = $this->attachmentsForMessages($ids);
 
 		$out = array();
-		foreach ($rows as $r) {
+		foreach ($db->query($sql, PDO::FETCH_ASSOC) as $r) {
 			$mid = intval($r['iem_inbound_email_message_id']);
 			if (InboundEmailMessage::isBrowserSealed($r)) {
-				$out[] = $this->fortressThreadMessage($r);
+				$out[] = self::withTextLeftOut($this->fortressThreadMessage($r), $left_out[$mid] ?? 0);
 				continue;
 			}
 			$decrypted = $this->decryptThreadRow($r);
 			$lists = $this->addressListsFor($r, $decrypted);
-			$out[] = array(
+			$out[] = self::withTextLeftOut(array(
 				'id'                => intval($r['iem_inbound_email_message_id']),
 				'alias_id'          => $r['iem_iea_inbound_email_alias_id'] !== null
 										? intval($r['iem_iea_inbound_email_alias_id']) : null,
@@ -1932,29 +1993,90 @@ class MailboxService {
 				// (specs/implemented/imap_client_hardening.md F15).
 				'source_gone'       => $r['iem_source_gone_time'] !== null,
 				'attachments'       => $att_by_msg[$mid] ?? array(),
-			);
+			), $left_out[$mid] ?? 0);
 		}
 		return $out;
 	}
 
-	/** The columns a thread payload is built from (getThread, fortressExportMessages). */
-	private static function threadColumnsSql(): string {
+	/**
+	 * The messages whose texts do not fit into one answer, with their size: a
+	 * message over MESSAGE_TEXT_BYTES, and from the newest back every one after
+	 * the answer is full. Its texts are its bodies, its address lists and its
+	 * sealed list of attachments. The sizes are asked before any text is read.
+	 *
+	 * @param int[] $ids
+	 * @return array<int,int> message id => bytes
+	 */
+	private function textsLeftOut(array $ids): array {
+		$left = array();
+		$used = 0;
+		$sql = "SELECT iem_inbound_email_message_id AS id,
+					COALESCE(octet_length(iem_body_plain), 0) + COALESCE(octet_length(iem_body_html), 0)
+						+ COALESCE(octet_length(iem_to), 0) + COALESCE(octet_length(iem_cc), 0)
+						+ COALESCE(octet_length(iem_reply_to), 0) + COALESCE(octet_length(iem_bcc), 0)
+						+ COALESCE(octet_length(iem_attachment_manifest), 0) AS texts,
+					LEAST(COALESCE(octet_length(iem_raw_headers), 0), " . self::HEADER_BLOCK_BYTES . ") AS headers
+				FROM iem_inbound_email_messages
+				WHERE iem_inbound_email_message_id IN (" . implode(',', array_map('intval', $ids)) . ")
+				ORDER BY iem_received_time DESC, iem_inbound_email_message_id DESC";
+		foreach ($this->db()->query($sql, PDO::FETCH_ASSOC) as $row) {
+			$bytes = intval($row['texts']) + intval($row['headers']);
+			if (intval($row['texts']) > self::MESSAGE_TEXT_BYTES || $used + $bytes > self::THREAD_TEXT_BYTES) {
+				$left[intval($row['id'])] = intval($row['texts']);
+				continue;
+			}
+			$used += $bytes;
+		}
+		return $left;
+	}
+
+	/** A thread message whose texts stayed behind says so where its text would be. */
+	private static function withTextLeftOut(array $message, int $bytes): array {
+		if ($bytes <= 0) {
+			return $message;
+		}
+		$alone = $bytes <= self::MESSAGE_TEXT_BYTES;
+		$size = round($bytes / 1048576) . ' MB';
+		$message['text_left_out'] = array('size_bytes' => $bytes, 'alone' => $alone);
+		if (!$alone) {
+			$message['body_plain'] = 'This message is too large to show (' . $size . ').';
+		} elseif ($bytes >= 1048576) {
+			$message['body_plain'] = 'This message is large (' . $size . ') and is not shown with the rest of the conversation.';
+		} else {
+			$message['body_plain'] = 'This conversation is long, so this message is not shown with the rest of it.';
+		}
+		return $message;
+	}
+
+	/**
+	 * The columns a thread payload is built from (getThread, fortressExportMessages).
+	 *
+	 * @param int[] $without_texts  messages whose bodies and header block stay behind,
+	 *                              and each list of theirs longer than $list_bytes
+	 */
+	private static function threadColumnsSql(array $without_texts = array(), int $list_bytes = self::LIST_BYTES): string {
+		$with = "iem_inbound_email_message_id NOT IN (" . implode(',', array_merge(array(0), array_map('intval', $without_texts))) . ")";
+		$header_fits = "$with AND octet_length(iem_raw_headers) <= " . self::HEADER_BLOCK_BYTES;
+		$lists = '';
+		foreach (array('iem_bcc', 'iem_to', 'iem_cc', 'iem_reply_to', 'iem_attachment_manifest') as $column) {
+			$lists .= "CASE WHEN $with OR octet_length($column) <= $list_bytes THEN $column END AS $column, ";
+		}
 		return "iem_inbound_email_message_id, iem_iea_inbound_email_alias_id,
-					iem_sender, iem_recipient, iem_bcc, iem_to, iem_cc, iem_reply_to, iem_subject, iem_received_time,
+					iem_sender, iem_recipient, $lists iem_subject, iem_received_time,
 					iem_is_read, iem_is_starred, iem_read_time, iem_dkim_result,
 					iem_spf_result, iem_dmarc_result, iem_dmarc_policy, iem_auth_source, iem_spam_score,
 					iem_spam_verdict, iem_spam_reason, iem_spam_meta,
 					iem_mir_mail_import_run_id, iem_iia_inbound_imap_account_id,
 					iem_size_bytes, iem_message_id_header, iem_direction,
-					iem_body_plain, iem_body_html, iem_content_sealed, iem_sealed_key,
+					CASE WHEN $with THEN iem_body_plain END AS iem_body_plain,
+					CASE WHEN $with THEN iem_body_html END AS iem_body_html, iem_content_sealed, iem_sealed_key,
 					iem_sealed_owner_user_id, iem_pending_parse, iem_key_generation, iem_ai_danger_score, iem_ai_scan, iem_ai_scan_time,
 					iem_ai_summary, iem_transport, iem_direct_verified,
 					iem_raw_storage_driver, iem_raw_storage_key, iem_source_gone_time,
-					(COALESCE(length(iem_raw_message), 0) > 0) AS iem_has_inline_raw,
-					(COALESCE(length(iem_raw_headers), 0) > 0) AS iem_has_raw_headers,
-					CASE WHEN (iem_to IS NULL AND iem_cc IS NULL) OR iem_reply_to IS NULL THEN iem_raw_headers END AS iem_raw_headers_for_lists,
-					CASE WHEN " . InboundEmailMessage::mailKeySql() . " THEN iem_raw_headers END AS iem_raw_headers,
-					iem_attachment_manifest";
+					(COALESCE(octet_length(iem_raw_message), 0) > 0) AS iem_has_inline_raw,
+					(COALESCE(octet_length(iem_raw_headers), 0) > 0) AS iem_has_raw_headers,
+					CASE WHEN ((iem_to IS NULL AND iem_cc IS NULL) OR iem_reply_to IS NULL) AND $header_fits THEN iem_raw_headers END AS iem_raw_headers_for_lists,
+					CASE WHEN " . InboundEmailMessage::mailKeySql() . " AND $header_fits THEN iem_raw_headers END AS iem_raw_headers";
 	}
 
 	/**

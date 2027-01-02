@@ -130,7 +130,7 @@ $cases = array(
 	array('unknown+tag@' . $reject,            $refused, 'an unknown base with a +tag is refused where unmatched mail is refused'),
 	array('hdloff+tag@' . $reject,             $refused, 'a disabled handler alias takes no +tag'),
 	array('+tag@' . $reject,                   $refused, 'a +tag with no base is refused'),
-	array('hdl+tag@' . $discard,               '',       'a handler alias that does not exist on this domain: the domain\'s rule applies'),
+	array('hdl+tag@' . $discard,               'OK',     'a handler alias that does not exist on this domain: the domain\'s rule applies'),
 	array('nobody@' . $reject,                 $refused, 'an unknown address on a domain that refuses unmatched mail'),
 	array("o'brien@" . $reject,                $refused, 'an address with a quote in it is answered, not broken'),
 	array('postmaster@' . $reject,             'OK',     'postmaster, with no alias, on a domain that refuses unmatched mail'),
@@ -139,9 +139,11 @@ $cases = array(
 	array('nobody@' . $fwd,                    $refused, 'anything else on the forwarding subdomain'),
 	array('anyone@' . $store,                  'OK',     'a catch-all that stores'),
 	array('anyone@' . $catch,                  'OK',     'a catch-all that forwards'),
-	array('anyone@' . $discard,                '',       'a domain that discards unmatched mail: the router decides'),
+	array('anyone@' . $discard,                'OK',     'a domain that discards unmatched mail: the router discards it'),
+	array('postmaster@' . $discard,            'OK',     'postmaster there too'),
 	array('anyone@' . $off,                    '',       'a disabled domain: not ours, refused earlier as a relay attempt'),
 	array('anyone@nowhere-' . $suffix . '.example', '', 'a domain that is not ours at all'),
+	array('someone@localhost',                 '',       'nor is this machine\'s own name'),
 	array($reject,                             '',       'the bare-domain lookup key answers nothing'),
 	array('nobody@',                           '',       'the localpart@ lookup key answers nothing'),
 );
@@ -372,8 +374,8 @@ check(strpos($installer, 'too many connections for role') !== false && strpos($i
 	'a probe refused by the role\'s connection limit leaves the proven lookup in place instead of failing the run');
 // Written through postconf_set NAME VALUE (install_email.sh 2.38), which writes
 // main.cf only when the value differs.
-check(preg_match('/postconf_set "smtpd_recipient_restrictions" "permit_mynetworks, reject_unauth_destination, (reject_r[a-z_]+ [a-z.]+=[0-9.\[\]]+, )+check_recipient_access \$\{RCPT_MAP\}, permit"/', $installer) === 1,
-	'it comes after the domain check and the block lists, just before the final permit');
+check(preg_match('/postconf_set "smtpd_recipient_restrictions" "permit_mynetworks, reject_unauth_destination, (reject_r[a-z_]+ [a-z.]+=[0-9.\[\]]+, )+check_recipient_access \$\{RCPT_MAP\}, reject"/', $installer) === 1,
+	'it comes after the domain check and the block lists, and an address it has no answer for is refused');
 check(substr_count($installer, 'postconf_set "smtpd_recipient_restrictions"') === 1
 	&& substr_count($installer, 'postconf -e "smtpd_recipient_restrictions') === 0,
 	'the restrictions are written in one place');

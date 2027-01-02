@@ -104,10 +104,10 @@ var (
 	domainRe = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$`)
 )
 
-// handlerBaseRe is a handler alias's local part: the alphabet
-// InboundEmailAlias::prepare allows, which is what may be written into a
-// regexp line.
-var handlerBaseRe = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]*$`)
+// localPartRe is the part of a recipient before the @: the alphabet
+// InboundEmailAlias::prepare allows. Every recipient becomes a line of a Postfix
+// table, some of them a regexp line, so nothing outside it is taken.
+var localPartRe = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]*$`)
 
 const maxFragmentBytes = 32 * 1024 * 1024
 
@@ -244,7 +244,9 @@ func runMerge() int {
 		chownToGroup(filepath.Join(relayHome, "routing.json"), "joinery-relay")
 
 		if installed && !noReload {
-			for _, name := range []string{"joinery-relay-domains", "joinery-recipients", "joinery-transport"} {
+			// Recipients before domains: Postfix reads each table as soon as it is there, and a
+			// domain it knows without an answer for its people is refused for good.
+			for _, name := range []string{"joinery-recipients", "joinery-transport", "joinery-relay-domains"} {
 				if out, err := exec.Command("postmap", filepath.Join(postfixDir, name)).CombinedOutput(); err != nil {
 					fmt.Fprintf(os.Stderr, "merge-maps: postmap %s: %v: %s\n", name, err, strings.TrimSpace(string(out)))
 					installed = false
@@ -315,6 +317,11 @@ func selectFragment(slug, pushedPath, acceptedPath string, allow []string, claim
 		}
 		return nil
 	}
+	// A map accepted earlier serves without the names a push is refused for, so
+	// one of them does not cost the tenant all its mail.
+	if n := dropUnwritableNames(frag); n > 0 {
+		fmt.Fprintf(os.Stderr, "merge-maps: %s: left out %d names of its map that are no address or domain\n", slug, n)
+	}
 	if verr := validateFragment(frag, slug, allow, claimed); verr != nil {
 		if v.Status != "rejected" {
 			v.Status = "rejected"
@@ -369,14 +376,66 @@ func loadFragment(path string) (*mapFragment, error) {
 	if frag.Domains == nil {
 		frag.Domains = map[string]domainEntry{}
 	}
+	normalizeNames(&frag)
 	return &frag, nil
+}
+
+// normalizeNames puts every name of a fragment into one form, lower case and
+// with no space around it, before anything looks at it: what is checked is then
+// exactly what is written.
+func normalizeNames(frag *mapFragment) {
+	domains := make(map[string]domainEntry, len(frag.Domains))
+	for dom, d := range frag.Domains {
+		domains[strings.ToLower(strings.TrimSpace(dom))] = d
+	}
+	frag.Domains = domains
+	recipients := make(map[string]routingEntry, len(frag.Recipients))
+	for addr, e := range frag.Recipients {
+		recipients[strings.ToLower(strings.TrimSpace(addr))] = e
+	}
+	frag.Recipients = recipients
+	frag.ForwardingDomains = normalizeDomainList(frag.ForwardingDomains)
+}
+
+// writableRecipient: one plain local part, one @ and a domain.
+func writableRecipient(addr string) bool {
+	return localPartRe.MatchString(localPartOf(addr)) && domainRe.MatchString(domainOf(addr))
+}
+
+// dropUnwritableNames takes out of a fragment every name that may not become a
+// line of a Postfix table, and says how many there were.
+func dropUnwritableNames(frag *mapFragment) int {
+	dropped := 0
+	for dom := range frag.Domains {
+		if !domainRe.MatchString(dom) {
+			delete(frag.Domains, dom)
+			dropped++
+		}
+	}
+	for addr := range frag.Recipients {
+		if !writableRecipient(addr) {
+			delete(frag.Recipients, addr)
+			dropped++
+		}
+	}
+	kept := frag.ForwardingDomains[:0]
+	for _, fd := range frag.ForwardingDomains {
+		if domainRe.MatchString(fd) {
+			kept = append(kept, fd)
+		} else {
+			dropped++
+		}
+	}
+	frag.ForwardingDomains = kept
+	return dropped
 }
 
 // validateFragment enforces the domain-claim boundary: every domain the
 // fragment names — hosted domains, forwarding domains, and each recipient's
 // domain — must sit inside the tenant's allowlist, and must not already be
 // claimed by another tenant on this shard. Any violation rejects the fragment
-// WHOLE; nothing from it is installed.
+// WHOLE; nothing from it is installed. So does a name that is no plain address
+// or domain: each becomes a line of a table all tenants share.
 func validateFragment(frag *mapFragment, slug string, allow []string, claimed map[string]string) error {
 	if frag.FragmentFormat != 1 {
 		return fmt.Errorf("unsupported fragment_format %d", frag.FragmentFormat)
@@ -401,7 +460,6 @@ func validateFragment(frag *mapFragment, slug string, allow []string, claimed ma
 		}
 	}
 	checkDomain := func(dom, what string) error {
-		dom = strings.ToLower(strings.TrimSpace(dom))
 		if !domainRe.MatchString(dom) {
 			return fmt.Errorf("%s %q is not a valid domain", what, dom)
 		}
@@ -431,10 +489,8 @@ func validateFragment(frag *mapFragment, slug string, allow []string, claimed ma
 		if err := checkDomain(dom, "recipient domain"); err != nil {
 			return err
 		}
-		if e.AcceptsTag && !handlerBaseRe.MatchString(localPartOf(addr)) {
-			// The base goes into a regexp line; only the plain alias alphabet
-			// (InboundEmailAlias::prepare) may.
-			return fmt.Errorf("recipient %q cannot take sub-addresses", addr)
+		if !writableRecipient(addr) {
+			return fmt.Errorf("recipient %q is not a plain address", addr)
 		}
 		if e.PublicKey != "" {
 			if _, err := decodePublicKey(e.PublicKey); err != nil {
@@ -534,18 +590,20 @@ func regexpQuoteDomain(dom string) string {
 	return strings.ReplaceAll(dom, ".", "\\.")
 }
 
+// joinSortedUnique makes the text of one table. Each entry is one line with at
+// most one tab: one that would be read as more than one rule is left out.
 func joinSortedUnique(lines []string) string {
-	if len(lines) == 0 {
-		return ""
-	}
 	sort.Strings(lines)
 	out := lines[:0]
 	prev := ""
 	for i, l := range lines {
-		if i == 0 || l != prev {
+		if (i == 0 || l != prev) && !strings.ContainsAny(l, "\r\n") && strings.Count(l, "\t") <= 1 {
 			out = append(out, l)
 		}
 		prev = l
+	}
+	if len(out) == 0 {
+		return ""
 	}
 	return strings.Join(out, "\n") + "\n"
 }

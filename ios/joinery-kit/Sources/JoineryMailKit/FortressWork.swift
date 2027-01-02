@@ -80,7 +80,7 @@ public final class FortressWork: ObservableObject {
             ])
         }).encoded()
         var v: [String: String] = [
-            "iem_sender": p.from, "iem_subject": p.subject, "iem_body_plain": p.textPlain, "iem_body_html": p.textHTML,
+            "iem_sender": p.sender, "iem_subject": p.subject, "iem_body_plain": p.textPlain, "iem_body_html": p.textHTML,
             "iem_raw_headers": p.headers, "iem_to": p.to, "iem_cc": p.cc, "iem_attachment_manifest": manifest,
         ]
         for (col, max) in fieldMax { v[col] = sliceUTF16(v[col] ?? "", max) }
@@ -209,15 +209,16 @@ public final class FortressWork: ObservableObject {
         values["iem_snippet"] = snippet.isEmpty
             ? String(readable.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ").unicodeScalars.prefix(240).map(Character.init))
             : snippet
-        values["iem_search_text"] = Gzip.packSearchText([p.from, p.subject, names.joined(separator: " "), p.textPlain, readable]
+        values["iem_search_text"] = Gzip.packSearchText([p.sender, p.subject, names.joined(separator: " "), p.textPlain, readable]
             .joined(separator: " "))
 
         // The mailbox's rules, on the plaintext only this device has (§ R14).
         let recipient = item["recipient"]?.stringValue ?? ""
         let size = item["size_bytes"]?.intValue ?? 0
-        let msg = MailRuleMatch.Message(sender: p.from, recipient: recipient.isEmpty ? p.to : recipient, subject: p.subject,
+        let msg = MailRuleMatch.Message(sender: p.sender, recipient: recipient.isEmpty ? p.to : recipient, subject: p.subject,
                                         bodyPlain: p.textPlain, bodyHTML: p.textHTML,
-                                        sizeBytes: size > 0 ? size : raw.count, hasAttachment: !p.attachments.isEmpty)
+                                        sizeBytes: size > 0 ? size : raw.count, hasAttachment: !p.attachments.isEmpty,
+                                        fromLine: p.fromAddress.isEmpty ? p.from : "")
         let matched = MailRuleMatch.matchingIDs(rules, msg)
         let forwards = rules.contains { matched.contains($0.id) && $0.forwards }
 

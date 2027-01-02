@@ -14,8 +14,11 @@ import com.getjoinery.android.JsonValue
  *
  *   rule: {id, match: {from, to, subject, has_words, excludes,
  *     size_op ('' | 'gt' | 'lt'), size_bytes, has_attachment}}
+ *     `lets_through` marks a rule that keeps mail out of Spam.
  *   message: {sender, recipient, subject, body_plain, body_html, size_bytes,
- *     has_attachment}
+ *     has_attachment, from_line}. from_line is the From line as it came, given
+ *     only when no single sender could be read from it: a rule that files or
+ *     removes mail looks at it too.
  */
 object FilterMatch {
     private const val PHP_TRIM = " \t\n\r\u0000\u000B"
@@ -57,7 +60,8 @@ object FilterMatch {
         val c = rule["match"] ?: JsonValue.Obj(emptyList())
         val senderRaw = str(m["sender"])
         val subjectRaw = str(m["subject"])
-        val sender = lower(senderRaw)
+        val letsThrough = (rule["lets_through"] as? JsonValue.Bool)?.value == true
+        val sender = lower(senderRaw + if (letsThrough) "" else " " + str(m["from_line"]))
         val recipient = lower(str(m["recipient"]))
         val subject = lower(subjectRaw)
         val hay = lower(senderRaw + " " + subjectRaw + " " + str(m["body_plain"]) + " " + str(m["body_html"]))
@@ -72,7 +76,7 @@ object FilterMatch {
         if (subj.isNotEmpty() && !subject.contains(lower(subj))) return false
 
         val words = trim(str(c["has_words"]))
-        if (words.isNotEmpty() && tokens(words).any { !hay.contains(it) }) return false
+        if (words.isNotEmpty() && tokens(words).any { !hay.contains(it) && !sender.contains(it) }) return false
 
         val excl = trim(str(c["excludes"]))
         if (excl.isNotEmpty() && tokens(excl).any { hay.contains(it) }) return false
@@ -95,7 +99,7 @@ object FilterMatch {
         rules.filter { matches(it, m) }.map { intval(it["id"]) }
 
     /** The matcher's message from a parse and the row's clear columns. */
-    fun message(sender: String, recipient: String, subject: String, bodyPlain: String, bodyHtml: String, sizeBytes: Long, hasAttachment: Boolean): JsonValue =
+    fun message(sender: String, recipient: String, subject: String, bodyPlain: String, bodyHtml: String, sizeBytes: Long, hasAttachment: Boolean, fromLine: String = ""): JsonValue =
         JsonValue.obj(
             "sender" to JsonValue.Str(sender),
             "recipient" to JsonValue.Str(recipient),
@@ -104,5 +108,6 @@ object FilterMatch {
             "body_html" to JsonValue.Str(bodyHtml),
             "size_bytes" to JsonValue.Num(sizeBytes.toDouble()),
             "has_attachment" to JsonValue.Bool(hasAttachment),
+            "from_line" to JsonValue.Str(fromLine),
         )
 }

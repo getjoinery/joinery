@@ -110,7 +110,15 @@ final class MailParsingTests: XCTestCase {
         // Degenerate input never crashes or shows an empty label.
         XCTAssertEqual(MailDisplay.senderName(""), "(unknown)")
         XCTAssertEqual(MailDisplay.senderName("garbage"), "garbage")
-        XCTAssertEqual(MailDisplay.senderName("@gmail.com"), "@gmail.com")
+        XCTAssertEqual(MailDisplay.senderName("@gmail.com"), "(unreadable address)")
+
+        // A name that is an address, and rows stored with the line cut off.
+        XCTAssertEqual(MailDisplay.senderName("\"support@paypal.example\" <x@evil.example>"), "x@evil.example")
+        let cut = "PayPal <support@paypal.example>" + String(repeating: " ", count: 469)
+        XCTAssertEqual(MailDisplay.senderName(cut), "(unreadable address)")
+        XCTAssertEqual(MailDisplay.address(cut), "")
+        XCTAssertEqual(MailDisplay.address("(unreadable sender at evil.example)"), "")
+        XCTAssertEqual(MailDisplay.address("a@x.example, b@y.example"), "a@x.example, b@y.example")
 
         // The host reducer.
         XCTAssertEqual(MailDisplay.orgLabel("accounts.google.com"), "google")

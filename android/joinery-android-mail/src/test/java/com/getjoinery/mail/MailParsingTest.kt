@@ -135,7 +135,15 @@ class MailParsingTest {
         // Degenerate input never crashes or shows an empty label.
         assertEquals("(unknown)", MailDisplay.senderName(""))
         assertEquals("garbage", MailDisplay.senderName("garbage"))
-        assertEquals("@gmail.com", MailDisplay.senderName("@gmail.com"))
+        assertEquals("(unreadable address)", MailDisplay.senderName("@gmail.com"))
+
+        // A name that is an address, and rows stored with the line cut off.
+        assertEquals("x@evil.example", MailDisplay.senderName("\"support@paypal.example\" <x@evil.example>"))
+        val cut = ("PayPal <support@paypal.example>" + " ".repeat(600)).take(500)
+        assertEquals("(unreadable address)", MailDisplay.senderName(cut))
+        assertEquals("", MailDisplay.address(cut))
+        assertEquals("", MailDisplay.address("(unreadable sender at evil.example)"))
+        assertEquals("a@x.example, b@y.example", MailDisplay.address("a@x.example, b@y.example"))
 
         // The host reducer.
         assertEquals("google", MailDisplay.orgLabel("accounts.google.com"))

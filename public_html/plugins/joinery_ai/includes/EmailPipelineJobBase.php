@@ -7,6 +7,7 @@ require_once(PathHelper::getIncludePath('plugins/mailbox/includes/MailboxAliasCo
 require_once(PathHelper::getIncludePath('plugins/mailbox/includes/EmailSecurityDigest.php'));
 require_once(PathHelper::getIncludePath('plugins/mailbox/includes/EmailAttachmentDigest.php'));
 require_once(PathHelper::getIncludePath('plugins/joinery_ai/data/recipe_item_log_class.php'));
+require_once(PathHelper::getIncludePath('includes/VaultUnlock.php')); // declares VaultLockedException
 
 /**
  * Shared spine of the three email pipeline jobs (triage, security scan,
@@ -20,6 +21,7 @@ require_once(PathHelper::getIncludePath('plugins/joinery_ai/data/recipe_item_log
  * Lives in includes/, NOT pipeline_jobs/ — PipelineJobRegistry instantiates
  * every class it discovers there, and an abstract class cannot be.
  *
+ * @version 1.11 - nextItem() hands back a message it could not prepare, with why
  * @version 1.10 - contextNotice() names the switch keeping AI off (the mailbox's own or its domain's), MailboxAliasConfig::aiOffSwitch()
  * @version 1.9 - contextNotice() hands an operator the domain's settings page as 'url'
  * @version 1.8 - contextNotice(): why the panel is greyed out on a domain with AI off
@@ -254,12 +256,48 @@ abstract class EmailPipelineJobBase implements PipelineJobInterface, AreaScopedJ
         $msg = new InboundEmailMessage($id, TRUE);
         if (!$msg->key) return null;
 
-        $subject = trim((string)$msg->get('iem_subject'));
-        return [
-            'item_key' => (string)$msg->key,
-            'digest'   => $this->digestFor($msg),
-            'label'    => $subject !== '' ? $subject : '(no subject)',
-        ];
+        $item = ['item_key' => (string)$msg->key, 'label' => 'message ' . $msg->key];
+        try {
+            $subject = trim((string)$msg->get('iem_subject'));
+            $item['label'] = $subject !== '' ? $subject : '(no subject)';
+            $item['digest'] = $this->digestFor($msg);
+        } catch (Throwable $e) {
+            if (self::notReadableNow($msg, $owner_id, $e)) {
+                throw $e;
+            }
+            // The detail can quote the message, so it stays in the log.
+            error_log('[joinery_ai] message ' . $msg->key . ' could not be prepared for the model: '
+                . get_class($e) . ': ' . $e->getMessage());
+            $item['error'] = 'this message could not be prepared for the model';
+        }
+        return $item;
+    }
+
+    /**
+     * Did $e come from the vault not opening anything at the moment, where the
+     * message itself may be fine? An open window does not say so: a key holder
+     * that does not answer leaves the window in place, and every sealed
+     * message reads as locked. So the message's own key is asked for. Where it
+     * opens, the trouble is in the message. Where the vault answers and does
+     * not open that key, it is the message's too, unless a re-seal is running:
+     * a message left on a lost key must not stand in front of the rest for good.
+     */
+    private static function notReadableNow(InboundEmailMessage $msg, int $owner_id, Throwable $e): bool {
+        $locked = $e instanceof VaultLockedException;
+        if ($locked && !VaultUnlock::isOpen($owner_id, UserEncryptionVault::SCOPE_USER)) {
+            return true;
+        }
+        $sealed_key = (string)$msg->get('iem_sealed_key');
+        if ($sealed_key === '' || $e instanceof VaultSealedForBrowserException) {
+            return false;
+        }
+        try {
+            return InboundEmailMessage::unwrapDekInWindow($owner_id, $sealed_key) === null;
+        } catch (VaultLockedException | VaultStoreUnavailableException | DaemonBusyException $no_answer) {
+            return true;
+        } catch (Throwable $not_its_key) {
+            return $locked && VaultCeremonies::drainRunning($owner_id);
+        }
     }
 
     /**

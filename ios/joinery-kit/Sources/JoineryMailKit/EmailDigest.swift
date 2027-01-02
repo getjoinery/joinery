@@ -18,6 +18,11 @@ public enum EmailDigest {
     static let urlCap = 20
     static let domainCap = 15
     static let anchorTextCap = 120
+    static let headerCap = 1000
+    static let hostCap = 253
+    static let urlLengthCap = 2048
+    static let urlsLengthCap = 16000
+    static let urlShortLength = 100
     static let whitespaceAnnotateThreshold = 200
     static let attMaxParts = 10
     static let attFilenameCap = 120
@@ -279,6 +284,11 @@ public enum EmailDigest {
         return mbSub(text, cap) + "\n[truncated, \(total) characters total]"
     }
 
+    /// A one-line value cut to `cap` characters, marked where it was cut.
+    static func cut(_ text: String, _ cap: Int) -> String {
+        mbLen(text) > cap ? mbSub(text, cap) + "[cut]" : text
+    }
+
     static func annotation(_ removed: Int) -> String {
         removed <= whitespaceAnnotateThreshold ? "" : "; preprocessor removed \(removed) invisible/whitespace characters"
     }
@@ -349,7 +359,7 @@ public enum EmailDigest {
         let list = order.enumerated().sorted { a, b in
             counts[a.element]! != counts[b.element]! ? counts[a.element]! > counts[b.element]! : a.offset < b.offset
         }.map(\.element)
-        var parts = list.prefix(domainCap).map { "\($0) (\(counts[$0]!))" }
+        var parts = list.prefix(domainCap).map { "\(cut($0, hostCap)) (\(counts[$0]!))" }
         if list.count > domainCap { parts.append("+\(list.count - domainCap) more domains") }
         return parts.joined(separator: ", ")
     }
@@ -597,9 +607,9 @@ public enum EmailDigest {
         let bodyText = capSize(body.0, bodyCap)
         let urls = extractUrls(c.bodyHTML, c.bodyPlain)
 
-        var lines = ["=== EMAIL DIGEST ===", "FROM: " + from, "REPLY-TO: " + replyTo, "RETURN-PATH: " + returnPath,
-                     "TO: " + to, "DATE: " + date,
-                     "AUTHENTICATION: spf=\(spf) dkim=\(dkim) (d=\(dDomain.isEmpty ? "none" : dDomain)) dmarc=\(dmarc)",
+        var lines = ["=== EMAIL DIGEST ===", "FROM: " + cut(from, headerCap), "REPLY-TO: " + cut(replyTo, headerCap),
+                     "RETURN-PATH: " + cut(returnPath, headerCap), "TO: " + cut(to, headerCap), "DATE: " + cut(date, headerCap),
+                     "AUTHENTICATION: spf=\(spf) dkim=\(dkim) (d=\(dDomain.isEmpty ? "none" : cut(dDomain, hostCap))) dmarc=\(dmarc)",
                      "", "SUBJECT (decoded" + annotation(subj.1) + "):", subjectText, "",
                      "URLS FOUND (\(urls.count)):"]
         if urls.isEmpty {
@@ -608,8 +618,11 @@ public enum EmailDigest {
             let summary = domainSummary(urls)
             if !summary.isEmpty { lines.append("DOMAINS: " + summary) }
             let shown = urls.prefix(urlCap)
+            var room = urlsLengthCap
             for (i, e) in shown.enumerated() {
-                var line = "\(i + 1). " + e.url
+                let url = cut(e.url, room > 0 ? urlLengthCap : urlShortLength)
+                room -= mbLen(url)
+                var line = "\(i + 1). " + url
                 if !e.text.isEmpty && e.text != e.url { line += " — link text: \"" + e.text + "\"" }
                 lines.append(line)
             }

@@ -360,6 +360,12 @@ check(EmailScheduleJob::admittedLink('https://ok.example.com/a', $digest) === 'h
 check(EmailScheduleJob::admittedLink(' https://ok.example.com/a ', $digest) === 'https://ok.example.com/a', 'and trims it first');
 check(EmailScheduleJob::admittedLink('javascript:alert(1)', $digest) === null, 'a listed non-http(s) URL is still refused');
 check(EmailScheduleJob::admittedLink('https://ok.example.com/ab', $digest) === null, 'a URL that merely extends a listed one is refused');
+$long_link = 'https://tickets.example/' . str_repeat('z', 3000);
+$cut_link = (new ReflectionMethod('EmailSecurityDigest', 'cut'))->invoke(null, $long_link, 100);
+check(substr($cut_link, -strlen(EmailSecurityDigest::CUT_MARK)) === EmailSecurityDigest::CUT_MARK
+	&& EmailScheduleJob::admittedLink($cut_link, "URLS FOUND (1):\n1. " . $cut_link) === null
+	&& EmailScheduleJob::admittedLink(substr($cut_link, 0, -1), "URLS FOUND (1):\n1. " . $cut_link) === null,
+	'a link the digest shows cut is refused, its mark copied or half copied');
 check(EmailScheduleJob::admittedLink('', $digest) === null && EmailScheduleJob::admittedLink(null, $digest) === null, 'no link is no link');
 check(count($pending_for_recipe()) === 0, 'nothing is left pending after the details section');
 

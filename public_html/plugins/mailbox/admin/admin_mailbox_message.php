@@ -12,6 +12,7 @@
  * logic layer before the body reaches this view (the sandboxed iframe sends
  * no cookies, so the URLs must authorize themselves).
  *
+ * @version 1.10 - sender name and address apart
  * @version 1.9 - a Joinery Direct message's authentication says how it was verified, not three empty SMTP verdicts
  * @version 1.8 - highlights the Accounts tab; the Mailbox crumb is the member reader
  * @version 1.7 - a Fortress message says it opens only on its owner's devices
@@ -60,11 +61,21 @@ if (!empty($fortress)) {
 		. 'Content is unreadable until they unlock it.</div>';
 }
 
+// Name and address each in a box of its own (bdi), so nothing in a name can turn
+// the address; text that holds no address to rely on does not show one.
+$one_sender = $locked ? null : MailAddressList::storedSender($sender);
+if ($one_sender === null) {
+	$sender_html = htmlspecialchars($locked ? '[locked]' : (strpos($sender, '@') !== false ? '(unreadable sender)' : ($sender ?: '-')));
+} else {
+	$sender_html = ($one_sender['name'] !== '' ? '<bdi>' . htmlspecialchars($one_sender['name']) . '</bdi> ' : '')
+		. '<bdi>' . htmlspecialchars($one_sender['name'] !== '' ? '<' . $one_sender['email'] . '>' : $one_sender['email']) . '</bdi>';
+}
+
 // Header card
 echo '<div class="card mb-3">';
 echo '<div class="card-body">';
 echo '<dl class="row mb-0">';
-echo '<dt class="col-sm-2">From</dt><dd class="col-sm-10">' . htmlspecialchars($locked ? '[locked]' : ($sender ?: '-')) . '</dd>';
+echo '<dt class="col-sm-2">From</dt><dd class="col-sm-10">' . $sender_html . '</dd>';
 echo '<dt class="col-sm-2">To</dt><dd class="col-sm-10">' . htmlspecialchars($locked ? '[locked]' : ($recipient ?: '-')) . '</dd>';
 echo '<dt class="col-sm-2">Subject</dt><dd class="col-sm-10">' . htmlspecialchars($locked ? '[locked]' : ($subject ?: '(no subject)')) . '</dd>';
 echo '<dt class="col-sm-2">Received</dt><dd class="col-sm-10">' . htmlspecialchars($received_local) . '</dd>';

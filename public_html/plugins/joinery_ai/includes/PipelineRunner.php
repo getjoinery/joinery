@@ -7,6 +7,7 @@ require_once(PathHelper::getIncludePath('includes/DescriptorValidator.php'));
 require_once(PathHelper::getIncludePath('plugins/joinery_ai/includes/AiPromptBuilder.php'));
 require_once(PathHelper::getIncludePath('plugins/joinery_ai/includes/AgentLoop.php'));
 require_once(PathHelper::getIncludePath('plugins/joinery_ai/includes/llm/LlmProviderInterface.php'));
+require_once(PathHelper::getIncludePath('includes/VaultUnlock.php')); // declares VaultLockedException
 
 /**
  * Item-pipeline execution mode: PHP drives, the model judges one item at a
@@ -21,10 +22,14 @@ require_once(PathHelper::getIncludePath('plugins/joinery_ai/includes/llm/LlmProv
  *     here, even with zero items, so this never falls into "incomplete")
  *   cancelled     -> admin hit Stop mid-batch
  *   token_budget  -> output token budget exhausted
- *   tool_errors   -> 3 consecutive invalid/unparseable verdicts
+ *   tool_errors   -> 3 consecutive items without a usable verdict, or a fault
+ *     of our own; what was spent until then travels with the result
+ *   deadline      -> the slice's time was up, or the owner's vault closed
  *   provider_error -> the provider stopped answering mid-drain; the items
  *     already judged and the tokens already spent travel with the result
  *
+ * @version 1.6 - one item never ends the run: what cannot be read, stored or fits no model is
+ *   logged and passed over, and whatever throws, the tokens spent go back with the result
  * @version 1.5 - a provider that fails on the second try of an item no longer loses the tokens of the first
  * @version 1.4 - an item the model declines is skipped at once; a retry after an empty answer sends no empty turn
  * @version 1.3 - a provider failure is recorded with LlmProviderException::recordedError()
@@ -76,6 +81,13 @@ class PipelineRunner {
         $tally = [];
         $items_done = 0;
 
+        // Is the owner's vault window one this run had and has lost? A sealed
+        // item can also be unreadable with the window open (it waits to be
+        // sealed to the owner's new key), and that is no ordinary end.
+        $owner_id = (int)$recipe->get('rcp_owner_user_id');
+        $scope = $job->requiresVaultScope($config);
+        $had_window = $scope !== null && VaultUnlock::isOpen($owner_id, $scope);
+
         while ($items_done < $max_iterations) {
             if ($ctx->isKillRequested()) {
                 return self::result(self::renderTally($tally, false, $coverage_notes), $in, $out, $cw, $cr,
@@ -93,72 +105,124 @@ class PipelineRunner {
                     'deadline', 'slice ended at ' . $items_done . ' items; more remain');
             }
 
-            // The job is TOLD how much room it got, so it can size its digest
-            // against the model actually running rather than a constant chosen
-            // blind. The mirror of a min_context requirement, which is the job
-            // demanding room before a model is chosen.
-            $item = $job->nextItem($config, $recipe, $resolution);
-            if ($item === null) {
-                return self::result(self::renderTally($tally, true, $coverage_notes), $in, $out, $cw, $cr, 'end_turn', '');
-            }
-
-            $item_key = (string)($item['item_key'] ?? '');
-            $digest   = (string)($item['digest'] ?? '');
-            $label    = (string)($item['label'] ?? $item_key);
-
-            $digest_content = $job->untrustedDigest()
-                ? UntrustedEnvelope::wrapBlock($digest, $ctx->untrustedNonce())
-                : $digest;
-
-            // A provider that will not answer (candidates exhausted, or an
-            // error no sibling would fix) ends the run as failed — but the
-            // items already judged and the tokens already spent are REAL, so
-            // they return with the result instead of vanishing into an
-            // exception. Letting this propagate would record a run that judged
-            // fifty items as having spent nothing.
-            [$verdict, $call_in, $call_out, $call_cw, $call_cr, $error, $provider_exception] = self::judgeItem(
-                $resolution, $system, $digest_content, $verdict_descriptor,
-                $temperature, $top_p, $thinking, $job
-            );
-            $in += $call_in; $out += $call_out; $cw += $call_cw; $cr += $call_cr;
-            if ($provider_exception !== null) {
-                $tally[] = "- **$label** — not judged: the provider did not answer.";
-                return self::result(self::renderTally($tally, false, $coverage_notes), $in, $out, $cw, $cr,
-                    'provider_error', LlmProviderException::recordedError($provider_exception));
-            }
-
-            $record = ['item_key' => $item_key, 'label' => $label];
-
-            if ($verdict === null) {
-                $consecutive_errors++;
-                $record['status'] = 'error';
-                $record['error'] = $error;
-                $ctx->appendAndFlush($record);
-                self::logItem($recipe, $ctx, $item_key, AipRecipeItemLog::STATUS_ERROR);
-                $tally[] = "- **$label** — error: $error";
-
-                if ($consecutive_errors >= self::CONSECUTIVE_ITEM_ERROR_LIMIT) {
-                    return self::result(self::renderTally($tally, false, $coverage_notes), $in, $out, $cw, $cr, 'tool_errors',
-                        "consecutive_item_failures: aborting after $consecutive_errors items of invalid verdicts");
+            // What the run has judged and spent so far is real, whatever throws
+            // from here on: it goes back with the result, never lost to an
+            // exception, or the monthly cap would not see it.
+            try {
+                // The job is TOLD how much room it got, so it can size its digest
+                // against the model actually running rather than a constant chosen
+                // blind. The mirror of a min_context requirement, which is the job
+                // demanding room before a model is chosen.
+                $item = $job->nextItem($config, $recipe, $resolution);
+                if ($item === null) {
+                    return self::result(self::renderTally($tally, true, $coverage_notes), $in, $out, $cw, $cr, 'end_turn', '');
                 }
-                continue;
+
+                $item_key = (string)($item['item_key'] ?? '');
+                $label    = (string)($item['label'] ?? $item_key);
+                $record   = ['item_key' => $item_key, 'label' => $label];
+
+                // An item that cannot be put before the model is its own trouble,
+                // not the run's: logged as an error, and on to the next. It cost
+                // nothing and says nothing about the model, so it does not count
+                // towards the consecutive failures that end a run.
+                $unreadable = (string)($item['error'] ?? '');
+                $digest_content = (string)($item['digest'] ?? '');
+                if ($unreadable === '' && $job->untrustedDigest()) {
+                    try {
+                        $digest_content = UntrustedEnvelope::wrapBlock($digest_content, $ctx->untrustedNonce());
+                    } catch (\RuntimeException $e) {
+                        $unreadable = $e->getMessage();
+                    }
+                }
+                if ($unreadable !== '') {
+                    self::skipItem($recipe, $ctx, $record, $unreadable, $tally);
+                    $items_done++;
+                    continue;
+                }
+
+                // A provider that will not answer (candidates exhausted, or an
+                // error no sibling would fix) ends the run as failed.
+                [$verdict, $call_in, $call_out, $call_cw, $call_cr, $error, $provider_exception] = self::judgeItem(
+                    $resolution, $system, $digest_content, $verdict_descriptor,
+                    $temperature, $top_p, $thinking, $job
+                );
+                $in += $call_in; $out += $call_out; $cw += $call_cw; $cr += $call_cr;
+                if ($provider_exception !== null
+                        && LlmProviderException::classify($provider_exception) === 'api_request_too_large') {
+                    // About this item, where any other refusal would meet the next
+                    // one too. Several in a row say the model has too little room
+                    // for anything, so it counts like a verdict nobody could use.
+                    $error = 'too long for the model';
+                } elseif ($provider_exception !== null) {
+                    $tally[] = "- **$label** — not judged: the provider did not answer.";
+                    return self::result(self::renderTally($tally, false, $coverage_notes), $in, $out, $cw, $cr,
+                        'provider_error', LlmProviderException::recordedError($provider_exception));
+                }
+
+                if ($verdict !== null) {
+                    try {
+                        // What ACTUALLY judged this item — not the first choice, in
+                        // case the drain failed over partway through.
+                        $job->recordVerdict($item_key, $verdict, $recipe, $resolution->servedBy());
+                    } catch (VaultLockedException $e) {
+                        throw $e;
+                    } catch (\Throwable $e) {
+                        error_log('[joinery_ai] verdict on item ' . $item_key . ' of recipe ' . (int)$recipe->key
+                            . ' could not be stored: ' . get_class($e) . ': ' . $e->getMessage());
+                        $verdict = null;
+                        $error = 'the verdict could not be stored';
+                    }
+                }
+
+                if ($verdict === null) {
+                    $consecutive_errors++;
+                    self::skipItem($recipe, $ctx, $record, (string)$error, $tally);
+                    $items_done++;
+                    if ($consecutive_errors >= self::CONSECUTIVE_ITEM_ERROR_LIMIT) {
+                        return self::result(self::renderTally($tally, false, $coverage_notes), $in, $out, $cw, $cr, 'tool_errors',
+                            "consecutive_item_failures: aborting after $consecutive_errors items without a verdict, the last one: $error");
+                    }
+                    continue;
+                }
+
+                $record['status']  = 'done';
+                $record['verdict'] = $verdict;
+                $ctx->appendAndFlush($record);
+                self::logItem($recipe, $ctx, $item_key, AipRecipeItemLog::STATUS_DONE);
+
+                $tally[] = "- **$label** — " . self::verdictGist($verdict);
+                $consecutive_errors = 0;
+                $items_done++;
+            } catch (VaultLockedException $e) {
+                // Nothing is wrong with the item, so it is not logged. Where the
+                // owner's window closed under the run, the next one judges it. An
+                // item not readable yet with the window open fails the run, so
+                // the next one waits.
+                if (!$had_window || VaultUnlock::isOpen($owner_id, $scope)) {
+                    return self::result(self::renderTally($tally, false, $coverage_notes), $in, $out, $cw, $cr,
+                        'tool_errors', 'item_not_readable_yet: ' . $e->getMessage());
+                }
+                return self::result(self::renderTally($tally, false, $coverage_notes), $in, $out, $cw, $cr,
+                    'deadline', 'the vault closed at ' . $items_done . ' items; more remain');
+            } catch (\Throwable $e) {
+                return self::result(self::renderTally($tally, false, $coverage_notes), $in, $out, $cw, $cr,
+                    'tool_errors', get_class($e) . ': ' . $e->getMessage());
             }
-
-            // What ACTUALLY judged this item — not the first choice, in case
-            // the drain failed over partway through.
-            $job->recordVerdict($item_key, $verdict, $recipe, $resolution->servedBy());
-            $record['status']  = 'done';
-            $record['verdict'] = $verdict;
-            $ctx->appendAndFlush($record);
-            self::logItem($recipe, $ctx, $item_key, AipRecipeItemLog::STATUS_DONE);
-
-            $tally[] = "- **$label** — " . self::verdictGist($verdict);
-            $consecutive_errors = 0;
-            $items_done++;
         }
 
         return self::result(self::renderTally($tally, false, $coverage_notes), $in, $out, $cw, $cr,
             'max_iterations', 'batch size reached at ' . $max_iterations . ' items');
+    }
+
+    /** An item that got no verdict: recorded, logged so no later run meets it
+     *  again, and named in the tally. */
+    private static function skipItem(Recipe $recipe, RecipeRunContext $ctx, array $record, string $error, array &$tally): void {
+        $record['status'] = 'error';
+        $record['error'] = $error;
+        $ctx->appendAndFlush($record);
+        self::logItem($recipe, $ctx, $record['item_key'], AipRecipeItemLog::STATUS_ERROR);
+        $tally[] = "- **{$record['label']}** — error: $error";
     }
 
     /**

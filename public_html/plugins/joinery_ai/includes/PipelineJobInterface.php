@@ -173,6 +173,12 @@ interface PipelineJobInterface {
      *     item for the model to judge. The runner wraps it in the untrusted
      *     block when untrustedDigest() is true.
      *   - label: a short human string for the run tally (e.g. the subject)
+     *   - error (instead of digest): why this item cannot be shown to the
+     *     model. The runner logs it as an error and takes the next one, so an
+     *     item that will not render never stands in front of the others.
+     *
+     * A VaultLockedException ends the run without logging the item; anything
+     * else that is thrown ends it as failed.
      *
      * $model is the resolution this run is dispatching on, so a job can size
      * its digest against $model->usableContext() — the smaller of the catalog's

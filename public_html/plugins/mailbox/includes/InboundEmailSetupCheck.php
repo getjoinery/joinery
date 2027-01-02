@@ -4275,10 +4275,8 @@ class InboundEmailSetupCheck {
 		try {
 			$reports = new MultiDeliverabilityReport(array('domain_id' => intval($model->key)),
 				array('dvr_create_time' => 'DESC'));
-			foreach ($reports as $r) {
-				$count++;
-				if ($latest === null) { $latest = $r; }
-			}
+			$latest = $reports->first();
+			$count = $latest === null ? 0 : (new MultiDeliverabilityReport(array('domain_id' => intval($model->key))))->count_all();
 		} catch (\Throwable $e) {
 			return $this->r('domain.deliverability_reports', $domain, 'domain', 'Deliverability reports',
 				self::OPTIONAL, self::UNKNOWN, 'Could not read the report inventory: ' . $e->getMessage());

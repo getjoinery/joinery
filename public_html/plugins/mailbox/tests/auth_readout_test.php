@@ -86,6 +86,10 @@ class AuthReadoutTest {
 		// No DMARC verdict: fall back to the pair, and only a clean sweep decides.
 		$this->eq('verified', InboundEmailMessage::authReadout('mailgun', 'pass', 'pass', 'none')['state'],
 			'no DMARC + both pass → verified');
+		foreach (array('milter', 'relay', 'ses') as $src) {
+			$this->eq('partial', InboundEmailMessage::authReadout($src, 'pass', 'pass', 'none')['state'],
+				"'$src' answers DMARC itself: without its pass, SPF + DKIM passing do not say that it is the sender shown");
+		}
 		$this->eq('failed', InboundEmailMessage::authReadout('mailgun', 'fail', 'fail', 'none')['state'],
 			'no DMARC + both fail → failed');
 		$this->eq('partial', InboundEmailMessage::authReadout('mailgun', 'pass', 'fail', 'none')['state'],

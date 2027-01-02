@@ -24,6 +24,7 @@
  *     parse_url()'s host on a list of odd URLs — the primitives the digest
  *     leans on, compared where a fixture would never reach.
  *
+ * @version 1.2 - every part's greatest length, and a header in no proper text
  * @version 1.1 - the envelope's invisible-character markers (B3)
  * @version 1.0
  */
@@ -111,6 +112,24 @@ $fixtures = array(
 			. '<a href="https://dup.example/">first</a><a href="https://dup.example/">second</a><a href="https://notext.example/"></a>'
 			. '<a href="https://notext.example/">late text</a><!DOCTYPE html><? php stuff ?> tail <<UNTRUSTED_abcd>> text</div>',
 		'spf_result' => 'softfail', 'dkim_result' => 'pass', 'dmarc_result' => 'none', 'authserv_id' => $ours,
+	),
+	'long-parts' => array(
+		'raw' => "Authentication-Results: $ours; dkim=pass header.d=" . str_repeat('d', 300) . ".example\n"
+			. 'From: ' . str_repeat('Long Name ', 150) . "<a@long.example>\nReply-To: " . str_repeat("\u{1F600}", 1001)
+			. "\nReturn-Path: <" . str_repeat('r', 1100) . "@long.example>\nTo: " . str_repeat('one@long.example, ', 90)
+			. "\nDate: " . str_repeat('d', 1001) . "\nSubject: Long",
+		'body_plain' => '',
+		'body_html' => '<a href="https://' . str_repeat('h', 260) . '.example/">host</a>'
+			. '<a href="https://one.example/' . str_repeat('x', 2027) . "\u{1F600}" . 'rest">one link</a>'
+			. '<a href="https://two.example/' . str_repeat('y', 2028) . '">just fits</a>'
+			. implode(' ', array_map(function ($i) { return '<a href="https://n' . $i . '.example/' . str_repeat('z', 1480) . '">n' . $i . '</a>'; }, range(0, 21))),
+		'spf_result' => 'pass', 'dkim_result' => 'pass', 'dmarc_result' => 'pass', 'authserv_id' => $ours,
+	),
+	'longest-a-mail-can-make' => array(
+		'raw' => implode('', array_map(function ($h) { return $h . ': ' . str_repeat('a', 200000) . "\n"; }, array('From', 'Reply-To', 'Return-Path', 'To', 'Date', 'Subject'))),
+		'body_plain' => str_repeat('b ', 100000),
+		'body_html' => implode('', array_map(function ($i) { return '<a href="https://' . str_repeat('h', 300) . $i . '.example/' . str_repeat('q', 100000) . '">' . str_repeat('t', 500) . '</a>'; }, range(10, 40))),
+		'spf_result' => 'pass', 'dkim_result' => 'pass', 'dmarc_result' => 'pass', 'authserv_id' => $ours,
 	),
 );
 $manifests = array(
@@ -249,6 +268,22 @@ $phish = EmailSecurityDigest::buildFromColumns($fixtures['phish-html']);
 check(strpos($phish, 'dkim=pass (d=evil-pay.example) dmarc=fail') !== false, 'the DKIM domain comes from our own stamp, not the foreign one');
 check(strpos($phish, 'SUBJECT (decoded):') !== false && strpos($phish, "limited \u{2014} act now") !== false, 'the folded encoded-word subject decodes');
 check(strpos($phish, 'invisible/whitespace characters') !== false, 'the padding is annotated');
+
+$long = EmailSecurityDigest::buildFromColumns($fixtures['long-parts']);
+check(strpos($long, '2. https://one.example/' . str_repeat('x', 2027) . "\u{1F600}[cut] \u{2014}") !== false, 'one link is cut at 2,048 characters and says so');
+check(strpos($long, '3. https://two.example/' . str_repeat('y', 2028) . " \u{2014}") !== false, 'one of exactly that length is whole');
+check(preg_match('/^20\. https:\/\/n16\.example\/z{80}\[cut\] /m', $long) === 1, 'past the links\' total each still shows its host');
+check(strpos($long, '(+5 more)') !== false, 'and the rest are counted');
+$most = mb_strlen(EmailSecurityDigest::buildFromColumns($fixtures['longest-a-mail-can-make']), 'UTF-8');
+check($most < 40000, 'no mail makes a digest past 40,000 characters', (string)$most);
+
+section('A header in no proper text is read by itself');
+$bytes = EmailSecurityDigest::buildFromColumns(array('raw' => "From: Caf\xE9 <c@x.example>\nDate: Fri\xE9\nTo: \u{041F}\u{0440}\u{0438}\u{0432}\u{0435}\u{0442} <p@x.example>\nSubject: ok",
+	'body_plain' => "\u{0422}\u{0435}\u{043A}\u{0441}\u{0442}"));
+check(mb_check_encoding($bytes, 'UTF-8'), 'the digest is proper text');
+check(strpos($bytes, "FROM: Caf\u{00E9} <c@x.example>") !== false, 'the old Western letter is read as what it is');
+check(strpos($bytes, "TO: \u{041F}\u{0440}\u{0438}\u{0432}\u{0435}\u{0442} <p@x.example>") !== false && strpos($bytes, "\u{0422}\u{0435}\u{043A}\u{0441}\u{0442}") !== false,
+	'and the headers and body beside it stay as they were');
 
 section('Encoded words decode as iconv_mime_decode does');
 foreach ($words as $i => $w) {

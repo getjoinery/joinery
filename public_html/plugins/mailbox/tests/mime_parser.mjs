@@ -42,6 +42,7 @@ import { createRequire } from 'node:module';
 const here = dirname(fileURLToPath(import.meta.url));
 // Decode windows-1252 as a browser does, not as Node does (tests/lib/whatwg_text_decoder.js).
 createRequire(import.meta.url)(join(here, '..', '..', '..', 'tests', 'lib', 'whatwg_text_decoder.js'));
+new Function(readFileSync(join(here, '..', 'assets', 'mail_addresses.js'), 'utf8'))();
 new Function(readFileSync(join(here, '..', 'assets', 'mailbox_mime.js'), 'utf8'))();
 const Mime = globalThis.MailboxMime;
 

@@ -30,6 +30,7 @@
  *
  * Run: php tests/run.php db --filter=in_window_email
  *
+ * @version 1.9 - a message that does not open, waits for a re-seal, or is sealed to another member; a key holder that does not answer
  * @version 1.8 - its rows are named by harness_fixture_name(), so another run leaves them alone while this one lives
  * @version 1.7 - the local server the classifier check reads is this run's own, not what the site has stored
  * @version 1.6 - window store is RamStore: no APCu probe, a CLI process holds windows as the web does
@@ -1182,6 +1183,108 @@ try {
 	check(RecipeSchedule::isDue($mixed, PipelineJobInterface::POSTURE_STANDARD,
 			gmdate('Y-m-d H:i:s')) === false,
 		'and cron stays satisfied too');
+
+	// -----------------------------------------------------------------------
+	section('one message that does not open is not the end of the recipe');
+
+	$odd = iw_domain(InboundEmailDomain::LEVEL_PRIVATE, true);
+	$odd_alias = iw_alias(intval($odd->key), 'odd', $owner_id);
+	$odd_address = 'odd@' . $odd->get('ied_domain');
+	$odd_ids = array();
+	foreach (array('Handed over' => '-5', 'Damaged' => '-10', 'Fine' => '-15') as $odd_subject => $odd_offset) {
+		$odd_ids[$odd_subject] = iw_message(intval($odd->key), intval($odd_alias->key), $odd_subject, 'Words.', $odd_address, $odd_offset);
+	}
+	mailbox_protection_seal_batch($odd, 200);
+	MailboxAliasConfig::clearPostureCache();
+	$odd_recipe = iw_recipe($owner_id, 'email_triage', $odd_address);
+	$odd_config = array('mailbox_aliases' => array($odd_address));
+	$stranger = make_user('IwStranger');
+	InboundEmailMessage::updateColumns($odd_ids['Handed over'], array('iem_sealed_owner_user_id' => intval($stranger->key)));
+
+	$item = $job->nextItem($odd_config, $odd_recipe, $fake_resolution);
+	check(($item['item_key'] ?? '') === (string)$odd_ids['Damaged'] && $job->countWork($odd_config, $odd_recipe) === 2,
+		'mail sealed to another member is left out, and not counted as work', json_encode($item['item_key'] ?? null));
+
+	// The re-seal's own lock, held by another process.
+	$reseal_settings = Globalvars::get_instance();
+	$reseal = new PDO('pgsql:host=localhost port=5432 dbname=' . DbConnector::get_instance()->get_db_link()->query('SELECT current_database()')->fetchColumn(),
+		$reseal_settings->get_setting('dbusername'), $reseal_settings->get_setting('dbpassword'), array(PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION));
+	$odd_row = $db->query('SELECT iem_sealed_key, iem_key_generation, iem_subject FROM iem_inbound_email_messages WHERE iem_inbound_email_message_id = '
+		. $odd_ids['Damaged'])->fetch(PDO::FETCH_ASSOC);
+	$foreign_key = (new VaultCrypto())->sealItemDek(random_bytes(32), (new SealedBox())->generateKeypair()['public']);
+	$put_back = $db->prepare('UPDATE iem_inbound_email_messages SET iem_sealed_key = ?, iem_key_generation = ?, iem_subject = ? WHERE iem_inbound_email_message_id = ?');
+	$put_back->execute(array($foreign_key, (int)$owner_vault->get('uev_key_generation') - 1, $odd_row['iem_subject'], $odd_ids['Damaged']));
+	$reseal->prepare('SELECT pg_advisory_lock(?, ?)')->execute(array(VaultCeremonies::DRAIN_LOCK_NAMESPACE, $owner_id));
+	$waits = '';
+	try { $job->nextItem($odd_config, $odd_recipe, $fake_resolution); } catch (Throwable $e) { $waits = get_class($e); }
+	check($waits === 'VaultLockedException', 'one waiting for a re-seal that is running is left for later', $waits);
+	$reseal->prepare('SELECT pg_advisory_unlock(?, ?)')->execute(array(VaultCeremonies::DRAIN_LOCK_NAMESPACE, $owner_id));
+	$reseal = null;
+
+	$put_back->execute(array($odd_row['iem_sealed_key'], $odd_row['iem_key_generation'], substr($odd_row['iem_subject'], 0, -6) . 'AAAAAA', $odd_ids['Damaged']));
+	$threw = '';
+	try { $item = $job->nextItem($odd_config, $odd_recipe, $fake_resolution); } catch (Throwable $e) { $threw = get_class($e) . ': ' . $e->getMessage(); }
+	check($threw === '' && ($item['item_key'] ?? '') === (string)$odd_ids['Damaged'] && !empty($item['error']) && !isset($item['digest']),
+		'one whose subject does not open comes back with its number and no text', $threw . json_encode($item));
+	check(($item['label'] ?? '') === 'message ' . $odd_ids['Damaged'], 'named by that number', (string)($item['label'] ?? ''));
+	$put_back->execute(array($odd_row['iem_sealed_key'], $odd_row['iem_key_generation'], $odd_row['iem_subject'], $odd_ids['Damaged']));
+
+	// A key holder that does not answer leaves the window in place: the slot
+	// names one on a socket nobody listens on, and every mail reads as locked.
+	$silent_slots = array();
+	foreach (RamStore::keys('vault:', RamStore::LIFETIME) as $slot_name) {
+		if (preg_match('/^vault:[^:]+:' . $owner_id . ':user$/', $slot_name)) {
+			$silent_slots[$slot_name] = RamStore::get($slot_name, $slot_ok, RamStore::LIFETIME);
+		}
+	}
+	foreach (array_keys($silent_slots) as $slot_name) {
+		RamStore::set($slot_name, DaemonVaultKey::SLOT_TAG . SealedBox::b64url(json_encode(array('h' => bin2hex(random_bytes(32)),
+			'p' => (string)$owner_vault->get('uev_public_key'), 'u' => $owner_id, 's' => UserEncryptionVault::SCOPE_USER, 't' => '', 'a' => time()))),
+			600, RamStore::LIFETIME);
+	}
+	VaultUnlock::useDaemonForTests(array('socket' => sys_get_temp_dir() . '/iw-nobody-' . getmypid() . '.sock',
+		'allow_uid' => posix_getuid(), 'pool_user' => '', 'init' => 'test'));
+	check(count($silent_slots) > 0 && VaultUnlock::isOpen($owner_id), 'precondition: the window still counts as open', (string)count($silent_slots));
+	$said = '';
+	try { $job->nextItem($odd_config, $odd_recipe, $fake_resolution); } catch (Throwable $e) { $said = get_class($e); }
+	check($said === 'VaultLockedException', 'while the key holder does not answer, no mail is called unreadable', $said);
+	$db->prepare('UPDATE usr_users SET usr_permission = 10 WHERE usr_user_id = ?')->execute(array($owner_id));   // who may own a recipe that runs
+	$odd_recipe->set('rcp_model', 'qwen3.6:35b-a3b-nvfp4');
+	$odd_recipe->save();
+	$silent_run = new RecipeRun(NULL);
+	$silent_run->set('rcr_rcp_recipe_id', intval($odd_recipe->key));
+	$silent_run->set('rcr_status', RecipeRun::STATUS_PENDING);
+	$silent_run->set('rcr_trigger', RecipeRun::TRIGGER_MANUAL);
+	$silent_run->set('rcr_started_time', gmdate('Y-m-d H:i:s'));
+	$silent_run->save();
+	harness_register_row('rcr_recipe_runs', 'rcr_recipe_run_id', intval($silent_run->key));
+	RecipeVaultScope::drain($owner_id, VaultUnlock::peekKey($owner_id), microtime(true) + 30);
+	VaultUnlock::useDaemonForTests(null);
+	foreach ($silent_slots as $slot_name => $slot_value) {
+		RamStore::set($slot_name, $slot_value, 600, RamStore::LIFETIME);
+	}
+	$silent_run = new RecipeRun(intval($silent_run->key), TRUE);
+	check((string)$silent_run->get('rcr_status') === RecipeRun::STATUS_FAILED && strpos((string)$silent_run->get('rcr_error'), 'item_not_readable_yet') !== false
+			&& count(new MultiAipRecipeItemLog(array('aip_rcp_recipe_id' => intval($odd_recipe->key)))) === 0,
+		'a run then fails as a run, and no mail is marked as done', $silent_run->get('rcr_status') . ' ' . $silent_run->get('rcr_error'));
+	check(RecipeSchedule::failureWait($odd_recipe, PipelineJobInterface::POSTURE_SEALED, gmdate('Y-m-d H:i:s')) > 0, 'and the next one waits');
+
+	$odd_file = File::createFromBytes('Meeting at noon', 'note.txt', 'text/plain', $owner_id);
+	harness_register_model('File', intval($odd_file->key));
+	$odd_attachment = new InboundMessageAttachment(NULL);
+	$odd_attachment->set('ima_iem_inbound_email_message_id', $odd_ids['Fine']);
+	$odd_attachment->set('ima_part_index', 1);
+	$odd_attachment->set('ima_filename', 'note.txt');
+	$odd_attachment->set('ima_content_type', 'text/plain');
+	$odd_attachment->set('ima_size_bytes', 15);
+	$odd_attachment->set('ima_fil_file_id', intval($odd_file->key));
+	$odd_attachment->set('ima_is_sealed', true);
+	$odd_attachment->save();
+	harness_register_row('ima_inbound_message_attachments', 'ima_inbound_message_attachment_id', intval($odd_attachment->key));
+	VaultUnlock::lockAll($owner_id);
+	$said = '';
+	try { $said = EmailAttachmentDigest::build(new InboundEmailMessage($odd_ids['Fine'], TRUE)); } catch (Throwable $e) { $said = get_class($e); }
+	check($said === 'VaultLockedException', 'an attachment the vault closes on is not shown to the model as unreadable', $said);
 
 	VaultUnlock::lockAll($owner_id);
 

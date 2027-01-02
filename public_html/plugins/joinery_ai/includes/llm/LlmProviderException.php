@@ -10,6 +10,7 @@
  * A provider's HTTP failure carries the status as the exception code and reads
  * "<Provider> 4xx: <error type>: <the provider's message>" (or 5xx).
  *
+ * @version 1.4 - a 429 is a rate limit whatever its words; 'too large' knows how a local model server says it
  * @version 1.3 - the hosted endpoint's billing refusal says the site's AI credit is used up and
  *   names "Buy more AI credit" on the hosting banner (isHostedCredit(), recordedError())
  * @version 1.2 - memberMessage(): a member's row never quotes the provider and names
@@ -114,12 +115,15 @@ class LlmProviderException extends Exception {
                     || preg_match('/\bmodel\b.{0,80}\bdoes not exist\b/s', $words)) {
                 return 'api_model_not_found';
             }
-            if ($status === 413 || $has(['request_too_large', 'prompt is too long', 'context length', 'context_length',
-                    'maximum context', 'too many tokens'])) {
-                return 'api_request_too_large';
-            }
+            // Ahead of 'too many tokens', which a rate limit says too ("Too many
+            // tokens, please wait before trying again").
             if ($status === 429 || $has(['rate_limit', 'rate limit', 'too many requests'])) {
                 return 'api_quota_exceeded';
+            }
+            if ($status === 413 || $has(['request_too_large', 'prompt is too long', 'context length', 'context_length',
+                    'maximum context', 'too many tokens', 'exceed_context_size', 'available context size',
+                    'maximum number of tokens allowed'])) {
+                return 'api_request_too_large';
             }
             return 'api_request_invalid';
         }

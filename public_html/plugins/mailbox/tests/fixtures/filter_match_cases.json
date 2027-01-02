@@ -1,5 +1,5 @@
 {
-    "_about": "Mail-rule cases (specs/fortress_mobile_apps.md § R14). Each case: rules as mailbox/device_rules lists them ({id, match: {from, to, subject, has_words, excludes, size_op: \"\" | \"gt\" | \"lt\", size_bytes, has_attachment}}, in the order the server evaluates them), a message {sender, recipient, subject, body_plain, body_html, size_bytes, has_attachment}, and expected_ids: the ids InboundEmailFilter::matches() accepts, in the order given (written by plugins/mailbox/tests/port_vectors_test.php from the PHP code, PORT_VECTORS_WRITE=1). has_attachment is true when the parse found any part at all. Case folding is PHP mb_strtolower (full Unicode lower-case mapping, no locale).",
+    "_about": "Mail-rule cases (specs/fortress_mobile_apps.md § R14). Each case: rules as mailbox/device_rules lists them ({id, match: {from, to, subject, has_words, excludes, size_op: \"\" | \"gt\" | \"lt\", size_bytes, has_attachment}, lets_through: true for a rule that keeps mail out of Spam}, in the order the server evaluates them), a message {sender, recipient, subject, body_plain, body_html, size_bytes, has_attachment, from_line: the From line as it came when no single sender could be read from it}, and expected_ids: the ids InboundEmailFilter::matches() accepts, in the order given (written by plugins/mailbox/tests/port_vectors_test.php from the PHP code, PORT_VECTORS_WRITE=1). has_attachment is true when the parse found any part at all. Case folding is PHP mb_strtolower (full Unicode lower-case mapping, no locale).",
     "cases": [
         {
             "name": "from: one term, any case",
@@ -1589,6 +1589,140 @@
                 "has_attachment": false
             },
             "expected_ids": []
+        },
+        {
+            "name": "an unreadable sender: a rule that files mail sees the line as it came",
+            "rules": [
+                {
+                    "id": 159,
+                    "match": {
+                        "from": "evil.example",
+                        "to": "",
+                        "subject": "",
+                        "has_words": "",
+                        "excludes": "",
+                        "size_op": "",
+                        "size_bytes": 0,
+                        "has_attachment": false
+                    }
+                },
+                {
+                    "id": 160,
+                    "match": {
+                        "from": "other.example",
+                        "to": "",
+                        "subject": "",
+                        "has_words": "",
+                        "excludes": "",
+                        "size_op": "",
+                        "size_bytes": 0,
+                        "has_attachment": false
+                    }
+                },
+                {
+                    "id": 161,
+                    "match": {
+                        "from": "",
+                        "to": "",
+                        "subject": "",
+                        "has_words": "evil.example hello",
+                        "excludes": "",
+                        "size_op": "",
+                        "size_bytes": 0,
+                        "has_attachment": false
+                    }
+                }
+            ],
+            "message": {
+                "sender": "(unreadable sender)",
+                "recipient": "team@corp.example",
+                "subject": "Hello",
+                "body_plain": "Hi",
+                "body_html": "",
+                "size_bytes": 900,
+                "has_attachment": false,
+                "from_line": "<x@evil.example>, <y@Evil.example>"
+            },
+            "expected_ids": [
+                159,
+                161
+            ]
+        },
+        {
+            "name": "an unreadable sender: a rule that lets mail through does not",
+            "rules": [
+                {
+                    "id": 162,
+                    "match": {
+                        "from": "friend@x.example",
+                        "to": "",
+                        "subject": "",
+                        "has_words": "",
+                        "excludes": "",
+                        "size_op": "",
+                        "size_bytes": 0,
+                        "has_attachment": false
+                    },
+                    "lets_through": true
+                },
+                {
+                    "id": 163,
+                    "match": {
+                        "from": "friend@x.example",
+                        "to": "",
+                        "subject": "",
+                        "has_words": "",
+                        "excludes": "",
+                        "size_op": "",
+                        "size_bytes": 0,
+                        "has_attachment": false
+                    }
+                }
+            ],
+            "message": {
+                "sender": "(unreadable sender)",
+                "recipient": "team@corp.example",
+                "subject": "Hello",
+                "body_plain": "Hi",
+                "body_html": "",
+                "size_bytes": 900,
+                "has_attachment": false,
+                "from_line": "<friend@x.example>, <y@evil.example>"
+            },
+            "expected_ids": [
+                163
+            ]
+        },
+        {
+            "name": "an unreadable sender: words that must not stand there are looked for in the mail only",
+            "rules": [
+                {
+                    "id": 164,
+                    "match": {
+                        "from": "",
+                        "to": "",
+                        "subject": "",
+                        "has_words": "",
+                        "excludes": "evil.example",
+                        "size_op": "",
+                        "size_bytes": 0,
+                        "has_attachment": false
+                    }
+                }
+            ],
+            "message": {
+                "sender": "(unreadable sender)",
+                "recipient": "team@corp.example",
+                "subject": "Hello",
+                "body_plain": "Hi",
+                "body_html": "",
+                "size_bytes": 900,
+                "has_attachment": false,
+                "from_line": "<x@evil.example>, <y@evil.example>"
+            },
+            "expected_ids": [
+                164
+            ]
         }
     ]
 }

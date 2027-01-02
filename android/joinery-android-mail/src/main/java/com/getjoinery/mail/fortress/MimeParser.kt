@@ -1,5 +1,6 @@
 package com.getjoinery.mail.fortress
 
+import com.getjoinery.mail.MailSender
 import java.nio.ByteBuffer
 import java.nio.charset.Charset
 import java.nio.charset.CharsetDecoder
@@ -36,7 +37,12 @@ object MimeParser {
 
     data class Parsed(
         var headers: String = "",
+        /** The From line as sent, decoded. */
         var from: String = "",
+        /** Who it is from: the text iem_sender holds, the one address, its name. */
+        var sender: String = "",
+        var fromAddress: String = "",
+        var fromName: String = "",
         var to: String = "",
         var cc: String = "",
         var subject: String = "",
@@ -356,6 +362,10 @@ object MimeParser {
         return fields.firstOrNull { it.name == n }?.value?.trim()
     }
 
+    /** The From header as one line. Two that differ are two senders, so they name none. */
+    private fun fromLine(fields: List<Field>): String =
+        fields.filter { it.name == "from" }.map { it.value.trim() }.filter { it.isNotEmpty() }.distinct().joinToString(", ")
+
     private fun splitOutsideQuotes(s: String, delim: Char): List<String> {
         val parts = ArrayList<String>()
         val cur = StringBuilder()
@@ -584,7 +594,14 @@ object MimeParser {
             val fields = parseHeaderFields(result.headers)
             fun dec(n: String) = firstField(fields, n)?.let { decodeWords(it).trim() } ?: ""
             fun raw(n: String) = firstField(fields, n) ?: ""
-            result.from = dec("from")
+            val from = fromLine(fields)
+            result.from = decodeWords(from).trim()
+            if (from.isNotEmpty()) {
+                val one = MailSender.oneSender(from) { decodeWords(it) }
+                result.sender = MailSender.senderText(one)
+                result.fromAddress = one?.email ?: ""
+                result.fromName = one?.name ?: ""
+            }
             result.to = dec("to")
             result.cc = dec("cc")
             result.subject = dec("subject")

@@ -5,6 +5,9 @@
 	"parsed": {
 		"headers": "From: pierre@example.fr\r\nTo: bob@example.org\r\nSubject: QP\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=ISO-8859-1\r\nContent-Transfer-Encoding: quoted-printable\r\n",
 		"from": "pierre@example.fr",
+		"sender": "pierre@example.fr",
+		"from_address": "pierre@example.fr",
+		"from_name": "",
 		"to": "bob@example.org",
 		"cc": "",
 		"subject": "QP",

@@ -5,6 +5,9 @@
 	"parsed": {
 		"headers": "From: alice@example.com\r\nTo: bob@example.org\r\nCc: dave@example.org\r\nSubject: Alternative\r\nMessage-ID: <alt-1@example.com>\r\nIn-Reply-To: <parent@example.com>\r\nReferences: <root@example.com>\r\n\t<parent@example.com>\r\nMIME-Version: 1.0\r\nContent-Type: multipart/alternative; boundary=\"ALT-BOUNDARY\"\r\n",
 		"from": "alice@example.com",
+		"sender": "alice@example.com",
+		"from_address": "alice@example.com",
+		"from_name": "",
 		"to": "bob@example.org",
 		"cc": "dave@example.org",
 		"subject": "Alternative",

@@ -8,14 +8,22 @@
  * covers: [public_html/plugins/mailbox/provisioning/install_email.sh, public_html/plugins/mailbox/provisioning/provision_relay.sh, public_html/plugins/mailbox/provisioning/relay-sealer/*.go]
  */
 /**
- * Two things Postfix must be told on every machine that receives mail, because
- * its own defaults are wrong for us and nothing fails loudly when they are left.
+ * What Postfix must be told on every machine that receives mail, because its own
+ * defaults are wrong for us and nothing fails loudly when they are left.
  *
  * Size. Postfix refuses a message over 10,240,000 bytes unless told otherwise,
  * while the router stores and the relay sealer seals up to 25 MiB. A sender of
  * a 15 MB message was refused by a limit nobody chose. The limit Postfix is
  * given has to be the cap the code behind it enforces: larger, and Postfix
  * accepts mail the handler then refuses after the sender has gone.
+ *
+ * Recipients. The lookup names every address the machine takes, so the rule has
+ * to end in a refusal: what the lookup has no answer for is nobody's here.
+ *
+ * Room. Postfix takes mail down to some 40 MB of free disk, where the database
+ * beside it has stopped already, and Ubuntu installs it with no limit on a
+ * system account's mail file. That limit may never be under the message size:
+ * Postfix then delivers no local mail at all.
  *
  * Line endings. A Postfix that lets a bare line feed end a message can be made
  * to accept a second message, with a forged sender, hidden inside the first
@@ -34,7 +42,8 @@
  *
  * Run:  php plugins/mailbox/tests/postfix_acceptance_limits_test.php
  *
- * @version 1.3
+ * @version 1.5 - one recipient at a time; a relay's listed domains stand for themselves
+ * @version 1.4
  */
 
 require_once(__DIR__ . '/../../../tests/lib/harness.php');
@@ -62,6 +71,19 @@ $relay_limit = preg_match('/^postconf_set "message_size_limit" "(\d+)"/m', $rela
 check($site_limit === $router_cap, 'a site box tells Postfix the router\'s cap', $site_limit . ' vs ' . $router_cap);
 check($relay_limit === $sealer_cap, 'a relay tells Postfix the sealer\'s cap', $relay_limit . ' vs ' . $sealer_cap);
 
+section('A nearly full disk puts mail off, and one file never fills it');
+
+foreach (array('a site box' => array($site, $site_limit), 'a relay' => array($relay, $relay_limit)) as $who => list($script, $message_limit)) {
+	$floor = preg_match('/^postconf_set "queue_minfree" "(\d+)"/m', $script, $m) === 1 ? (int)$m[1] : 0;
+	check($floor === DiskAllowance::FLOOR_BYTES, $who . ' asks senders to try later below the floor the mail store keeps',
+		$floor . ' vs ' . DiskAllowance::FLOOR_BYTES);
+	check($floor > 1.5 * $message_limit, $who . '\'s floor is over the one Postfix keeps by itself');
+	$mailbox = preg_match('/^postconf_set "mailbox_size_limit" "(\d+)"/m', $script, $m) === 1 ? (int)$m[1] : 0;
+	check($mailbox >= $message_limit && $mailbox > 0, $who . ' bounds a system account\'s mail file, never under the message size',
+		$mailbox . ' vs ' . $message_limit);
+}
+check(DiskAllowance::FLOOR_BYTES < DiskSpace::DEFAULT_FLOOR_BYTES, 'and mail is put off after uploads are, not before');
+
 section('A bare line feed cannot end a message');
 
 check(preg_match('/^\s*postconf_set "smtpd_forbid_bare_newline" "yes"/m', $site) === 1,
@@ -69,7 +91,7 @@ check(preg_match('/^\s*postconf_set "smtpd_forbid_bare_newline" "yes"/m', $site)
 check(preg_match('/^\s*postconf_set "smtpd_forbid_bare_newline" "yes"/m', $relay) === 1,
     'a relay turns the smuggling guard on');
 
-section('A sender is refused only on a real Spamhaus listing');
+section('A sender is refused only on a real Spamhaus listing, and a recipient the lookup does not name');
 
 $restrictions = array(
 	'a site box' => preg_match('/^\s*postconf_set "smtpd_recipient_restrictions" "([^"]*)"/m', $site, $m) === 1 ? $m[1] : '',
@@ -77,6 +99,8 @@ $restrictions = array(
 );
 foreach ($restrictions as $who => $line) {
 	check($line !== '', $who . ' sets its recipient restrictions');
+	check(preg_match('/check_recipient_access [^,]+, reject$/', $line) === 1,
+		$who . ' refuses a recipient its lookup has no answer for', $line);
 	check(strpos($line, 'reject_rbl_client zen.spamhaus.org=127.0.0.[2..11],') !== false,
 		$who . ' refuses a connecting address only on a zen listing');
 	check(strpos($line, 'reject_rhsbl_helo dbl.spamhaus.org=127.0.1.[2..99],') !== false,
@@ -118,6 +142,22 @@ check(InboundEmailSetupCheck::relaySpamhausResult('', 'mx.example.test') === nul
 check(preg_match('/const spamhausTestName = "' . preg_quote(InboundEmailSetupCheck::SPAMHAUS_TEST_NAME, '/') . '"/',
 	(string)@file_get_contents($dir . 'provisioning/relay-sealer/relay_apply.go')) === 1,
 	'a relay asks the same test entry');
+
+section('Mail to two people of one domain reaches both');
+
+// flags=D writes the recipient into the message. Postfix runs no program with that flag for
+// two recipients at once, and its own limit is 50: such mail waited, and went to neither.
+foreach (array('a site box' => $site, 'a relay' => $relay) as $who => $script) {
+	check(preg_match('/^(?:JOINERY_DEF|[A-Z_]+)="joinery unix [^"]*pipe flags=D/m', $script) === 1
+		&& preg_match('/^postconf_set "joinery_destination_recipient_limit" "1"$/m', $script) === 1,
+		$who . ' hands its program one recipient at a time');
+}
+
+section('A relay receives for the names it lists, not for those below them');
+
+check(preg_match('/^postconf_set "parent_domain_matches_subdomains" ""$/m', $relay) === 1, 'a listed domain stands for itself');
+check(preg_match('/outboundTransports = \[\]string\{"default_transport", "relay_transport"\}/',
+	(string)@file_get_contents($dir . 'provisioning/relay-sealer/relay_outbound.go')) === 1, 'and both of its ways out are closed');
 
 section('A +tag is accepted only through the handler alias rule');
 

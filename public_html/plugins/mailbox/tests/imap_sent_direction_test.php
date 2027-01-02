@@ -106,6 +106,8 @@ class ImapSentDirectionTest {
 		$this->testPromotionStandsDownOnLiveOutboundSibling();
 		$this->testCoveragePassDedupsIntoComposerCopy();
 		$this->testSelfSendReconcilesOntoComposerCopy();
+		section('The sender a fetched message is stored with');
+		$this->testSenderIsTheOneTheLineNames();
 		$this->tearDown();
 	}
 
@@ -183,12 +185,12 @@ class ImapSentDirectionTest {
 	}
 
 	/** Run the real stored half of ingestOne for one message through one folder. */
-	private function ingest(InboundImapFolder $folder, SentDirectionEnvelope $envelope): array {
+	private function ingest(InboundImapFolder $folder, SentDirectionEnvelope $envelope, array $headers = array()): array {
 		$m = new ReflectionMethod(ImapIngestor::class, 'ingestOneStored');
 		return $m->invoke($this->ingestor, $folder, $this->uid++,
 			new SentDirectionFetchData($envelope), $this->router,
 			$this->alias, new InboundEmailDomain($this->domain_id, TRUE), $this->recipient(),
-			7, false, array(), 'body text', '', array());
+			7, false, array(), 'body text', '', $headers);
 	}
 
 	private function direction(int $messageId): string {
@@ -234,6 +236,21 @@ class ImapSentDirectionTest {
 		$res = $this->ingest($this->folder_sent, $env);
 		check(!$res['dedup'] && $this->direction($res['message_id']) === 'outbound',
 			'a message first seen in Sent stores as outbound directly');
+	}
+
+	private function testSenderIsTheOneTheLineNames() {
+		$lines = array(
+			'"PayPal <support@paypal.example>' . str_repeat(' ', 480) . '." <x@evil.example>' => '"PayPal support@paypal.example ." <x@evil.example>',
+			'=?UTF-8?B?w4lyaWM=?= <eric@example.org>' => '"Éric" <eric@example.org>',
+			'<a@x.example>, <b@y.example>' => '(unreadable sender)',
+		);
+		$n = 0;
+		foreach ($lines as $line => $stored) {
+			$res = $this->ingest($this->folder_all, new SentDirectionEnvelope('ignored@example.org', array(), $this->mid('from' . $n++)),
+				array('from' => $line));
+			$msg = new InboundEmailMessage(intval($res['message_id']), TRUE);
+			check($msg->get('iem_sender') === $stored, 'stored as ' . $stored, (string)$msg->get('iem_sender'));
+		}
 	}
 
 	private function testPromotionNeverDemotes() {

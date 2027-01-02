@@ -1,0 +1,352 @@
+{
+	"_about": "From lines and what iem_sender holds for each: MailAddressList::oneSender() and senderText() on the server, MailAddresses.oneSender() and senderText() (assets/mail_addresses.js) in the browser. plugins/mailbox/tests/one_sender_test.php runs both over this list; a further copy of the rule is checked against it too. \"stored\" lists texts as iem_sender may hold them, a decoded line from an older app among them, and the address storedSender() must read from each (null: none).",
+	"cases": [
+		{
+			"what": "a name and an address",
+			"line": "Ann <ann@x.example>",
+			"stored": "\"Ann\" <ann@x.example>"
+		},
+		{
+			"what": "a comma inside a quoted name",
+			"line": "\"Ford, Tom\" <t@x.example>",
+			"stored": "\"Ford, Tom\" <t@x.example>"
+		},
+		{
+			"what": "a comma in a name nobody quoted",
+			"line": "Foo, Inc. <a@x.example>",
+			"stored": "\"Foo, Inc.\" <a@x.example>"
+		},
+		{
+			"what": "a bare address",
+			"line": "ann@x.example",
+			"stored": "ann@x.example"
+		},
+		{
+			"what": "a bare address, its name in a comment",
+			"line": "ann@x.example (Ann)",
+			"stored": "\"Ann\" <ann@x.example>"
+		},
+		{
+			"what": "only the bracket",
+			"line": "<ann@x.example>",
+			"stored": "ann@x.example"
+		},
+		{
+			"what": "a coded name",
+			"line": "=?UTF-8?B?w4lyaWM=?= <e@x.example>",
+			"stored": "\"\u00c9ric\" <e@x.example>"
+		},
+		{
+			"what": "a name that is the address",
+			"line": "ann@x.example <Ann@x.example>",
+			"stored": "Ann@x.example"
+		},
+		{
+			"what": "an escaped quote in a name",
+			"line": "\"Tom \\\"T\\\" Ford\" <t@x.example>",
+			"stored": "\"Tom T Ford\" <t@x.example>"
+		},
+		{
+			"what": "a name that ends in a backslash",
+			"line": "\"Ann\\\\\" <ann@x.example>",
+			"stored": "\"Ann\" <ann@x.example>"
+		},
+		{
+			"what": "a comment in the name",
+			"line": "Ann (Sales) <ann@x.example>",
+			"stored": "\"Ann (Sales)\" <ann@x.example>"
+		},
+		{
+			"what": "a comment inside the bracket",
+			"line": "Ann <ann@x.example (home)>",
+			"stored": "\"Ann\" <ann@x.example>"
+		},
+		{
+			"what": "a joined emoji and a Persian joiner keep their joiner",
+			"line": "\ud83d\udc68\u200d\ud83d\udcbb \u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645 <a@x.example>",
+			"stored": "\"\ud83d\udc68\u200d\ud83d\udcbb \u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645\" <a@x.example>"
+		},
+		{
+			"what": "an address outside ASCII",
+			"line": "J\u00f6rg <j\u00f6rg@m\u00fcller.example>",
+			"stored": "\"J\u00f6rg\" <j\u00f6rg@m\u00fcller.example>"
+		},
+		{
+			"what": "a machine with no domain",
+			"line": "Mail Delivery System <MAILER-DAEMON>",
+			"stored": "\"Mail Delivery System\" <MAILER-DAEMON>"
+		},
+		{
+			"what": "wide spaces in a name",
+			"line": "\u5c71\u7530\u3000\u3000\u592a\u90ce <y@x.example>",
+			"stored": "\"\u5c71\u7530 \u592a\u90ce\" <y@x.example>"
+		},
+		{
+			"what": "a long name is cut, the address whole",
+			"line": "NNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNN <ann@x.example>",
+			"stored": "\"NNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNN\" <ann@x.example>"
+		},
+		{
+			"what": "a long name is cut between characters",
+			"line": "\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9 <ann@x.example>",
+			"stored": "\"\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\u00e9\" <ann@x.example>"
+		},
+		{
+			"what": "a name that looks like an address",
+			"line": "support@paypal.example <evil@evil.example>",
+			"stored": "\"support@paypal.example\" <evil@evil.example>"
+		},
+		{
+			"what": "an address in brackets inside the quoted name",
+			"line": "\"PayPal <support@paypal.example>                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                \" <evil@evil.example>",
+			"stored": "\"PayPal support@paypal.example\" <evil@evil.example>"
+		},
+		{
+			"what": "a false address in a comment behind the real one",
+			"line": "<evil@evil.example> (PayPal <support@paypal.example>)",
+			"stored": "evil@evil.example"
+		},
+		{
+			"what": "a false address in a coded word behind the real one",
+			"line": "<evil@evil.example> =?utf-8?Q?=3Csupport=40paypal.example=3E?=",
+			"stored": "evil@evil.example"
+		},
+		{
+			"what": "a false address in a coded name",
+			"line": "=?utf-8?Q?PayPal_=3Csupport=40paypal.example=3E?= <evil@evil.example>",
+			"stored": "\"PayPal support@paypal.example\" <evil@evil.example>"
+		},
+		{
+			"what": "a false address in quotes inside comments",
+			"line": "PayPal ((Support)) \"<x@evil.example>\" <service@paypal.example>",
+			"stored": "\"PayPal ((Support)) x@evil.example\" <service@paypal.example>"
+		},
+		{
+			"what": "a mark that turns the text, in the name",
+			"line": "PayPal \u202ex <a@evil.example>",
+			"stored": "\"PayPal x\" <a@evil.example>"
+		},
+		{
+			"what": "a mark that turns the text, in the address",
+			"line": "PayPal <\u202emoc.lapyap@troppus.am>",
+			"stored": "(unreadable sender)"
+		},
+		{
+			"what": "a space without width in the address",
+			"line": "PayPal <sup\u200bport@paypal.example>",
+			"stored": "(unreadable sender)"
+		},
+		{
+			"what": "a space in the address",
+			"line": "PayPal <support@paypal.example .evil.example>",
+			"stored": "(unreadable sender)"
+		},
+		{
+			"what": "two bare addresses",
+			"line": "a@x.example, b@y.example",
+			"stored": "(unreadable sender)"
+		},
+		{
+			"what": "two addresses in brackets",
+			"line": "<a@x.example>, <b@y.example>",
+			"stored": "(unreadable sender)"
+		},
+		{
+			"what": "a second sender beside the bracket",
+			"line": "support@paypal.example, x <evil@evil.example>",
+			"stored": "(unreadable sender)"
+		},
+		{
+			"what": "a bracket opened twice",
+			"line": "Bank <service@bank.example <x@evil.example>",
+			"stored": "(unreadable sender)"
+		},
+		{
+			"what": "a bracket closed twice",
+			"line": "Bank <service@bank.example> x@evil.example>",
+			"stored": "(unreadable sender)"
+		},
+		{
+			"what": "a quote that never ends",
+			"line": "\"open <a@x.example>",
+			"stored": "(unreadable sender)"
+		},
+		{
+			"what": "a comment that never ends",
+			"line": "PayPal (support <a@x.example>",
+			"stored": "(unreadable sender)"
+		},
+		{
+			"what": "two @ in the address",
+			"line": "<support@paypal.example@evil.example>",
+			"stored": "(unreadable sender)"
+		},
+		{
+			"what": "words and no address",
+			"line": "PayPal Support",
+			"stored": "(unreadable sender)"
+		},
+		{
+			"what": "a coded word and no address",
+			"line": "=?utf-8?Q?support=40paypal.example?=",
+			"stored": "(unreadable sender)"
+		},
+		{
+			"what": "an address too long to show",
+			"line": "<aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa@evil.example>",
+			"stored": "(unreadable sender)"
+		},
+		{
+			"what": "a bracket with nothing in it",
+			"line": "PayPal <>",
+			"stored": "(unreadable sender)"
+		},
+		{
+			"what": "a quoted front, as some phone companies gave them out",
+			"line": "Taro <\"abc..def\"@docomo.ne.jp>",
+			"stored": "\"Taro\" <\"abc..def\"@docomo.ne.jp>"
+		},
+		{
+			"what": "a bare address with a quoted front",
+			"line": "\"abc..def\"@docomo.ne.jp",
+			"stored": "\"abc..def\"@docomo.ne.jp"
+		},
+		{
+			"what": "an address inside a quoted front",
+			"line": "PayPal <\"support@paypal.example\"@evil.example>",
+			"stored": "(unreadable sender)"
+		},
+		{
+			"what": "a bracket inside a quoted front",
+			"line": "\"PayPal <support@paypal.example>\"@evil.example",
+			"stored": "(unreadable sender)"
+		},
+		{
+			"what": "a comma and an @ that stands alone, in a name",
+			"line": "Smith, J @ Acme <j@x.example>",
+			"stored": "\"Smith, J @ Acme\" <j@x.example>"
+		},
+		{
+			"what": "a comma and a word that begins with an @, in a name",
+			"line": "Ann Lee, @annlee <a@x.example>",
+			"stored": "\"Ann Lee, @annlee\" <a@x.example>"
+		},
+		{
+			"what": "a second sender whose front is quoted",
+			"line": "\"x y\"@evil.example, Bank <b@bank.example>",
+			"stored": "(unreadable sender)"
+		},
+		{
+			"what": "signs that draw nothing in the address",
+			"line": "PayPal <support@paypal.example\u3164\u3164\u3164.evil.example>",
+			"stored": "(unreadable sender)"
+		},
+		{
+			"what": "a variation selector in the address",
+			"line": "PayPal <support\ufe0f@paypal.example>",
+			"stored": "(unreadable sender)"
+		},
+		{
+			"what": "a variation selector in the name",
+			"line": "\u2764\ufe0f Ann <ann@x.example>",
+			"stored": "\"\u2764\ufe0f Ann\" <ann@x.example>"
+		},
+		{
+			"what": "a coded word as part of the address",
+			"line": "=?utf-8?Q?PayPal_=3Csupport=40paypal.example=3E?=x@evil.example",
+			"stored": "(unreadable sender)"
+		}
+	],
+	"stored": [
+		{
+			"what": "a plain name",
+			"text": "Ann <ann@x.example>",
+			"email": "ann@x.example"
+		},
+		{
+			"what": "a plain name with a comment",
+			"text": "Ann (Sales) <ann@x.example>",
+			"email": "ann@x.example"
+		},
+		{
+			"what": "a plain name with a comma",
+			"text": "Ford, Tom <t@x.example>",
+			"email": "t@x.example"
+		},
+		{
+			"what": "an address and its name in a comment",
+			"text": "ann@x.example (Ann)",
+			"email": "ann@x.example"
+		},
+		{
+			"what": "a name that is the same address",
+			"text": "ann@x.example <Ann@x.example>",
+			"email": "Ann@x.example"
+		},
+		{
+			"what": "a quoted name that looks like an address",
+			"text": "\"support@paypal.example\" <x@evil.example>",
+			"email": "x@evil.example"
+		},
+		{
+			"what": "quotes inside a quoted name",
+			"text": "\"Tom \\\"T\\\" Ford\" <t@x.example>",
+			"email": "t@x.example"
+		},
+		{
+			"what": "a quote out of the name hides the real sender",
+			"text": "PayPal <support@paypal.example> \" <x@evil.example> (\")",
+			"email": null
+		},
+		{
+			"what": "a bracket out of the name hides the real sender",
+			"text": "PayPal <support@paypal.example> ( <x@evil.example> )",
+			"email": null
+		},
+		{
+			"what": "another address in front of the bracket",
+			"text": "x@evil.example PayPal <support@paypal.example>",
+			"email": null
+		},
+		{
+			"what": "another address in the comment",
+			"text": "x@evil.example (support@paypal.example)",
+			"email": null
+		},
+		{
+			"what": "cut to 500 behind a false bracket",
+			"text": "PayPal                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      <support@paypal.example>",
+			"email": null
+		},
+		{
+			"what": "cut to 500 behind a false bracket, a quote before it",
+			"text": "\"PayPal                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     <support@paypal.example>",
+			"email": null
+		},
+		{
+			"what": "cut to 500 behind a false bracket, a whole name before it",
+			"text": "\"PayPal                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   \" <support@paypal.example>",
+			"email": null
+		},
+		{
+			"what": "cut to 500 in the spaces",
+			"text": "PayPal <support@paypal.example>                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     ",
+			"email": null
+		},
+		{
+			"what": "no single sender",
+			"text": "(unreadable sender)",
+			"email": null
+		},
+		{
+			"what": "no single sender, with the domain that vouched",
+			"text": "(unreadable sender at evil.example)",
+			"email": null
+		},
+		{
+			"what": "nothing",
+			"text": "",
+			"email": null
+		}
+	]
+}

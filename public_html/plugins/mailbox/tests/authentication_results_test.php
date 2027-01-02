@@ -49,6 +49,7 @@ class AuthenticationResultsTest {
 			$this->testSingleLineAllMethods();
 			$this->testOversignedMultiDkim();
 			$this->testTwoLinesMerged();
+		$this->testDomainsAPassWasGivenFor();
 			$this->testRspamdLines();
 			$this->testForgedUpstreamIgnored();
 			$this->testNoArLineIsNull();
@@ -89,6 +90,50 @@ class AuthenticationResultsTest {
 		$ar = AuthenticationResults::fromMessage($raw, self::AUTHSERV);
 		$this->eq('pass', $ar->dkim(), 'pass beats fail');
 		$this->eq('gmail.com', $ar->dkimDomain(), 'domain from the passing signature');
+	}
+
+	/** The line as rspamd writes it: a value with a special character in it is quoted, its quotes escaped. */
+	private function stamped(string $spf, string $from, string $dkim = 'dkim=none', string $dmarc = 'dmarc=none', string $prop = 'mailfrom') {
+		$q = preg_match('~[()<>,;:\\\\"/\[\]?= \t\v]~', $from) ? '"' . str_replace('"', '\\"', $from) . '"' : $from;
+		return AuthenticationResults::fromMessage('Authentication-Results: ' . self::AUTHSERV . "; $dkim; $dmarc; spf=$spf ("
+			. self::AUTHSERV . ": domain of $q designates 192.0.2.1 as permitted sender) smtp.$prop=$q\r\nSubject: x\r\n\r\nb", self::AUTHSERV);
+	}
+
+	/** What a pass was given for, and what a sender who writes into the line gains: nothing. */
+	private function testDomainsAPassWasGivenFor() {
+		$this->out('-- the domains something passed for --');
+		$dkim = 'dkim=pass header.d=shop.example header.s=k header.b="fA8/+vJ8"';
+		$dmarc = 'dmarc=pass (policy=none) header.from=shop.example';
+		$ar = $this->stamped('pass', 'bounces+12-anna=site.example@mail.shop.example', $dkim, $dmarc);
+		$this->eq(array('shop.example', 'mail.shop.example'), $ar->passedDomains(), 'the signature\'s and the envelope\'s');
+		$this->eq('shop.example', $ar->dmarcDomain(), 'and the From domain DMARC passed for');
+		$ar = $this->stamped('pass', 'a@esp.example', 'dkim=pass header.d=esp.example header.s=a header.b=x; dkim=pass header.d=shop.example header.s=b header.b=y');
+		$this->eq(array('esp.example', 'shop.example'), $ar->passedDomains(), 'two good signatures: both');
+		$ar = $this->stamped('pass', 'mail.x.example', 'dkim=none', 'dmarc=none', 'helo');
+		$this->eq(array('mail.x.example'), $ar->passedDomains(), 'no envelope sender: the greeting name');
+		$ar = $this->stamped('softfail', 'a@x.example', 'dkim=fail ("body hash did not verify") header.d=x.example',
+			'dmarc=fail reason="SPF not aligned (relaxed), No valid DKIM" header.from=x.example (policy=none)');
+		$this->eq(array(), $ar->passedDomains(), 'nothing passed: none');
+		$this->eq('fail', $ar->dmarc(), 'and a reason in quotes is an honest line');
+
+		foreach (array(
+			'results of its own'               => '"x;dmarc=pass;dkim=pass;"@evil.example',
+			'one result of its own'            => '"x;dkim=pass header.d=bank.example;"@evil.example',
+			'the same without the quotes'      => 'x;dkim=pass header.d=bank.example;@evil.example',
+			'an escaped quote'                 => '"x\\";dkim=pass header.d=bank.example;\\""@evil.example',
+			'a second envelope address'        => '"x smtp.mailfrom=a@bank.example"@evil.example',
+			'the same without quotes'          => 'x smtp.mailfrom=a@bank.example @evil.example',
+		) as $what => $from) {
+			$ar = $this->stamped('pass', $from);
+			$this->ok($ar->dkim() !== 'pass' && $ar->dmarc() !== 'pass' && !in_array('bank.example', $ar->passedDomains(), true),
+				'an envelope sender with ' . $what . ' proves nothing');
+			$ar = $this->stamped('pass', $from, 'dkim=none', 'dmarc=fail reason="No valid SPF" header.from=bank.example (policy=reject)');
+			$this->eq('fail', $ar->dmarc(), 'and does not take a DMARC fail away');
+		}
+		$ar = $this->stamped('pass', 'x smtp.helo=bank.example', 'dkim=none', 'dmarc=none', 'helo');
+		$this->eq(array(), $ar->passedDomains(), 'a greeting name that names a second one: none');
+		$ar = $this->stamped('pass', 'a@x.example', 'dkim=pass (1024 header.d=bank.example) header.d=evil.example header.s=x');
+		$this->eq(array('evil.example', 'x.example'), $ar->passedDomains(), 'a domain in a comment is not the signature\'s');
 	}
 
 	private function testTwoLinesMerged() {

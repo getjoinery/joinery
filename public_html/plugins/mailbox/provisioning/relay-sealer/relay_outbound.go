@@ -11,12 +11,16 @@ import (
 
 // The relay only receives: every recipient a site names is spooled, and the
 // site forwards at pull through its own email service. So a relay sends
-// nothing, and closes outbound port 25: its firewall drops it, and Postfix's
-// default transport is an error that backstops anything injected locally (a
+// nothing, and closes outbound port 25: its firewall drops it, and both of
+// Postfix's ways out are an error that backstops anything injected locally (a
 // bounce included: it becomes a double bounce delivered to the local
 // postmaster, never mail to the outside). The merge sets it every time it runs.
 
-// outboundClosedTransport is the default transport of a relay that sends nothing.
+// outboundTransports are Postfix's two ways out for mail no table names a way
+// for: to an address anywhere, and to one below a domain it relays for.
+var outboundTransports = []string{"default_transport", "relay_transport"}
+
+// outboundClosedTransport is what both are on a relay that sends nothing.
 const outboundClosedTransport = "error:5.7.1 this relay delivers no outbound mail"
 
 // closeOutbound closes outbound port 25 where it is not closed already. Every
@@ -24,11 +28,19 @@ const outboundClosedTransport = "error:5.7.1 this relay delivers no outbound mai
 func closeOutbound() error {
 	var problems []string
 
-	current := strings.TrimSpace(commandOutput("postconf", "-h", "default_transport"))
-	if current != outboundClosedTransport {
-		if out, err := exec.Command("postconf", "-e", "default_transport="+outboundClosedTransport).CombinedOutput(); err != nil {
-			problems = append(problems, fmt.Sprintf("postconf default_transport: %v: %s", err, strings.TrimSpace(string(out))))
-		} else if out, err := exec.Command("postfix", "reload").CombinedOutput(); err != nil {
+	closed := false
+	for _, name := range outboundTransports {
+		if strings.TrimSpace(commandOutput("postconf", "-h", name)) == outboundClosedTransport {
+			continue
+		}
+		if out, err := exec.Command("postconf", "-e", name+"="+outboundClosedTransport).CombinedOutput(); err != nil {
+			problems = append(problems, fmt.Sprintf("postconf %s: %v: %s", name, err, strings.TrimSpace(string(out))))
+		} else {
+			closed = true
+		}
+	}
+	if closed {
+		if out, err := exec.Command("postfix", "reload").CombinedOutput(); err != nil {
 			problems = append(problems, fmt.Sprintf("postfix reload: %v: %s", err, strings.TrimSpace(string(out))))
 		}
 	}

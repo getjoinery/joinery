@@ -22,6 +22,8 @@
  * headers, and any format change requires a full re-score against the
  * labelled corpus.
  *
+ * @version 1.4 - every part has a greatest length: a link, the links together, a header, a host
+ *   name; a header in no proper text is read in its own encoding
  * @version 1.3 - buildFromColumns(): the digest from opened columns, which build() feeds and
  *   the owner's browser mirrors (specs/fortress_mail_device_ai.md § R5)
  * @version 1.2 - refuses a Fortress message (server-side AI never reads one)
@@ -38,6 +40,12 @@ class EmailSecurityDigest {
 	const URL_CAP           = 20;
 	const DOMAIN_CAP        = 15;
 	const ANCHOR_TEXT_CAP_CHARS = 120;
+	const HEADER_CAP_CHARS  = 1000;  // each of FROM, REPLY-TO, RETURN-PATH, TO, DATE
+	const HOST_CAP_CHARS    = 253;   // the longest name DNS has
+	const URL_CAP_CHARS     = 2048;  // one link; EmailScheduleJob's link gate takes no longer one
+	const URLS_CAP_CHARS    = 16000; // the links together; past it each shows URL_SHORT_CHARS
+	const URL_SHORT_CHARS   = 100;
+	const CUT_MARK          = '[cut]'; // stands where a part was cut
 	const WHITESPACE_ANNOTATE_THRESHOLD = 200;
 
 	/** Runs of 4+ spaces, ideographic spaces, or zero-width/invisible code
@@ -113,13 +121,13 @@ class EmailSecurityDigest {
 
 		$lines = [];
 		$lines[] = '=== EMAIL DIGEST ===';
-		$lines[] = 'FROM: ' . $from;
-		$lines[] = 'REPLY-TO: ' . $reply_to;
-		$lines[] = 'RETURN-PATH: ' . $return_path;
-		$lines[] = 'TO: ' . $to;
-		$lines[] = 'DATE: ' . $date;
+		$lines[] = 'FROM: ' . self::cut($from, self::HEADER_CAP_CHARS);
+		$lines[] = 'REPLY-TO: ' . self::cut($reply_to, self::HEADER_CAP_CHARS);
+		$lines[] = 'RETURN-PATH: ' . self::cut($return_path, self::HEADER_CAP_CHARS);
+		$lines[] = 'TO: ' . self::cut($to, self::HEADER_CAP_CHARS);
+		$lines[] = 'DATE: ' . self::cut($date, self::HEADER_CAP_CHARS);
 		$lines[] = 'AUTHENTICATION: spf=' . $spf . ' dkim=' . $dkim
-			. ' (d=' . ($dkim_domain !== '' ? $dkim_domain : 'none') . ') dmarc=' . $dmarc;
+			. ' (d=' . ($dkim_domain !== '' ? self::cut(self::readable($dkim_domain), self::HOST_CAP_CHARS) : 'none') . ') dmarc=' . $dmarc;
 		$lines[] = '';
 		$lines[] = 'SUBJECT (decoded' . self::annotation($subject_removed) . '):';
 		$lines[] = $subject_text;
@@ -133,8 +141,11 @@ class EmailSecurityDigest {
 				$lines[] = 'DOMAINS: ' . $domain_summary;
 			}
 			$shown = array_slice($urls, 0, self::URL_CAP);
+			$room = self::URLS_CAP_CHARS;
 			foreach ($shown as $i => $entry) {
-				$line = ($i + 1) . '. ' . $entry['url'];
+				$url = self::cut($entry['url'], $room > 0 ? self::URL_CAP_CHARS : self::URL_SHORT_CHARS);
+				$room -= mb_strlen($url, 'UTF-8');
+				$line = ($i + 1) . '. ' . $url;
 				if ($entry['text'] !== '' && $entry['text'] !== $entry['url']) {
 					$line .= ' — link text: "' . $entry['text'] . '"';
 				}
@@ -204,6 +215,16 @@ class EmailSecurityDigest {
 		}
 		$cut = mb_substr($text, 0, $cap_chars, 'UTF-8');
 		return [$cut . "\n[truncated, $total characters total]", $total];
+	}
+
+	/**
+	 * A one-line value cut to $cap_chars, marked where it was cut. The marker
+	 * follows without a space, so a cut link never ends like a whole one
+	 * (EmailScheduleJob::admittedLink()).
+	 */
+	private static function cut(string $text, int $cap_chars): string {
+		return mb_strlen($text, 'UTF-8') > $cap_chars
+			? mb_substr($text, 0, $cap_chars, 'UTF-8') . self::CUT_MARK : $text;
 	}
 
 	/**
@@ -291,7 +312,7 @@ class EmailSecurityDigest {
 
 		$parts = [];
 		foreach (array_slice($counts, 0, self::DOMAIN_CAP, true) as $host => $n) {
-			$parts[] = $host . ' (' . $n . ')';
+			$parts[] = self::cut((string)$host, self::HOST_CAP_CHARS) . ' (' . $n . ')';
 		}
 		$extra = count($counts) - self::DOMAIN_CAP;
 		if ($extra > 0) {
@@ -312,7 +333,7 @@ class EmailSecurityDigest {
 		if ($value === '') return '';
 		if (strpos($value, '=?') === false) return $value;
 		$decoded = @iconv_mime_decode($value, ICONV_MIME_DECODE_CONTINUE_ON_ERROR, 'UTF-8');
-		return $decoded !== false ? $decoded : $value;
+		return self::readable($decoded !== false ? $decoded : $value);
 	}
 
 	/**
@@ -351,7 +372,7 @@ class EmailSecurityDigest {
 				continue;
 			}
 			if ($collecting) {
-				return trim($current);
+				return self::readable(trim($current));
 			}
 			$colon = strpos($line, ':');
 			if ($colon === false) continue;
@@ -360,7 +381,15 @@ class EmailSecurityDigest {
 				$current = trim(substr($line, $colon + 1));
 			}
 		}
-		return $collecting ? trim($current) : null;
+		return $collecting ? self::readable(trim($current)) : null;
+	}
+
+	/**
+	 * A header's own bytes as proper text. Each value by itself: judged
+	 * together, one stray byte would garble every other header with it.
+	 */
+	private static function readable(string $value): string {
+		return mb_check_encoding($value, 'UTF-8') ? $value : DocumentText::toUtf8($value);
 	}
 
 }

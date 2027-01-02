@@ -22,12 +22,21 @@
  * Multiple dkim= entries (oversigning, multiple signatures) resolve to the
  * strongest result (a pass wins over a fail).
  *
+ * The line also repeats text the sender chose: the envelope address and the
+ * greeting name of the sending server. A sender may put quotes, semicolons and
+ * results of their own into those. So a line must be written cleanly (clean())
+ * for a pass on it to count, and a pass is only worth something for the domain
+ * it names. The router holds dmarcDomain() against the address the message
+ * shows, and InboundEmailMessage::senderAttested() holds passedDomains()
+ * against it where there is no DMARC pass.
+ *
  * This class is single-purpose: the standard Authentication-Results header
  * only. Webhook providers (Mailgun/SendGrid/SES) report their own SPF/DKIM/DMARC
  * verdicts, which they map in their handleInbound() and the router prefers over
  * this header — see InboundEmailRouter::readAuthResults() and
  * specs/inbound_mailgun_verification.md.
  *
+ * @version 1.3 - a line the sender has written into proves nothing (clean()); dmarcDomain() and passedDomains() say for which domains something passed
  * @version 1.2 - dmarcPolicy(): the (policy=…) a DMARC line names, read from the same line as its verdict
  * @version 1.1 - extractHeaders() is public: the message timeline walks the Received: chain with it
  * @version 1.0
@@ -44,6 +53,10 @@ class AuthenticationResults {
 	/** @var string|null signing domain (dkim header.d) / envelope-sender domain (spf smtp.mailfrom) */
 	private $dkim_domain;
 	private $spf_domain;
+	/** @var string|null the From domain a DMARC pass was given for (header.from) */
+	private $dmarc_domain;
+	/** @var string[] every domain an SPF or DKIM pass was given for */
+	private $passed_domains = array();
 
 	private function __construct() {}
 
@@ -53,6 +66,8 @@ class AuthenticationResults {
 	public function dmarcPolicy() { return $this->dmarc_policy; }
 	public function dkimDomain()  { return $this->dkim_domain; }
 	public function spfDomain()   { return $this->spf_domain; }
+	public function dmarcDomain() { return $this->dmarc_domain; }
+	public function passedDomains(): array { return $this->passed_domains; }
 
 	/**
 	 * @return array{spf:?string,dkim:?string,dmarc:?string,dmarc_policy:?string,dkim_domain:?string,spf_domain:?string}
@@ -90,9 +105,11 @@ class AuthenticationResults {
 
 		$matched = false;
 		$spf = $dkim = $dmarc = $dmarc_policy = null;
-		$dkim_domain = $spf_domain = null;
+		$dkim_domain = $spf_domain = $dmarc_domain = null;
+		$passed = array();
 
 		foreach ($lines as $line) {
+			$clean = self::clean($line);
 			$segments = self::splitSegments($line);
 			if (!$segments) {
 				continue;
@@ -116,12 +133,21 @@ class AuthenticationResults {
 				}
 				$method = strtolower($m[1]);
 				$result = strtolower($m[2]);
+				if (!$clean) {
+					// Nothing good is taken from such a line. A fail still stands:
+					// writing into the line must not save a message from Spam.
+					if ($result === 'fail' && in_array($method, array('spf', 'dkim', 'dmarc'), true)) {
+						$$method = self::strongest($$method, 'fail');
+					}
+					continue;
+				}
 
 				switch ($method) {
 					case 'spf':
 						$spf = self::strongest($spf, $result);
 						$d = self::prop($seg, array('smtp.mailfrom', 'smtp.helo'));
 						if ($d !== null) { $spf_domain = $d; }
+						if ($result === 'pass') { $passed[] = self::envelopeDomain($seg); }
 						break;
 					case 'dkim':
 						$dkim = self::strongest($dkim, $result);
@@ -130,6 +156,7 @@ class AuthenticationResults {
 						if ($d !== null && ($dkim_domain === null || $result === 'pass')) {
 							$dkim_domain = $d;
 						}
+						if ($result === 'pass') { $passed[] = self::domainProp($seg, 'header\.d') ?? self::domainProp($seg, 'header\.i'); }
 						break;
 					case 'dmarc':
 						$dmarc = self::strongest($dmarc, $result);
@@ -139,6 +166,7 @@ class AuthenticationResults {
 						if ($p !== null && $result === $dmarc) {
 							$dmarc_policy = $p;
 						}
+						if ($result === 'pass') { $dmarc_domain = $dmarc_domain ?? self::domainProp($seg, 'header\.from'); }
 						break;
 					// spf/dkim/dmarc only; other methods (iprev, auth, arc) ignored.
 				}
@@ -156,7 +184,44 @@ class AuthenticationResults {
 		$obj->dmarc_policy = $dmarc_policy;
 		$obj->dkim_domain  = $dkim_domain;
 		$obj->spf_domain   = $spf_domain;
+		$obj->dmarc_domain = $dmarc_domain;
+		$obj->passed_domains = array_values(array_unique(array_filter($passed)));
 		return $obj;
+	}
+
+	/**
+	 * Is the line written the way a verifier writes one, with nothing of the
+	 * sender's grown into it? A quoted piece holds anything but a quote, a
+	 * backslash or a semicolon; outside quotes there is neither quote nor
+	 * backslash; and SPF and DMARC are each answered at most once.
+	 */
+	private static function clean(string $line): bool {
+		$rest = preg_replace('/"[^"\\\\;]*"/', '', $line);
+		return $rest !== null && strpbrk($rest, '"\\') === false
+			&& preg_match_all('/(?:^|;)\s*spf\s*=/i', $rest) <= 1
+			&& preg_match_all('/(?:^|;)\s*dmarc\s*=/i', $rest) <= 1;
+	}
+
+	/**
+	 * The domain an SPF result was given for: the value at the END of the
+	 * segment, and only when the segment names one once. The comment before it
+	 * repeats the sender's own text.
+	 */
+	private static function envelopeDomain(string $segment): ?string {
+		if (preg_match_all('/smtp\.(?:mailfrom|helo)\s*=/i', $segment) !== 1
+				|| !preg_match('/\ssmtp\.(?:mailfrom|helo)=("?)(?:[^\s"@]*@)?([A-Za-z0-9.-]+)\1\s*$/i', $segment, $m)) {
+			return null;
+		}
+		return strtolower(rtrim($m[2], '.')) ?: null;
+	}
+
+	/** The domain a property names, read outside quotes and comments; null when it names none or names it twice. */
+	private static function domainProp(string $segment, string $key): ?string {
+		$segment = preg_replace(array('/"[^"]*"/', '/\([^()]*\)/'), ' ', $segment);
+		if (preg_match_all('/(?:^|\s)' . $key . '\s*=\s*(?:[^\s@]*@)?([A-Za-z0-9.-]+)(?=\s|$)/i', (string)$segment, $m) !== 1) {
+			return null;
+		}
+		return strtolower(rtrim($m[1][0], '.')) ?: null;
 	}
 
 	/**
