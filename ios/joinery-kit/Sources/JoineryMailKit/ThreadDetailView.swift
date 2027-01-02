@@ -14,6 +14,7 @@ struct ThreadDetailView: View {
     @State private var expanded: Set<Int> = []
     @State private var loadFailure: String?
     @State private var isLoading = true
+    @State private var privateLocked = false
     @State private var isStarred: Bool
     @State private var compose: ComposeRequest?
     @State private var folderIDs: Set<Int> = []
@@ -131,7 +132,7 @@ struct ThreadDetailView: View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 0) {
                 HStack(alignment: .top) {
-                    Text(summary.subject.isEmpty ? "(no subject)" : summary.subject)
+                    Text(summary.locked ? PrivateLocked.row : (summary.subject.isEmpty ? "(no subject)" : summary.subject))
                         .font(.title3.weight(.semibold))
                         .accessibilityIdentifier("mail_thread_subject")
                     Spacer()
@@ -147,13 +148,17 @@ struct ThreadDetailView: View {
                 .padding(.top, 12)
                 .padding(.bottom, 4)
 
+                if privateLocked {
+                    PrivateLockedBanner(site: store.api.client.config.baseURL)
+                        .padding(.horizontal)
+                }
                 if messages.contains(where: { $0.placeholder == .locked }), let fortress = store.fortress {
                     // R4: after a lock, one Unlock right here, as in the list.
                     Button {
                         Task {
                             do {
                                 try await fortress.unlock()
-                                await load(markRead: false)
+                                await load()
                             } catch {
                                 loadFailure = nil
                             }
@@ -273,6 +278,7 @@ struct ThreadDetailView: View {
                 thread = await fortress.openThread(thread)
             }
             messages = thread.messages
+            privateLocked = thread.locked
             folderIDs = Set(thread.folderIDs)
             // Latest message expanded, everything read collapsed; unread
             // messages always start expanded.
@@ -281,7 +287,9 @@ struct ThreadDetailView: View {
             expanded = open
             isLoading = false
             loadFailure = nil
-            if markRead, thread.messages.contains(where: { !$0.isRead }) {
+            // Only what was shown is read: a locked message stays unread.
+            let unread = thread.messages.filter { !$0.isRead }
+            if markRead, !thread.locked, !unread.isEmpty, unread.allSatisfy(\.canRespond) {
                 _ = try? await store.api.threadAction("mark_read", threadKey: summary.threadKey, aliasID: store.selectedAlias)
                 store.patch(summary.threadKey) { $0.unreadCount = 0 }
             }

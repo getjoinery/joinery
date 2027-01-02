@@ -429,6 +429,9 @@ $pac_writer->end_form();
                                         echo ' &middot; version ' . htmlspecialchars($device_version);
                                     }
                                 ?></span>
+                                <?php if (isset($page_vars['phones'][(int)$sync_device->get('sde_apk_api_key_id')])): ?>
+                                <span class="jy-text-muted" data-opens-private><br>Opens your Private content</span>
+                                <?php endif; ?>
                             </td>
                             <td><?php echo htmlspecialchars(LibraryFunctions::convert_time($sync_device->get('sde_create_time'), 'UTC', $tz, 'M j, Y')); ?></td>
                             <td><?php echo $seen
@@ -491,7 +494,11 @@ $pac_writer->end_form();
                                 } else {
                                     echo 'Signed-in app';
                                 }
-                            ?></td>
+                            ?>
+                                <?php if (isset($page_vars['phones'][(int)$app_session->key])): ?>
+                                <span class="jy-text-muted" data-opens-private><br>Opens your Private content</span>
+                                <?php endif; ?>
+                            </td>
                             <td><?php echo htmlspecialchars(LibraryFunctions::convert_time($app_session->get('apk_create_time'), 'UTC',
                                 SessionControl::get_instance()->get_timezone(), 'M j, Y')); ?></td>
                             <td><?php echo $app_session->get('apk_last_used_time')

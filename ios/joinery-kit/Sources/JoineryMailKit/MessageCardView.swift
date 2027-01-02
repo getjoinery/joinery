@@ -29,7 +29,7 @@ struct MessageCardView: View {
                 bodyContent
                     .padding(.horizontal)
                     .padding(.bottom, 12)
-                if !message.attachments.isEmpty {
+                if !message.attachments.isEmpty && !message.locked {
                     attachmentChips
                         .padding(.horizontal)
                         .padding(.bottom, 12)
@@ -53,7 +53,8 @@ struct MessageCardView: View {
             avatar
             VStack(alignment: .leading, spacing: 2) {
                 HStack(alignment: .firstTextBaseline) {
-                    Text(message.isOutbound ? "Me" : MailDisplay.senderName(message.sender))
+                    Text(message.locked ? PrivateLocked.row
+                         : (message.isOutbound ? "Me" : MailDisplay.senderName(message.sender)))
                         .font(.subheadline.weight(message.isRead ? .regular : .semibold))
                         .lineLimit(1)
                     Spacer(minLength: 8)
@@ -61,7 +62,11 @@ struct MessageCardView: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
-                if isExpanded {
+                if message.locked {
+                    Text(PrivateLocked.rowNote)
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                } else if isExpanded {
                     // The address under the name: a name is only text the sender chose.
                     if !message.isOutbound {
                         let address = MailDisplay.address(message.sender)
@@ -99,14 +104,24 @@ struct MessageCardView: View {
         let palette: [Color] = [.red, .orange, .yellow, .green, .teal, .blue, .indigo, .pink]
         let initial = (message.isOutbound ? "M" : MailDisplay.senderName(message.sender).prefix(1).uppercased())
         return ZStack {
-            Circle().fill(palette[index].opacity(0.85)).frame(width: 36, height: 36)
-            Text(String(initial)).font(.subheadline.weight(.semibold)).foregroundStyle(.white)
+            Circle().fill(message.locked ? Color.secondary : palette[index].opacity(0.85)).frame(width: 36, height: 36)
+            if message.locked {
+                Image(systemName: "lock.fill").font(.subheadline).foregroundStyle(.white)
+            } else {
+                Text(String(initial)).font(.subheadline.weight(.semibold)).foregroundStyle(.white)
+            }
         }
     }
 
     @ViewBuilder
     private var bodyContent: some View {
-        if let note = message.placeholder {
+        if message.locked {
+            Label(PrivateLocked.message, systemImage: "lock.fill")
+                .font(.body)
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .accessibilityIdentifier("mail_private_locked_message")
+        } else if let note = message.placeholder {
             Label(note.rawValue, systemImage: "lock.fill")
                 .font(.body)
                 .foregroundStyle(.secondary)

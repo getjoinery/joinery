@@ -54,6 +54,8 @@
  * credential's revocation (lockCredentialWindow()) end it; signing out of one
  * browser does not.
  *
+ * @version 1.43 - a phone app's own window (AppUnlock): armApp(), capsForApp(), useAppWindow(), appWindow(); an end of it that
+ *   nobody saw is written down by its next request; holdUnlockersToOpen() waits for a silent daemon outside the lock
  * @version 1.42 - the unlocker floor counts what opens the key in use, not an older one (unlockersOf()); lockHolding() ends
  *   the windows on a key a rotation retired
  * @version 1.41 - holdUnlockers(): removals of a way in run one at a time per account; hasPasskeyRoute() counts only passkeys
@@ -176,6 +178,10 @@ class VaultHeldException extends VaultStoreUnavailableException {
 	}
 }
 
+/** Thrown inside holdUnlockersToOpen() where an unlock would otherwise wait
+ *  three seconds and ask the daemon again: the wait happens outside the lock. */
+class VaultDaemonWaitException extends RuntimeException {}
+
 require_once(PathHelper::getIncludePath('includes/VaultKey.php'));
 require_once(PathHelper::getIncludePath('includes/PoolVaultKey.php'));
 require_once(PathHelper::getIncludePath('includes/DaemonVaultKey.php'));
@@ -212,6 +218,9 @@ class VaultUnlock {
 	const HARDENED_IDLE_CAP_SECONDS = 7200;      // 2 hours
 	const HARDENED_ABSOLUTE_CAP_SECONDS = 86400; // 24 hours
 	const PRIVATE_ABSOLUTE_CAP_SECONDS = 604800; // 7 days
+	// A phone app's own window (AppUnlock): the phone asks for Face ID or a
+	// fingerprint again after this long, whatever the person's caps allow.
+	const APP_ABSOLUTE_CAP_SECONDS = 86400;      // 24 hours
 
 	/** @var array<int,array{order:int,plugin:string,callback:callable}> re-seals registered in code, with where each sorts. */
 	private static $reseal_callbacks = array();
@@ -279,6 +288,16 @@ class VaultUnlock {
 
 	/** Microseconds an unlock waits before its one retry of a daemon that did not answer. Tests shorten it. */
 	public static $daemon_retry_us = 3000000;
+
+	/**
+	 * How openInDaemon() treats a daemon that does not answer. Normally it
+	 * waits and asks once more itself; inside holdUnlockersToOpen() the first
+	 * run hands the wait back (THROW_TO_WAIT) and the second is the last ask.
+	 */
+	const DAEMON_ASK_TWICE     = 0;
+	const DAEMON_THROW_TO_WAIT = 1;
+	const DAEMON_LAST_ASK      = 2;
+	private static $daemon_asking = self::DAEMON_ASK_TWICE;
 
 	/** @var ?array tests: the install record to use instead of this site's ('pool' forces the pool) */
 	private static $daemon_override = null;
@@ -383,7 +402,7 @@ class VaultUnlock {
 		}
 		[$idle, $absolute] = self::daemonClocks($user_id, $caps);
 		$opened = null;
-		for ($attempt = 0; ; $attempt++) {
+		for ($attempt = self::$daemon_asking === self::DAEMON_LAST_ASK ? 1 : 0; ; $attempt++) {
 			try {
 				$opened = DaemonVaultKey::open($rec['socket'], $user_id, $scope, $idle, $absolute, $unlocker, $wrap_under, $reveal);
 				break;
@@ -393,7 +412,7 @@ class VaultUnlock {
 				$down = self::daemonDownSince();
 				$past_rung = $down !== null && time() - $down >= self::POOL_RUNG_SECONDS;
 				if ($attempt === 0 && !$past_rung) {
-					usleep(self::$daemon_retry_us);
+					self::waitForDaemon();
 					continue;
 				}
 				$down_since = self::noteDaemonDown();
@@ -406,7 +425,7 @@ class VaultUnlock {
 				throw new VaultServiceUnavailableException();
 			} catch (DaemonBusyException $e) {
 				if ($attempt === 0) {
-					usleep(self::$daemon_retry_us);
+					self::waitForDaemon();
 					continue;
 				}
 				throw new VaultServiceUnavailableException('The vault service on this server is busy. Wait a moment and unlock again; nothing was used up.');
@@ -416,6 +435,14 @@ class VaultUnlock {
 		self::$unarmed[$opened['key']->id()] = $opened['key'];
 		self::registerCloser();
 		return $opened;
+	}
+
+	/** The wait before an open asks the daemon again, or the word that whoever holds the lock has to wait. */
+	private static function waitForDaemon(): void {
+		if (self::$daemon_asking === self::DAEMON_THROW_TO_WAIT) {
+			throw new VaultDaemonWaitException('The vault service did not answer at once.');
+		}
+		usleep(self::$daemon_retry_us);
 	}
 
 	/**
@@ -770,26 +797,136 @@ class VaultUnlock {
 			// will not take is skipped, not the unlock undone: that program asks
 			// again and gets the locked answer, as it would after an expiry.
 			try {
-				self::storeWindow($key, $sid, $user_id, 'user', array(
-					'armed'    => $now,
-					'content'  => $now,
-					'hb'       => null,             // no heartbeat ever applies to a borrowed slot
-					'idle_cap' => $caps['idle'] ?? null,
-					'abs_cap'  => $caps['absolute'] ?? null,
-				));
+				self::armCredentialSlot($user_id, $credential['id'], $key, $caps, $now, VaultAudit::VIA_APP_BORROW);
 			} catch (VaultStoreUnavailableException $e) {
 				error_log('VaultUnlock::armBorrowers: app credential ' . $credential['id'] . ' of user ' . $user_id
 					. ' not armed: ' . $e->getMessage());
-				continue;
 			}
-			// Remembered so an expiry nobody saw happen is still written down by
-			// the credential's next request (observeClosed()).
-			if (!RamStore::set(self::borrowMarkerKey($sid, $user_id, 'user'), $now,
-					max(self::idleSeconds(), (int)($caps['absolute'] ?? 0)) + self::CLOSE_TOMBSTONE_SECONDS, RamStore::LIFETIME)) {
-				error_log('VaultUnlock::armBorrowers: no armed marker for app credential ' . $credential['id'] . ' of user '
-					. $user_id . ': its expiry will not reach the audit log');
-			}
-			VaultAudit::opened($user_id, 'user', VaultAudit::VIA_APP_BORROW, $caps, $sid, ...self::holderOf($key));
+		}
+	}
+
+	/**
+	 * Arm $key into one credential's slot. $holder is set for a phone app's own
+	 * window alone: the SHA-256 of the window secret its requests must carry
+	 * (useAppWindow()).
+	 *
+	 * @throws VaultStoreUnavailableException when the store refuses; no window then
+	 */
+	private static function armCredentialSlot(int $user_id, int $key_id, VaultKey $key, array $caps, int $now,
+			string $via, ?string $holder = null): void {
+		$sid = self::CREDENTIAL_SLOT_PREFIX . $key_id;
+		self::storeWindow($key, $sid, $user_id, 'user', array(
+			'armed'    => $now,
+			'content'  => $now,
+			'hb'       => null,             // no heartbeat ever applies to a credential's slot
+			'idle_cap' => $caps['idle'] ?? null,
+			'abs_cap'  => $caps['absolute'] ?? null,
+		) + ($holder === null ? array() : array('holder' => $holder)));
+		// The mark of an earlier close says nothing about this window: left, it
+		// would hide the end of this one from the log.
+		RamStore::delete(self::tombstoneKey($sid, $user_id, 'user'), RamStore::LIFETIME);
+		// Remembered so an expiry nobody saw happen is still written down by
+		// the credential's next request (observeSlotClosed()).
+		if (!RamStore::set(self::borrowMarkerKey($sid, $user_id, 'user'), $now,
+				max(self::idleSeconds(), (int)($caps['absolute'] ?? 0)) + self::CLOSE_TOMBSTONE_SECONDS, RamStore::LIFETIME)) {
+			error_log('VaultUnlock::armCredentialSlot: no armed marker for app credential ' . $key_id . ' of user '
+				. $user_id . ': its expiry will not reach the audit log');
+		}
+		VaultAudit::opened($user_id, 'user', $via, $caps, $sid, ...self::holderOf($key));
+	}
+
+	// ---- A phone app's own window (AppUnlock) ----
+
+	/** What a holder looks like: the SHA-256 of a window secret, in hex. */
+	const HOLDER_PATTERN = '/\A[0-9a-f]{64}\z/';
+
+	/**
+	 * The caps of a phone app's window: the person's, never longer than
+	 * APP_ABSOLUTE_CAP_SECONDS or than its sign-in lasts. A cap of 0 reads as
+	 * none, so a sign-in in its last second still gets one.
+	 *
+	 * @return array{idle:?int, absolute:int}
+	 */
+	public static function capsForApp(int $user_id, ApiKey $app): array {
+		$caps = self::capsForUser($user_id);
+		$most = self::APP_ABSOLUTE_CAP_SECONDS;
+		if ($app->get('apk_expires_time')) {
+			$most = min($most, (int)strtotime($app->get('apk_expires_time') . ' UTC') - time());
+		}
+		$caps['absolute'] = max(1, empty($caps['absolute']) ? $most : min((int)$caps['absolute'], $most));
+		return $caps;
+	}
+
+	/**
+	 * Make $key the window of the phone app signed in with key $key_id, for
+	 * requests carrying the secret $holder is the SHA-256 of. Called by
+	 * AppUnlock alone, which has just seen the app's row in place.
+	 *
+	 * @throws VaultStoreUnavailableException when the store refuses; no window then
+	 */
+	public static function armApp(int $user_id, int $key_id, VaultKey $key, array $caps, string $holder): void {
+		if (!preg_match(self::HOLDER_PATTERN, $holder)) {
+			throw new RuntimeException('VaultUnlock::armApp: the holder is a SHA-256 in hex.');
+		}
+		self::armCredentialSlot($user_id, $key_id, $key, $caps, time(), VaultAudit::VIA_APP, $holder);
+		self::touchWindowMarker($user_id, 'user');
+		VaultHostHealth::record();
+		DnsRecovery::noteFactorProved($user_id);
+	}
+
+	/**
+	 * Let this request of a signed-in app read through the app's own window,
+	 * when $secret is the one that window was armed for. Any other request of
+	 * the same sign-in reads as locked, so a copy of its key opens nothing.
+	 * ApiAuth calls this for every request of such a key, which is also how an
+	 * end nobody was there for gets written down.
+	 */
+	public static function useAppWindow(int $key_id, int $user_id, string $secret): bool {
+		$sid = self::CREDENTIAL_SLOT_PREFIX . $key_id;
+		if (!RamStore::exists(self::slotKey($sid, $user_id, 'user'), RamStore::LIFETIME)) {
+			self::observeSlotClosed($sid, $user_id, 'user');
+			return false;
+		}
+		// One past its caps ends here, whatever secret came with the request:
+		// nothing that reads the window gets to ask about it any more.
+		if (self::endedByPolicy($sid, $user_id, 'user') || self::appWindow($key_id, $user_id, $secret) === null) {
+			return false;
+		}
+		self::useCredentialWindow($key_id, $user_id);
+		return true;
+	}
+
+	/**
+	 * The open window of a phone app whose secret is $secret: when it ends at
+	 * the latest (unix time), or null. Reports without extending anything.
+	 *
+	 * @return array{ends_at:int}|null
+	 */
+	public static function appWindow(int $key_id, int $user_id, string $secret): ?array {
+		$sid = self::CREDENTIAL_SLOT_PREFIX . $key_id;
+		$meta = $secret === '' ? null : RamStore::get(self::metaKey($sid, $user_id, 'user'), $ok, RamStore::LIFETIME);
+		$holder = is_array($meta) ? ($meta['holder'] ?? null) : null;
+		if (!is_string($holder) || !preg_match(self::HOLDER_PATTERN, $holder)
+				|| !hash_equals($holder, hash('sha256', $secret))
+				|| !RamStore::exists(self::slotKey($sid, $user_id, 'user'), RamStore::LIFETIME)) {
+			return null;
+		}
+		$ends = (int)($meta['armed'] ?? 0) + (int)($meta['abs_cap'] ?? 0);
+		return $ends < time() ? null : array('ends_at' => $ends);
+	}
+
+	/**
+	 * End a phone app's own window, if it has one. Where there is none nothing
+	 * is locked: lock() tells every consumer to drop what it built, and a
+	 * person's open browser would lose its search copy for a phone that read
+	 * nothing. An end nobody was there for is written down.
+	 */
+	public static function endAppWindow(int $user_id, int $key_id, string $reason): void {
+		$sid = self::CREDENTIAL_SLOT_PREFIX . $key_id;
+		if (RamStore::exists(self::slotKey($sid, $user_id, 'user'), RamStore::LIFETIME)) {
+			self::lockCredentialWindow($user_id, $key_id, $reason);
+		} else {
+			self::observeSlotClosed($sid, $user_id, 'user');
 		}
 	}
 
@@ -880,7 +1017,7 @@ class VaultUnlock {
 	 */
 	public static function borrowedWindows(int $user_id): array {
 		$out = array();
-		foreach (self::borrowingCredentials($user_id) as $credential) {
+		foreach (array_merge(self::borrowingCredentials($user_id), self::appsWithWindow($user_id)) as $credential) {
 			$sid = self::CREDENTIAL_SLOT_PREFIX . $credential['id'];
 			if (!RamStore::exists(self::slotKey($sid, $user_id, 'user'), RamStore::LIFETIME)) {
 				continue;
@@ -900,7 +1037,7 @@ class VaultUnlock {
 				'key_id'  => $credential['id'],
 				'name'    => $credential['name'],
 				'purpose' => $credential['purpose'],
-				'label'   => AppAccess::label($credential['purpose']),
+				'label'   => $credential['purpose'] === self::APP_WINDOW_PURPOSE ? 'Joinery app' : AppAccess::label($credential['purpose']),
 				'ends_at' => $ends_at,
 			);
 		}
@@ -908,10 +1045,43 @@ class VaultUnlock {
 	}
 
 	/**
-	 * End every borrowed window of $user_id — the website's Lock button, which
-	 * means "lock my mail", wherever it is being read.
+	 * Whether a mail program or a phone app holds an open window of this person:
+	 * borrowedWindows() without the names, from the store's entry names alone,
+	 * for every page's head.
+	 */
+	public static function openElsewhere(int $user_id): bool {
+		$end = ':' . $user_id . ':user';
+		foreach (RamStore::keys('vault:' . self::CREDENTIAL_SLOT_PREFIX, RamStore::LIFETIME) as $name) {
+			if (str_ends_with($name, $end)) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/** What borrowedWindows() calls the purpose of a phone app's own window. */
+	const APP_WINDOW_PURPOSE = 'joinery_app';
+
+	/** The signed-in apps of $user_id that hold a window of their own, as borrowingCredentials() lists its. */
+	private static function appsWithWindow(int $user_id): array {
+		$pattern = '/^vault:' . preg_quote(self::CREDENTIAL_SLOT_PREFIX, '/') . '(\d+):' . preg_quote((string)$user_id, '/') . ':user$/';
+		$out = array();
+		foreach (RamStore::keys('vault:' . self::CREDENTIAL_SLOT_PREFIX, RamStore::LIFETIME) as $name) {
+			$app = preg_match($pattern, $name, $m) ? ApiKey::live_session_key((int)$m[1]) : null;
+			if ($app !== null && (int)$app->get('apk_usr_user_id') === $user_id) {
+				$out[] = array('id' => (int)$app->key, 'name' => (string)$app->get('apk_name'), 'purpose' => self::APP_WINDOW_PURPOSE);
+			}
+		}
+		return $out;
+	}
+
+	/**
+	 * End every borrowed window of $user_id, and every phone app's own — the
+	 * website's Lock button, which means "lock my mail", wherever it is being
+	 * read. A phone being set up at that moment starts over.
 	 */
 	public static function lockBorrowed(int $user_id, string $reason = VaultAudit::REASON_EXPLICIT_LOCK): void {
+		AppUnlock::dropRequests($user_id);
 		$pattern = '/^vault:' . preg_quote(self::CREDENTIAL_SLOT_PREFIX, '/') . '(\d+):'
 			. preg_quote((string)$user_id, '/') . ':([^:]*)$/';
 		$slots = array();
@@ -1396,7 +1566,7 @@ class VaultUnlock {
 			// now), instead of at the presence beacon's next beat: joinery-api.js
 			// reads the header and announces the lock, so the chip and the
 			// browser-held vaults lock together.
-			if ($session_id === self::currentSessionId() && PHP_SAPI !== 'cli' && !headers_sent()) {
+			if ($session_id === self::currentSessionIdOrNull() && PHP_SAPI !== 'cli' && !headers_sent()) {
 				header('X-Joinery-Vault: locked');
 			}
 			$armed = ($had_meta && is_array($meta)) ? (int)($meta['armed'] ?? 0) : 0;
@@ -1417,6 +1587,7 @@ class VaultUnlock {
 	 */
 	public static function lockAll(int $user_id, string $reason = VaultAudit::REASON_CREDENTIAL_EVENT,
 			?VaultKey ...$keep): void {
+		AppUnlock::dropRequests($user_id);
 		$closed = array();
 		// The window keys (vault:), their metadata (vaultmeta:), and a borrowed
 		// slot's armed marker (vaultbrw:), found by name: no entry is opened.
@@ -1590,23 +1761,7 @@ class VaultUnlock {
 	 */
 	private static function observeClosed(int $user_id, string $scope): void {
 		if (self::$credential_window !== null) {
-			// A borrowed slot has no PHP session to remember it by; arming left a
-			// marker in the store instead. Present means armed and not yet
-			// reported closed.
-			$sid = self::currentSessionIdOrNull();
-			$marker = self::borrowMarkerKey($sid, $user_id, $scope);
-			$armed = RamStore::get($marker, $had_marker, RamStore::LIFETIME);
-			if (!$had_marker) {
-				return;
-			}
-			RamStore::delete($marker, RamStore::LIFETIME);
-			$tombstone = self::tombstoneKey($sid, $user_id, $scope);
-			if (RamStore::exists($tombstone, RamStore::LIFETIME)) {
-				RamStore::delete($tombstone, RamStore::LIFETIME);
-				return;
-			}
-			VaultAudit::closed($user_id, $scope, VaultAudit::REASON_IDLE_EXPIRED, $sid,
-				is_int($armed) ? time() - $armed : null);
+			self::observeSlotClosed((string)self::currentSessionIdOrNull(), $user_id, $scope);
 			return;
 		}
 		if (session_status() !== PHP_SESSION_ACTIVE
@@ -1624,6 +1779,27 @@ class VaultUnlock {
 		}
 		VaultAudit::closed($user_id, $scope, VaultAudit::REASON_IDLE_EXPIRED, $sid,
 			$record ? time() - (int)$record['armed'] : null);
+	}
+
+	/**
+	 * observeClosed() for a credential's slot, which has no PHP session to
+	 * remember it by: arming left a marker in the store instead. Present means
+	 * armed and not yet reported closed.
+	 */
+	private static function observeSlotClosed(string $sid, int $user_id, string $scope): void {
+		$marker = self::borrowMarkerKey($sid, $user_id, $scope);
+		$armed = RamStore::get($marker, $had_marker, RamStore::LIFETIME);
+		if (!$had_marker) {
+			return;
+		}
+		RamStore::delete($marker, RamStore::LIFETIME);
+		$tombstone = self::tombstoneKey($sid, $user_id, $scope);
+		if (RamStore::exists($tombstone, RamStore::LIFETIME)) {
+			RamStore::delete($tombstone, RamStore::LIFETIME);
+			return;
+		}
+		VaultAudit::closed($user_id, $scope, VaultAudit::REASON_IDLE_EXPIRED, $sid,
+			is_int($armed) ? time() - $armed : null);
 	}
 
 	/** Marks a close for a session that was not the one doing the locking. */
@@ -1915,6 +2091,34 @@ class VaultUnlock {
 			$db->prepare('SELECT pg_advisory_xact_lock(hashtext(?), ?)')->execute(['account_unlockers', $user_id]);
 			return $work();
 		});
+	}
+
+	/**
+	 * holdUnlockers() for work that opens the vault (openKey()) under the lock.
+	 * An open waits three seconds for a daemon that does not answer and asks
+	 * again; held through that, the lock would keep everything else the person
+	 * does with their unlockers waiting. So the first failure undoes the work,
+	 * the wait passes outside the lock, and $work runs once more from the start.
+	 * Its second failure is openKey()'s own. Not inside a transaction: this
+	 * counts on its commit and its undoing being real.
+	 */
+	public static function holdUnlockersToOpen(int $user_id, callable $work) {
+		if (DbConnector::get_instance()->get_db_link()->inTransaction()) {
+			throw new RuntimeException('VaultUnlock::holdUnlockersToOpen: not inside a transaction.');
+		}
+		$was = self::$daemon_asking;
+		try {
+			self::$daemon_asking = self::DAEMON_THROW_TO_WAIT;
+			try {
+				return self::holdUnlockers($user_id, $work);
+			} catch (VaultDaemonWaitException $e) {
+				usleep(self::$daemon_retry_us);
+			}
+			self::$daemon_asking = self::DAEMON_LAST_ASK;
+			return self::holdUnlockers($user_id, $work);
+		} finally {
+			self::$daemon_asking = $was;
+		}
 	}
 
 	/**

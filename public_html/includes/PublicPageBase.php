@@ -1004,6 +1004,9 @@ abstract class PublicPageBase {
 					. ' data-client-idle-minutes="' . $client_idle_minutes . '"'
 					. ' data-server-vault="' . ($has_server_vault ? '1' : '0') . '"'
 					. ' data-root-vault="' . ($has_root_vault ? '1' : '0') . '"'
+					// Locked here, open in a mail program or on a phone: the chip
+					// then offers Lock now without an unlock first.
+					. ' data-borrowed="' . (!$vault_window_open && $has_server_vault && VaultUnlock::openElsewhere($user_id) ? '1' : '0') . '"'
 					. ' data-server-label="' . htmlspecialchars(VaultScopes::labelFor(UserEncryptionVault::SCOPE_USER), ENT_QUOTES, 'UTF-8') . '" />' . "\n";
 				echo '<link rel="stylesheet" href="/assets/css/vault-lock.css?v='
 					. $this->asset_mtime('assets/css/vault-lock.css') . '">' . "\n";

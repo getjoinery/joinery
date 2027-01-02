@@ -142,6 +142,34 @@ final class MailParsingTests: XCTestCase {
         XCTAssertEqual(MailDisplay.listStamp("garbage"), "")
     }
 
+    /// Private mail arrives locked: each row says so itself, and the page too.
+    func testLockedPrivateMailIsToldApart() throws {
+        let page = try XCTUnwrap(ThreadPage(data: JSONValue.parse("""
+        {"locked": true, "threads": [
+          {"thread_key": "a", "subject": "Sealed message", "sender": "Sealed message", "locked": true},
+          {"thread_key": "b", "subject": "Lunch", "sender": "Ana <ana@example.com>", "locked": false}]}
+        """)))
+        XCTAssertTrue(page.locked)
+        XCTAssertEqual(page.threads.map(\.locked), [true, false])
+        let search = try XCTUnwrap(ThreadPage(data: JSONValue.parse(#"{"search_locked": true, "threads": []}"#)))
+        XCTAssertTrue(search.locked, "a search over a locked mailbox is not an empty result")
+        let open = try XCTUnwrap(ThreadPage(data: fixture("thread_list")))
+        XCTAssertFalse(open.locked)
+        XCTAssertFalse(open.threads.contains(where: \.locked))
+
+        let thread = try XCTUnwrap(MailThread(data: JSONValue.parse("""
+        {"locked": true, "messages": [
+          {"id": 1, "body_plain": "Sealed message", "locked": true}, {"id": 2, "body_plain": "Hello", "locked": false}]}
+        """)))
+        XCTAssertTrue(thread.locked)
+        XCTAssertEqual(thread.messages.map(\.canRespond), [false, true], "a locked message has nothing to quote")
+    }
+
+    func testTheLockedBannerOpensTheSitesOwnMailPage() {
+        XCTAssertEqual(PrivateLocked.page(of: URL(string: "https://mail.example.org")!)?.absoluteString,
+                       "https://mail.example.org/profile/mailbox/mailbox")
+    }
+
     func testThreadRowUnreadDerivation() throws {
         let page = try XCTUnwrap(ThreadPage(data: fixture("thread_list")))
         for thread in page.threads {

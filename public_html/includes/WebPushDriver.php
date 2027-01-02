@@ -26,6 +26,7 @@
  *
  * See docs/push_notifications.md.
  *
+ * @version 2.0.1 - public_point() and public_key_from_point() also read a phone's key (AppUnlock)
  * @version 2.0.0
  */
 require_once(PathHelper::getComposerAutoloadPath());
@@ -321,7 +322,7 @@ class WebPushDriver implements PushDriver {
 	}
 
 	/** The 65-byte uncompressed point of an OpenSSL EC key. */
-	private static function public_point($key): ?string {
+	public static function public_point($key): ?string {
 		$d = openssl_pkey_get_details($key);
 		if (!is_array($d) || ($d['ec']['curve_name'] ?? '') !== 'prime256v1') {
 			return null;
@@ -330,7 +331,7 @@ class WebPushDriver implements PushDriver {
 	}
 
 	/** A P-256 public key OpenSSL can use, from its 65-byte point; null if the point is not on the curve. */
-	private static function public_key_from_point(string $point) {
+	public static function public_key_from_point(string $point) {
 		if (strlen($point) !== 65 || $point[0] !== "\x04") {
 			return null;
 		}

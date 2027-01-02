@@ -334,7 +334,8 @@ request that presented an unlocker for it.
 `mail`/`drive`/`passwords` scopes),
   `uev_key_generation`.
 - **`uew_user_encryption_wrappings`** (`UserEncryptionWrapping`) — one row per
-  enrolled unlocker: `uew_unlocker_type` (`passkey`/`recovery`/`passphrase`),
+  enrolled unlocker: `uew_unlocker_type` (`passkey`/`recovery`/`passphrase`, and `app` for
+  [a phone that opens the vault](#a-phone-that-opens-the-vault)),
   `uew_wrapped_secret_key` (AEAD-wrapped, AD = `vault:{vault_id}:{wrapping_id}`
   via `UserEncryptionWrapping::adFor()`), `uew_salt` (the KDF salt this
   wrapping's KEK was derived under — recovery/passphrase only, null for
@@ -810,6 +811,50 @@ A program signed in with an **app credential** (`docs/api.md` § App credentials
 
 An expiry nobody saw happen is still written down: arming leaves a marker (`vaultbrw:`) the credential's next request finds, the way a browser session's `$_SESSION` record serves its own window.
 
+### A phone that opens the vault
+
+The Joinery app on a phone can hold a key of its own behind Face ID or a fingerprint, and open the account vault with it, without a browser and without a passkey each time. `AppUnlock` (`includes/AppUnlock.php`) is the whole of it; the seven `app_unlock_*` actions are in [API § A phone that opens Private content](api.md#a-phone-that-opens-private-content).
+
+**What is stored.** One `uew` row per signed-in app, type `app`, in the account vault only. `uew_apk_api_key_id` names the app's session key, `uew_approved_by_wrapping_id` the passkey or passphrase row that let the phone in, and `uew_app_unlock` keeps the phone's two public keys, the site address it signed in to, and the bytes sealed to it. The row is written over in place at every unlock, never added to.
+
+**The two keys.** The phone makes an X-Wing pair (X25519 and ML-KEM-768), which the app keeps, and a P-256 pair in its security chip, where it has one. The site draws 32 random bytes, seals them to the X-Wing key (`SealedBox::sealV2()`, scope `appunlock`), and agrees a second secret with the chip's key from a pair used once. The KEK that wraps the vault's secret is made from both:
+
+```
+KEK = HKDF-SHA256(key  = opened bytes || agreed secret,
+                  salt = SHA-256(sealed bytes || one-time public point),
+                  info = 'joinery-app-unlock-v1:' + site address + ':' + session key id)
+```
+
+A phone with no chip sends no chip key, and the second half is empty. `tests/vault/fixtures/app_unlock_vectors.json` holds the site and both apps to this rule.
+
+**Setting a phone up** takes a passkey or the passphrase, once, on a page the app opens in the phone's own browser sheet:
+
+1. `app_unlock_start`: the app sends its public keys and gets a page address, `/unlock_app#REQUEST`. The request is in the fragment, so no log or `Referer` has it, and lasts five minutes. It is a RAM store entry; nothing is in the database yet.
+2. `app_unlock_options` and `app_unlock_confirm`: the page asks for a passkey that opens the vault. An account whose passkeys cannot hold the key uses its passphrase, and its authenticator code where it has a second factor; one whose only second factor is a passkey that opens no vault turns on an authenticator app first. Nobody is signed in on that page, and whoever is signed in in that browser plays no part: the request names the person, and its passkey challenge is kept under the request, not the session.
+3. The page goes back to the app with a code: to the app's own scheme on an iPhone, to its package on Android. The site returns only to a scheme named in `app_return_schemes`. What the page proved waits one minute, sealed under the code.
+4. `app_unlock_finish`: the app, with its own sign-in, brings the code. The row is made, the window opens, and the person gets an email.
+
+**Opening.** `app_unlock_status` gives the phone the sealed bytes, the phone works out the KEK behind Face ID, and `app_unlock_open` unwraps the vault's secret with it, wraps it again under a fresh KEK, and arms the window. An answer therefore works once: the same one again is refused, as is one for bytes that are no longer the row's (`ask_again`: ask for the new ones and try once more). Ten wrong answers from one phone in 15 minutes stop it for the rest of them.
+
+**The window** is the app's own slot, `vault:~apk{key_id}:{user_id}:user`, as a borrowed one is, and no other program reads through it. It was armed for a secret the app made and kept in memory: the app sends it as `X-Joinery-Unlock`, the slot keeps only its SHA-256, and a request of the same sign-in without it reads as locked (`VaultUnlock::useAppWindow()`). A copied session key therefore opens nothing. The window lasts as the person's other windows do, and never more than 24 hours or past the app's own sign-in (`VaultUnlock::capsForApp()`).
+
+**An app that reads lowers nothing.** Changing a protection level is for the website alone: the five level actions require a browser session, and `drive_move` does not open a Private file for good for an app. In `vault_deferred_work` an app may ask for foreground work only.
+
+**What removes a phone.** Its row goes, its window ends, and a set-up under way is dropped:
+
+| What happens | Which phones |
+|---|---|
+| Its app signs out, or the sign-in is revoked, ends or belongs to an account that is closed | that one |
+| The passkey or passphrase that let it in is removed or changed | the ones it let in |
+| The vault's key is rotated | all |
+| A recovery code is used | all |
+
+The five actions that remove a passkey or passphrase, or rotate the key, answer `phones_removed`, the names of the phones that stopped, and the Security page says them. A row is also refused at use when its approver or its key generation is no longer the vault's.
+
+**Never a way back in.** A phone does not count toward [the unlocker floor](#the-unlocker-floor--revocation-veto), confirms nothing and is not in the key file.
+
+**Opening and removing at once.** A phone's row is opened and rewritten inside `VaultUnlock::holdUnlockersToOpen()`, and the window is armed in a second hold that asks for the row again. A removal writes first and ends the window last. Whichever comes first, a removed phone has no window.
+
 ### Host hardening
 
 `includes/VaultHealth.php` checks the facts that keep key material in the
@@ -928,8 +973,11 @@ passphrase or a recovery code. Clicking the open padlock opens a popover with
 one line, "Vault", and one action: **Lock now** locks everything (the server
 window, every window a program borrowed from it, and every browser-held vault),
 **Unlock** runs the one unlock. While programs read through a borrowed window,
-the popover adds one line naming them ("Also unlocked for: Laptop (Mail apps),
-until Oct 18"). The
+or a phone through its own, the popover adds one line naming them ("Also
+unlocked for: Laptop (Mail apps), until Oct 18"). In a browser that is locked
+itself (`data-borrowed="1"`) the padlock opens the popover too, and that line
+has its own **Lock now**: a person who lost a phone ends its window without
+unlocking anything first. The
 server window ending anywhere locks the browser-held vaults too. A user with no
 account vault sees the chip only while a browser-held vault is open. Users with no vault at all, on pages that open none, never load
 any of it.
@@ -937,7 +985,7 @@ any of it.
 `PublicPageBase` drives it: for a signed-in user with any vault row, or on a
 page that declared `needs_vault_client()`, it emits
 `<meta name="joinery-vault" content="locked|open" data-idle-minutes="N"
-data-client-idle-minutes="M" data-server-vault="0|1" data-root-vault="0|1" data-server-label="…">`
+data-client-idle-minutes="M" data-server-vault="0|1" data-root-vault="0|1" data-borrowed="0|1" data-server-label="…">`
 (`content` and `data-idle-minutes` are the server window's; the client idle time
 is `vault_client_autolock_minutes`) and includes `assets/js/vault-lock.js` +
 `assets/css/vault-lock.css`, plus `passkeys.js` and the client modules
@@ -1864,6 +1912,8 @@ fail-closed pair as the second argument, the hardened caps by default.
 
 A borrowed window (§ Borrowed windows) is armed with the same fold. A program's checks keep it alive while it is checking, so for it the idle cap matters only when the program stops checking; the absolute cap is what ends it — 7 days, or 24 hours for a member with a hardened add-on.
 
+A phone's own window (§ A phone that opens the vault) takes the same fold with an absolute cap of at most 24 hours, and no longer than the app's sign-in lasts.
+
 Fail-closed covers what could not be read too: `capsForUser()` folds the
 hardened caps in whenever a plugin lists a provider that was not read or cannot
 be called, an active plugin's manifest does not parse, the declared hooks cannot
@@ -1899,7 +1949,8 @@ transitions and are not logged — burying the two facts that matter under
 thousands that do not is how an audit log stops being read.
 
 Each opened row records `via`: `passkey`, `passphrase`, `recovery`, `setup`,
-`rotate`, `reenroll`, or `unknown`. It also records the caps this window
+`rotate`, `reenroll`, `app_borrow` (a program's borrowed window), `app` (a phone
+with its own key), or `unknown`. It also records the caps this window
 resolved to and the configured `vault_unlock_idle_minutes`, because between
 them those decide how late a legitimate read can arrive, and `holder`: where
 the key is held, `daemon` or `pool`, with `fallback=pool_rung` on a pool
@@ -1921,8 +1972,10 @@ Each closed row records `reason` and `open_seconds`:
 | `heartbeat_stale` | the browser stopped answering |
 | `idle_expired` | the key aged out of the store after `vault_unlock_idle_minutes` |
 | `explicit_lock` | someone pressed Lock now |
+| `unlock_failed` | a phone app's unlock was undone after its window was made, so the window went too |
 | `logout` / `ip_change` | the session ended, or moved network |
 | `credential_event` | password change or reset, recovery-code use, 2FA change |
+| `app_credential_revoked` | the program's or the phone's sign-in was revoked, or the phone no longer opens the vault |
 | `daemon_restart` | the unseal daemon restarted, and the window went with it |
 | `sentinel_drop` | root's hold ended every window in the unseal daemon |
 | `replaced` | a later unlock or ceremony in the same session took the window's place |
@@ -2002,6 +2055,10 @@ ending and the next starting, because a long backlog of work nobody is looking
 at should not keep a one-CPU box busy for an hour. A drain the server refuses (a
 429, or any failure) backs off for a minute before the next attempt, and nothing
 cuts that short.
+
+A signed-in phone app whose own window is open (§ A phone that opens the vault)
+may ask for one foreground slice at a time, which parses mail that arrived
+sealed. Anything else of this action is refused to it.
 
 A page whose own content is waiting on a consumer starts a foreground run with
 `JoineryVaultPresence.drainNow()`, past the quiet period and the chain gap. Each

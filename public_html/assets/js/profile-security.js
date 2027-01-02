@@ -10,6 +10,7 @@
  *
  * Loaded deferred, after passkeys.js, vault-crypto.js and recovery-readiness.js.
  *
+ * @version 1.16 - what a person removes or changes names the phones that no longer open their Private content
  * @version 1.15 - removing a passkey offers to sign out everywhere else with it
  * @version 1.14 - new recovery codes are shown in the dialog that closes only once they are saved, and shown too when the answer
  *   to storing them was lost; a passkey that gave no vault key once can be tried again
@@ -37,6 +38,22 @@
 (function () {
 'use strict';
 var CFG = (window.joineryPageData && joineryPageData('profile-security-config')) || {};
+
+// ── Used by the passkey panel and the vault's ─────────────────────────────
+// The phones that a passkey or a passphrase had let open Private content
+// stop with it (includes/AppUnlock.php). The sentence that names them, or ''.
+function phonesRemoved(data) {
+    var names = (data && data.phones_removed) || [];
+    if (!names.length) return '';
+    return (names.length === 1 ? 'This phone can no longer open your Private content: ' : 'These phones can no longer open your Private content: ')
+        + names.join(', ') + '. Set ' + (names.length === 1 ? 'it' : 'them') + ' up again in the app.';
+}
+async function sayPhonesRemoved(data, before) {
+    var said = [before, phonesRemoved(data)].filter(Boolean).join(' ');
+    if (said) await JoineryModal.alertAsync(said);
+    // The lists of apps and linked computers are drawn by the server.
+    if (phonesRemoved(data)) window.location.reload();
+}
 
 // ── Two-step: the menu's Regenerate and Turn off ──────────────────────────
 document.addEventListener('DOMContentLoaded', function () {
@@ -443,7 +460,10 @@ document.addEventListener('DOMContentLoaded', function () {
                 sign_out_elsewhere: choice === 'everywhere',
             }));
             await passkeyRemoved();
-            if (choice !== 'everywhere' || !answer || !answer.data) return;
+            if (choice !== 'everywhere' || !answer || !answer.data) {
+                await sayPhonesRemoved(answer && answer.data);
+                return;
+            }
             await JoineryModal.alertAsync(answer.data.signed_out_elsewhere
                 ? (CFG.in_app ? 'The passkey is removed, and everything is signed out, this app too. Sign in again to go on.'
                     : 'The passkey is removed, and everything else is signed out.')
@@ -585,9 +605,10 @@ document.addEventListener('DOMContentLoaded', function () {
         if (!await JoineryModal.confirmAsync('Deactivate "' + (passkey.pkc_label || 'this passkey') + '" for your vault? It will still sign you in, but can no longer unlock your sealed content.', { confirmLabel: 'Deactivate' })) return;
         try {
             // Sensitive: the server demands a recent step-up.
-            await withSecondFactor('vault_passkey_deactivate',
+            var answer = await withSecondFactor('vault_passkey_deactivate',
                 JSON.stringify({ credential_id: passkey.pkc_passkey_credential_id }));
             await passkeyRemoved();
+            await sayPhonesRemoved(answer && answer.data);
         } catch (e) {
             JoineryModal.alert(e.message || 'Could not deactivate this passkey for your vault.');
         }
@@ -873,7 +894,7 @@ document.addEventListener('DOMContentLoaded', function () {
         document.dispatchEvent(new CustomEvent('joinery:vault-changed'));
     }
 
-    var unlockerNames = { passkey: 'Passkey', recovery: 'Recovery code', passphrase: 'Passphrase' };
+    var unlockerNames = { passkey: 'Passkey', recovery: 'Recovery code', passphrase: 'Passphrase', app: 'Phone app' };
     var hasPassphrase = false;
     var lastStatus = null;
 
@@ -1114,10 +1135,10 @@ document.addEventListener('DOMContentLoaded', function () {
             if (!got) return;
             var st = (await apiFetch('vault_status', { method: 'POST', body: '{}' })).data;
             var halves = await VaultKeyring.passphraseEnrolment(st.root, got.root, passphrase);
-            await apiFetch('vault_passphrase_enroll', { method: 'POST', body: JSON.stringify({
+            var changed = await apiFetch('vault_passphrase_enroll', { method: 'POST', body: JSON.stringify({
                 unlocker: got.unlocker, passphrase_kek: halves.passphrase_kek, root_passphrase: halves.root_passphrase }) });
             await refresh();
-            JoineryModal.alert('Passphrase changed.');
+            await sayPhonesRemoved(changed.data, 'Passphrase changed.');
         } catch (e) {
             JoineryModal.alert(e.message || 'Could not change your passphrase.');
         }
@@ -1126,8 +1147,9 @@ document.addEventListener('DOMContentLoaded', function () {
     document.getElementById('vault-passphrase-remove-btn').addEventListener('click', async function () {
         if (!await JoineryModal.confirmAsync('Remove your passphrase?', { confirmLabel: 'Remove' })) return;
         try {
-            await apiFetch('vault_passphrase_remove', { method: 'POST', body: '{}' });
+            var removed = await apiFetch('vault_passphrase_remove', { method: 'POST', body: '{}' });
             await refresh();
+            await sayPhonesRemoved(removed.data);
         } catch (e) {
             JoineryModal.alert(e.message || 'Could not remove your passphrase.');
         }
@@ -1168,6 +1190,11 @@ document.addEventListener('DOMContentLoaded', function () {
                 said.push('These passkeys need to be re-added to your vault: ' + done.dropped_passkeys.map(function (p) { return p.label || 'Passkey'; }).join(', ') + '.');
             } else if (stored.answer_lost) {
                 said.push('Passkeys other than the one you used need to be re-added to your vault.');
+            }
+            if (phonesRemoved(done)) {
+                said.push(phonesRemoved(done));
+                // A new key ends every phone. No reload here: the codes are shown next.
+                document.querySelectorAll('[data-opens-private]').forEach(function (line) { line.remove(); });
             }
             if (done.completed_pending) {
                 // This finished a rotation that had stopped: the codes made

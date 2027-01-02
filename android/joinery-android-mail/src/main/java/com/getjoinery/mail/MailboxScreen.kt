@@ -26,6 +26,7 @@ import androidx.compose.material.icons.outlined.Drafts
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.FilterList
 import androidx.compose.material.icons.outlined.Folder
+import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.MarkEmailUnread
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.StarBorder
@@ -202,6 +203,7 @@ fun MailboxScreen(client: ApiClient, userId: Int = 0) {
                     FortressBanner(fortress) { scope.launch { store.reopen() } }
                     com.getjoinery.mail.fortress.FortressProgress(work, search)
                 }
+                if (store.privateLocked) PrivateLockedBanner(client.config.baseUrl)
             },
             extraMenu = { close ->
                 com.getjoinery.mail.fortress.FortressMenuItems(store, fortress, search, close)
@@ -582,10 +584,10 @@ private fun ThreadRow(
         horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalAlignment = Alignment.Top,
     ) {
-        SenderAvatar(seed = thread.sender, size = 40.dp, showUnreadDot = unread)
+        SenderAvatar(seed = thread.sender, size = 40.dp, showUnreadDot = unread, locked = thread.locked)
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                val name = MailDisplay.senderName(thread.sender)
+                val name = if (thread.locked) PrivateLocked.ROW else MailDisplay.senderName(thread.sender)
                 Text(
                     if (thread.messageCount > 1) "$name ${thread.messageCount}" else name,
                     style = MaterialTheme.typography.bodyMedium,
@@ -608,13 +610,13 @@ private fun ThreadRow(
             Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
                     Text(
-                        thread.subject.ifEmpty { "(no subject)" },
+                        if (thread.locked) PrivateLocked.ROW_NOTE else thread.subject.ifEmpty { "(no subject)" },
                         style = MaterialTheme.typography.bodyMedium,
                         fontWeight = if (unread) FontWeight.SemiBold else FontWeight.Normal,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    Text(
+                    if (!thread.locked) Text(
                         // The owner's own model's summary, when one was written.
                         thread.aiSummary.ifEmpty { thread.snippet },
                         style = MaterialTheme.typography.bodyMedium,
@@ -648,6 +650,7 @@ internal fun SenderAvatar(
     size: androidx.compose.ui.unit.Dp,
     showUnreadDot: Boolean = false,
     initialOverride: String? = null,
+    locked: Boolean = false,
 ) {
     val palette = listOf(
         Color(0xFFDB3335), Color(0xFFF57D00), Color(0xFFFABD05), Color(0xFF33A854),
@@ -657,10 +660,11 @@ internal fun SenderAvatar(
     val initial = initialOverride ?: MailDisplay.senderName(seed).take(1).uppercase()
     Box {
         Box(
-            Modifier.size(size).background(palette[index], CircleShape),
+            Modifier.size(size).background(if (locked) MaterialTheme.colorScheme.outline else palette[index], CircleShape),
             contentAlignment = Alignment.Center,
         ) {
-            Text(initial, color = Color.White, style = MaterialTheme.typography.titleMedium)
+            if (locked) Icon(Icons.Outlined.Lock, contentDescription = null, tint = Color.White, modifier = Modifier.size(size / 2))
+            else Text(initial, color = Color.White, style = MaterialTheme.typography.titleMedium)
         }
         if (showUnreadDot) {
             Box(

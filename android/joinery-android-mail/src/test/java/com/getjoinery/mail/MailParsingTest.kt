@@ -56,6 +56,35 @@ class MailParsingTest {
         assertTrue(probe.snippet.contains("NativeMailProbe2Body"))
     }
 
+    /** Private mail arrives locked: each row says so itself, and the page too. */
+    @Test
+    fun lockedPrivateMailIsToldApart() {
+        val page = ThreadPage.from(JsonValue.parse("""
+            {"locked": true, "threads": [
+              {"thread_key": "a", "subject": "Sealed message", "sender": "Sealed message", "locked": true},
+              {"thread_key": "b", "subject": "Lunch", "sender": "Ana <ana@example.com>", "locked": false}]}
+        """))!!
+        assertTrue(page.locked)
+        assertEquals(listOf(true, false), page.threads.map { it.locked })
+        // A search over a locked mailbox is not an empty result.
+        assertTrue(ThreadPage.from(JsonValue.parse("""{"search_locked": true, "threads": []}"""))!!.locked)
+        val open = ThreadPage.from(fixtureData("thread_list"))!!
+        assertFalse(open.locked)
+        assertFalse(open.threads.any { it.locked })
+
+        val thread = MailThread.from(JsonValue.parse("""
+            {"locked": true, "messages": [
+              {"id": 1, "body_plain": "Sealed message", "locked": true}, {"id": 2, "body_plain": "Hello", "locked": false}]}
+        """))!!
+        assertTrue(thread.locked)
+        assertEquals("a locked message has nothing to quote", listOf(false, true), thread.messages.map { it.canRespond })
+    }
+
+    @Test
+    fun theLockedBannerOpensTheSitesOwnMailPage() {
+        assertEquals("https://mail.example.org/profile/mailbox/mailbox", PrivateLocked.page("https://mail.example.org/"))
+    }
+
     @Test
     fun threadFixtureParsesSignedTransport() {
         val thread = MailThread.from(fixtureData("thread"))!!

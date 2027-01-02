@@ -8,6 +8,7 @@
  * factory defaults (Standard, everything off). Edited on
  * /profile/calendar_settings; consumed by CalendarEmailEngine and CalendarLevel.
  *
+ * @version 1.4 - cpr_protection_level is closed to API writes: a site admin's key could open a member's Private calendar
  * @version 1.3 - cpr_hidden_sources: the calendar sources whose checkbox is clear
  * @version 1.2 - a filter that carries a value binds it (SqlCondition); no value is joined into a condition
  * @version 1.1 - cpr_protection_level: the member's calendar is Standard or Private
@@ -27,6 +28,9 @@ class CalendarPreference extends SystemBase {
 	// under the deny-by-default owner-or-staff row scope.
 	public static $api_readable = true;
 	public static $api_writable = true;
+	// Lowering it opens every entry for good, so it changes only through
+	// CalendarLevel, never by writing the column.
+	public static $api_unwritable_fields = array('cpr_protection_level');
 
 	protected static $foreign_key_actions = [
 		'cpr_usr_user_id' => ['action' => 'permanent_delete'],

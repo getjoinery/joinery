@@ -75,11 +75,13 @@ internal fun MessageCard(
                 seed = if (message.isOutbound) message.recipient else message.sender,
                 size = 36.dp,
                 initialOverride = if (message.isOutbound) "M" else null,
+                locked = message.locked,
             )
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
-                        if (message.isOutbound) "Me" else MailDisplay.senderName(message.sender),
+                        if (message.locked) PrivateLocked.ROW
+                        else if (message.isOutbound) "Me" else MailDisplay.senderName(message.sender),
                         style = MaterialTheme.typography.bodyMedium,
                         fontWeight = if (message.isRead) FontWeight.Normal else FontWeight.SemiBold,
                         maxLines = 1,
@@ -93,7 +95,7 @@ internal fun MessageCard(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
-                if (isExpanded) {
+                if (isExpanded && !message.locked) {
                     // The address under the name: a name is only text the sender chose.
                     if (!message.isOutbound) {
                         Text(
@@ -123,7 +125,14 @@ internal fun MessageCard(
         if (isExpanded) {
             Column(Modifier.padding(start = 16.dp, end = 16.dp, bottom = 12.dp)) {
                 DangerBanner(message)
-                if (message.fortressNote != null) {
+                if (message.locked) {
+                    Text(
+                        PrivateLocked.MESSAGE,
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.testTag("mail_private_locked_message"),
+                    )
+                } else if (message.fortressNote != null) {
                     Text(
                         message.fortressNote,
                         style = MaterialTheme.typography.bodyLarge,
@@ -139,7 +148,7 @@ internal fun MessageCard(
                             modifier = Modifier.testTag("mail_message_body_plain"))
                     }
                 }
-                if (message.attachments.isNotEmpty()) {
+                if (message.attachments.isNotEmpty() && !message.locked) {
                     AttachmentChips(message.attachments, opener)
                 }
             }
@@ -149,6 +158,7 @@ internal fun MessageCard(
 }
 
 private fun previewLine(message: MailMessage): String {
+    if (message.locked) return PrivateLocked.ROW_NOTE
     message.fortressNote?.let { return it }
     val plain = message.bodyPlain.trim()
     if (plain.isNotEmpty()) return plain.replace("\n", " ")

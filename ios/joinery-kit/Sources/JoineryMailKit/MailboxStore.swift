@@ -17,6 +17,8 @@ public final class MailboxStore: ObservableObject {
     @Published public private(set) var home: MailboxHome?
     @Published public private(set) var threads: [ThreadSummary] = []
     @Published public private(set) var hasMore = false
+    /// Private mail in the list, or the search over it, is locked at the site.
+    @Published public private(set) var privateLocked = false
     @Published public private(set) var isLoadingMore = false
 
     @Published public var searchText = ""
@@ -157,6 +159,7 @@ public final class MailboxStore: ObservableObject {
         }
         page = pageData.page
         hasMore = pageData.hasMore
+        privateLocked = pageData.locked || (!reset && privateLocked)
     }
 
     // MARK: Slice changes

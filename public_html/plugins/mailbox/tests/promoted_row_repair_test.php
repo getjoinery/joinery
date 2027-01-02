@@ -224,6 +224,7 @@ check(($messages[0]['subject'] ?? '') === MailboxService::SEALED_PLACEHOLDER,
 	'the damaged column renders a placeholder');
 check(!$svc->contentLocked(),
 	'…but does NOT raise the banner — no unlock fixes a damaged column');
+check(($messages[0]['locked'] ?? null) === false, '…nor does the message call itself locked');
 
 // Locked row: subject properly sealed; with no window (CLI), that is a real
 // locked read and the banner must come up.
@@ -238,6 +239,19 @@ $messages = $svc->getThread((int)$alias->key, 'tk-locked-' . $suffix);
 check(($messages[0]['subject'] ?? '') === MailboxService::SEALED_PLACEHOLDER,
 	'the locked column renders a placeholder');
 check($svc->contentLocked(), 'a genuinely locked window still raises the banner');
+check(($messages[0]['locked'] ?? null) === true, 'the locked message says so itself');
+
+// Each row of the list and each message of a thread answers for itself: a
+// client that cannot unlock draws the locked ones, and only those, as locked.
+$make_inbound('<clear-' . $suffix . '@x.example>', 'tk-clear-' . $suffix, false);
+$rows = array();
+foreach ($svc->listThreads((int)$alias->key, array('inbox' => true))['threads'] as $t) {
+	$rows[$t['thread_key']] = $t['locked'] ?? null;
+}
+check(($rows['tk-locked-' . $suffix] ?? null) === true, 'the locked row of the list says so');
+check(($rows['tk-damaged-' . $suffix] ?? null) === false, 'the damaged row does not', json_encode($rows));
+check(($rows['tk-clear-' . $suffix] ?? null) === false, 'nor does a readable row beside them');
+check($svc->contentLocked(), 'and the list as a whole still says locked, whichever row came last');
 
 // ---- The drain pays the debt ----------------------------------------------
 section('Drain seals the recipient under the existing DEK');

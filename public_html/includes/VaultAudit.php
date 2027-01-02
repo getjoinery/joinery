@@ -24,6 +24,7 @@
  * is enough to tie an open to its close and useless to anyone reading the log.
  * No secret key, no wrapping, and no sealed content passes through here.
  *
+ * @version 1.9 - VIA_APP: a phone app unlocked with its own key (AppUnlock); REASON_UNLOCK_FAILED
  * @version 1.8 - anchorFailed(): a Fortress fact's row failed its anchor check (fortress_new_material_anchors)
  * @version 1.7 - custodyDeclined(): the person refused a hand-over of stored keys their browser was asked for
  * @version 1.6 - REASON_REPLACED: a window a later arm of the same slot took the place of is closed in the log
@@ -60,6 +61,9 @@ class VaultAudit {
 	// An app credential's borrowed window, armed by the person's website unlock
 	// (VaultUnlock::armBorrowers()). The session field names the credential.
 	const VIA_APP_BORROW = 'app_borrow';
+	// A phone app's own unlock, with the key it keeps behind Face ID or a
+	// fingerprint (AppUnlock). The session field names the app's sign-in.
+	const VIA_APP = 'app';
 
 	// Where an opened window's key is held (unseal_daemon.md): in the unseal
 	// daemon, or in the PHP pool. A pool window the daemon's five-minute
@@ -81,6 +85,7 @@ class VaultAudit {
 	const REASON_APP_REVOKED      = 'app_credential_revoked'; // the app credential borrowing the window was revoked
 	const REASON_DAEMON_RESTART   = 'daemon_restart';    // the unseal daemon restarted (or never answered for it) and the window went with it
 	const REASON_SENTINEL_DROP    = 'sentinel_drop';     // root's drop and hold ended every window in the unseal daemon
+	const REASON_UNLOCK_FAILED    = 'unlock_failed';     // a phone app's unlock was undone after its window was made (AppUnlock)
 	const REASON_REPLACED         = 'replaced';          // a new unlock or ceremony in the same session took the window's place
 
 	/**

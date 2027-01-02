@@ -227,6 +227,10 @@ struct MailboxScreenBody: View {
     private var threadList: some View {
         List {
             fortressBanner
+            if store.privateLocked {
+                PrivateLockedBanner(site: store.api.client.config.baseURL)
+                    .listRowSeparator(.hidden)
+            }
             if store.threads.isEmpty {
                 emptyState
             }
@@ -426,15 +430,16 @@ struct ThreadRowView: View {
                     VStack(alignment: .leading, spacing: 1) {
                         // An end-to-end row this phone cannot open says so (B1),
                         // never "(no subject)".
-                        Text(thread.placeholder != nil ? "End-to-end encrypted"
-                             : (thread.subject.isEmpty ? "(no subject)" : thread.subject))
+                        Text(subjectLine)
                             .font(.subheadline.weight(thread.hasUnread ? .semibold : .regular))
                             .foregroundStyle(.primary)
                             .lineLimit(1)
-                        Text(thread.aiSummary.isEmpty ? thread.snippet : thread.aiSummary)
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
+                        if !thread.locked {
+                            Text(thread.aiSummary.isEmpty ? thread.snippet : thread.aiSummary)
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
                     }
                     Spacer(minLength: 4)
                     Button(action: onStarTap) {
@@ -448,8 +453,14 @@ struct ThreadRowView: View {
         }
     }
 
+    private var subjectLine: String {
+        if thread.locked { return PrivateLocked.rowNote }
+        if thread.placeholder != nil { return "End-to-end encrypted" }
+        return thread.subject.isEmpty ? "(no subject)" : thread.subject
+    }
+
     private var senderLine: String {
-        let name = MailDisplay.senderName(thread.sender)
+        let name = thread.locked ? PrivateLocked.row : MailDisplay.senderName(thread.sender)
         return thread.messageCount > 1 ? "\(name) \(thread.messageCount)" : name
     }
 
@@ -458,11 +469,16 @@ struct ThreadRowView: View {
         let initial = MailDisplay.senderName(thread.sender).prefix(1).uppercased()
         return ZStack {
             Circle()
-                .fill(Self.palette[index])
+                .fill(thread.locked ? Color.secondary : Self.palette[index])
                 .frame(width: 40, height: 40)
-            Text(initial)
-                .font(.headline)
-                .foregroundStyle(.white)
+            if thread.locked {
+                Image(systemName: "lock.fill")
+                    .foregroundStyle(.white)
+            } else {
+                Text(initial)
+                    .font(.headline)
+                    .foregroundStyle(.white)
+            }
         }
         .overlay(alignment: .topTrailing) {
             if thread.hasUnread {

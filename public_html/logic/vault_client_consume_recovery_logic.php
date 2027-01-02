@@ -52,6 +52,7 @@ function vault_client_consume_recovery_logic(array $input): LogicResult {
 			// it reopens on its own, and linked devices re-confirm.
 			UserEncryptionVault::stampRecovery($user_id);
 			VaultClientCustody::forgetDevices($user_id);
+			AppUnlock::forget($user_id);
 
 			// Notify the account. The server cannot verify code knowledge (that
 			// would break zero-knowledge), so this action is callable by any

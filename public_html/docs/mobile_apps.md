@@ -162,6 +162,7 @@ An app session's pages are never interrupted by the setup wizard
 | `app_bridge_key_check_seconds` | `60` | How often a bridged session re-verifies its originating key |
 | `api_min_client_versions` | `{}` | Per-app minimum client versions (HTTP 426 gate, `docs/api.md` § Client Versioning) |
 | `api_session_key_lifetime_days` | `365` | Session key expiry |
+| `app_return_schemes` | `com.getjoinery.member` | The apps `/unlock_app` may go back to, by their own address scheme, separated by commas ([API § A phone that opens Private content](api.md#a-phone-that-opens-private-content)) |
 
 ## JoineryKit (iOS client core)
 
@@ -441,7 +442,7 @@ Accessibility ids (`cal_*`) are the stable UI-test API: `cal_loading`,
 level) a native item read with the vault window closed arrives with
 `locked: true`, its times, the placeholder title and no `url`, `location` or
 `link`; `calendar_entry` for such an entry answers `locked: true` with the
-times and empty content. The flag is the contract. The apps hold no vault key,
+times and empty content. The flag is the contract. The apps open no unlock window,
 so both modules draw such a row with a padlock and open the entry's web page
 (`/profile/calendar/entry/{id}`, with `/occurrence/{date}` for one date of a
 series) in the authenticated webview, where the member unlocks it. An entry
@@ -922,6 +923,21 @@ Sign-out wipes every secret the account stored on the phone, the mail secret and
 the key of the person's own AI model, whether or not a mailbox was opened since
 the app started. It keeps the device key, so re-enrollment approves the same one.
 
+**Private mail in the phone apps.** Private mail is opened by the site, inside
+an unlock window. The site lets a phone open one of its own ([Sealed Vault § A
+phone that opens the vault](sealed_vault.md#a-phone-that-opens-the-vault));
+neither app asks for it, so its
+rows and messages always arrive `locked: true` with the placeholder in every
+content field. Waiting opens nothing, and both apps say that (`PrivateLocked`,
+ids `mail_private_locked`, `mail_private_open`): the list and an opened
+conversation have a banner with **Open in Browser**, which opens
+`/profile/mailbox/mailbox` outside the app, where a passkey works. A locked row
+reads "Private message, Locked" with a padlock, its time, star and unread mark
+as usual; a locked message offers no Reply and no attachments. The banner also
+stands for a search in a locked mailbox (`search_locked`). Opening a
+conversation marks it read only when every unread message in it was shown, so a
+locked message stays unread.
+
 **Reading.** List rows and messages arrive with empty clear fields and a
 `sealed` shape; the app opens the row key (`v2.edgeseal.mail.`) with the mail
 secret and each field (`v1.edge.`, AD `mail:{id}:{field}`) with the row key,
@@ -1369,6 +1385,8 @@ Stable `testTag` values: `billing_list`, `billing_current_tier`,
    fingerprints of its signing certificates (Play app signing, upload, and
    the debug key on a test site) to `passkey_android_apps` on every site the
    app signs in to ([Passkeys § App sign-in](passkeys.md#app-sign-in)).
+7. Add the app's bundle id or package, which is also its address scheme, to
+   `app_return_schemes`, so the site may set its phone up to open Private content.
 
 ## Sending the iPhone app to TestFlight
 

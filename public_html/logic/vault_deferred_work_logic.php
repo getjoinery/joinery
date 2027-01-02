@@ -19,6 +19,7 @@
  * `long_more` for the long lane. Nothing a page waits on is in the long lane,
  * so a foreground long drain is refused.
  *
+ * @version 1.3 - a phone app may ask for foreground work
  * @version 1.2 - the lane input; long_more in the answer
  * @version 1.1 - the foreground input; foreground_more and ms in the answer
  * @version 1.0
@@ -46,6 +47,13 @@ function vault_deferred_work_logic(array $input): LogicResult {
 		return LogicResult::error('A long drain cannot be foreground.');
 	}
 
+	// An app asks for the one kind of work a person looking at a list waits for:
+	// mail that arrived sealed. The rest (the AI's reading, a level being
+	// lowered) runs for the website alone.
+	if (!$foreground && !ApiAuth::isBrowserSessionPrincipal()) {
+		return LogicResult::error('An app can only ask for the work it waits on (foreground).');
+	}
+
 	// A caller cannot ask for a bigger slice than the site allows — the budget
 	// is a server policy, not a client hint. Foreground can only shrink it.
 	$result = VaultDeferredWork::drain($user_id, UserEncryptionVault::SCOPE_USER, null, $foreground, $lane);
@@ -63,10 +71,9 @@ function vault_deferred_work_logic(array $input): LogicResult {
 function vault_deferred_work_logic_descriptor() {
 	return [
 		'requires_session' => true,
-		// The unlock window is keyed to the browser session, so an API key can
-		// never carry one — state the boundary rather than let it fail
-		// incidentally. Same contract every vault endpoint declares.
-		'auth' => ['min_user_permission' => 0, 'requires_browser_session' => true],
+		// A browser's window, or the one of the app on a phone that opens
+		// Private content (AppUnlock), which may ask for foreground work alone.
+		'auth' => ['min_user_permission' => 0, 'requires_person_credential' => true],
 		'description' => 'Run one slice of deferred work that requires the caller\'s vault to be unlocked',
 		'input' => [
 			'foreground' => ['type' => 'bool', 'required' => false, 'label' => 'A page is waiting on this work'],

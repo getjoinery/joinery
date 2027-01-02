@@ -7,7 +7,10 @@
  * Best effort: a mail that fails is logged and never undoes the change. An
  * account with no email address gets none.
  *
- * @version 1.0
+ * Always plain text: the sentence may carry a name somebody typed, and a <...>
+ * in one would make the whole mail a page and hide the words after it.
+ *
+ * @version 1.1 - plain text whatever a name holds
  */
 class SecurityAlert {
 
@@ -18,7 +21,7 @@ class SecurityAlert {
 			if ($to === '') {
 				return;
 			}
-			EmailSender::quickSend(
+			EmailSender::sendText(
 				$to,
 				trim((string)Globalvars::get_instance()->get_setting('site_name') . ' security alert'),
 				$what_happened . ' If this was you, no action is needed. If this was NOT you, change your password '

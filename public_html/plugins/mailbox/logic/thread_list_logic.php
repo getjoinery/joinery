@@ -25,6 +25,7 @@
  * With `device_only` (every mailbox in view is Fortress) there is no `q`: the
  * ids are the whole search, and the term never reaches the server.
  *
+ * @version 1.8.1 - described: `locked` on the response and on each thread
  * @version 1.8.0 - a page counts against the person's read budget; a paused budget answers the refusal (MailReadBudget)
  * @version 1.7.0 - a list with Fortress threads counts as a content read (VaultUnlock::noteClientContentRead)
  * @version 1.6.1 - comment: Trash rows carry no purge_time
@@ -122,7 +123,9 @@ function thread_list_logic_descriptor() {
 		'description' => 'List mail threads for a mailbox view (inbox/all/sent/spam/trash, search, labels), paged. '
 			. 'A thread whose newest message is end-to-end (Fortress) has empty subject/sender/snippet and a '
 			. '`sealed` object (key, sealed_scope, sealed_dek, sealed_ad_prefix, iem_* ciphertext) for the owner\'s '
-			. 'browser to open; `fortress: true` on the response says some thread needs the mail key.',
+			. 'browser to open; `fortress: true` on the response says some thread needs the mail key. `locked` true '
+			. 'on a thread: its newest message is sealed and the caller has no open unlock window, so its content '
+			. 'fields hold a placeholder; on the response: some thread is.',
 		'input' => [
 			'alias_id' => ['type' => 'string', 'required' => false, 'label' => 'Mailbox alias ID, unmatched, or unmatched:{domain_id}'],
 			'q' => ['type' => 'string', 'required' => false, 'label' => 'Search text'],

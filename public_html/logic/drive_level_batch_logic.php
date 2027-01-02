@@ -12,6 +12,7 @@
  * Raising needs only the owner's public key, so it runs from any of the owner's
  * sessions, locked or not. Lowering decrypts and therefore needs the window.
  *
+ * @version 1.2 - for the website alone: an app that reads lowers nothing
  * @version 1.1 - runs without the request's time limit: a file is converted with every old version it keeps (B671)
  */
 
@@ -65,7 +66,9 @@ function drive_level_batch_logic(array $input): LogicResult {
 
 function drive_level_batch_logic_descriptor(): array {
 	return array(
-		'auth' => array('min_user_permission' => 0),
+		// A level is changed on the site's own pages: an app that reads Private
+		// content never leaves it readable for good.
+		'auth' => array('min_user_permission' => 0, 'requires_browser_session' => true),
 		'description'      => 'Convert one bounded batch of a Drive folder tree\'s files to the folder\'s current protection level (owner only). Call repeatedly until `remaining` is 0. A pass that converts nothing while files remain means those files cannot be converted — stop and report rather than looping.',
 		'requires_session' => true,
 		'requires_setting' => 'drive_active',

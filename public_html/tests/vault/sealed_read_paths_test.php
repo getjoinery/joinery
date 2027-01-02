@@ -55,6 +55,7 @@
  *
  * Run: php tests/run.php safe --filter=sealed_read_paths
  *
+ * @version 1.5 - AppUnlock: the key a passkey proved, kept between two steps of setting up a phone
  * @version 1.4 - VaultSealedForBrowserException is caught only by the API export
  * @version 1.3 - the browser-format opens (openEdge, aeadDecryptGcm) join both pins
  * @version 1.3 - the v2 openers (openV2, openV2WithKey) join the decrypt pin; the backup envelope and
@@ -76,6 +77,7 @@ $allowed = array(
 	'includes/SealedBox.php',
 	'includes/VaultCrypto.php',
 	'plugins/mailbox/includes/RelaySpoolConsumer.php',
+	'includes/AppUnlock.php',                             // a phone being set up: the approver's key for one minute, under a code only the app gets; no content
 	'includes/BackupEnvelope.php',                        // a backup's data key, with the site or recovery key: no vault key
 	'plugins/server_manager/includes/SiteCopyLiveRun.php', // the live test's own throwaway recovery key
 );

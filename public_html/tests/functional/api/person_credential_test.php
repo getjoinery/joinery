@@ -70,6 +70,10 @@ $expected = array(
 	'mailbox/relay_seal_target', 'mailbox/rule_backlog', 'mailbox/rule_outcomes',
 	'mailbox/search_entries',
 	'device_key_enroll',
+	// A phone that opens Private content with a key of its own (AppUnlock), and
+	// the mail that waits for its window to be opened for the first time.
+	'app_unlock_start', 'app_unlock_finish', 'app_unlock_status', 'app_unlock_open', 'app_unlock_lock',
+	'vault_deferred_work',
 	// A sandboxed plugin's member page form (docs/sandboxed_plugins.md): a
 	// machine key, a plugin's own among them, must never submit it as its admin.
 	'sandbox_page',

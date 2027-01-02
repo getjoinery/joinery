@@ -7,6 +7,7 @@ require_once(__DIR__ . '/../../includes/PathHelper.php');
 /**
  * admin_user_logic — the user detail page.
  *
+ * @version 1.12 - a removed passkey names the phones that no longer open Private content
  * @version 1.11 - Let this person sign in (let_in), for an account nobody has signed up with
  * @version 1.10 - a lost passkey that encrypted content still needs is kept, and the password can be let past it for a while
  * @version 1.9 - the tier given to the user by hand goes to the page
@@ -176,6 +177,7 @@ function admin_user_logic(array $input): LogicResult {
 				// strand an encrypted vault, and cleans up the dead wrapping
 				// afterwards. The floor is absolute even here.
 				VaultUnlock::registerRevocationHooks();
+				$phones = AppUnlock::phones((int)$user->key);
 				try {
 					$service = new PasskeyService();
 					$service->adminRevoke($credential_id, $user, $acting);
@@ -200,8 +202,12 @@ function admin_user_logic(array $input): LogicResult {
 				// anywhere, and every trusted-device grant with it.
 				VaultUnlock::lockAll($user->key);
 				$user->rotate_second_factor_hmac_key();
-				admin_user_second_factor_alert($user, 'A site administrator removed a passkey from your account.');
-				admin_user_say($session, 'Passkey removed.', TRUE);
+				// The phones this passkey had let open Private content stop with it.
+				$phones = AppUnlock::phonesGone((int)$user->key, $phones);
+				$stopped = $phones ? ' ' . (count($phones) === 1 ? 'This phone' : 'These phones') . ' can no longer open Private content: '
+					. implode(', ', $phones) . '. Set ' . (count($phones) === 1 ? 'it' : 'them') . ' up again in the app.' : '';
+				admin_user_second_factor_alert($user, 'A site administrator removed a passkey from your account.' . $stopped);
+				admin_user_say($session, 'Passkey removed.' . $stopped, TRUE);
 				return LogicResult::redirect($back);
 			}
 			else if($input['action'] == 'admin_disable_totp'){
@@ -538,7 +544,8 @@ function admin_user_second_factor_alert($user, $what_happened) {
 			return;
 		}
 		$settings = Globalvars::get_instance();
-		EmailSender::quickSend(
+		// Plain text: a phone's own name may stand in it.
+		EmailSender::sendText(
 			$to,
 			trim((string)$settings->get_setting('site_name') . ' security alert'),
 			$what_happened . ' If you did not request this, contact us and change your password immediately.'

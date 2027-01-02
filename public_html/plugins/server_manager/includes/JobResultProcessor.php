@@ -5,6 +5,7 @@
  * Called when a job transitions to 'completed'. Extracts meaningful data
  * from raw command output and updates related records.
  *
+ * @version 1.220 - vault_unlocker_counts: phone apps (agent 1.156.20)
  * @version 1.219 - an export keeps where the owner agreed to forward, and a moved-site check since when the host holds
  *                  the container stopped
  * @version 1.218 - no data_root_encrypt or data_root_provider_layer job, and a host report's data_root_provider_layer is
@@ -5095,7 +5096,8 @@ HTML;
 	 * one every unlock method opens), content (any other scope) and
 	 * content_scopes (how many different ones), held_by_server / _client /
 	 * _other, accounts (accounts with any vault, removed ones included). unlock_rows: passkey,
-	 * recovery, passphrase and root as {live, retired} (recovery also
+	 * recovery, passphrase, root and app (a phone app's own key; null from an
+	 * agent before 1.156.20, which counts it under other) as {live, retired} (recovery also
 	 * live_used), other (a type the site does not write) and reserved (rows
 	 * a request left unfinished). passphrase_root_with_content: accounts whose
 	 * root vault a passphrase still opens while they hold a content vault.
@@ -5112,7 +5114,7 @@ HTML;
 			$vaults[$k] = $nat($d['vaults'][$k] ?? null);
 		}
 		$rows = [];
-		foreach (['passkey', 'recovery', 'passphrase', 'root'] as $type) {
+		foreach (['passkey', 'recovery', 'passphrase', 'root', 'app'] as $type) {
 			$in = is_array($d['unlock_rows'][$type] ?? null) ? $d['unlock_rows'][$type] : [];
 			$rows[$type] = ['live' => $nat($in['live'] ?? null), 'retired' => $nat($in['retired'] ?? null)];
 		}

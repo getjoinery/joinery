@@ -241,6 +241,25 @@ public static function GenerateKey($key) {
 	}
 
 	/**
+	 * The signed-in app behind this key id, or null: a key that opens_web_session()
+	 * and that ApiAuth would still accept, of a person whose account still works.
+	 * For code that acts on a key's behalf without the key being presented.
+	 */
+	public static function live_session_key(int $key_id): ?ApiKey {
+		if ($key_id <= 0) {
+			return null;
+		}
+		$key = new ApiKey($key_id, TRUE);
+		if (!$key->key || $key->get('apk_delete_time') || !$key->opens_web_session() || !$key->get('apk_is_active')
+				|| ($key->get('apk_start_time') && $key->get('apk_start_time') > gmdate('Y-m-d H:i:s'))
+				|| ($key->get('apk_expires_time') && $key->get('apk_expires_time') < gmdate('Y-m-d H:i:s'))) {
+			return null;
+		}
+		$user = new User((int)$key->get('apk_usr_user_id'), TRUE);
+		return $user->key && !$user->get('usr_delete_time') && $user->actions_allowed() && !$user->is_machine_account() ? $key : null;
+	}
+
+	/**
 	 * Mint an app password: a credential for ONE declared purpose, for one
 	 * device the person names. Returns the saved key and the password as the
 	 * person sees it, `jm-{public}-{secret}` — the only time the secret exists
@@ -557,11 +576,18 @@ public static function GenerateKey($key) {
 				}
 			}
 		}
+		$new_secret = $this->key && $this->opens_web_session()
+			&& (string)$this->stored('apk_secret_key') !== (string)$this->get('apk_secret_key');
 		$result = parent::save($debug);
 		// A deactivated app credential stops reading at once: the window it
 		// borrowed ends with it, as on revocation.
 		if ($this->key && $this->is_app_credential() && !$this->get('apk_is_active')) {
 			VaultUnlock::lockCredentialWindow((int)$this->get('apk_usr_user_id'), (int)$this->key);
+		}
+		// A phone app that opens Private content by itself stops too, for good:
+		// whoever holds a new secret is not the phone that was set up.
+		if ($this->key && $this->opens_web_session() && ($new_secret || !$this->get('apk_is_active'))) {
+			AppUnlock::forget((int)$this->get('apk_usr_user_id'), (int)$this->key);
 		}
 		return $result;
 	}
@@ -668,11 +694,28 @@ public static function GenerateKey($key) {
 			// rather than at the window's own end.
 			VaultUnlock::lockCredentialWindow((int)$this->get('apk_usr_user_id'), (int)$this->key);
 		}
+		if ($result && $this->key && $this->opens_web_session()) {
+			AppUnlock::forget((int)$this->get('apk_usr_user_id'), (int)$this->key);
+		}
 		if ($result && $this->key) {
 			$device = SyncDevice::for_api_key((int)$this->key);
 			if ($device) {
 				$device->soft_delete();
 			}
+		}
+		return $result;
+	}
+
+	/**
+	 * A key deleted for good takes its phone's way into the vault with it: the
+	 * row goes by the cascade, the window here.
+	 */
+	function permanent_delete($debug = false) {
+		$phone_of = $this->key && $this->opens_web_session() ? (int)$this->get('apk_usr_user_id') : 0;
+		$key_id = (int)$this->key;
+		$result = parent::permanent_delete($debug);
+		if ($result && $phone_of && !$debug) {
+			AppUnlock::forget($phone_of, $key_id);
 		}
 		return $result;
 	}

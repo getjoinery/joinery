@@ -571,6 +571,8 @@ function security_logic(array $input): LogicResult{
 		}
 	}
 	$page_vars['app_sessions'] = $app_sessions;
+	// Which of them open Private content with a key of their own: key id => name.
+	$page_vars['phones'] = AppUnlock::phones((int)$user->key);
 
 	// Recovery-code cards (specs/recovery_readiness.md): the user's own vault
 	// scopes with unlocker counts, warnings, and the dry-run check.

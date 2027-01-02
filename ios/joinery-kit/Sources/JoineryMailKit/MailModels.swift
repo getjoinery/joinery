@@ -96,6 +96,9 @@ public struct ThreadSummary: Identifiable, Equatable, Sendable {
     public let sealed: SealedRow?
     /// What stands in for the content when this phone cannot open it.
     public var placeholder: FortressNote?
+    /// Private mail the site holds locked: sender, subject and snippet are its
+    /// stand-in words, and nothing on this phone opens them.
+    public let locked: Bool
     /// The summary the owner's own model wrote (sealed under the row on Fortress).
     public var aiSummary: String = ""
     /// The newest message's id (in the Drafts view, the draft's id).
@@ -120,6 +123,7 @@ public struct ThreadSummary: Identifiable, Equatable, Sendable {
         isStarred = json["any_starred"]?.boolValue ?? false
         isArchived = json["any_archived"]?.boolValue ?? false
         latestTime = json["latest_time"]?.stringValue ?? ""
+        locked = json["locked"]?.boolValue ?? false
         sealed = SealedRow(json: json["sealed"])
         placeholder = nil
         latestID = json["latest_id"]?.intValue ?? 0
@@ -134,10 +138,14 @@ public struct ThreadPage: Equatable, Sendable {
     public let page: Int
     /// The page carries end-to-end rows (`fortress: true`).
     public let fortress: Bool
+    /// Private mail on the page, or the Private mailbox a search ran in, is
+    /// locked at the site (`locked`, `search_locked`).
+    public let locked: Bool
 
     public init?(data: JSONValue?) {
         guard let data else { return nil }
         fortress = data["fortress"]?.boolValue ?? false
+        locked = data["locked"]?.boolValue == true || data["search_locked"]?.boolValue == true
         threads = (data["threads"]?.arrayValue ?? []).compactMap(ThreadSummary.init(json:))
         hasMore = data["has_more"]?.boolValue ?? false
         page = data["page"]?.intValue ?? 1
@@ -229,6 +237,8 @@ public struct MailMessage: Identifiable, Equatable, Sendable {
     /// row key opens its parts for a download or a forward.
     public let sealed: SealedRow?
     public let fortress: Bool
+    /// Private mail the site holds locked: every content field is its stand-in.
+    public let locked: Bool
     /// What stands in for the content when this phone cannot open it.
     public var placeholder: FortressNote?
     /// The body HTML as the sender wrote it (cid: references intact), for a
@@ -268,6 +278,7 @@ public struct MailMessage: Identifiable, Equatable, Sendable {
         cc = json["cc"]?.stringValue ?? ""
         sealed = SealedRow(json: json["sealed"])
         fortress = json["fortress"]?.boolValue ?? false
+        locked = json["locked"]?.boolValue ?? false
         let score = json["ai_danger_score"]
         aiDangerScore = (score?.isNull ?? true) ? nil : score?.intValue
         receivedAuth = (json["spf_result"]?.stringValue ?? "", json["dkim_result"]?.stringValue ?? "",
@@ -276,7 +287,7 @@ public struct MailMessage: Identifiable, Equatable, Sendable {
     }
 
     /// Reply and forward are offered on an opened message, never on a placeholder.
-    public var canRespond: Bool { placeholder == nil }
+    public var canRespond: Bool { placeholder == nil && !locked }
 }
 
 /// The `mailbox/thread` payload: the in-scope messages plus the thread's
@@ -284,11 +295,14 @@ public struct MailMessage: Identifiable, Equatable, Sendable {
 public struct MailThread: Equatable, Sendable {
     public var messages: [MailMessage]
     public let folderIDs: [Int]
+    /// Some message is Private mail the site holds locked.
+    public let locked: Bool
 
     public init?(data: JSONValue?) {
         guard let data else { return nil }
         messages = (data["messages"]?.arrayValue ?? []).compactMap(MailMessage.init(json:))
         folderIDs = (data["folders"]?.arrayValue ?? []).compactMap(\.intValue)
+        locked = data["locked"]?.boolValue ?? false
     }
 }
 

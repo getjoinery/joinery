@@ -1989,7 +1989,7 @@ There is no second ceremony.
 | Search | SQL | in-window FTS | a sealed word index in each browser |
 | Best for | mailboxes without sensitive data (customer service, clubs, newsletters) | most users | mail that must stay private even from a hacked server |
 | Team features (shared mailboxes) | yes | no | no |
-| Phone apps | yes | yes | yes, once a computer hands the phone the key |
+| Phone apps | yes | the list without sender, subject or text; reading is in the browser | yes, once a computer hands the phone the key |
 | Mail apps (Thunderbird, any IMAP/SMTP program — the `mail_apps` plugin) | yes | yes, while the vault is unlocked on the website | no |
 | Contacts (the mailbox's address book) | plaintext | sealed to the adding member's vault, opened in their window | the same — server custody, not end to end; the card says so (§ Contacts) |
 
@@ -2586,7 +2586,13 @@ normally.
   events, so a lock or unlock from the chip re-seals or reveals content in place.
 - **Native `/api/v1`** — `mailbox/thread_list`, `mailbox/thread`, and `mailbox/mailboxes`
   return metadata plus `locked` (per-mailbox on the switcher, with each mailbox's
-  `security_level` and `protection_addons`); `mailbox/send` returns `locked: true`
+  `security_level` and `protection_addons`). Each conversation of `thread_list` and
+  each message of `thread` also carries its own `locked`, true only where an unlock
+  would open it: a damaged column shows the same placeholder and is not locked. A
+  request on an app's session key reads Private mail only with the secret of the
+  phone's own unlock window (`X-Joinery-Unlock`, `docs/sealed_vault.md` § A phone that
+  opens the vault). Neither phone app sends one, so Private mail is locked there; it says so and opens the site's mail page in the browser
+  (`docs/mobile_apps.md` § Private mail in the phone apps); `mailbox/send` returns `locked: true`
   instead of sending when a compose from a domain with send protection on has no open
   window (`MailboxLockedException`); `mailbox/thread_action`
   (mark/star/delete) is cleartext metadata and keeps working while locked.

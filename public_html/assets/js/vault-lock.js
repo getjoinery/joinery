@@ -44,6 +44,7 @@
  * browser-held vault is open. It follows 'joinery:vault-scope-unlocked' /
  * 'joinery:vault-scope-locked' for those.
  *
+ * @version 3.0 - a locked chip whose vault is still open in a mail program or on a phone shows its menu, with Lock now for them
  * @version 2.9 - Unlock says so before the last recovery code is spent; codes whose answer was lost are marked as
  *   uncertain; a Lock that failed says it failed
  * @version 2.8 - confirmWithPasskey(): one touch confirms a sensitive change and opens the vault for it
@@ -80,6 +81,8 @@
 	var idleMinutes = meta ? parseInt(meta.getAttribute('data-idle-minutes'), 10) || 30 : 30;
 	var serverVault = !meta || meta.getAttribute('data-server-vault') !== '0';
 	var rootVault = !!meta && meta.getAttribute('data-root-vault') === '1';
+	// Locked in this browser, open in a mail program or on a phone.
+	var openElsewhere = !!meta && meta.getAttribute('data-borrowed') === '1';
 	var chip = null;
 	var popover = null;
 	var busy = false;
@@ -202,7 +205,9 @@
 					+ 'Your old codes no longer work. This is the only time these are shown. Download them, or copy them somewhere safe and type the last one below.');
 			}
 			if (res && res.passphrase_removed) {
-				JoineryModal.alert('Your passphrase was removed: your passkey can hold your key, and your recovery codes cover a lost device.');
+				JoineryModal.alert('Your passphrase was removed: your passkey can hold your key, and your recovery codes cover a lost device.'
+					+ (res.phones_removed && res.phones_removed.length
+						? ' These phones were set up with it and have to be set up again in the app: ' + res.phones_removed.join(', ') + '.' : ''));
 			} else if (res && res.regenerate_recommended) {
 				JoineryModal.alert('Unlocked. Fewer than 3 unused recovery codes remain — make a new set on your security page.');
 			}
@@ -402,7 +407,11 @@
 				return;
 			}
 		}
+		openElsewhere = false;
 		setState('locked');
+		// Drawn again even where this browser was locked all along: what was
+		// open elsewhere has ended.
+		render();
 		hidePopover();
 		document.dispatchEvent(new CustomEvent('joinery:vault-locked'));
 	}
@@ -431,7 +440,8 @@
 	// there is a server vault) and every browser-held vault the page named.
 	function allOpen() { return anyOpen() && (!serverVault || serverOpen()) && clientShut().length === 0; }
 	// Something to list in the menu: an open vault to lock, or a named one to open.
-	function hasMenu() { return anyOpen() || clientShut().length > 0; }
+	function hasMenu() { return anyOpen() || clientShut().length > 0 || lockedButOpenElsewhere(); }
+	function lockedButOpenElsewhere() { return serverVault && openElsewhere && !serverOpen(); }
 
 	function render() {
 		if (!chip) { return; }
@@ -443,8 +453,9 @@
 		btn.innerHTML = open ? ICON_OPEN : ICON_LOCKED;
 		btn.setAttribute('aria-label', open
 			? 'Vault unlocked — sealed content is readable. Click for options.'
-			: (partly ? 'Vault partly locked — click to unlock the rest' : 'Vault locked — click to unlock'));
-		btn.title = open ? 'Vault unlocked' : (partly ? 'Vault partly locked' : 'Unlock your vault');
+			: (partly ? 'Vault partly locked — click to unlock the rest'
+				: (lockedButOpenElsewhere() ? 'Vault locked here, open elsewhere — click for options' : 'Vault locked — click to unlock')));
+		btn.title = open ? 'Vault unlocked' : (partly ? 'Vault partly locked' : (lockedButOpenElsewhere() ? 'Vault locked here, open elsewhere' : 'Unlock your vault'));
 		if (!hasMenu()) { hidePopover(); }
 		else if (popover && !popover.hidden) { fillPopover(); }
 	}
@@ -505,26 +516,36 @@
 			? 'Everything sealed is readable while you’re here. It all locks together after a while away, or when you press Lock now.'
 			: 'One unlock opens all of it.';
 		popover.appendChild(body);
-		if (open && serverVault) { fillBorrowed(); }
+		if (serverVault && (open || lockedButOpenElsewhere())) { fillBorrowed(); }
 	}
 
-	// Programs reading through this unlock (a mail app signed in with an app
-	// password borrows it, docs/sealed_vault.md § Borrowed windows): one line
-	// naming each and when it ends. Lock now ends them too.
+	// Programs reading through an unlock (a mail app signed in with an app
+	// password borrows one, docs/sealed_vault.md § Borrowed windows) and phones
+	// with a window of their own: one line naming each and when it ends. Lock now
+	// ends them too, and where this browser is locked the line has its own:
+	// whoever lost the phone must not have to unlock first.
 	function fillBorrowed() {
 		api('vault_status', {}).then(function (status) {
 			var list = (status && status.borrowed) || [];
-			if (!list.length || !popover || popover.hidden) { return; }
+			if (!popover || popover.hidden) { return; }
+			if (!list.length) { openElsewhere = false; return; }
 			var old = popover.querySelector('.jy-vault-lock-pop-borrowed');
 			if (old) { old.remove(); }
-			var line = document.createElement('div');
-			line.className = 'jy-vault-lock-pop-body jy-vault-lock-pop-borrowed';
-			line.textContent = 'Also unlocked for: ' + list.map(function (b) {
+			var named = list.map(function (b) {
 				var until = b.ends_at
 					? ', until ' + new Date(b.ends_at * 1000).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })
 					: '';
 				return b.name + ' (' + b.label + ')' + until;
 			}).join('; ') + '.';
+			var line;
+			if (lockedButOpenElsewhere()) {
+				line = popLine('Still unlocked for: ' + named, '', 'Lock now', lock);
+				line.classList.add('jy-vault-lock-pop-borrowed');
+			} else {
+				line = document.createElement('div');
+				line.className = 'jy-vault-lock-pop-body jy-vault-lock-pop-borrowed';
+				line.textContent = 'Also unlocked for: ' + named;
+			}
 			popover.appendChild(line);
 		}).catch(function () { /* the line is a courtesy; the chip works without it */ });
 	}
@@ -537,9 +558,9 @@
 		btn.type = 'button';
 		btn.className = 'jy-vault-lock-btn';
 		btn.addEventListener('click', function () {
-			// Locked goes straight to the one unlock; open (or partly) shows the
-			// menu with Lock now.
-			if (anyOpen()) { togglePopover(); }
+			// Locked goes straight to the one unlock; open (or partly, or open in
+			// a mail program or on a phone) shows the menu with Lock now.
+			if (anyOpen() || lockedButOpenElsewhere()) { togglePopover(); }
 			else if (serverVault) { unlock(); }
 			else if (hasMenu()) { togglePopover(); }
 		});

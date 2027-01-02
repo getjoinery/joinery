@@ -30,6 +30,7 @@
  * unlock. A code set's wrappings carry its id and each code's index, and a
  * code used here spends its root-vault twin in the same statement.
  *
+ * @version 1.20 - a rotation ends every phone that opens the vault, and names them (AppUnlock)
  * @version 1.19 - enrol(): a new way in is made while the key cannot change; a rotation reads who opens the vault again under
  *   the same hold; a code from before an unfinished rotation confirms nothing; windows on the retired key end with it
  * @version 1.18 - a rotation that lost a race to another one stops before it touches anything; opening with a recovery code
@@ -304,7 +305,7 @@ class VaultCeremonies {
 	 *
 	 * @return array{rotated:bool, completed_pending:bool, key_generation:int,
 	 *   regenerate_recommended:bool, passphrase_reenrolled:bool,
-	 *   dropped_passkeys:array, key_file:array}
+	 *   dropped_passkeys:array, phones_removed:string[], key_file:array}
 	 */
 	public function rotate(User $user, UserEncryptionVault $vault, int $passkey_credential_id, ?string $passkey_label,
 			string $kek, string $passphrase_kek, array $code_set, array $root_unlockers, bool $open_window = true): array {
@@ -426,6 +427,9 @@ class VaultCeremonies {
 			$live_wrappings = [];
 			$still_opens = false;
 			$dropped_passkeys = [];
+			// The new key is not wrapped for a phone, though it could be: people
+			// change their key when something leaked.
+			$phones = AppUnlock::phones((int)$user->key);
 			foreach (new MultiUserEncryptionWrapping(['vault_id' => $vault->key]) as $wrapping) {
 				$live_wrappings[] = $wrapping;
 				$still_opens = $still_opens || (int)$wrapping->key === (int)$authorizing_wrapping->key;
@@ -543,6 +547,7 @@ class VaultCeremonies {
 			'regenerate_recommended' => false,
 			'passphrase_reenrolled'  => $passphrase_reenrolled,
 			'dropped_passkeys'       => $dropped_passkeys,
+			'phones_removed'         => array_values($phones),
 			'key_file'               => self::buildKeyFile((int)$vault->key, $new_key->publicKey(), $salt),
 		];
 	}
@@ -576,6 +581,7 @@ class VaultCeremonies {
 			throw new VaultCeremonyException('Your last key rotation stopped before it finished, and this passkey does not open the new key yet. '
 				. 'Finish it with "' . implode('" or "', $has_current) . '", then add this passkey again. Nothing was changed.');
 		}
+		$phones = AppUnlock::phones((int)$user->key);
 		$dropped_passkeys = [];
 		foreach ($live_wrappings as $wrapping) {
 			if ($wrapping->get('uew_unlocker_type') === UserEncryptionWrapping::TYPE_PASSKEY
@@ -688,6 +694,7 @@ class VaultCeremonies {
 			'regenerate_recommended' => true,
 			'passphrase_reenrolled'  => $passphrase_reenrolled,
 			'dropped_passkeys'       => $dropped_passkeys,
+			'phones_removed'         => array_values($phones),
 			'key_file'               => self::buildKeyFile((int)$vault->key, (string)$vault->get('uev_public_key'), (string)$vault->get('uev_salt')),
 		];
 	}
@@ -986,6 +993,7 @@ class VaultCeremonies {
 		UserEncryptionVault::stampRecovery((int)$user->key);
 		require_once(PathHelper::getIncludePath('includes/VaultClientCustody.php'));
 		VaultClientCustody::forgetDevices((int)$user->key);
+		AppUnlock::forget((int)$user->key);
 		// Opened with something the account holds: a DNS account recovery waiting on it stops.
 		DnsRecovery::noteFactorProved((int)$user->key);
 		if ($open_window) {
@@ -1494,6 +1502,10 @@ class VaultCeremonies {
 		$wrappings->load();
 		$rows = [];
 		foreach ($wrappings as $w) {
+			// A phone's row opens with nothing a person could type beside this file.
+			if ($w->get('uew_unlocker_type') === UserEncryptionWrapping::TYPE_APP) {
+				continue;
+			}
 			$rows[] = [
 				'id'             => (int)$w->key,
 				'unlocker_type'  => $w->get('uew_unlocker_type'),

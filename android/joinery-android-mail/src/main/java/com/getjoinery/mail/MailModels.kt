@@ -120,6 +120,9 @@ data class ThreadSummary(
     val fortressNote: String? = null,
     /** The summary the owner's own model wrote (sealed on a Fortress row). */
     val aiSummary: String = "",
+    /** Private mail the site holds locked: sender, subject and snippet are its
+     *  stand-in words, and nothing on this phone opens them. */
+    val locked: Boolean = false,
 ) {
     val hasUnread: Boolean get() = unreadCount > 0
     val isFortressPlaceholder: Boolean get() = fortressNote != null
@@ -141,6 +144,7 @@ data class ThreadSummary(
                 latestId = json["latest_id"]?.takeUnless { it.isNull }?.intValue,
                 sealed = json["sealed"]?.takeUnless { it.isNull }?.let { SealedRow.from(it) },
                 aiSummary = json["ai_summary"]?.stringValue ?: "",
+                locked = json["locked"]?.boolValue ?: false,
             )
         }
     }
@@ -153,6 +157,9 @@ data class ThreadPage(
     val page: Int,
     /** Some row is end-to-end encrypted. */
     val fortress: Boolean = false,
+    /** Private mail on the page, or the Private mailbox a search ran in, is
+     *  locked at the site (`locked`, `search_locked`). */
+    val locked: Boolean = false,
 ) {
     companion object {
         fun from(data: JsonValue?): ThreadPage? {
@@ -163,6 +170,7 @@ data class ThreadPage(
                 hasMore = data["has_more"]?.boolValue ?: false,
                 page = data["page"]?.intValue ?: 1,
                 fortress = data["fortress"]?.boolValue ?: false,
+                locked = data["locked"]?.boolValue == true || data["search_locked"]?.boolValue == true,
             )
         }
     }
@@ -256,7 +264,12 @@ data class MailMessage(
     val aiScan: String = "",
     val aiDangerScore: Int? = null,
     val rawHeaders: String = "",
+    /** Private mail the site holds locked: every content field is its stand-in. */
+    val locked: Boolean = false,
 ) {
+    /** Reply and Forward are offered on an opened message, never on a
+     *  placeholder: it has nothing to quote (§ R6). */
+    val canRespond: Boolean get() = fortressNote == null && !locked
     val isOutbound: Boolean get() = direction == "outbound"
     /** An end-to-end message this phone has opened. */
     val isOpenedFortress: Boolean get() = sealed != null && fortressNote == null
@@ -286,6 +299,7 @@ data class MailMessage(
                 aiSummary = json["ai_summary"]?.stringValue ?: "",
                 aiScan = json["ai_scan"]?.takeUnless { it.isNull }?.let { if (it is JsonValue.Str) it.value else it.encoded() } ?: "",
                 aiDangerScore = json["ai_danger_score"]?.takeUnless { it.isNull }?.intValue,
+                locked = json["locked"]?.boolValue ?: false,
             )
         }
     }
@@ -297,6 +311,8 @@ data class MailMessage(
 data class MailThread(
     val messages: List<MailMessage>,
     val folderIds: List<Int>,
+    /** Some message is Private mail the site holds locked. */
+    val locked: Boolean = false,
 ) {
     companion object {
         fun from(data: JsonValue?): MailThread? {
@@ -306,6 +322,7 @@ data class MailThread(
                     .mapNotNull { MailMessage.from(it) },
                 folderIds = (data["folders"]?.arrayValue ?: emptyList())
                     .mapNotNull { it.intValue },
+                locked = data["locked"]?.boolValue ?: false,
             )
         }
     }

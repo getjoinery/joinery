@@ -23,6 +23,7 @@
  * (assets/js/passkeys.js), joineryApi (assets/js/joinery-api.js), and for
  * ensureUnlocked() JoineryModal (assets/js/base.js).
  *
+ * @version 1.21 - passphraseAccountKeks(): a phrase's account half, for a page that holds only the salt
  * @version 1.20 - a phrase with an accent opens from every keyboard (VaultCrypto.passphraseForms()); a new one is set
  *   in its composed form
  * @version 1.19 - a passphrase is hashed only with settings VaultCrypto.vaultKdfParams() lets through; a browser that
@@ -1182,6 +1183,20 @@ window.VaultKeyring = (function () {
 		return { account: asTyped, rootSession: null };
 	}
 
+	// The account half of a typed phrase, base64url, for each way it may have
+	// been written when it was set: for a page that has the vault's salt and no
+	// more, so nothing tells it which way is right (/unlock_app).
+	async function passphraseAccountKeks(salt, kdfParams, phrase) {
+		var out = [];
+		var forms = VaultCrypto.passphraseForms(phrase);
+		for (var i = 0; i < forms.length; i++) {
+			var k = await VaultCrypto.passphraseKeks(forms[i], salt, kdfParams);
+			out.push(VaultCrypto.b64urlEncode(k.account));
+			k.account.fill(0);
+		}
+		return out;
+	}
+
 	// The passphrase: one Argon2id run for each way it may be written, the
 	// account half posted, the root half kept. Resolves { res, rootSession }.
 	async function passphraseUnlock(st, phrase) {
@@ -1386,6 +1401,7 @@ window.VaultKeyring = (function () {
 		rootPasskeyKek: rootPasskeyKek,
 		passkeyUnlock: passkeyUnlock,
 		passphraseUnlock: passphraseUnlock,
+		passphraseAccountKeks: passphraseAccountKeks,
 		codeUnlock: codeUnlock,
 		enrolmentUnlocker: enrolmentUnlocker,
 		replacementCodes: replacementCodes,

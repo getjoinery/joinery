@@ -80,6 +80,7 @@ fun ThreadDetailScreen(
     var expanded by remember { mutableStateOf<Set<Int>>(emptySet()) }
     var isLoading by remember { mutableStateOf(true) }
     var loadFailure by remember { mutableStateOf<String?>(null) }
+    var privateLocked by remember { mutableStateOf(false) }
     var isStarred by remember { mutableStateOf(summary.isStarred) }
     var composeRequest by remember { mutableStateOf<ComposeRequest?>(null) }
     var showFolderSheet by remember { mutableStateOf(false) }
@@ -102,6 +103,7 @@ fun ThreadDetailScreen(
             val thread = store.api.thread(summary.threadKey, store.selectedAlias)
             serverMessages = thread.messages
             messages = openAll(thread.messages)
+            privateLocked = thread.locked
             folderIds = thread.folderIds.toSet()
             // Latest message expanded, everything read collapsed; unread
             // messages always start expanded.
@@ -110,7 +112,9 @@ fun ThreadDetailScreen(
             expanded = open
             isLoading = false
             loadFailure = null
-            if (markRead && thread.messages.any { !it.isRead }) {
+            // Only what was shown is read: a locked message stays unread.
+            val unread = messages.filter { !it.isRead }
+            if (markRead && !thread.locked && unread.isNotEmpty() && unread.all { it.canRespond }) {
                 try {
                     store.api.threadAction("mark_read", summary.threadKey, store.selectedAlias)
                     store.patch(summary.threadKey) { it.copy(unreadCount = 0) }
@@ -134,7 +138,7 @@ fun ThreadDetailScreen(
     LaunchedEffect(keyVersion) {
         if (keyVersion == seenKeyVersion) return@LaunchedEffect
         seenKeyVersion = keyVersion
-        if (fortress?.isOpen == true) load(markRead = false) else messages = openAll(serverMessages)
+        if (fortress?.isOpen == true) load() else messages = openAll(serverMessages)
     }
 
     fun act(action: String, thenClose: Boolean) {
@@ -220,9 +224,7 @@ fun ThreadDetailScreen(
         },
         bottomBar = {
             val source = messages.lastOrNull()
-            // Reply and Forward need the message opened: a placeholder has
-            // nothing to quote (§ R6).
-            if (source != null && store.home?.canCompose == true && source.fortressNote == null) {
+            if (source != null && store.home?.canCompose == true && source.canRespond) {
                 Surface(tonalElevation = 3.dp) {
                     Row(
                         Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp),
@@ -266,7 +268,8 @@ fun ThreadDetailScreen(
                         verticalAlignment = Alignment.Top,
                     ) {
                         Text(
-                            (messages.lastOrNull { it.fortressNote == null && it.sealed != null }?.subject ?: summary.subject)
+                            if (summary.locked) PrivateLocked.ROW
+                            else (messages.lastOrNull { it.fortressNote == null && it.sealed != null }?.subject ?: summary.subject)
                                 .ifEmpty { if (summary.isFortressPlaceholder) "End-to-end encrypted" else "(no subject)" },
                             style = MaterialTheme.typography.titleLarge,
                             fontWeight = FontWeight.SemiBold,
@@ -285,6 +288,7 @@ fun ThreadDetailScreen(
                             )
                         }
                     }
+                    if (privateLocked) PrivateLockedBanner(store.api.client.config.baseUrl)
                     if (fortress != null && messages.any { it.sealed != null } && !fortress.isOpen) {
                         com.getjoinery.mail.fortress.FortressBanner(fortress) { }
                     }

@@ -64,6 +64,7 @@
  * the purpose and the key's id, never to the kind
  * (specs/mail_apps_plugin.md § Core: app access).
  *
+ * @version 1.17.0 - X-Joinery-Unlock: the app on a phone that opens Private content reads in a window of its own
  * @version 1.16.1 - accountRefusal() refuses a deleted account
  * @version 1.16.0 - authenticateProgram(): a page that speaks a program's own protocol signs its app password in; the key
  *                   checks are one function (checkKey()) for both ways in, and ask AppAccess::mayHave()
@@ -245,7 +246,7 @@ class ApiAuth {
 		if (isset($found['refused'])) {
 			self::auth_failure(...$found['refused']);
 		}
-		return self::accepted($found['api_entry'], $found['api_user'], $source_ip);
+		return self::accepted($found['api_entry'], $found['api_user'], $source_ip, (string)($headers['x_joinery_unlock'] ?? ''));
 	}
 
 	/**
@@ -395,7 +396,7 @@ class ApiAuth {
 	}
 
 	/** Record the use of a key that passed checkKey(), and answer its principal. */
-	private static function accepted(ApiKey $api_entry, User $api_user, $source_ip): array {
+	private static function accepted(ApiKey $api_entry, User $api_user, $source_ip, string $window_secret = ''): array {
 		// Authentication passed — stamp the key type onto every subsequent log
 		// row and record key usage (written at most once per hour, or when the
 		// address changes).
@@ -408,6 +409,12 @@ class ApiAuth {
 		// the website (docs/sealed_vault.md § Borrowed windows).
 		if ($api_entry->is_app_credential() && AppAccess::borrowsUnlock($api_entry->purpose())) {
 			VaultUnlock::useCredentialWindow((int)$api_entry->key, (int)$api_user->key);
+		}
+		// The app on a phone that opens Private content reads in a window of its
+		// own, and only in a request with the secret that window was made for
+		// (X-Joinery-Unlock): a copy of the sign-in alone reads as locked.
+		if ($api_entry->opens_web_session()) {
+			VaultUnlock::useAppWindow((int)$api_entry->key, (int)$api_user->key, $window_secret);
 		}
 
 		return array(

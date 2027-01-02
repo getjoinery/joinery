@@ -49,6 +49,7 @@
  * File::is_viewable() (its owner alone), so a session-gated /uploads URL can
  * never authorize this content.
  *
+ * @version 1.79 - each conversation of the list and each message of an opened one says itself whether it is `locked`
  * @version 1.78 - a page of the list and an opened thread cost the same whatever the size of the mails on them: a preview
  *                reads only what it needs, a thread carries bodies up to a limit (text_left_out, $only)
  * @version 1.77 - what an attachment can be shown as is FilePreview::kindFor(), the rule for every file on the site
@@ -1523,6 +1524,10 @@ class MailboxService {
 				// nothing in a message's content can reproduce it.
 				'direct_verified' => (bool)$this->pgBool($r['any_direct_verified']),
 				'latest_time'  => $r['latest_time'],
+				// The shown message is sealed and no unlock window is open: its
+				// subject, sender and snippet are SEALED_PLACEHOLDER. A column
+				// that is damaged shows the same words and is not locked.
+				'locked'       => !empty($latest['locked']),
 				// Placeholder so every thread carries the key; filled below for a
 				// Fortress thread.
 				'sealed'       => null,
@@ -1687,6 +1692,8 @@ class MailboxService {
 				$out[$mid] = $entry;
 				continue;
 			}
+			$locked_before = $this->content_locked;
+			$this->content_locked = false;
 			$wanted = isset($full[$mid]) ? $fields : array('iem_sender' => 'sender');
 			foreach ($fields as $col => $key) {
 				if (!isset($wanted[$col])) {
@@ -1716,6 +1723,8 @@ class MailboxService {
 			}
 			// A list that will not open names nobody; the row falls back to its sender.
 			$entry['recipients'] = ($recipients === self::SEALED_PLACEHOLDER) ? '' : $recipients;
+			$entry['locked'] = $this->content_locked;
+			$this->content_locked = $locked_before || $entry['locked'];
 			$out[$mid] = $entry;
 		}
 		if ($html_wanted) {
@@ -1900,8 +1909,12 @@ class MailboxService {
 				$out[] = self::withTextLeftOut($this->fortressThreadMessage($r), $left_out[$mid] ?? 0);
 				continue;
 			}
+			$locked_before = $this->content_locked;
+			$this->content_locked = false;
 			$decrypted = $this->decryptThreadRow($r);
 			$lists = $this->addressListsFor($r, $decrypted);
+			$locked = $this->content_locked;
+			$this->content_locked = $locked_before || $locked;
 			$out[] = self::withTextLeftOut(array(
 				'id'                => intval($r['iem_inbound_email_message_id']),
 				'alias_id'          => $r['iem_iea_inbound_email_alias_id'] !== null
@@ -1966,6 +1979,9 @@ class MailboxService {
 				'size_bytes'        => intval($r['iem_size_bytes']),
 				'message_id_header' => $r['iem_message_id_header'],
 				'direction'         => $r['iem_direction'] ?: 'inbound',
+				// Sealed, and no unlock window is open: every content field is
+				// SEALED_PLACEHOLDER (a damaged column alone is not `locked`).
+				'locked'            => $locked,
 				'body_plain'        => $decrypted['iem_body_plain'],
 				'body_html'         => $decrypted['iem_body_html'],
 				// AI security scan (specs/joinery_ai_email_security_scan.md):

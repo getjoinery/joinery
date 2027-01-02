@@ -17,6 +17,7 @@
  * site, gets the failure page and the token is left unspent
  * (app_bridge_opened_elsewhere()).
  *
+ * @version 1.2.1 - the checks on the key are ApiKey::live_session_key()
  * @version 1.2.0 - only a key that reaches all its person reaches becomes a website session
  * @version 1.1.0 - an ordinary browser and a click from another site are turned away before the token is claimed
  * @version 1.0.0
@@ -53,27 +54,11 @@ function app_bridge_logic($params) {
 
 	// The bridged session derives from the API key, so the key must still be
 	// live at bridge time (same checks ApiAuth applies per request).
-	try {
-		$api_key = new ApiKey($bridge_token->get('abt_apk_api_key_id'), TRUE);
-	} catch (Exception $e) {
+	$api_key = ApiKey::live_session_key((int)$bridge_token->get('abt_apk_api_key_id'));
+	if ($api_key === null) {
 		return LogicResult::render($failure);
 	}
-	$now_utc = gmdate('Y-m-d H:i:s');
-	if ($api_key->get('apk_delete_time')
-		|| !$api_key->opens_web_session()
-		|| !$api_key->get('apk_is_active')
-		|| ($api_key->get('apk_expires_time') && $api_key->get('apk_expires_time') < $now_utc)) {
-		return LogicResult::render($failure);
-	}
-
-	try {
-		$user = new User($api_key->get('apk_usr_user_id'), TRUE);
-	} catch (Exception $e) {
-		return LogicResult::render($failure);
-	}
-	if (!$user->key || $user->get('usr_delete_time')) {
-		return LogicResult::render($failure);
-	}
+	$user = new User($api_key->get('apk_usr_user_id'), TRUE);
 
 	$session = SessionControl::get_instance();
 	try {

@@ -49,28 +49,9 @@ function vault_unlock_passkey_logic(array $input): LogicResult {
 		return LogicResult::error('This passkey does not belong to your account.');
 	}
 
-	$wrappings = new MultiUserEncryptionWrapping([
-		'vault_id' => $vault->key, 'unlocker_type' => UserEncryptionWrapping::TYPE_PASSKEY, 'credential_id' => $passkey->key,
-	]);
-	$wrappings->load();
-	if ($wrappings->count() === 0) {
+	$wrapping = UserEncryptionWrapping::forPasskey($vault, (int)$passkey->key);
+	if ($wrapping === null) {
 		return LogicResult::error('This passkey does not unlock your vault.');
-	}
-	// Normally one live wrapping per credential. After a partial rotation
-	// (re-seal failure) two generations are live — prefer the CURRENT
-	// generation deterministically (new arrivals seal to it), falling back to
-	// the lowest; either way the state converges when the rotation is re-run.
-	$current_generation = (int)$vault->get('uev_key_generation');
-	$wrapping = null;
-	foreach ($wrappings as $w) {
-		$generation = (int)$w->get('uew_key_generation');
-		if ($generation === $current_generation) {
-			$wrapping = $w;
-			break;
-		}
-		if ($wrapping === null || $generation < (int)$wrapping->get('uew_key_generation')) {
-			$wrapping = $w;
-		}
 	}
 
 	// The unwrap happens inside the key holder: what comes back is a window,
@@ -129,6 +110,7 @@ function vault_unlock_passkey_logic(array $input): LogicResult {
 	// the next unlock tries again. While the root has not learned this passkey
 	// the phrase may be all that opens the root, so it stays until it has.
 	$passphrase_removed = false;
+	$phones_removed = array();
 	if (!VaultClientCustody::passphraseAllowed((int)$user->key)
 			&& VaultClientCustody::rootKnowsPasskey((int)$user->key, (int)$passkey->key)) {
 		$phrases = new MultiUserEncryptionWrapping(['vault_id' => $vault->key, 'unlocker_type' => UserEncryptionWrapping::TYPE_PASSPHRASE]);
@@ -136,6 +118,7 @@ function vault_unlock_passkey_logic(array $input): LogicResult {
 		$root_phrases = $root_vault ? (new MultiUserEncryptionWrapping(['vault_id' => $root_vault->key,
 			'unlocker_type' => UserEncryptionWrapping::TYPE_PASSPHRASE]))->count() : 0;
 		if ($phrases->count() > 0 || $root_phrases > 0) {
+			$phones = AppUnlock::phones((int)$user->key);
 			$db = DbConnector::get_instance()->get_db_link();
 			$db->beginTransaction();
 			try {
@@ -145,6 +128,7 @@ function vault_unlock_passkey_logic(array $input): LogicResult {
 				}
 				$db->commit();
 				$passphrase_removed = true;
+				$phones_removed = AppUnlock::phonesGone((int)$user->key, $phones);
 			} catch (Throwable $e) {
 				if ($db->inTransaction()) $db->rollBack();
 				error_log('vault_unlock_passkey: could not remove the passphrase of user ' . (int)$user->key . ': ' . $e->getMessage());
@@ -156,9 +140,11 @@ function vault_unlock_passkey_logic(array $input): LogicResult {
 		'unlocked'           => true,
 		'code_set_adopted'   => $adopted,
 		'passphrase_removed' => $passphrase_removed,
+		'phones_removed'     => $phones_removed,
 	]);
 }
 
+// @version 1.8 - phones_removed: the phones the removed passphrase had let in
 // @version 1.7 - new codes are adopted while the vault's key cannot change (VaultUnlock::holdUnlockers())
 // @version 1.6 - a passphrase goes only once the root vault knows the passkey that unlocked
 // @version 1.5 - a window store that refuses reads as its own reason, not a failed passkey

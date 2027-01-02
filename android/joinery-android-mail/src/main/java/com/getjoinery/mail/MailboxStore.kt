@@ -38,6 +38,9 @@ class MailboxStore(val api: MailApi, val fortress: FortressMail? = null) {
         private set
     var hasMore by mutableStateOf(false)
         private set
+    /** Private mail in the list, or the search over it, is locked at the site. */
+    var privateLocked by mutableStateOf(false)
+        private set
     var isLoadingMore by mutableStateOf(false)
         private set
 
@@ -170,6 +173,7 @@ class MailboxStore(val api: MailApi, val fortress: FortressMail? = null) {
         threads = openAll(serverThreads)
         page = pageData.page
         hasMore = pageData.hasMore
+        privateLocked = pageData.locked || (!reset && privateLocked)
     }
 
     private suspend fun openAll(rows: List<ThreadSummary>): List<ThreadSummary> {

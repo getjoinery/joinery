@@ -43,6 +43,8 @@ class UserEncryptionWrappingException extends SystemBaseException {}
  * in it (`uew_code_index`): one code makes a wrapping on the account vault
  * and one on the root vault, and using it spends both together.
  *
+ * @version 1.10 - TYPE_APP: the row of a phone app that opens the vault by itself (AppUnlock), written over in place
+ *   and bound to the phone's keys; forPasskey()
  * @version 1.9 - adoptCodeSet() joins the caller's transaction, which holds the vault's key still
  * @version 1.8 - passkey_works(): whether the passkey behind a wrapping can still answer at this address
  * @version 1.7 - display_label(): a passkey's unlocker shows the passkey's own name
@@ -66,6 +68,7 @@ class UserEncryptionWrapping extends SystemBase {
 	protected static $foreign_key_actions = [
 		'uew_uev_user_encryption_vault_id' => ['action' => 'cascade'],
 		'uew_pkc_passkey_credential_id' => ['action' => 'cascade'],
+		'uew_apk_api_key_id' => ['action' => 'cascade'],
 	];
 
 	public static $api_readable = false;
@@ -76,6 +79,8 @@ class UserEncryptionWrapping extends SystemBase {
 	const TYPE_PASSPHRASE = 'passphrase';
 	/** What a removed passphrase wrapping holds in place of its wrapped secret. */
 	const SCRUBBED = 'scrubbed';
+	/** A phone app's own way in, with a key it keeps behind Face ID or a fingerprint (AppUnlock). */
+	const TYPE_APP = 'app';
 	/** A content scope's secret, wrapped under a key derived from the root vault. */
 	const TYPE_ROOT       = 'root';
 
@@ -95,6 +100,13 @@ class UserEncryptionWrapping extends SystemBase {
 		// share both, so a use spends the pair in one statement.
 		'uew_code_set'           => array('type'=>'varchar(32)', 'is_nullable'=>true),
 		'uew_code_index'         => array('type'=>'int2', 'is_nullable'=>true),
+		// A phone app's row (TYPE_APP): the sign-in it belongs to, the wrapping
+		// that approved it, and what the phone answers from (AppUnlock): its
+		// public keys, the address it signed in to, and the sealed bytes of its
+		// next unlock.
+		'uew_apk_api_key_id'     => array('type'=>'int8', 'is_nullable'=>true, 'index'=>true),
+		'uew_approved_by_wrapping_id' => array('type'=>'int8', 'is_nullable'=>true, 'index'=>true),
+		'uew_app_unlock'         => array('access_class' => 'keys', 'type'=>'jsonb', 'is_nullable'=>true),
 		'uew_create_time'       => array('type'=>'timestamp(6)', 'default'=>'now()'),
 		'uew_used_time'          => array('type'=>'timestamp(6)', 'is_nullable'=>true),
 		'uew_delete_time'        => array('type'=>'timestamp(6)', 'is_nullable'=>true),
@@ -288,9 +300,115 @@ class UserEncryptionWrapping extends SystemBase {
 		return (string)$this->get('uew_wrapped_secret_key') === '';
 	}
 
-	/** This row's AD — what its wrapping is bound to. Only a saved row has one. */
+	/**
+	 * This row's AD — what its wrapping is bound to. Only a saved row has one.
+	 * A phone app's row also binds the keys the site wraps its next secret for:
+	 * whoever could put their own key in the row would otherwise be handed the
+	 * vault at the owner's next unlock.
+	 */
 	public function ad(): string {
-		return self::adFor((int)$this->get('uew_uev_user_encryption_vault_id'), (int)$this->key);
+		$ad = self::adFor((int)$this->get('uew_uev_user_encryption_vault_id'), (int)$this->key);
+		if ((string)$this->get('uew_unlocker_type') !== self::TYPE_APP) {
+			return $ad;
+		}
+		$app = $this->app_unlock();
+		$bound = '';
+		foreach (array((string)($app['x_public'] ?? ''), (string)($app['chip_public'] ?? ''), (string)($app['host'] ?? ''),
+				(string)(int)$this->get('uew_apk_api_key_id')) as $part) {
+			$bound .= pack('N', strlen($part)) . $part;
+		}
+		return $ad . ':app:' . hash('sha256', $bound);
+	}
+
+	/**
+	 * What a phone app's row holds, binary parts decoded: host, x_public,
+	 * chip_public, sealed, chip_ephemeral ('' where it has none).
+	 */
+	public function app_unlock(): array {
+		$stored = $this->get_json_decoded('uew_app_unlock');
+		if (!is_array($stored)) {
+			return array();
+		}
+		$out = array('host' => (string)($stored['host'] ?? ''));
+		foreach (array('x_public', 'chip_public', 'sealed', 'chip_ephemeral') as $name) {
+			$raw = base64_decode((string)($stored[$name] ?? ''), true);
+			$out[$name] = $raw === false ? '' : $raw;
+		}
+		return $out;
+	}
+
+	/** app_unlock()'s array as the column stores it. */
+	private static function packAppUnlock(array $app): array {
+		$out = array('host' => (string)$app['host']);
+		foreach (array('x_public', 'chip_public', 'sealed', 'chip_ephemeral') as $name) {
+			$out[$name] = base64_encode((string)($app[$name] ?? ''));
+		}
+		return $out;
+	}
+
+	/**
+	 * Reserve the row of a phone app (AppUnlock::finish()): reserve(), with the
+	 * sign-in it belongs to, the wrapping that approved it and its keys. ad()
+	 * covers the keys, so they are in the row before anything is wrapped for it.
+	 */
+	public static function reserveForApp(int $vault_id, int $key_id, int $approved_by, string $label, int $key_generation, array $app): UserEncryptionWrapping {
+		$row = self::reserve($vault_id, self::TYPE_APP, null, $label, $key_generation);
+		$row->set('uew_apk_api_key_id', $key_id);
+		$row->set('uew_approved_by_wrapping_id', $approved_by);
+		$row->set('uew_app_unlock', self::packAppUnlock($app));
+		$row->save();
+		return $row;
+	}
+
+	/** The live row of the phone app signed in with this key, or null. */
+	public static function forAppKey(int $vault_id, int $key_id): ?UserEncryptionWrapping {
+		foreach (new MultiUserEncryptionWrapping(['vault_id' => $vault_id, 'unlocker_type' => self::TYPE_APP, 'app_key_id' => $key_id]) as $row) {
+			return $row;
+		}
+		return null;
+	}
+
+	/**
+	 * Write a phone app's next wrapping over its present one, and the sealed
+	 * bytes its next answer comes from with it. False, and nothing written, when
+	 * the row is gone or its wrapping is no longer the one this object read.
+	 */
+	public function replaceWrapped(string $wrapped_secret_key, array $app): bool {
+		if ($wrapped_secret_key === '' || (string)$this->get('uew_unlocker_type') !== self::TYPE_APP) {
+			throw new UserEncryptionWrappingException('Only a phone app\'s wrapping is replaced, and never by an empty one.');
+		}
+		$stored = json_encode(self::packAppUnlock($app));
+		$stmt = DbConnector::get_instance()->get_db_link()->prepare(
+			'UPDATE ' . self::$tablename . ' SET uew_wrapped_secret_key = ?, uew_app_unlock = ?, uew_used_time = now()'
+			. ' WHERE ' . self::$pkey_column . ' = ? AND uew_delete_time IS NULL AND uew_wrapped_secret_key = ?');
+		$stmt->execute([$wrapped_secret_key, $stored, (int)$this->key, (string)$this->get('uew_wrapped_secret_key')]);
+		if ($stmt->rowCount() !== 1) {
+			return false;
+		}
+		$this->set_as_stored('uew_wrapped_secret_key', $wrapped_secret_key);
+		$this->set_as_stored('uew_app_unlock', $stored);
+		return true;
+	}
+
+	/**
+	 * The wrapping on this vault that a passkey opens. Normally one is live per
+	 * passkey. After a rotation that did not finish two generations are: the
+	 * current one is taken (new arrivals seal to it), else the lowest; either
+	 * way the state converges when the rotation is run again.
+	 */
+	public static function forPasskey(UserEncryptionVault $vault, int $passkey_id): ?UserEncryptionWrapping {
+		$current = (int)$vault->get('uev_key_generation');
+		$found = null;
+		foreach (new MultiUserEncryptionWrapping(['vault_id' => $vault->key, 'unlocker_type' => self::TYPE_PASSKEY, 'credential_id' => $passkey_id]) as $row) {
+			$generation = (int)$row->get('uew_key_generation');
+			if ($generation === $current) {
+				return $row;
+			}
+			if ($found === null || $generation < (int)$found->get('uew_key_generation')) {
+				$found = $row;
+			}
+		}
+		return $found;
 	}
 
 	/** The wrap-list entry for this row: the KEK the unlocker derived, and this row's AD. */
@@ -304,14 +422,24 @@ class UserEncryptionWrapping extends SystemBase {
 	 * the database for as long as the blob exists, and nothing reads a removed
 	 * one. Passkey and recovery wrappings keep theirs: their keys cannot be
 	 * guessed, and VaultPreviousKeys::adoptRetired() opens retired passkey
-	 * wrappings.
+	 * wrappings. A phone app's row loses its wrapped secret and its sealed bytes
+	 * too: removing a phone erases what the site kept for it. And a passkey or a
+	 * phrase that goes takes the phones it approved with it.
 	 */
 	function soft_delete() {
-		if ((string)$this->get('uew_unlocker_type') === self::TYPE_PASSPHRASE
+		$type = (string)$this->get('uew_unlocker_type');
+		if (in_array($type, array(self::TYPE_PASSPHRASE, self::TYPE_APP), true)
 				&& (string)$this->get('uew_wrapped_secret_key') !== '') {
 			$this->set('uew_wrapped_secret_key', self::SCRUBBED);
 		}
-		return parent::soft_delete();
+		if ($type === self::TYPE_APP) {
+			$this->set('uew_app_unlock', null);
+		}
+		$result = parent::soft_delete();
+		if ($result && ($type === self::TYPE_PASSKEY || $type === self::TYPE_PASSPHRASE)) {
+			AppUnlock::forgetApprovedBy($this);
+		}
+		return $result;
 	}
 
 	/**
@@ -388,6 +516,10 @@ class MultiUserEncryptionWrapping extends SystemMultiBase {
 			$filters['uew_unlocker_type'] = [$this->options['unlocker_type'], PDO::PARAM_STR];
 		if (isset($this->options['credential_id']))
 			$filters['uew_pkc_passkey_credential_id'] = [$this->options['credential_id'], PDO::PARAM_INT];
+		if (isset($this->options['app_key_id']))
+			$filters['uew_apk_api_key_id'] = [$this->options['app_key_id'], PDO::PARAM_INT];
+		if (isset($this->options['approved_by']))
+			$filters['uew_approved_by_wrapping_id'] = [$this->options['approved_by'], PDO::PARAM_INT];
 		if (isset($this->options['is_used']))
 			$filters['uew_is_used'] = $this->options['is_used'] ? '= TRUE' : '= FALSE';
 		// A reserved row (empty wrapping) is not an unlocker — see reserve().

@@ -25,6 +25,7 @@
  * for the same reason. RP ID/origin come from the site's own domain
  * (LibraryFunctions::get_absolute_url()) - no separate setting.
  *
+ * @version 1.32 - what an authenticator showed it can do is also kept where nobody is signed in (AppUnlock)
  * @version 1.31 - an account holds at most MAX_PASSKEYS, and never loses its only way in; a touch alone on an account with
  *   an authenticator app still owes the code (owesCode()); a person's own list says how each passkey is reached;
  *   ceremony rows are kept by the session's fingerprint, never its id
@@ -1060,7 +1061,9 @@ class PasskeyService {
 			}
 			if (!$passkey->get('pkc_prf_failed_time')) {
 				$passkey->set('pkc_prf_failed_time', gmdate('Y-m-d H:i:s'));
-				$passkey->save();
+				// Learned from an answer just checked, also where nobody is
+				// signed in (AppUnlock::confirm()).
+				SystemBase::server_initiated_write(function () use ($passkey) { $passkey->save(); });
 			}
 			throw new PasskeyPrfUnsupportedException('This passkey did not return a derived secret. It may not support PRF.');
 		}
@@ -1074,7 +1077,7 @@ class PasskeyService {
 		if (!$passkey->get('pkc_prf_capable') || $passkey->get('pkc_prf_failed_time')) {
 			$passkey->set('pkc_prf_capable', true);
 			$passkey->set('pkc_prf_failed_time', null);
-			$passkey->save();
+			SystemBase::server_initiated_write(function () use ($passkey) { $passkey->save(); });
 		}
 
 		return [$user, $passkey, $prf_output];

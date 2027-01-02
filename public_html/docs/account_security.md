@@ -87,7 +87,8 @@ remembered device but the one making the change
 the browser that made it; one made with an API key, or by an admin or a reset
 link, keeps none. Removing a passkey can end the same things: the dialog on
 the Security page offers **Remove**, which leaves signed-in browsers and apps
-as they are, and **Remove and sign out everywhere else**, for a device that is
+as they are (a phone it had [let open Private content](#a-phone-that-opens-private-content)
+stays signed in and stops opening it), and **Remove and sign out everywhere else**, for a device that is
 lost or stolen (`passkey_revoke` with `sign_out_elsewhere`). Asked from a page
 inside the phone app, that ends the app's own sign-in too. A browser that
 another sign-out had ended while its request waited is not kept. A document open in the Drive editor ends in every browser,
@@ -118,6 +119,33 @@ opened again. The silent hash upgrade at sign-in is not a change. Pinned by
 
 The point is theft math: whoever steals the one object that unlocks the vault
 must still produce a different credential to get a session at all.
+
+## A phone that opens Private content
+
+The Joinery app on a phone is the one place where a sign-in and a way into the
+vault live together: once set up, the phone and its owner's face or finger are
+enough. ([Sealed Vault § A phone that opens the
+vault](sealed_vault.md#a-phone-that-opens-the-vault) has the mechanics.)
+
+- **Letting a phone in is a change of credentials.** It takes a passkey that opens
+  the vault, which is both proofs in one, or the passphrase and, on an account
+  with a second factor, the authenticator code. The person gets an email naming the kind of phone.
+- **Nobody signs in on the page.** `/unlock_app` opens in the phone's browser
+  sheet, which shares cookies with the browser. The app's request names the
+  person, so the page works with nobody signed in there, and a person signed in
+  as somebody else changes nothing. It signs nobody in either: all it gives is a
+  link back to the app, and the code in it is worth something only with the app's
+  own sign-in. The page tells the person to go on only if they just started this
+  in the app.
+- **A copied sign-in opens nothing.** The window is open for requests that carry
+  a secret only the running app has.
+- **Lock now** on the website ends every phone's window, from a locked browser
+  too. The phone opens again with the next Face ID. To stop a phone for good, the
+  person revokes its sign-in on the Security page, where the line *Opens your
+  Private content* says which phones these are.
+- **It is no way back in.** A phone confirms no change, does not count as a
+  second factor, and does not keep the last passkey or recovery codes from being
+  needed.
 
 ## Step-up confirmation
 

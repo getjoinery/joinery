@@ -443,6 +443,15 @@
       "type": "textarea"
     },
     {
+      "name": "app_return_schemes",
+      "access_class": "keys",
+      "step_up": true,
+      "default": "com.getjoinery.member",
+      "helptext": "Phone apps that may be set up to open a member's Private content with Face ID or a fingerprint: the apps' own address schemes, which are their package names, separated by commas. The page that sets a phone up sends its one-time code to these addresses and nowhere else. Empty: no phone can be set up.",
+      "group": "passkeys",
+      "label": "Phone apps that may open Private content"
+    },
+    {
       "name": "passkeys_enabled",
       "access_class": "keys",
       "step_up": true,

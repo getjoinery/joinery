@@ -103,7 +103,8 @@ function thread_logic_descriptor() {
 			. 'An end-to-end (Fortress) message has empty content fields, its sealed columns under `sealed` '
 			. '(key, sealed_scope, sealed_dek, sealed_ad_prefix, iem_* ciphertext) for the owner\'s browser to '
 			. 'open, `fortress: true`, and attachments without names or URLs; `fortress` on the response says '
-			. 'some message needs the mail key. A large message leaves its bodies out and carries '
+			. 'some message needs the mail key. `locked` true on a message: it is sealed and the caller has no open '
+			. 'unlock window, so its content fields hold a placeholder; on the response: some message is. A large message leaves its bodies out and carries '
 			. '`text_left_out` {size_bytes, alone}; `alone` true: ask for it with `message_id`.',
 		'input' => [
 			'thread_key' => ['type' => 'string', 'required' => true, 'label' => 'Thread key'],

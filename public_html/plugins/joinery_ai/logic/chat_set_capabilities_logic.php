@@ -44,6 +44,10 @@ function chat_set_capabilities_logic(array $input): LogicResult {
     // carrying requires_stepup asks the page to confirm and retry; `remaining`
     // is what chat_level_batch still has to converge.
     if ($field === 'security_level') {
+        // An app that reads protected chats may protect one, never open one for good.
+        if (!ApiAuth::isBrowserSessionPrincipal() && !ChatSeal::isProtectedLevel((string)$value)) {
+            return LogicResult::error('Make this chat Standard on the website.');
+        }
         $result = ChatLevel::changeLevel($conversation, (string)$value, $uid);
         if (!$result['ok']) {
             return LogicResult::error($result['error'], !empty($result['requires_stepup']) ? ['requires_stepup' => true] : []);

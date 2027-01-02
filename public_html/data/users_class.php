@@ -1802,6 +1802,7 @@ class User extends SystemBase {	public static $prefix = 'usr';
 		$could_act = ($this->actions_allowed() === TRUE);
 		if ($this->key && $this->loaded_could_act === TRUE && !$could_act) {
 			SessionControl::get_instance()->end_other_sessions($this, false);
+			$this->end_vault_access();
 		}
 		$this->loaded_could_act = $could_act;
 		$this->loaded_password_hash = $this->get('usr_password');
@@ -1884,8 +1885,18 @@ class User extends SystemBase {	public static $prefix = 'usr';
 		SessionControl::forget_user((int)$this->key);
 		if($result){
 			SandboxCredentials::lapseApprovalsOf((int)$this->key);
+			$this->end_vault_access();
 		}
 		return $result;
+	}
+
+	/**
+	 * Every open unlock window of this account ends, and every phone that opens
+	 * its Private content by itself stops: the account was disabled or deleted.
+	 */
+	private function end_vault_access(): void {
+		VaultUnlock::lockAll((int)$this->key);
+		AppUnlock::forget((int)$this->key);
 	}
 
 	/**
@@ -1964,7 +1975,10 @@ class User extends SystemBase {	public static $prefix = 'usr';
 		// Asked before the group removals and the cascade below, which the
 		// parent's delete would ask only after they ran.
 		$this->guard_raw_write('permanent_delete');
-		
+		if(!$debug){
+			$this->end_vault_access();
+		}
+
 		$this_transaction = false;
 		if(!$dblink->inTransaction()){
 			$dblink->beginTransaction();

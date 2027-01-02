@@ -6,6 +6,7 @@
  *
  * Shows job output with live polling for running jobs.
  *
+ * @version 1.78 - vault counts: phone apps
  * @version 1.77 - a publish queued behind the agent's own build says which job it follows and how that ended
  * @version 1.76 - what a change to a site's limits, and a container stopped or started, left in force; a restart that cut
  *                 a job of the site's agent off says so
@@ -1894,7 +1895,7 @@ if ($result) {
 			. '<tr><th>Removed passphrases still holding a wrapped secret</th><td>' . $vc($result_data['retired_passphrase_unscrubbed'] ?? null) . '</td></tr>'
 			. '</tbody></table>'
 			. '<table class="table table-sm mb-0"><thead><tr><th>Unlock method</th><th>In use</th><th>Removed</th></tr></thead><tbody>';
-		foreach (array('passkey' => 'Passkey', 'recovery' => 'Recovery code', 'passphrase' => 'Passphrase', 'root' => 'Content key under the root') as $vt => $vlabel) {
+		foreach (array('passkey' => 'Passkey', 'recovery' => 'Recovery code', 'passphrase' => 'Passphrase', 'app' => 'Phone app', 'root' => 'Content key under the root') as $vt => $vlabel) {
 			echo '<tr><td>' . $vlabel . '</td><td>' . $vc($vr[$vt]['live'] ?? null)
 				. ($vt === 'recovery' ? ' <span class="text-muted">(' . $vc($vr['recovery']['live_used'] ?? null) . ' already used)</span>' : '')
 				. '</td><td>' . $vc($vr[$vt]['retired'] ?? null) . '</td></tr>';

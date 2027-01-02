@@ -69,6 +69,7 @@ function vault_passphrase_enroll_logic(array $input): LogicResult {
 	}
 
 	$ceremonies = new VaultCeremonies();
+	$phones = AppUnlock::phones((int)$user->key);
 	try {
 		$ceremonies->enrol($user, $input['unlocker'] ?? null, 'change your passphrase',
 			function (UserEncryptionVault $vault) use ($ceremonies, $user, $input, $kek, $root_passphrase) {
@@ -92,9 +93,11 @@ function vault_passphrase_enroll_logic(array $input): LogicResult {
 		return LogicResult::error('Could not change your passphrase - nothing was changed. Try again.');
 	}
 
-	return LogicResult::render(['enrolled' => true]);
+	// People change a phrase that leaked: the phones it let in go with it.
+	return LogicResult::render(['enrolled' => true, 'phones_removed' => AppUnlock::phonesGone((int)$user->key, $phones)]);
 }
 
+// @version 1.4 - phones_removed: the phones the old phrase had let in
 // @version 1.3 - the new phrase is made while the vault's key cannot change (VaultCeremonies::enrol())
 // @version 1.2 - a missing step-up answers second_factor_required, which the step-up page satisfies with either factor
 // @version 1.1 - R8 gate; the browser's KEK; the root vault's half replaced with it

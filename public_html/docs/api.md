@@ -480,7 +480,7 @@ Resolution order for each field: explicit `auth` value → router default → `A
 
 `requires_machine_key` and `requires_browser_session` are mutually exclusive opposites: the first admits only machine keys, the second refuses every API key so the action is reachable only through the browser-session credential (session cookie + CSRF; native apps ride the same bridge). Session-bound operations whose state is keyed to the session id — Sealed Vault and passkey management — set `requires_browser_session` so the boundary is declared, not left to incidental session-plumbing behavior.
 
-`requires_person_credential` sits between them: it admits the two credentials a person holds in their own hands — the browser session and an app's session key (`apk_type = 'session'`, minted by `auth/login`) — and refuses a machine key. A [linked computer's key](#a-linked-computers-key) never gets as far. Key-holding device work uses it: a phone that holds a Fortress mail key opens rows, pages the sealed search text, parses relay-sealed mail and runs AI and mail rules on its own, and none of that needs a PHP session. Anything that unlocks, sets up, rotates or changes custody stays `requires_browser_session`.
+`requires_person_credential` sits between them: it admits the two credentials a person holds in their own hands — the browser session and an app's session key (`apk_type = 'session'`, minted by `auth/login`) — and refuses a machine key. A [linked computer's key](#a-linked-computers-key) never gets as far. Key-holding device work uses it: a phone that holds a Fortress mail key opens rows, pages the sealed search text, parses relay-sealed mail and runs AI and mail rules on its own, and none of that needs a PHP session. Anything that unlocks, sets up, rotates or changes custody stays `requires_browser_session`, with one exception: [a phone that opens Private content](#a-phone-that-opens-private-content) does it with a key of its own.
 
 `allow_guest` admits the anonymous browser principal (see [Browser sessions](#browser-sessions-page-javascript)); without it, `ApiAuth::authorize()` denies anonymous callers 401 before any other check, so contracts that never think about guests stay guest-free. Guest-reachable actions whose state lives in the web session (the cart) pair it with `requires_browser_session` — an API key has no session to act on — and with `session_write` when they mutate that state, since the browser credential otherwise releases the session lock after reading identity and later `$_SESSION` writes would not persist.
 
@@ -1224,6 +1224,9 @@ inputs. A plugin's action is named `{plugin}/{action}` and answers while that pl
 | `vault_setup_options` | Begin Sealed Vault setup (WebAuthn PRF request options); requires an existing account password | Yes |
 | `vault_setup_verify` | Complete vault setup: keypair, recovery codes, open the unlock window | Yes |
 | `vault_status` | Report the current user's vault setup/unlock status and enrolled unlockers | Yes |
+| `app_unlock_start`, `app_unlock_finish` | Set up the phone an app runs on to open Private content by itself ([below](#a-phone-that-opens-private-content)); the app's session key only | Yes |
+| `app_unlock_options`, `app_unlock_confirm` | The page `/unlock_app` of that set-up: a passkey, or the passphrase (and the authenticator code) | No |
+| `app_unlock_status`, `app_unlock_open`, `app_unlock_lock` | Whether this phone is set up and open, open it with the phone's own key, lock it | Yes |
 | `vault_unlock_options` | Begin unlocking the vault with a passkey (userVerification required); also returns the names of the passkeys that can answer | Yes |
 | `vault_unlock_passkey` | Complete unlocking the vault with a passkey | Yes |
 | `vault_unlock_recovery` | Unlock the vault with a one-time recovery code | Yes |
@@ -1239,6 +1242,36 @@ inputs. A plugin's action is named `{plugin}/{action}` and answers while that pl
 
 See [Passkeys](passkeys.md) for the WebAuthn ceremonies behind the `passkey_*` actions, and
 [Sealed Vault](sealed_vault.md) for the `vault_*` ones.
+
+### A phone that opens Private content
+
+The app on a phone can open its person's account vault with a key it keeps behind Face ID or a fingerprint ([Sealed Vault § A phone that opens the vault](sealed_vault.md#a-phone-that-opens-the-vault)). Five actions take the app's session key and no other credential:
+
+| Action | Input | Answer |
+|---|---|---|
+| `app_unlock_start` | `platform` (`ios`, `android`), `return_scheme`, `host` (the site address the app is signed in to), `x_public` (X-Wing public key), `chip_public` (P-256 point, left out without a security chip) | `request`, `page_url` to open in the phone's browser sheet, `expires_in` |
+| `app_unlock_finish` | `request`, `code` (from the link the page returned to), `holder` | `set_up`, `unlocked`, `ends_time` |
+| `app_unlock_status` | none | `vault` (the person has one), `phone` (`fingerprint`, `sealed`, `chip_ephemeral`; null while the phone is not set up), `unlocked`, `ends_time` |
+| `app_unlock_open` | `answer` (the KEK), `sealed_hash` (SHA-256 of the sealed bytes it answers, hex), `holder` | `unlocked`, `ends_time` |
+| `app_unlock_lock` | none | `locked` |
+
+Keys and answers are base64url without padding. `holder` is the SHA-256, in hex, of a secret the app draws for this window and keeps in memory only. It sends the secret itself as **`X-Joinery-Unlock`** with every request that should read Private content. Without the header, or with another window's secret, the request is answered as any request of a locked vault is: never an error, `locked: true` where the content would be. `ends_time` is when the window ends at the latest (UTC).
+
+`fingerprint` is the SHA-256, in hex, of the two public keys joined, so an app can tell that the row is for the keys it holds.
+
+`app_unlock_options` and `app_unlock_confirm` belong to the page `/unlock_app` alone: same-origin calls, signed in or not.
+
+A refusal is a 422 with a sentence for the person in `error` and a `reason` for the app in `data`:
+
+| `reason` | What the app does |
+|---|---|
+| `expired` | the set-up took too long or was ended: start again |
+| `ask_again` | the sealed bytes have changed: `app_unlock_status`, then once more |
+| `set_up_again` | this phone opens nothing any more: drop its keys and offer the set-up |
+| `try_again` | trouble on the server, nothing was used up: offer a retry |
+| `wait` | too many tries: say the sentence |
+| `code` | the authenticator code is missing or wrong (on the page) |
+| `refused` | say the sentence |
 
 ### Drive actions and the chunk-upload endpoint
 

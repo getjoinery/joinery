@@ -149,13 +149,15 @@ function vault_fixture_root_recovery(string $root_salt, array $code_set, string 
  * A complete vault via the real setup ceremony (window closed), with its root
  * vault and one code set. A $passphrase makes the passkeyless fallback vault:
  * the fixture passkey is then marked as having failed a real derivation, the
- * only way an account may hold a phrase (§ R8). Returns ['user', 'passkey',
+ * only way an account may hold a phrase (§ R8). A suite that answers real
+ * ceremonies brings its own $user and $passkey (soft_authenticator.php). Returns ['user', 'passkey',
  * 'kek', 'vault', 'recovery_codes', 'key_file', 'root_salt', 'root_secret',
  * 'code_set', 'passphrase_kek'].
  */
-function vault_fixture_vault(string $suffix, string $passphrase = '', int $code_count = 10): array {
-	$user = make_user('Vault' . $suffix);
-	$passkey = vault_fixture_passkey((int)$user->key);
+function vault_fixture_vault(string $suffix, string $passphrase = '', int $code_count = 10,
+		?User $user = null, ?Passkey $passkey = null): array {
+	$user = $user ?? make_user('Vault' . $suffix);
+	$passkey = $passkey ?? vault_fixture_passkey((int)$user->key);
 	$kek = random_bytes(32);
 	$root_salt = vault_fixture_root_salt();
 	$codes = vault_fixture_code_set($root_salt, $code_count);

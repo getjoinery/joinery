@@ -18,6 +18,7 @@
  *                it refuses a stranger alike for a name that exists and one
  *                that does not.
  *
+ * @version 1.2 - the door app_unlock: the code after a passphrase on /unlock_app
  * @version 1.1 - refusalWords(): every page says the same about a refused code
  * @version 1.0
  */
@@ -42,6 +43,10 @@ final class SecondFactorCode {
 		// /password-reset-totp: a name and a code, no password. The mailed
 		// reset stays open to the owner whatever a stranger does here.
 		'reset_by_code'    => array('feature' => 'password_reset', 'action' => 'totp_reset', 'network' => array(5, 900), 'account' => array(10, 86400), 'named' => true),
+		// /unlock_app, after the passphrase: setting up a phone that opens
+		// Private content. Its own feature, so a stranger's wrong codes there
+		// do not use up the owner's sign-in tries.
+		'app_unlock'       => array('feature' => 'app_unlock_code', 'action' => 'app_unlock_code', 'network' => array(5, 300), 'account' => self::ACCOUNT),
 		// /profile/test-authenticator. Its own feature: a person trying their
 		// app must not lock themselves out of signing in with it.
 		'try_out'          => array('feature' => 'totp_test', 'action' => 'test_attempt', 'network' => array(10, 300), 'account' => self::ACCOUNT, 'backup' => false),

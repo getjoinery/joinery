@@ -13,6 +13,7 @@
  * files' key holders already match their readers at the destination needs no
  * keys.
  *
+ * @version 1.5 - a move out of a Private folder, which opens the file for good, is for the website alone
  * @version 1.4 - a move that converts its file runs without the request's time limit: the old versions go with it (B671)
  * @changelog 1.3 - a file a save changed while it was converted for its new folder is answered level_changing, 409 (B668)
  * @changelog 1.2 - the destination folder starts null for a move to the root
@@ -269,6 +270,11 @@ function drive_move_logic(array $input): LogicResult {
 				if ($convert_file_to === ProtectionLevel::PRIVATE_) {
 					DriveSealed::sealExistingFile($entity);   // public key only
 				} else {
+					// Opens the file for good, so only from the website: an app
+					// that can read it is told what a locked vault says.
+					if (!ApiAuth::isBrowserSessionPrincipal()) {
+						throw new VaultLockedException('Only the website opens a Private file for good.');
+					}
 					DriveSealed::unsealExistingFile($entity); // needs the window
 				}
 			} catch (VaultLockedException $e) {

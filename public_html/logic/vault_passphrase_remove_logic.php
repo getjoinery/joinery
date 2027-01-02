@@ -52,6 +52,7 @@ function vault_passphrase_remove_logic(array $input): LogicResult {
 	$locked_out = 'Removing your bypass phrase would lock you out of your encrypted vault - add a '
 		. 'vault-enrolled passkey, or make sure you have at least 3 unused recovery codes, '
 		. 'before removing it.';
+	$phones = AppUnlock::phones((int)$user->key);
 	try {
 		$removed = VaultUnlock::holdUnlockers((int)$user->key, function () use ($user, $vault, $existing) {
 			$root = VaultClientCustody::loadVault((int)$user->key, VaultScopes::ROOT_SCOPE);
@@ -78,9 +79,10 @@ function vault_passphrase_remove_logic(array $input): LogicResult {
 			: 'Could not remove your passphrase - nothing was changed. Try again.');
 	}
 
-	return LogicResult::render(['removed' => true]);
+	return LogicResult::render(['removed' => true, 'phones_removed' => AppUnlock::phonesGone((int)$user->key, $phones)]);
 }
 
+// @version 1.4 - phones_removed: the phones the phrase had let in
 // @version 1.3 - the root vault must keep a way in of its own too, checked and removed as one step
 // @version 1.2 - a missing step-up answers second_factor_required, which the step-up page satisfies with either factor
 // @version 1.1 - removes the root vault's half of the phrase too

@@ -40,6 +40,7 @@ function passkey_revoke_logic(array $input): LogicResult {
 	VaultUnlock::registerRevocationHooks();
 
 	$name = trim((string)(new Passkey($credential_id, TRUE))->get('pkc_label')) ?: 'Passkey';
+	$phones = AppUnlock::phones((int)$user->key);
 	try {
 		$service = new PasskeyService();
 		$service->revoke($credential_id, $user);
@@ -53,6 +54,7 @@ function passkey_revoke_logic(array $input): LogicResult {
 	// A credential event ends every unlock window, wherever it is open: the
 	// passkey removed may be the one that opened it.
 	VaultUnlock::lockAll((int)$user->key);
+	$phones_removed = AppUnlock::phonesGone((int)$user->key, $phones);
 
 	// Removing a factor is the moment device trust re-earns: rotate the
 	// trusted-device HMAC key so every skip-second-factor cookie dies
@@ -73,7 +75,7 @@ function passkey_revoke_logic(array $input): LogicResult {
 	SecurityAlert::changed($user, 'The passkey "' . $name . '" was just removed from your account.'
 		. ($signed_out ? ' Every other browser, app and linked computer was signed out.' : ''));
 
-	return LogicResult::render(['revoked' => true, 'signed_out_elsewhere' => $signed_out]);
+	return LogicResult::render(['revoked' => true, 'signed_out_elsewhere' => $signed_out, 'phones_removed' => $phones_removed]);
 }
 
 function passkey_revoke_logic_descriptor() {
@@ -83,7 +85,8 @@ function passkey_revoke_logic_descriptor() {
 		'auth' => array('min_user_permission' => 0, 'requires_browser_session' => true, 'session_write' => true),
 		'description' => 'Revoke an enrolled passkey (may be refused if a consumer\'s unlocker floor requires it), and with sign_out_elsewhere '
 			. 'end every other browser session, app session, app password and linked device of the account. signed_out_elsewhere '
-			. 'answers whether that was done, null when it was not asked for',
+			. 'answers whether that was done, null when it was not asked for. phones_removed names the phones this passkey had let '
+			. 'open Private content, which have to be set up again',
 		'input' => [
 			'credential_id' => ['type' => 'int', 'required' => true, 'label' => 'Passkey ID'],
 			'sign_out_elsewhere' => ['type' => 'bool', 'required' => false, 'label' => 'Sign out everywhere else'],
