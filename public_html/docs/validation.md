@@ -247,19 +247,23 @@ For fields with array notation `[]`, use the base name without brackets in `fiel
 
 ### AJAX Validation (Remote Check)
 
-For server-side validation like checking username uniqueness, add a `remote` rule in `field_specifications`:
+For server-side validation like checking that a name is still free, add a `remote` rule in `field_specifications`:
 
 ```php
-'usr_username' => array(
+'mpl_name' => array(
     'type' => 'varchar(64)',
     'validation' => array(
-        'remote' => '/api/v1/action/username_available',
-        'messages' => array('remote' => 'Username is already taken')
+        'remote' => array('url' => '/api/v1/action/my_plugin/name_free', 'dataFieldName' => 'name'),
+        'messages' => array('remote' => 'That name is already taken')
     )
 )
 ```
 
-The AJAX endpoint receives the field value as `value` parameter.
+The action receives the field's value under `dataFieldName` (the field's own name when none is given) and answers `valid`, true or false. The browser asks only actions on the validator's list, each with the fields listed for it; a plugin adds its own in a script of its own on the page, and until it does the rule passes in the browser and the server decides:
+
+```js
+JoineryValidator.remoteActions['my_plugin/name_free'] = ['name'];
+```
 
 A failing remote rule blocks submission like any other rule, and names itself
 in the error summary — so a field whose server-side check rejects it (a stale

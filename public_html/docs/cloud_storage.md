@@ -369,7 +369,8 @@ reverse/drain and the cloud-row count.
 
 ### Private files
 
-Any file that carries a restriction — `fil_min_permission`, `fil_grp_group_id`,
+Any file that carries a restriction — `fil_min_permission` (0 is one: anyone
+signed in; only no level at all is open), `fil_grp_group_id`,
 `fil_access_provider`, `fil_tier_min_level`, or `fil_private` — is private (the
 inverse of `File::is_public()`). A file's visibility is recorded on its blob as
 `fbb_is_private` (kept in step with the referencing files by the dedup scoping

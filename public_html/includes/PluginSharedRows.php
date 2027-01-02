@@ -21,6 +21,7 @@
  * and keep their rows (KEPT). They are read only for the highest number they
  * hold (highestNumber()), which an install with no note goes on from.
  *
+ * @version 1.0.1 - a plugin that was never installed holds no kind
  * @version 1.0
  */
 class PluginSharedRows {
@@ -229,7 +230,8 @@ class PluginSharedRows {
 
 	/**
 	 * Every kind the other installed plugins declare, on or off. One whose
-	 * folder is gone answers from the manifest its row kept.
+	 * folder is gone answers from the manifest its row kept; one that was
+	 * never installed (a refused copy of this plugin) has no records.
 	 *
 	 * @return string[]
 	 * @throws RuntimeException when one's manifest cannot be read: what it holds is then unknown
@@ -238,7 +240,7 @@ class PluginSharedRows {
 		$kinds = array();
 		foreach (new MultiPlugin(array()) as $other) {
 			$name = (string)$other->get('plg_name');
-			if ($name === $plugin || $other->is_uninstalled()) {
+			if ($name === $plugin || !$other->was_installed()) {
 				continue;
 			}
 			$manifest = $other->get_plugin_metadata() ?? json_decode((string)$other->get('plg_metadata'), true);

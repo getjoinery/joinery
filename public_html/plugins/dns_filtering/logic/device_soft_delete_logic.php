@@ -30,6 +30,10 @@ function device_soft_delete_logic(array $input): LogicResult{
 	}
 
 	$device = new SdDevice($input['device_id'], TRUE);
+	if(!$device->key && !$session->is_api_context()){
+		return LogicResult::redirect('/profile/dns_filtering/devices');   // deleted already
+	}
+	$device->assert_found();
 	$device->assert_can_write($session);
 	$page_vars['device'] = $device;
 

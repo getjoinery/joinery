@@ -23,6 +23,8 @@ function admin_booking_type_edit_logic(array $input): LogicResult {
 	}
 
 	if (LibraryFunctions::isFormSubmission()) {
+		Access::demand(BookingType::access_level('write'), $session);
+
 		$strings = ['bty_name','bty_slug','bty_description_plain','bty_provider','bty_location_mode',
 		            'bty_location_details','bty_cancellation_policy_text','bty_reminder_minutes_csv'];
 		foreach ($strings as $f) {

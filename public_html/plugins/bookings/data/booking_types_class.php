@@ -18,6 +18,8 @@ class BookingType extends SystemBase {
 	public static $prefix = 'bty';
 	public static $tablename = 'bty_booking_types';
 	public static $access_class = 'money';
+	/** Its user column names the host; writing it is the level's (SystemBase::$owner_writes). */
+	public static $owner_writes = false;
 	public static $pkey_column = 'bty_booking_type_id';
 
 	const BOOKING_STATUS_INACTIVE = 0;

@@ -31,7 +31,7 @@ harness_boot();
 
 /** file => array(action addresses beside its own sender, hand-set token headers, why). */
 $allowed = array(
-	'assets/js/joinery-api.js' => array(2, 1, 'the sender itself'),
+	'assets/js/joinery-api.js' => array(1, 1, 'the sender itself'),
 	'assets/js/passkeys.js'    => array(1, 1,
 		'passkey_client_report is sent as the page leaves (keepalive) and must never raise or retry'),
 	'assets/js/drive-upload.js' => array(0, 1,

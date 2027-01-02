@@ -30,6 +30,7 @@
 	}
 
 	if($_POST){
+		Access::demand(Page::access_level('write'), $session);
 
 		$editable_fields = array('pag_title');
 

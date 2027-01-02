@@ -78,7 +78,8 @@ In order, `BugReportIntake::receive()`:
    `ignored`, unless it comes from a version newer than the ignore covers: then every
    report of the fault becomes `new`, this one too.
 5. **Image.** Kept privately (`BugReportIntake::FILE_SOURCE`, listed under `contracts.file_source` in `plugin.json`) when it passes the size
-   and type checks. A refused image never refuses the report; the row says why it was
+   and type checks and the disk has room for it beside its reserve
+   (`FileUpload::space_refusal()`). A refused image never refuses the report; the row says why it was
    not kept.
 6. **Save and notify.** The row is saved with the status above. When
    `bug_reports_notify_email` is set, one email goes out for a report saved `new` whose

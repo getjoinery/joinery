@@ -23,6 +23,7 @@ class QueuedEmailException extends SystemBaseException {}
  * give_up() and expire_stale(). EmailSender::send() writes the row and its
  * outcome; the SendQueuedEmails task sends Ready rows and retries Error rows.
  *
+ * @version 3.5 - the message, its recipients and its error are unreadable over any API
  * @version 3.4 - the rows this process wrote are kept by the database they went to (note_written())
  * @version 3.3 - outbox_write() saves behind DbConnector::savepoint()
  * @version 3.2 - equ_is_member_mail: every row written says whether it is a member's own mail (true) or the
@@ -42,6 +43,9 @@ class QueuedEmail extends SystemBase {	public static $prefix = 'equ';
 	// welcome/alert emails through the API (POST QueuedEmail) with the old
 	// columns. Writes require an admin-level principal (default authorization).
 	public static $api_writable = true;
+
+	// What an email says, to whom, and why it failed: in no answer of an API or an AI.
+	public static $api_unreadable_fields = array('equ_body', 'equ_message_extras', 'equ_recipients', 'equ_error');
 
 	// The outbox's own columns are written only by EmailSender (R11).
 	public static $api_unwritable_fields = array(

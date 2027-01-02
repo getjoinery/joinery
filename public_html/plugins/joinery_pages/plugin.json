@@ -1,6 +1,9 @@
 {
     "name": "Joinery Pages",
-    "version": "1.0.17",
+    "version": "1.0.18",
+    "security_fixes": {
+        "1.0.18": "A page or block is made and changed only at the level the site sets for it. Staff below that level could save one under their own name."
+    },
     "contracts": {
         "seo_entity": [
             { "type": "page", "class": "Page", "multi": "MultiPage",

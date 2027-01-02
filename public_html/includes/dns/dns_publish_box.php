@@ -18,6 +18,7 @@
  * whose API is open to everyone. The gated hosts are also named as such in the
  * provider list — a fact about the vendor, not a tier label.
  *
+ * @version 1.16 - a move that is not offered says why in DnsRelocation::refusal()'s words
  * @version 1.15 - choosing another provider keeps the page it was chosen on
  * @version 1.14 - a press that needs the vault open waits behind an in-place unlock (VaultGate)
  * @version 1.13 - a press box (vars['press']): one confirmed action in place of the ticks, for a ceremony
@@ -89,10 +90,9 @@ function dns_publish_box_render($page, array $vars, string $title = '', string $
 	// was done — and a gated provider the domain does not even use gets the
 	// gate sentence alone (the mismatch line above covers the rest).
 	if (($vars['gate'] ?? '') !== '' && $vars['state'] !== DnsPublishBox::STATE_ALL_GREEN) {
-		// The move is only offered to a domain that serves nothing but this
-		// deployment (move_veto, from DnsRelocation::foreignUse) — a lived-in
-		// domain has records a relocation cannot see, so its way forward is
-		// pasting the records by hand.
+		// The move is only offered to a whole domain that serves nothing but
+		// this deployment (move_veto, from DnsRelocation::refusal). Anything
+		// else gets the records pasted by hand where its DNS lives.
 		$offer_move = ($vars['detected_key'] === $vars['provider_key'])
 			&& (string)($vars['move_veto'] ?? '') === '';
 		echo '<div class="alert alert-warning">' . htmlspecialchars($vars['gate']);
@@ -101,9 +101,8 @@ function dns_publish_box_render($page, array $vars, string $title = '', string $
 				. ' domain\'s DNS — not the domain itself — to a free host whose API is open to everyone:';
 		} elseif ($vars['detected_key'] === $vars['provider_key']) {
 			echo ' If your account qualifies, carry on below. Otherwise add the records by hand where'
-				. ' the domain\'s DNS lives — this domain is already in use ('
-				. htmlspecialchars((string)$vars['move_veto'])
-				. '), so moving its DNS is not offered.';
+				. ' the domain\'s DNS lives; moving it is not offered. '
+				. htmlspecialchars((string)$vars['move_veto']);
 		}
 		echo '</div>';
 		if ($offer_move) {

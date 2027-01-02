@@ -210,6 +210,7 @@ export function miniDom(url) {
 	document.defaultView = window;
 	window.location = { href: url || 'https://site.test/', reloads: 0, reload() { this.reloads++; } };
 	Object.defineProperties(window.location, {
+		origin: { get() { return new URL(this.href).origin; } },
 		search: { get() { return new URL(this.href).search; } },
 		hash: { get() { return new URL(this.href).hash; } },
 	});
@@ -228,6 +229,9 @@ export function miniDom(url) {
 	};
 	return { window, document, el, Event: Ev };
 }
+
+/** A stand-in's joineryApi.listed(): the action a script's list holds by that name. */
+export const listed = (list, name) => { name = String(name || '').split('/action/').pop().split('?')[0]; return name in list ? name : ''; };
 
 /** The usual test helpers: check() counts, finish() sets the exit code, settle() lets promises run. */
 export function gate() {

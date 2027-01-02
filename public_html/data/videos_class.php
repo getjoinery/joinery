@@ -13,6 +13,8 @@ class VideoException extends SystemBaseException {}
 class Video extends SystemBase {	public static $prefix = 'vid';
 	public static $tablename = 'vid_videos';
 	public static $access_class = 'content';
+	/** Its user column names the author; writing it is the level's (SystemBase::$owner_writes). */
+	public static $owner_writes = false;
 	public static $pkey_column = 'vid_video_id';
 
 	// AI auto-discovery (read)
@@ -30,7 +32,7 @@ class Video extends SystemBase {	public static $prefix = 'vid';
 	 * The videos the sitemap and SEO inventory list: live and open to any visitor (no permission level, group, access gate or tier), while videos are switched on, the rule Video::is_viewable() applies to a visitor who is not signed in.
 	 */
 	public static function seo_public_records(): array {
-		return SeoPageMetadata::public_link_records('Video', "COALESCE(vid_min_permission, 0) = 0 AND vid_grp_group_id IS NULL AND COALESCE(vid_access_provider, '') = '' AND COALESCE(vid_tier_min_level, 0) = 0", array('videos_active'));
+		return SeoPageMetadata::public_link_records('Video', "vid_min_permission IS NULL AND vid_grp_group_id IS NULL AND COALESCE(vid_access_provider, '') = '' AND COALESCE(vid_tier_min_level, 0) = 0", array('videos_active'));
 	}
 
 		/**
@@ -247,16 +249,9 @@ function get_embed($vidwidth = 560, $vidheight = 315) {
 			return false;
 		}
 
-		//DISALLOW IF MIN PERMISSION AND USER IS NOT LOGGED IN OR DOESNT HAVE PERMISSION
-		if($this->get('vid_min_permission')){
-			if (!$session->get_permission()) {
-				return false;
-			}
-			if (!Access::permits((int)$this->get('vid_min_permission'), $session)){
-				return false;
-			}
-	
-		}	
+		if (!AccessFields::levelAllows($this->get('vid_min_permission'), $session)) {
+			return false;
+		}
 	
 		if ($group_id = $this->get('vid_grp_group_id')){
 			require_once(PathHelper::getIncludePath('data/groups_class.php'));

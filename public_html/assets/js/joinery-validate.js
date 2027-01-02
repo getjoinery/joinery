@@ -1,6 +1,7 @@
 /**
  * Joinery Validation System - Pure JavaScript validation library
  * No jQuery dependencies, works alongside jQuery validation if present
+ * @version 1.3.0 - the remote rule asks an action on a fixed list (JoineryValidator.remoteActions)
  * @version 1.2.9 - the error of a field with text before it goes under the row, not into it
  * @version 1.2.8 - the re-submit passes a submitter only while it is still a submit button, else carries its name and value in the hidden input (requestSubmit threw and posted nothing); a refused submission drops the carried name and value
  * @version 1.2.7 - the load banner prints only with window.JOINERY_VALIDATE_DEBUG
@@ -1060,10 +1061,12 @@ if (window.JOINERY_VALIDATE_DEBUG) console.log('%c=== JOINERY VALIDATION v1.2.7 
         },
 
         remote: async function(value, element, param) {
-            // AJAX validation - returns promise
+            // Asks an API action whether the value will do: {field: value} in,
+            // {valid: bool} back. Returns a promise.
             if (!value) return true;
 
-            // param can be a URL string or an object with url and data
+            // param is the action's address, or an object with it (url), the
+            // value's field name (dataFieldName) and more fields (data)
             let parsedParam = param;
             if (typeof param === 'string') {
                 try {
@@ -1075,79 +1078,49 @@ if (window.JOINERY_VALIDATE_DEBUG) console.log('%c=== JOINERY VALIDATION v1.2.7 
             }
 
             const url = typeof parsedParam === 'string' ? parsedParam : parsedParam.url;
-            const method = (typeof parsedParam === 'object' && parsedParam.method) ? parsedParam.method : 'GET';
             const extraData = (typeof parsedParam === 'object' && parsedParam.data) ? parsedParam.data : {};
             const dataFieldName = (typeof parsedParam === 'object' && parsedParam.dataFieldName) ? parsedParam.dataFieldName : element.name;
 
-            // Build query data
-            const data = { ...extraData };
-            data[dataFieldName] = value;
+            // The rule only says which action on the list it means, and the
+            // action's own fields are all it sends.
+            const action = joineryApi.listed(JoineryValidator.remoteActions, url);
+            if (!action) {
+                // No verdict, as below: the server decides.
+                console.error('Remote validation: no action ' + url + ' on the list (JoineryValidator.remoteActions)');
+                return true;
+            }
+            const all = { ...extraData, [dataFieldName]: value };
+            const data = {};
+            JoineryValidator.remoteActions[action].forEach((field) => { if (field in all) data[field] = all[field]; });
 
             if (this.debug) {
                 console.log(`[Remote validation] URL: ${url}, Field: ${dataFieldName}, Value: ${value}`);
                 console.log(`[Remote validation] Data being sent:`, data);
             }
 
-            // API-action mode: a /api/v1/ endpoint speaks the JSON envelope, not
-            // the legacy 'true'/'false' text contract. POST the field data as
-            // JSON with the browser-session CSRF header and read data.valid.
-            if (typeof url === 'string' && url.indexOf('/api/v1/') === 0) {
-                try {
-                    const result = await joineryApi.post(url, data);
-                    if (this.debug) {
-                        console.log(`[Remote validation] API result:`, result);
-                    }
-                    return !!(result && result.valid);
-                } catch (e) {
-                    // An error envelope (401 expired session, 403, 422 boundary
-                    // rejection) or network failure is not a validity verdict —
-                    // fail open and let server-side validation decide, rather
-                    // than misreporting it as this field's error.
-                    console.error('Remote validation error:', e);
-                    return true;
-                }
-            }
-
             try {
-                let response;
-                if (method.toUpperCase() === 'GET') {
-                    // GET request - append to URL
-                    const queryString = new URLSearchParams(data).toString();
-                    const fullUrl = url + (url.includes('?') ? '&' : '?') + queryString;
-
-                    if (this.debug) {
-                        console.log(`[Remote validation] Full URL: ${fullUrl}`);
-                    }
-
-                    response = await fetch(fullUrl, {
-                        method: 'GET',
-                        headers: { 'X-Requested-With': 'XMLHttpRequest' }
-                    });
-                } else {
-                    // POST request
-                    response = await fetch(url, {
-                        method: 'POST',
-                        headers: {
-                            'Content-Type': 'application/x-www-form-urlencoded',
-                            'X-Requested-With': 'XMLHttpRequest'
-                        },
-                        body: new URLSearchParams(data)
-                    });
-                }
-
-                const result = await response.text();
-
+                const result = await joineryApi.post(action, data);
                 if (this.debug) {
-                    console.log(`[Remote validation] Server response: "${result}"`);
+                    console.log(`[Remote validation] API result:`, result);
                 }
-
-                // jQuery validation returns 'true' or 'false' as strings, or boolean true
-                return result === 'true' || result === true || result === '1';
+                return !!(result && result.valid);
             } catch (e) {
+                // An error envelope (401 expired session, 403, 422 boundary
+                // rejection) or network failure is not a validity verdict —
+                // fail open and let server-side validation decide, rather
+                // than misreporting it as this field's error.
                 console.error('Remote validation error:', e);
-                return true; // Assume valid if request fails (fail gracefully)
+                return true;
             }
         }
+    };
+
+    // The API actions the remote rule may ask, each with the fields it sends.
+    // A plugin with a check of its own adds it in its own script:
+    // JoineryValidator.remoteActions['my_plugin/name_free'] = ['name'];
+    JoineryValidator.remoteActions = {
+        validate_server_file: ['field', 'value'],
+        email_available: ['email']
     };
 
     // Default messages

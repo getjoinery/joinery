@@ -27,13 +27,23 @@
  * delegation, the ordinary publish rail surfaces any difference as a diff the
  * operator confirms, which is where a change of value belongs.
  *
- * Nothing about the move is persisted, matching the wizard's standing rule:
- * before the nameserver change, pressing the button again re-runs an
- * idempotent seed; after it, the domain's own NS records identify the new
- * host and every surface takes its normal automatable path.
+ * This class keeps nothing: before the nameserver change, pressing the button
+ * again re-runs an idempotent seed; after it, the domain's own NS records
+ * identify the new host and every surface takes its normal automatable path.
+ * The setup wizard remembers the move it began (dns_move_pending), to go on
+ * showing the handover while the change travels.
  *
- * **The move is only offered to a domain that serves nothing but this
- * deployment.** foreignUse() reads the apex — addresses, mail routing, sender
+ * **Every surface asks refusal(), before it shows the offer and again when the
+ * press arrives.** It puts two questions.
+ *
+ * **The move is only offered to a whole domain.** Nameservers are set at a
+ * registrar, and only for a registered domain. The DNS of site.example.com is
+ * part of example.com's: its owner would change the nameservers of example.com
+ * and lose that domain's website and mail. wholeDomain() asks for a registered
+ * domain that answers with nameservers of its own.
+ *
+ * **And only to one that serves nothing but this deployment.** foreignUse()
+ * reads the apex — addresses, mail routing, sender
  * policy — and answers with the first sign the domain is lived-in: mail
  * delivered somewhere else, an address record for another server, an SPF for
  * another setup. A lived-in domain is exactly the one whose unguessable
@@ -41,6 +51,7 @@
  * records by hand instead. The check fails closed: when this server's own
  * address cannot be established, the offer is withheld, never mis-shown.
  *
+ * @version 1.4 - refusal(): the one question before the offer; a name that is part of a domain is not moved
  * @version 1.3 - this server's addresses come from IpAddress::ofThisMachine(), which answers inside PHP's fence
  * @version 1.2 - foreignUse()/classifyForeign(): the lived-in detection that
  *                gates whether a move is offered at all
@@ -152,6 +163,69 @@ class DnsRelocation {
 			$out['error'] = $e->getMessage();
 		}
 		return $out;
+	}
+
+	/**
+	 * Why the move is not offered for a domain, in sentences for the page, or
+	 * '' when it is offered.
+	 *
+	 * @param string             $domain   The domain the move would relocate.
+	 * @param DnsRecordPlan|null $own_plan What this deployment itself wants published.
+	 */
+	public static function refusal(string $domain, ?DnsRecordPlan $own_plan): string {
+		$domain = DnsRecord::normalizeName($domain);
+		$reason = self::wholeDomain($domain);
+		if ($reason !== '') {
+			return $reason;
+		}
+		$use = self::foreignUse($domain, $own_plan);
+		return $use === '' ? '' : 'This domain is already in use: ' . $use . '. A move cannot see records on '
+			. 'names it does not know about, and would leave them behind.';
+	}
+
+	/**
+	 * The registered domain a name is part of, or '' when the name is one.
+	 */
+	public static function parentDomain(string $name): string {
+		$name = DnsRecord::normalizeName($name);
+		$registered = DnsAuthChecker::organisationalDomain($name);
+		return $registered === $name ? '' : $registered;
+	}
+
+	/**
+	 * Why a name has no nameservers of its own to change, or '' when it does:
+	 * it is a registered domain and answers with its own NS records.
+	 */
+	private static function wholeDomain(string $domain): string {
+		$parent = self::parentDomain($domain);
+		if ($parent !== '') {
+			return $domain . ' is part of ' . $parent . '. Moving its DNS would mean changing the nameservers of '
+				. $parent . ', and with them its website and mail.';
+		}
+		try {
+			$rows = @dns_get_record($domain, DNS_NS);
+		} catch (Throwable $e) {
+			$rows = false;
+		}
+		return self::classifyNameservers($domain, $rows);
+	}
+
+	/**
+	 * The second half of wholeDomain(), separated from the lookup so it is
+	 * testable. A question that failed is no answer, and no answer is no offer.
+	 *
+	 * @param array|false $rows What the name answers for NS, false when the question failed.
+	 */
+	public static function classifyNameservers(string $domain, $rows): string {
+		if (!is_array($rows)) {
+			return 'The nameservers of ' . $domain . ' could not be looked up just now.';
+		}
+		foreach ($rows as $row) {
+			if (($row['type'] ?? '') === 'NS' && DnsRecord::normalizeName((string)($row['host'] ?? '')) === $domain) {
+				return '';
+			}
+		}
+		return $domain . ' answers with no nameservers of its own.';
 	}
 
 	/**

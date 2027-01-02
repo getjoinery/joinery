@@ -4,7 +4,7 @@
  * tier: db
  * env: dev-only
  * needs: []
- * covers: [plugins/store/includes/PaypalWebhook.php, plugins/store/includes/PaypalHelper.php, plugins/store/includes/subscriptions/*.php, plugins/store/includes/TierBilling.php, data/webhook_logs_class.php]
+ * covers: [plugins/store/ajax/paypal_subscription_webhook.php, plugins/store/includes/PaypalWebhook.php, plugins/store/includes/PaypalHelper.php, plugins/store/includes/subscriptions/*.php, plugins/store/includes/TierBilling.php, data/webhook_logs_class.php]
  */
 /**
  * What a payment provider says about a subscription, by webhook or by the
@@ -35,6 +35,8 @@
  *    have the shape of PayPal's own samples (its sandbox's simulate-event), where
  *    a subscription's payment reversed names only the refund. What a person
  *    gave back since stays, and a payment of nothing here is left alone.
+ *  - **A request PayPal did not sign says nothing in the error log**, and a
+ *    body over 1 MB is refused unread.
  *
  * PayPal and Stripe are fixed details; nothing is asked of either. Every row is
  * made inside one transaction and rolled back. The Stripe endpoint's own order
@@ -682,4 +684,55 @@ check($sale_back('nobody', '-9.00', array('billing_agreement_id' => 'I-NOBODY'))
 
 $_SESSION = array();
 $db->rollBack();
+
+section('A request to the PayPal address that PayPal did not sign');
+// The address itself, in a PHP server of this suite's own with a log of its own.
+$dir = harness_scratch_dir('paypal_hook');
+$log = $dir . '/error.log';
+file_put_contents($log, '');
+file_put_contents($dir . '/router.php', '<?php
+if ($_SERVER["REQUEST_URI"] === "/up") { echo "up"; return; }
+$root = getenv("PE_ROOT");
+chdir($root);
+require_once($root . "/includes/PathHelper.php");
+$gv = Globalvars::get_instance();
+$held = new ReflectionProperty("Globalvars", "settings");
+// No web hook id: PayPal is asked nothing, and every event is refused.
+$held->setValue($gv, array("store_paypal_webhook_id" => "", "store_paypal_webhook_id_test" => "",
+	"paypal_api_key" => "x", "paypal_api_secret" => "x", "paypal_api_key_test" => "x", "paypal_api_secret_test" => "x") + (array)$held->getValue($gv));
+ini_set("error_log", __DIR__ . "/error.log");
+ini_set("log_errors", "1");
+require($root . "/plugins/store/ajax/paypal_subscription_webhook.php");
+');
+$listener = stream_socket_server('tcp://127.0.0.1:0');
+$address = stream_socket_get_name($listener, false);
+fclose($listener);
+$null = array('file', '/dev/null', 'w');
+$server = proc_open(array(PHP_BINARY, '-S', $address, $dir . '/router.php'), array(array('pipe', 'r'), $null, $null), $pipes, null,
+	array('PE_ROOT' => rtrim(PathHelper::getIncludePath(''), '/')) + getenv());
+harness_defer(function () use (&$server) { if (is_resource($server)) { proc_terminate($server); proc_close($server); } });
+for ($i = 0, $up = false; $i < 100 && !$up; $i++) {
+	$up = @file_get_contents('http://' . $address . '/up') === 'up';
+	if (!$up) { usleep(50000); }
+}
+check($up, 'the server is up');
+/** Send $body there; the status it answers. */
+$send = function (string $body) use ($address): int {
+	$ch = curl_init('http://' . $address . '/ajax/paypal_subscription_webhook');
+	curl_setopt_array($ch, array(CURLOPT_RETURNTRANSFER => true, CURLOPT_TIMEOUT => 20, CURLOPT_POSTFIELDS => $body,
+		CURLOPT_HTTPHEADER => array('Content-Type: application/json', 'Expect:')));
+	curl_exec($ch);
+	return (int)curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
+};
+$name = 'PE.UNSIGNED.' . $run;
+$status = $send(json_encode(array('id' => 'WH-PE-unsigned', 'event_type' => $name)));
+$logged = (string)file_get_contents($log);
+check($status === 400 && strpos($logged, 'webhook ID not configured') !== false, 'is refused', $status . ' ' . substr($logged, 0, 300));
+check(strpos($logged, $name) === false, 'and nothing it says is in the error log', substr($logged, 0, 300));
+$long = json_encode(array('id' => 'WH-PE-long', 'event_type' => $name, 'summary' => str_repeat('a', 1048576)));
+$before = filesize($log);
+$status = $send($long);
+clearstatcache();
+check($status === 413 && filesize($log) === $before, 'one over 1 MB is refused unread', $status . ' ' . substr((string)file_get_contents($log), $before, 200));
+
 harness_finish();

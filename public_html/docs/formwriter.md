@@ -485,18 +485,24 @@ $formwriter->dropinput('country', 'Country', [
 Three FormWriter surfaces call a server endpoint from the browser. Each speaks
 the `/api/v1` action contract: the field's JS POSTs JSON, sends the
 browser-session CSRF token from the `joinery_api_csrf` mirror cookie, and reads
-the response envelope's `data`.
+the response envelope's `data`. Each asks only an action on a fixed list in its
+script; a plugin with an action of its own adds it, with the fields it sends, in
+a script of its own on that page (the line under each).
 
 - **Remote validation** (`'validation' => ['remote' => ['url' => '/api/v1/action/{name}', ...]]`,
   and the `'custom' => ['url' => ...]` shape): POSTs `{field: value}` (`dataFieldName`
   and a `data` map override/extend the body) and reads `data.valid` (bool). The
-  action returns `LogicResult` success with `['valid' => bool]`.
+  action returns `LogicResult` success with `['valid' => bool]`. On the list:
+  `validate_server_file` and `email_available`.
+  `JoineryValidator.remoteActions['my_plugin/name_free'] = ['name'];`
 - **AJAX autocomplete select** (`dropinput` with `'ajaxendpoint' => '/api/v1/action/{name}'`):
   POSTs `{q, ...}` (a query string on the configured URL folds into the body)
-  and reads `data.items` (`[{id, text}]`).
+  and reads `data.items` (`[{id, text}]`). On the list: `user_search`.
+  `joinerySearchActions['my_plugin/find_thing'] = ['kind'];` (the fields besides `q`)
 - **Image selector** (`imageselector`, default endpoint `/api/v1/action/image_list`):
   POSTs `{q, offset, limit}` and reads `data.{images, total, hasMore}`. The
   default endpoint offers the images the Files page opens on, and no private file.
+  `ImageSelectorManager.actions['my_plugin/images'] = true;`
 
 ### Textarea
 

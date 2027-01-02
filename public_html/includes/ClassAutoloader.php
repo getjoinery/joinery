@@ -16,6 +16,8 @@
  * stat walk when it has not, which is what a probe for a class that does not
  * exist here (an inactive plugin's) comes to.
  *
+ * @version 1.18.0 - only the account the cache directory belongs to writes the map there; any other keeps the map it
+ *   built for its own run (cache_write())
  * @version 1.17.0 - a map built from a tree written to while it was scanned (from a second before the scan began
  *   to a second after it ended) is used for its request and never cached: file times have one-second grain, so a
  *   file still being written as the scan read it left a map without its class that every later check took as current
@@ -1384,6 +1386,12 @@ class ClassAutoloader {
 		if (!is_dir($dir) && !@mkdir($dir, 0775, true) && !is_dir($dir)) {
 			return;
 		}
+		// The directory is the web user's. What another account wrote there
+		// would go through whatever lies under the name it uses, so such a run
+		// keeps its map to itself, as root does.
+		if (function_exists('posix_geteuid') && @fileowner($dir) !== posix_geteuid()) {
+			return;
+		}
 
 		// Written atomically: a half-written map would be read by another
 		// process as malformed JSON and thrown away, costing it a rebuild.
@@ -1393,15 +1401,11 @@ class ClassAutoloader {
 		}
 		$temp = $file . '.' . getmypid() . '.tmp';
 		if (@file_put_contents($temp, $json) !== false) {
-			// 0660, not 0666: the accounts that run this are the web user and,
-			// on a developer box or a CLI run, an account in its group. Nobody
-			// else needs to write the cache, and a world-writable cache file is
-			// something any local account can corrupt on every request.
+			// 0660, not 0666: a world-writable cache file is something any
+			// local account can corrupt on every request.
 			@chmod($temp, 0660);
-			// The cache directory's group, not the writer's primary group: a
-			// developer account's file would otherwise be unreadable by the
-			// web user's cron runs, which then rebuild and write their own —
-			// and the two rebuild past each other forever.
+			// The cache directory's group, not the writer's primary group, so
+			// every account the directory is open to can read the map.
 			$group = @filegroup($dir);
 			if ($group !== false && @filegroup($temp) !== $group) {
 				@chgrp($temp, $group);

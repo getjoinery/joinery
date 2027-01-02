@@ -19,7 +19,8 @@
 	}
 
 	if($_POST){
-		
+		Access::demand(Post::access_level('write'), $session);
+
 		$editable_fields = array('pst_body', 'pst_title', 'pst_is_published', 'pst_short_description', 'pst_is_on_homepage','pst_is_pinned');
 
 		foreach($editable_fields as $field) {

@@ -149,6 +149,9 @@ ok('no match: a subdomain under strict (B169)', !DnsAuthChecker::signaturesMatch
 ok('match: a subdomain under relaxed',      DnsAuthChecker::signaturesMatch('mail.getjoinery.com', 'getjoinery.com', 'r'));
 ok('no match: another organisation',        !DnsAuthChecker::signaturesMatch('mailgun.org', 'getjoinery.com', 'r'));
 ok('organisational domain under a country code', DnsAuthChecker::organisationalDomain('mail.shop.co.uk') === 'shop.co.uk');
+ok('and under a registry\'s own second level', array_map(array('DnsAuthChecker', 'organisationalDomain'), array('mail.example.me.uk', 'a.example.or.jp', 'example.me.uk'))
+	=== array('example.me.uk', 'example.or.jp', 'example.me.uk'));
+ok('but web.de and id.me are domains of somebody', array_map(array('DnsAuthChecker', 'organisationalDomain'), array('mail.web.de', 'login.id.me')) === array('web.de', 'id.me'));
 ok('organisational domain of a plain name', DnsAuthChecker::organisationalDomain('a.b.example.com') === 'example.com');
 
 // ── explain(): the plain reading ─────────────────────────────────────────

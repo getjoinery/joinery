@@ -12,6 +12,7 @@
 		return Promise.resolve({ json: function () { return Promise.resolve(people); } });
 	};
 	window.joineryApi = {
+		listed: function (list, name) { name = name.split('/action/').pop().split('?')[0]; return name in list ? name : ''; },
 		post: function (action, body) {
 			window.__requests.push({ via: 'api', action: action, body: body });
 			return Promise.resolve({ items: people });

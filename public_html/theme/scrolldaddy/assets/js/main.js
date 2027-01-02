@@ -159,19 +159,30 @@
         }
     }
 
-    /* 7. Popup video (YouTube) using <dialog> */
+    /* 7. Popup video (YouTube) using <dialog>. A link that is no YouTube video opens as a link. */
+    function youtubeId(href) {
+        var found = /^https:\/\/(?:(?:www\.)?youtube\.com\/(?:watch\?(?:[^#]*&)?v=|embed\/)|youtu\.be\/)([\w-]+)(?:[?&#]|$)/.exec(href);
+        return found ? found[1] : '';
+    }
     document.querySelectorAll('.popup-video').forEach(function (link) {
         link.addEventListener('click', function (e) {
+            var video = youtubeId(this.href);
+            if (!video) return;
             e.preventDefault();
-            var href = this.getAttribute('href') || this.href;
-            var embedUrl = href.replace('watch?v=', 'embed/') + '?autoplay=1&rel=0';
             var dialog = document.createElement('dialog');
             dialog.style.cssText = 'padding:0;border:none;background:#000;max-width:90vw;width:860px;border-radius:8px;';
             dialog.innerHTML =
                 '<form method="dialog" style="position:absolute;top:8px;right:12px;z-index:1">' +
                 '<button style="background:rgba(0,0,0,.6);border:none;color:#fff;font-size:28px;line-height:1;cursor:pointer;border-radius:50%;width:36px;height:36px;">&times;</button>' +
-                '</form>' +
-                '<iframe src="' + embedUrl + '" width="100%" height="480" frameborder="0" allow="autoplay;fullscreen" allowfullscreen style="display:block"></iframe>';
+                '</form>';
+            var frame = document.createElement('iframe');
+            frame.width = '100%';
+            frame.height = '480';
+            frame.allow = 'autoplay;fullscreen';
+            frame.allowFullscreen = true;
+            frame.style.cssText = 'display:block;border:none;';
+            frame.src = 'https://www.youtube.com/embed/' + video + '?autoplay=1&rel=0';
+            dialog.appendChild(frame);
             document.body.appendChild(dialog);
             dialog.showModal();
             dialog.addEventListener('close', function () { dialog.remove(); });

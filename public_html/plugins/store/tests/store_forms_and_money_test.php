@@ -22,6 +22,7 @@
  *  - **Money is in the site's currency**, a Stripe charge in its own.
  *  - **Payment Settings keeps a refused save's reasons** on its own page.
  *  - **The Subscriptions page offers a new one** only to a member with none.
+ *  - **An order that is gone has no lines**, to list or to delete.
  *
  * Stripe is a stand-in; no payment provider is asked anything.
  *
@@ -443,6 +444,24 @@ if (!$recurring->get('pro_is_active') || !$recurring->get_url()) {
 	$sub = $row('OrderItem', array('odi_ord_order_id' => $order->key, 'odi_usr_user_id' => $buyer->key, 'odi_pro_product_id' => $shirt->key, 'odi_price' => 10,
 		'odi_status' => OrderItem::STATUS_PAID, 'odi_is_subscription' => true, 'odi_subscription_status' => 'active'));
 	check(!$offers(), 'a member with one is not');
+}
+
+// ---------------------------------------------------------------------------
+section('An order that is gone has no lines');
+
+$row('OrderItem', array('odi_ord_order_id' => $order->key, 'odi_usr_user_id' => $buyer->key, 'odi_pro_product_id' => $shirt->key, 'odi_price' => 10));
+$lines = function (): int { return (int)DbConnector::get_instance()->get_db_link()->query('SELECT count(*) FROM odi_order_items')->fetchColumn(); };
+$stored = $lines();
+$gone = new Order(NULL);
+check($stored > 0 && count($gone->get_order_items()) === 0, 'it lists nobody else\'s', (string)count($gone->get_order_items()));
+// Rolled back: it leaves nothing behind, whatever it reaches.
+$db = DbConnector::get_instance()->get_db_link();
+$db->beginTransaction();
+try {
+	$gone->permanent_delete();
+	check($lines() === $stored, 'and deleting it deletes nobody else\'s', $lines() . ' of ' . $stored);
+} finally {
+	$db->rollBack();
 }
 
 harness_finish();

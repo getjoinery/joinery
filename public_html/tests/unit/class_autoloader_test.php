@@ -354,12 +354,36 @@ check($st !== false && ($st['mode'] & 0002) === 0,
 	'the cache file is not world-writable', $st === false ? 'no file' : sprintf('%o', $st['mode'] & 0777));
 check(preg_match('/chmod\s*\([^)]*0666/', $src) !== 1,
 	'and the autoloader chmods nothing to 0666');
-// A developer's run and the web user's cron both write this file; with the
-// writer's own primary group on it, each locks the other out and both rebuild
-// on every run.
+// With the writer's own primary group on it, the other accounts the directory is
+// open to could not read the map and would build their own on every run.
 check($st !== false && $st['gid'] === filegroup($cache_dir),
 	'the cache file carries the cache directory\'s group, so every writer can read it',
 	'file ' . ($st === false ? 'missing' : $st['gid']) . ', directory ' . filegroup($cache_dir) . ', this account ' . posix_getegid());
+
+section('An account the cache directory does not belong to writes nothing there');
+
+// /tmp stands in for the web user's directory: another account's, and open to us.
+if (posix_geteuid() === fileowner('/tmp')) {
+	harness_skip('the map in another account\'s directory', '/tmp is this account\'s own');
+} else {
+	$theirs = '/tmp/joinery_class_map_test_' . getmypid() . '.json';
+	$victim = $cache_dir . '/somebodys_script';
+	file_put_contents($victim, 'as it was');
+	$link = '(' . var_export($theirs, true) . ' . "." . getmypid() . ".tmp")';
+	$code = str_replace(var_export($json_map, true), var_export($theirs, true), $boot)
+		. ' symlink(' . var_export($victim, true) . ', ' . $link . ');'
+		. ' echo class_exists("Product") ? "found" : "missing"; @unlink(' . $link . ');';
+	$said = $on_a_settled_tree(function () use ($code) {
+		return trim((string)shell_exec(escapeshellarg(PHP_BINARY) . ' -d apc.enable_cli=0 -r ' . escapeshellarg($code) . ' 2>/dev/null'));
+	});
+	clearstatcache();
+	check($said === 'found', 'its classes resolve from the map it built', $said);
+	check((string)file_get_contents($victim) === 'as it was', 'nothing is written through a name that was waiting there',
+		substr((string)file_get_contents($victim), 0, 60));
+	check(!file_exists($theirs) && !is_link($theirs), 'and no map is left there');
+	@unlink($theirs);
+	@unlink($victim);
+}
 
 section('A class_map.php left by an older release is removed');
 

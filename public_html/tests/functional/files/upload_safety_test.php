@@ -34,6 +34,7 @@
  *
  * Run:  php tests/functional/files/upload_safety_test.php
  *
+ * @version 1.9 - a file for anyone signed in lies in the folder behind the gate
  * @version 1.8 - the download name keeps an extension the stored name carries inside it
  * @version 1.7 - the upload branch sends its body through sendFileBody (Range)
  * @version 1.6 - the static route answers an upload by the upload rule; a photo is named for its detected type;
@@ -430,6 +431,15 @@ check(!$private->is_owned_by(0), 'a logged-out user id does not own it');
 
 $public = ingest($PNG_BYTES . 'pub', 'public.png', 'image/png', $owner->key);
 check($public->is_public(), 'an unrestricted file is public');
+
+$members = ingest($PNG_BYTES . 'members', 'members.png', 'image/png', $owner->key, array('fil_min_permission' => 0));
+$open_dir = realpath(dirname(Globalvars::get_instance()->get_setting('upload_dir')) . '/static_files/uploads');
+$lies_open = fn($file) => strpos((string)realpath($file->get_filesystem_path()), $open_dir . '/') === 0;
+check($open_dir && $lies_open($public), 'its bytes lie in the folder Apache serves to anyone');
+check(!$members->is_public() && is_file($members->get_filesystem_path()) && !$lies_open($members), 'a file for anyone signed in lies behind the gate');
+$public->set('fil_min_permission', 0);
+$public->save();
+check(!$lies_open(new File($public->key, TRUE)), 'and a file set to that later moves there');
 
 section('A file saves under the name its uploader gave it');
 $cd = new ReflectionMethod('File', 'content_disposition');

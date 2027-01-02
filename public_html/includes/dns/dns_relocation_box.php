@@ -18,6 +18,7 @@
  *           copied, and here is why a subdomain we could not guess is not in
  *           that list.
  *
+ * @version 1.6 - dns_relocation_stop_render(): a move begun for a name that is part of a domain
  * @version 1.5 - the host picker's script is assets/js/dns-boxes.js (no inline script)
  * @version 1.4 - the could-not-copy caveat is an always-visible amber notice on
  *                the handover, no longer folded inside the copied-records
@@ -123,6 +124,37 @@ function dns_relocation_render($page, array $vars): void {
 		echo '</details>';
 	}
 	echo '</div>';
+}
+
+/**
+ * A move that was begun for a name that is part of a domain: whatever state it
+ * is in, the nameservers of that domain must stay as they are, or go back. It
+ * shows until the operator says it is settled.
+ *
+ * @param string $domain The name the move was begun for.
+ * @param array  $vars   'target_label', 'form_action', 'hidden' (what the button posts).
+ */
+function dns_relocation_stop_render(string $domain, array $vars): void {
+	$parent = DnsRelocation::parentDomain($domain);
+	if ($parent === '') {
+		return;
+	}
+	$parent_html = htmlspecialchars($parent);
+	echo '<div class="jy-ui"><div class="jy-alert jy-alert-error" data-dns-move-stop="1">'
+		. '<p><strong>Do not change the nameservers of ' . $parent_html . '.</strong> '
+		. 'A DNS move was begun here for ' . htmlspecialchars($domain) . ', which is part of ' . $parent_html . '. '
+		. htmlspecialchars((string)($vars['target_label'] ?? 'The new host')) . ' holds no records for '
+		. $parent_html . ' itself, so its website and mail would stop.</p>'
+		. '<p>If you already changed them, set them back to the ones you had: your registrar\'s own, '
+		. 'unless you used another DNS host (at Namecheap: Domain List, Manage, Nameservers, Namecheap BasicDNS). '
+		. 'Then add this site\'s records by hand where the DNS of ' . $parent_html . ' lives.</p>'
+		. '<form method="POST" action="' . htmlspecialchars((string)($vars['form_action'] ?? '')) . '">';
+	foreach ((array)($vars['hidden'] ?? array()) as $name => $value) {
+		echo '<input type="hidden" name="' . htmlspecialchars((string)$name) . '" value="'
+			. htmlspecialchars((string)$value) . '">';
+	}
+	echo '<button type="submit" class="btn btn-secondary">The nameservers of ' . $parent_html
+		. ' are as they were</button></form></div></div>';
 }
 
 /**

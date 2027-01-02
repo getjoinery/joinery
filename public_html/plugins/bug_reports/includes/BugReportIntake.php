@@ -21,7 +21,8 @@
  *      a new automatic report of a snoozed fault is filed snoozed, and of an
  *      ignored one ignored, with no email, unless it comes from a version
  *      newer than the ignore covers, which makes the whole fault new;
- *   5. keep the image when it passes the same checks a member upload does,
+ *   5. keep the image when it passes the same checks a member upload does and
+ *      the disk has room for it beside its reserve (FileUpload::space_refusal()),
  *      and note why when it does not (a bad image never refuses the report);
  *   6. save the row, and email the operator about a new error when asked to.
  *
@@ -30,6 +31,7 @@
  * claimed host is used for exactly one thing, the callback, and that goes
  * through SafeHttpClient, which refuses private and internal addresses.
  *
+ * @version 1.11.0 - an image is kept only while the disk has room for it
  * @version 1.10.0 - unverified reports are counted by the network they came from; one never merges with a report its site
  *                   confirmed, nor the other way round; this site's own support desk is not counted
  * @version 1.9.0 - a report with no code is unverified, whatever release it claims
@@ -346,6 +348,9 @@ class BugReportIntake {
 		$mime = File::detect_mime_bytes($bytes);
 		if (!in_array($mime, self::IMAGE_TYPES, true)) {
 			throw new BugReportRefusal('The attachment was not a PNG, JPEG, WebP or GIF image and was not kept.');
+		}
+		if (FileUpload::space_refusal(strlen($bytes)) !== '') {
+			throw new BugReportRefusal('This site\'s disk had no room to spare for the image, so it was not kept.');
 		}
 		$extension = array('image/png' => 'png', 'image/jpeg' => 'jpg', 'image/webp' => 'webp', 'image/gif' => 'gif')[$mime];
 		return File::createFromBytes($bytes, 'bug-report.' . $extension, $mime, null, array(

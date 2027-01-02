@@ -18,6 +18,7 @@
  * tests_run_result returns the runner's aggregate contract, verbatim under
  * `run`, once it has finished.
  *
+ * @version 1.2.1 - only the signed-in page starts a run, never an API key
  * @version 1.2.0 - the run is detached and its result read by tests_run_result,
  *   so no request outlives the proxy's 100 s while a suite runs.
  * @changelog 1.1.0 - Spawn via the CLI binary (harness_php_cli) so it works
@@ -144,9 +145,8 @@ function tests_run_prune(string $dir): void {
 function tests_run_logic_descriptor() {
 	return array(
 		'requires_session' => true,
-		// Superadmin only; browser sessions carry no API key, so skip the
-		// apk_permission capability axis and gate on the user role floor.
-		'auth' => array('capability' => null, 'min_user_permission' => 10),
+		// Superadmin only, from the dashboard's signed-in page: no API key starts a run.
+		'auth' => array('requires_browser_session' => true, 'min_user_permission' => 10),
 		'description' => 'Start a test tier batch or a single declared test; tests_run_result returns its result contract',
 		'input' => [
 			'tier' => ['type' => 'string', 'required' => false, 'label' => 'Tier: safe, db, test-db or live (safe by default)'],

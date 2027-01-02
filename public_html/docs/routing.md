@@ -383,6 +383,11 @@ The cache is managed by `includes/StaticPageCache.php` and checked inside `Route
 - `index.html` — cached homepage
 - `about_us.html` — cached `/about-us`, etc.
 
+The folder is the web user's. A command-line run of any other account (root, a developer) makes no
+file there and changes none: it deletes the saved pages that went stale, and their lines leave the
+index at the next request that asks for them. A `static_pages` that is a link is not used on the
+command line at all.
+
 **Diagnosing stale cache:**
 On cache hits, three signals are available (after `specs/static_cache_diagnostics.md` is
 implemented):

@@ -28,6 +28,8 @@
  *     unfiltered set.
  *   - Nested embed floor: a User export's embedded child objects carry no
  *     unreadable-floor field.
+ *   - A write's answer: the row as a read gives it, or its number alone for a
+ *     model the API may write and not read (QueuedEmail).
  *   - AI parity: the AI read surface excludes the shared unreadable floor on a
  *     real model (User); the AI write surface strips the shared unwritable
  *     floor (synthetic probe — no production model declares $ai_writable_fields
@@ -451,6 +453,26 @@ try {
 	check($r['status'] === 200, 'PUT own User with usr_email → 200 (the field is dropped, not refused)', $r['raw']);
 	check((new User($user_a->key, TRUE))->get('usr_email') === $email_before,
 		'usr_email unchanged ($api_create_only_fields)');
+
+	// ------------------------------------------------------------------
+	section('A write answers with the row only where the API may read it');
+	$r = api_request('PUT', '/api/v1/Address/' . $addr_b1->key, $hs, array('usa_city' => 'Btown1'));
+	check($r['status'] === 200 && ($r['json']['data'] ?? null) == (api_request('GET', '/api/v1/Address/' . $addr_b1->key, $hs)['json']['data'] ?? false),
+		'a model the API reads: as a read gives it', substr($r['raw'], 0, 300));
+	$mail_words = 'queued body ' . $suffix;
+	$r = api_request('POST', '/api/v1/QueuedEmail', $hs, array('equ_from' => 'crud@example.com', 'equ_from_name' => 'Crud', 'equ_to' => 'crud@example.com',
+		'equ_to_name' => 'Crud', 'equ_subject' => $mail_words, 'equ_body' => $mail_words, 'equ_status' => QueuedEmail::DELETED), true);
+	$mail_id = (int)($r['json']['data']['equ_queued_email_id'] ?? 0);
+	if ($mail_id) harness_register_model('QueuedEmail', $mail_id);
+	$id_alone = array('equ_queued_email_id' => $mail_id);
+	check($mail_id > 0 && $r['json']['data'] === $id_alone, 'a model it does not: a create gives the number alone', substr($r['raw'], 0, 300));
+	$r = api_request('GET', '/api/v1/QueuedEmail/' . $mail_id, $hs);
+	check($r['status'] === 404, '  which a read does not open', $r['raw']);
+	$r = api_request('PUT', '/api/v1/QueuedEmail/' . $mail_id, $hs, array('equ_to_name' => 'Crud Two'));
+	check($r['status'] === 200 && $r['json']['data'] === $id_alone && (new QueuedEmail($mail_id, TRUE))->get('equ_body') === $mail_words,
+		'  an update gives it alone', substr($r['raw'], 0, 300));
+	$r = api_request('DELETE', '/api/v1/QueuedEmail/' . $mail_id, $hs);
+	check($r['status'] === 400 && strpos($r['raw'], $mail_words) === false, '  and a deletion, which the outbox does not take, shows none of it', substr($r['raw'], 0, 300));
 
 	// ------------------------------------------------------------------
 	section('CreateNew fast-path also honors the write floor (§4.4)');

@@ -30,6 +30,8 @@
  *   - the subscription tier of a post, a page, an event and a product (the
  *     level, and the delay after which it opens to everyone) is saved and
  *     drawn the same way: their pages drew the two dropdowns and saved neither
+ *   - a stored level lets in whom the dropdown names: none everyone, 0 anyone
+ *     signed in, 5 and up that staff level; a file and a video ask it alike
  *
  * Runs offline — no network, no DB.
  *
@@ -109,6 +111,31 @@ check(AccessFields::keepStored($list, null, 'x') === $list && AccessFields::keep
 $draw = file_get_contents(PathHelper::getIncludePath('includes/AccessFields.php'));
 check(substr_count($draw, 'self::keepStored(') === 4 && substr_count($draw, 'self::gateOptions($current)') === 1,
     'all five dropdowns keep the stored value: level, group, tier and its delay through keepStored, the gate through gateOptions');
+
+section('A stored level lets in whom the dropdown names');
+/** Stands in for the session of a visitor (no user), a member or staff. */
+class AccessFieldsTestSession {
+    public function __construct(private ?int $user_id, private int $permission) {}
+    public function get_user_id() { return $this->user_id; }
+    public function get_permission() { return $this->permission; }
+}
+$people = ['a visitor' => new AccessFieldsTestSession(null, 0), 'a member' => new AccessFieldsTestSession(7, 0),
+    'an assistant' => new AccessFieldsTestSession(8, 5), 'an admin' => new AccessFieldsTestSession(9, 8)];
+$let_in = function (callable $asks) use ($people): string {
+    return implode(', ', array_keys(array_filter($people, $asks)));
+};
+foreach ([[null, 'a visitor, a member, an assistant, an admin'], ['', 'a visitor, a member, an assistant, an admin'],
+    [0, 'a member, an assistant, an admin'], ['0', 'a member, an assistant, an admin'], [5, 'an assistant, an admin'], ['8', 'an admin']] as [$level, $expected]) {
+    foreach (['File' => 'fil', 'Video' => 'vid'] as $model => $p) {
+        $record = new $model(NULL);
+        $record->set("{$p}_min_permission", $level);
+        $got = $let_in(fn($session) => $record->is_viewable($session));
+        check($got === $expected, "$model, level " . var_export($level, true) . ": $expected", $got);
+    }
+    $record = new File(NULL);
+    $record->set('fil_min_permission', $level);
+    check($record->is_public() === ($level === null || $level === ''), '  and the file counts as public only with no level');
+}
 
 section('The subscription tier of a post, a page, an event, a product');
 $tier_applied = function (string $prefix, array $post, $record) {

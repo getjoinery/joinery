@@ -19,10 +19,12 @@
  *     puts right the stored ones that are not;
  *   - staff who edit a member's device get the member's plan, not their own;
  *   - a device's new time zone reaches its schedules in the same save;
- *   - the 24 hours after a device is created or activated are 24 real hours.
+ *   - the 24 hours after a device is created or activated are 24 real hours;
+ *   - a device or schedule that is gone is not found, and its deletion reaches no other.
  *
  * Run: php tests/run.php --filter=dns_block_editor
  *
+ * @version 1.3 - deleting what is gone already
  * @version 1.2 - a member's device follows the member's plan when staff edit it
  * @version 1.1 - the Sunday lock, a schedule without days or times, ads on every plan
  * @version 1.0
@@ -507,5 +509,68 @@ $as_staff(function () use ($db, $said, $device_id, $block_id, $schedule, $staff,
 	check(isset($rules['malware'], $rules['porn']) && !isset($rules['typo']), 'and the schedule\'s save keeps the one it had and adds none', json_encode($rules));
 	be_plan(true);
 });
+
+section('deleting what is gone already touches nobody else\'s');
+// In a transaction that is rolled back: these deletions leave nothing behind, whatever they reach.
+$db->beginTransaction();
+try {
+	$schedule_of = function (int $device_id, string $name) use ($schedule, $db): int {
+		be_post('scheduled_block_edit_logic', array('device_id' => $device_id, 'sdb_name' => $name, 'rule_porn' => '0', 'rule_reddit' => '0') + array_diff_key($schedule, array('block_id' => 1)));
+		$id = (int)$db->query("SELECT max(sdb_scheduled_block_id) FROM sdb_scheduled_blocks WHERE sdb_sdd_device_id = $device_id")->fetchColumn();
+		be_domain($id, 'gone.example.com', 0);
+		return $id;
+	};
+	$going = SdDevice::createDevice(new SdDevice(NULL), $member, array('device_name' => 'Going', 'device_type' => 'desktop-mac',
+		'sdd_timezone' => $locked_zone, 'sdd_allow_device_edits' => 1));
+	$going_id = (int)$going->key;
+	$going_block = $schedule_of($going_id, 'Going');
+	$stays = be_everything($device_id);
+	$ownerless = function () use ($db): int { return (int)$db->query('SELECT count(*) FROM sbk_device_backups WHERE sbk_usr_user_id IS NULL')->fetchColumn(); };
+	$none = $ownerless();
+	check(substr_count($stays, 'sdb_scheduled_block_id') >= 2 && strpos($stays, '"rules":{"') !== false && $going_block > 0, 'fixture: another device with its blocks and rules', $stays);
+
+	$as_staff(function () use ($db, $said, $device_id, $going_id, $going_block, $stays, $ownerless, $none, $schedule) {
+		$not_found = function ($result): bool { return is_string($result) && strpos($result, 'SystemRowNotFoundError') === 0; };
+		$delete = array('action' => 'delete', 'block_id' => $going_block);
+		check($said(be_post('scheduled_block_edit_logic', $delete)) === '', 'a schedule is deleted');
+		$result = be_post('scheduled_block_edit_logic', $delete);
+		check($not_found($result), 'asked for again, it is not found', $said($result));
+		check(be_everything($device_id) === $stays, 'and the other device keeps every rule', be_everything($device_id));
+		$result = be_post('scheduled_block_edit_logic', array('block_id' => $going_block) + $schedule + array('rule_porn' => '0'));
+		check($not_found($result), 'nor can one that is gone be saved', $said($result));
+
+		$delete = array('device_id' => $going_id, 'confirm' => '1');
+		check($said(be_post('device_delete_logic', $delete)) === '' && !(new SdDevice($going_id, TRUE))->key, 'a device is deleted');
+		$result = be_post('device_delete_logic', $delete);
+		check($not_found($result), 'asked for again, it is not found', $said($result));
+		check(be_everything($device_id) === $stays, 'and the other device keeps its blocks and rules', be_everything($device_id));
+		$result = be_post('device_soft_delete_logic', array('device_id' => $going_id));
+		check($not_found($result) && (int)$db->query('SELECT count(*) FROM sdd_devices WHERE sdd_usr_user_id IS NULL')->fetchColumn() === 0,
+			'nor is one that is gone put into the trash', $said($result));
+		$result = be_post('scheduled_block_edit_logic', array('device_id' => $going_id) + array_diff_key($schedule, array('block_id' => 1)));
+		check($not_found($result), 'nor does it get a schedule', $said($result));
+		check($ownerless() === $none, 'no record of a device nobody had is written');
+	});
+
+	foreach (array('SdDevice', 'SdScheduledBlock') as $class) {
+		SystemBase::rule_checked_write(function () use ($class) { (new $class(NULL))->permanent_delete(); });
+		check(be_everything($device_id) === $stays && $ownerless() === $none, "a $class with no id deletes nothing", be_everything($device_id));
+	}
+
+	// The browser: the person who pressed Delete twice is sent back to the list.
+	$session->clear_api_user();
+	$signed_in_before = $_SESSION ?? array();
+	$_SESSION['usr_user_id'] = $member_id;
+	$_SESSION['loggedin'] = true;
+	$_SESSION['permission'] = 0;
+	foreach (array('device_delete_logic', 'device_soft_delete_logic') as $logic) {
+		$result = be_post($logic, array('device_id' => $going_id, 'confirm' => '1'));
+		check($result instanceof LogicResult && $result->redirect === '/profile/dns_filtering/devices', "$logic sends the browser back to the list", $said($result));
+	}
+	$_SESSION = $signed_in_before;
+	$session->set_api_user($member_id, null, 0);
+} finally {
+	$db->rollBack();
+}
 
 harness_finish();

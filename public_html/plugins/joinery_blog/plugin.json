@@ -1,6 +1,9 @@
 {
     "name": "Joinery Blog",
-    "version": "1.0.19",
+    "version": "1.0.20",
+    "security_fixes": {
+        "1.0.20": "A post is made and changed only at the level the site sets for it. Staff below that level could save one under their own name."
+    },
     "contracts": {
         "seo_entity": [
             { "type": "post", "class": "Post", "multi": "MultiPost",

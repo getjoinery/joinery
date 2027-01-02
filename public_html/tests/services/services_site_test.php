@@ -28,6 +28,7 @@
  *
  * Run: php tests/run.php --only=tests/services/services_site_test.php
  *
+ * @version 1.9 - the Email step for a site at a name that is part of a domain offers no DNS move
  * @version 1.8 - the one-time code
  * @version 1.7 - a site that stops using a service is told the subscription goes on and where to cancel it
  * @version 1.6 - backup storage and no recovery key: the banner says backups are off, and the status call says why
@@ -122,7 +123,7 @@ $touched = array('services_url', 'services_api_public_key', 'services_api_secret
 	'services_mail_state', 'email_service', 'smtp_host', 'smtp_port', 'smtp_username', 'smtp_password',
 	'smtp_sender', 'smtp_helo', 'smtp_hostname', 'smtp_auth', 'hosted_plan_state', 'hosted_plan_until_time',
 	'hosted_plan_notice', 'hosted_plan_allowances', 'hosted_plan_manage_url', 'email_test_send_last_success',
-	'defaultemail', 'defaultreplyto', 'included_mail_identity', 'backup_target_id',
+	'defaultemail', 'defaultreplyto', 'dns_move_pending', 'included_mail_identity', 'backup_target_id',
 	BackupRecoveryKey::PUBLIC_KEY_SETTING, BackupRecoveryKey::PROOF_SETTING);
 $before = array();
 foreach ($touched as $name) { $before[$name] = (string)get_setting_raw($name); }
@@ -323,6 +324,59 @@ check(JoineryServicesProvider::getSendingDomainState(strtoupper('Mail.' . $site_
 	'a name under the same main domain is answered for: the signature counts there');
 svc_operator_requests($op);
 
+section('the Email step for a site at a name that is part of a domain: its DNS is not offered to be moved');
+require_once(PathHelper::getThemeFilePath('setup_logic.php', 'logic'));
+/** What the Email step shows with $keys in the session. */
+$step = function (array $keys) use ($site_host) {
+	$_SESSION = $keys + $_SESSION;
+	$viewer = new User(1, TRUE);
+	$settings = Globalvars::get_instance();
+	$site_name = $site_host;
+	$page = new PublicPage();
+	ob_start();
+	include(PathHelper::getIncludePath('includes/setup_steps/mail_send.php'));
+	return ob_get_clean();
+};
+harness_set_setting_mem('defaultemail', 'hello@' . $site_host);
+harness_defer(function () use ($site_host) {   // the step makes the site's own mail domain and mailbox
+	$made = class_exists('InboundEmailDomain') ? InboundEmailDomain::GetByDomain($site_host) : null;
+	if ($made) { $made->permanent_delete(); }
+});
+(new ReflectionProperty('DnsPublishBox', 'ns_cache'))->setValue(null, array($site_host => array('dns1.registrar-servers.com')));
+$said = $step(array());
+check(strpos($said, 'Where is your domain managed?') !== false, 'the step asks where the domain is managed', substr(strip_tags($said), 0, 500));
+check(strpos($said, 'I will move DNS management to Linode') === false && strpos($said, 'data-move-instead') === false
+	&& strpos($said, 'mail_send_move') === false, 'no choice, no notice and no form begins a move');
+check(strpos($said, $site_host . ' is part of example.com. Moving its DNS would mean changing the nameservers of example.com') !== false,
+	'whoever picks Linode reads why not');
+$begun = json_encode(array('domain' => $site_host, 'target' => 'linode', 'target_label' => 'Linode DNS',
+	'nameservers' => array('ns1.linode.com'), 'copied' => array(), 'summary' => '', 'time' => gmdate('Y-m-d H:i:s')));
+harness_set_setting_mem('dns_move_pending', $begun);
+foreach (array('before the change' => 'dns1.registrar-servers.com', 'after it' => 'ns1.linode.com') as $when => $ns) {
+	(new ReflectionProperty('DnsPublishBox', 'ns_cache'))->setValue(null, array($site_host => array($ns)));
+	$said = $step(array());
+	check(strpos($said, 'Do not change the nameservers of example.com') !== false && strpos($said, 'set them back') !== false
+		&& strpos($said, 'One step remains') === false, 'a move begun for it says to leave them alone or set them back, ' . $when);
+}
+harness_set_setting_mem('dns_move_pending', '');
+$tester = $_SESSION['usr_user_id'];
+$_SESSION['usr_user_id'] = (int)make_user('SvcOwner', 10)->key;
+SetupSteps::resetViewer();
+harness_call_logic('logic/setup_logic.php', 'setup_logic', array('action' => 'mail_send_move', 'step' => 'mail_send',
+	'dns_move_target' => 'linode', 'move_cred_access_token' => 'none'), 'POST');
+check(strpos((string)($_SESSION['setup_mail_send_result']['move']['error'] ?? ''), $site_host . ' is part of example.com') !== false
+	&& (string)get_setting_raw('dns_move_pending') === '', 'a press that arrives all the same is refused in the same words and begins nothing',
+	json_encode($_SESSION['setup_mail_send_result'] ?? null));
+$said = $step(array());
+check(substr_count($said, 'Moving this DNS is not offered.') === 1 && strpos($said, 'mail_send_move') === false, 'and the step shows the reason, with no form to press again');
+$put('dns_move_pending', $begun);
+$put('email_service', '');
+harness_call_logic('logic/setup_logic.php', 'setup_logic', array('action' => 'mail_send_move_cancel', 'step' => 'mail_send'), 'POST');
+check((string)get_setting_raw('dns_move_pending') === '', 'the owner\'s answer ends it, whichever service the site sends with');
+$put('email_service', ServicesClient::MAIL_SERVICE_KEY);
+$_SESSION['usr_user_id'] = $tester;
+SetupSteps::resetViewer();
+
 svc_operator_answer($op, 'services_status', array('status' => 'success', 'data' => array(
 	'connected' => true, 'account' => 'owner@example.com', 'manage_url' => 'https://op.example/profile/server_manager/services',
 	'services' => array('mail' => array('service' => 'mail', 'state' => 'active', 'paid_until' => '2030-01-01 23:59:59', 'entitled' => true,
@@ -410,17 +464,6 @@ check((string)get_setting_raw('smtp_password') === '' && (string)get_setting_raw
 check(_setup_services_release_mail_if_switched() === null, 'a second proof releases nothing (the state is released)');
 
 section('the subscription goes on: the Email step says so, and where its owner cancels it');
-/** What the Email step shows with $keys in the session. */
-$step = function (array $keys) use ($site_host) {
-	$_SESSION = $keys + $_SESSION;
-	$viewer = new User(1, TRUE);
-	$settings = Globalvars::get_instance();
-	$site_name = $site_host;
-	$page = new PublicPage();
-	ob_start();
-	include(PathHelper::getIncludePath('includes/setup_steps/mail_send.php'));
-	return ob_get_clean();
-};
 $said = $step(array('setup_services_released' => $rel));
 check(strpos($said, 'still renews on its own') !== false && strpos($said, 'href="https://op.example/profile/store/subscriptions"') !== false
 	&& strpos($said, 'also pays for this site&#039;s backup storage') + strpos($said, 'also pays for this site\'s backup storage') > 0,

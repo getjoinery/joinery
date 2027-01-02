@@ -587,7 +587,7 @@ Career Area
 	<!-- Joinery Validation (Pure JS, no jQuery dependency) -->
 	<script src="/assets/js/joinery-validate.js?v=<?php echo $this->asset_mtime('assets/js/joinery-validate.js'); ?>"></script>
     <!-- Main Js File -->
-    <script src="/theme/scrolldaddy/assets/js/main.js?v=3"></script>
+    <script src="/theme/scrolldaddy/assets/js/main.js?v=4"></script>
     <!-- ScrollDaddy Plugin JS -->
     <script src="/theme/scrolldaddy/assets/js/scrolldaddy-plugin.js?v=2"></script>
 

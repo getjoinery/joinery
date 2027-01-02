@@ -12,7 +12,7 @@
  * A run whose process is gone before it finished (killed, a restart) is
  * reported as stopped, so the page does not wait for it forever.
  *
- * @version 1.0.0
+ * @version 1.0.1
  */
 
 function tests_run_result_logic(array $input): LogicResult {
@@ -60,7 +60,7 @@ function tests_run_result_logic(array $input): LogicResult {
 function tests_run_result_logic_descriptor() {
 	return array(
 		'requires_session' => true,
-		'auth' => array('capability' => null, 'min_user_permission' => 10),
+		'auth' => array('requires_browser_session' => true, 'min_user_permission' => 10),
 		'description' => 'The result of a test run tests_run started, or that it is still running',
 		'input' => [
 			'run_id' => ['type' => 'string', 'required' => true, 'label' => 'The run tests_run started'],

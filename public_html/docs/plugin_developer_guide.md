@@ -494,7 +494,7 @@ foreach (SiteLinkRegistry::links('suggested_page') as $link) { ... }
 $signup = SiteLinkRegistry::link('newsletter_signup');   // null: show no form
 ```
 
-The roles are `suggested_page` (the 404 page's suggestions), `newsletter_signup` (where a theme's newsletter form posts), `homepage` (a page the settings page offers as the site's homepage; the homepage then renders that page at `/`, or the welcome page while the plugin or its route's `check_setting` is off), `menu_link` (pages the menu editor offers), `sign_in_option` (another way to sign in, drawn as a button at the top of the sign-in page; `url` is a page on this site that starts it) and `call` (starting a call from elsewhere, such as the Call button in a conversation: `url` is the member's calls page and `action` the API action that starts a call and returns its link as `url`). An offer returns `['label' => ..., 'url' => ...]`, optionally with `'action' => 'plugin/action'`, or null for "not now".
+The roles are `suggested_page` (the 404 page's suggestions), `newsletter_signup` (where a theme's newsletter form posts), `homepage` (a page the settings page offers as the site's homepage; the homepage then renders that page at `/`, or the welcome page while the plugin or its route's `check_setting` is off), `menu_link` (pages the menu editor offers), `sign_in_option` (another way to sign in, drawn as a button at the top of the sign-in page; `url` is a page on this site that starts it) and `call` (starting a call from elsewhere, such as the Call button in a conversation: `url` is the member's calls page and `action` your plugin's `call_start` action, `{plugin}/call_start`, which starts a call and returns its link as `url`). An offer returns `['label' => ..., 'url' => ...]`, optionally with `'action' => 'plugin/action'`, or null for "not now".
 
 Email templates name an area page through a variable the sender fills from the area (`*subscriptions_url*`, `*billing_url*`), never `*web_dir*/...` The plugin supplies the variable once, for every sender of the template, in its `plugin.json`, naming a public static method that returns variable name => value:
 
@@ -1903,7 +1903,9 @@ Sync is the recommended way to apply schema changes after code deploys. It is al
 
 **Uninstall** (`PluginManager::uninstall($name, $requested_by = null)`) — **destructive, cannot be undone.** Refused for an active plugin, for one other installed plugins depend on, and for one marked `is_system` (on its row or in its manifest).
 
-First it notes the last number each of the plugin's sequences gave ([Record numbers](#record-numbers-across-installs)); when that cannot be written, nothing is removed.
+Before anything goes it asks whose the settings, tables and credential purposes named in the plugin's files are (`PluginInstallIdentity::notItsOwn()`): a renamed copy of a plugin names the original's. What core holds, what another plugin's [ledger](#install-ids-and-the-install-ledger) names, whatever state that plugin is in, and what another installed plugin's files name stays, and the Plugins page says what stayed and whose it is. A plugin that was never installed or switched on (`Plugin::was_installed()`: its install was refused, or a sync only found its folder) made nothing, so steps 1, 3, 6, 6b and 7 take nothing for it. When it cannot be told whose they are, the uninstall is refused and nothing is removed.
+
+Then it notes the last number each of the plugin's sequences gave ([Record numbers](#record-numbers-across-installs)); when that cannot be written, nothing is removed.
 
 0. Deletes every app credential of the purposes its `appAccess` declares, live and revoked alike, so reinstalling the plugin brings none of them back. A purpose an active plugin declares is left alone. Puts a homepage setting (`alternate_homepage`, `alternate_loggedin_homepage`) that names one of its pages back to its default, and deletes its [area words](#areas-and-words).
 1. Deletes declared settings (from current `plugin.json`). A setting an earlier version declared goes in step 7b.
@@ -1968,7 +1970,7 @@ What a plugin makes that is a name by nature (a setting, a table, a credential p
 
 - **Uninstall finishes the ledger** (step 7b): each thing is removed and its row struck only once it is confirmed gone, so a version that stopped declaring a setting still has it removed.
 - **A failed step is finished by the next install.** Rows left after an uninstall are what it could not remove. Install of the same name finishes every earlier install's ledger before it makes its own id, and refuses, naming what is left, when that fails. A surviving migration record is removed before the new install runs, so it never skips its own migrations.
-- **One owner per thing.** A thing another install's ledger holds is refused at install, activation and sync, naming the plugin that holds it.
+- **One owner per thing.** A thing another install's ledger holds is refused at install, activation and sync, naming the plugin that holds it. `PluginInstallIdentity::holderOf()` answers whose a thing is.
 - **Hand-made scoped API keys** lose the entries naming a gone plugin's model classes (`Class:verb`) and actions (`plugin/action`); a key whose scope named nothing else is switched off rather than left unscoped. Each change is logged.
 
 A package is refused, when it is staged and by root before it moves, while the earlier plugin of its name still waits for root to remove its files (`PluginInstallIdentity::installRefusal()`).

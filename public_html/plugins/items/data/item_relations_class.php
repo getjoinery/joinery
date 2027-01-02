@@ -14,6 +14,8 @@ class ItemRelation extends SystemBase {
 	public static $prefix = 'itr';
 	public static $tablename = 'itr_item_relations';
 	public static $access_class = 'content';
+	/** Its user column names the author; writing it is the level's (SystemBase::$owner_writes). */
+	public static $owner_writes = false;
 	public static $pkey_column = 'itr_item_relation_id';
 
 	// AI auto-discovery (read)

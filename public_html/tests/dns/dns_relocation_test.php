@@ -9,8 +9,8 @@
 
 /**
  * The guided DNS move (specs/wizard_dns_relocation.md Part 3) — the pure
- * parts: which destinations are offered, the lived-in classification that
- * decides whether the move is offered at all, how the seed plan merges copied
+ * parts: which destinations are offered, the two questions that decide whether
+ * the move is offered at all (a whole domain, and not a lived-in one), how the seed plan merges copied
  * reality with the deployment's own records, and the handover helpers. Each
  * merge rule guards a real wire-level defect: two SPF records is a permanent
  * SPF failure, a second DMARC is undefined behaviour, and nothing may sit
@@ -153,6 +153,53 @@ check($reason !== '' && stripos($reason, 'sender policy') !== false,
 check(DnsRelocation::classifyForeign('example.com',
 		array(new DnsRecord('MX', 'example.com', 'example.com', null, 10)), null) !== '',
 	'with no plan at all, any visible MX forecloses the move');
+
+// ---------------------------------------------------------------------------
+section('Nor to a name that is part of a domain: nameservers belong to the whole of it');
+// ---------------------------------------------------------------------------
+
+foreach (array('site.example.com' => 'example.com', 'Mail.Site.Example.com.' => 'example.com', 'site.example.co.uk' => 'example.co.uk',
+		'example.com' => '', 'example.co.uk' => '') as $name => $parent) {
+	check(DnsRelocation::parentDomain($name) === $parent, $name . ($parent === '' ? ' is a registered domain itself' : ' is part of ' . $parent),
+		DnsRelocation::parentDomain($name));
+}
+$reason = DnsRelocation::refusal('site.example.com', $mine);
+check(strpos($reason, 'site.example.com is part of example.com') === 0 && strpos($reason, 'its website and mail') !== false,
+	'a name below a domain is refused, and the page names the domain and what would stop', $reason);
+
+$own_ns = array(array('host' => 'example.com', 'type' => 'NS', 'target' => 'dns1.registrar-servers.com'));
+check(DnsRelocation::classifyNameservers('example.com', $own_ns) === '', 'a domain that answers with its own nameservers is movable');
+check(DnsRelocation::classifyNameservers('example.com', array()) !== '', 'one that answers with none is not');
+check(DnsRelocation::classifyNameservers('org.example', $own_ns) !== '', 'nor one for which another name\'s are given');
+check(strpos(DnsRelocation::classifyNameservers('example.com', false), 'could not be looked up') !== false,
+	'and a question that failed is no offer, and is not told as an answer');
+
+// The publish box, for a name whose domain is at a host with a gated API.
+$ns_cache = new ReflectionProperty('DnsPublishBox', 'ns_cache');
+$ns_cache->setValue(null, array('site.example.com' => array('dns1.registrar-servers.com', 'dns2.registrar-servers.com')));
+$below = new DnsRecordPlan('site.example.com', 'mailbox');
+$below->addRecord('A', 'site.example.com', '203.0.113.9');
+$vars = DnsPublishBox::build($below, array(), '/somewhere');
+check($vars['detected_key'] === 'namecheap' && strpos($vars['move_veto'], 'is part of example.com') !== false,
+	'the publish box holds the offer back for it', $vars['detected_key'] . ' ' . $vars['move_veto']);
+require_once(PathHelper::getIncludePath('includes/dns/dns_publish_box.php'));
+ob_start();
+dns_publish_box_render(new AdminPage(), $vars);
+$html = (string)ob_get_clean();
+check(strpos($html, 'dns_move') === false && strpos($html, 'is part of example.com') !== false && strpos($html, 'by hand') !== false,
+	'draws no move, says why, and points to adding the records by hand', substr(strip_tags($html), 0, 400));
+
+// A move that was begun for such a name all the same.
+$stop = function (string $name): string {
+	ob_start();
+	dns_relocation_stop_render($name, array('target_label' => 'Linode DNS', 'form_action' => '/setup',
+		'hidden' => array('action' => 'mail_send_move_cancel')));
+	return (string)ob_get_clean();
+};
+$html = $stop('site.example.com');
+check(strpos($html, 'Do not change the nameservers of example.com') !== false && strpos($html, 'set them back') !== false
+	&& strpos($html, 'value="mail_send_move_cancel"') !== false, 'a move begun for one says to leave the nameservers alone or set them back', strip_tags($html));
+check($stop('example.com') === '', 'and says nothing for a whole domain');
 
 // ---------------------------------------------------------------------------
 section('The handover knows each vendor\'s answers');

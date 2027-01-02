@@ -201,7 +201,9 @@ const data = await joineryApi.post('contact_preferences', { ... });
 const link = joineryApi.reportLink(err);
 if (link) notice.appendChild(link);
 
-// Accepts '{plugin}/{action}' names and full endpoint URLs alike:
+// Takes an action's name, '{plugin}/{action}' for a plugin's, or an address
+// under /api/v1/ (letters, digits, '_', '-' and '/'). Anything else is refused
+// without a request:
 await joineryApi.post('store/checkout_apply_coupon', { code: code });
 
 // joineryApi.csrf() exposes the token read (cookie first — it tracks the
@@ -209,6 +211,8 @@ await joineryApi.post('store/checkout_apply_coupon', { code: code });
 // the fallback) for the rare non-JSON call, e.g. a multipart upload:
 fetch(url, { method: 'POST', headers: { 'X-Joinery-Csrf': joineryApi.csrf() }, body: formData });
 ```
+
+**An action is named in the script, never in the page.** A script that serves several actions keeps a fixed list of them, each with the fields it sends, and the page only says which one (`joineryApi.listed(list, name)` answers the action, or nothing when it is not on the list). The calendar grid, the slot picker, the search select, the image selector, the remote validation rule and the progress row (`ceremony-batch.js`) each hold such a list; a plugin with an action of its own for one of them, the progress row apart, adds it in its own script with the line the file gives. `tests/unit/page_scripts_fixed_actions_test.php` holds every script to it.
 
 The session cookie proves who the visitor is; the header proves the call came from our own page (an attacker's page can read neither the meta tag nor the cookie). Missing or wrong token → 403 even with a valid cookie. The token is session-wide and distinct from FormWriter's per-form CSRF tokens.
 
@@ -833,6 +837,10 @@ object is created and the sanitized fields are set from the POST body.
     "data": { ... }
 }
 ```
+
+Every write (create, update, delete) answers with the row as a read gives it. For a model the API
+may write and not read (`$api_readable = false`, as the outbox's `QueuedEmail`), `data` holds the
+row's number alone.
 
 ### Update Object
 

@@ -13,6 +13,7 @@
  * with a {prefix}_tier_public_after_hours column the delay after which the
  * record opens to everyone.
  *
+ * @version 1.2.0 - levelAllows(): who the stored level lets in, asked by every reader of it
  * @version 1.1.0 - drawTier() and applyTier(): the tier fields of a post, page, event or product
  * @version 1.0.0
  */
@@ -53,6 +54,16 @@ class AccessFields {
 		}
 
 		self::applyTier($record, $prefix, $post);
+	}
+
+	/** Whether a stored level asks nothing of the viewer. Level 0 does: it is for anyone signed in. */
+	public static function levelIsOpen($level): bool {
+		return $level === NULL || $level === '';
+	}
+
+	/** Whether a stored level lets this session in: no level everyone, 0 anyone signed in, above it that level. */
+	public static function levelAllows($level, $session): bool {
+		return self::levelIsOpen($level) || ($session->get_user_id() && Access::permits((int)$level, $session));
 	}
 
 	/**

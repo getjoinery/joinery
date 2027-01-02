@@ -15,6 +15,7 @@
  *
  * Run: php tests/run.php db --filter=seo_public_paths
  *
+ * @version 1.7 - a video for anyone signed in is not in the sitemap
  * @version 1.6 - a homepage that forwards is not in the sitemap; what / does for each homepage setting
  * @version 1.5 - the blog is listed while it has a post
  * @version 1.4 - a list page is listed while it has something to list; what robots.txt says of the sitemap
@@ -99,7 +100,7 @@ $listed_none = function ($type, $table, $pkey, $hidden_where, $label) use ($by_t
 };
 $listed_none('post', 'pst_posts', 'pst_post_id', 'pst_is_published IS NOT TRUE', 'no unpublished post is listed (post_logic shows them a 404)');
 $listed_none('video', 'vid_videos', 'vid_video_id',
-	"COALESCE(vid_min_permission, 0) <> 0 OR vid_grp_group_id IS NOT NULL OR COALESCE(vid_access_provider, '') <> '' OR COALESCE(vid_tier_min_level, 0) <> 0",
+	"vid_min_permission IS NOT NULL OR vid_grp_group_id IS NOT NULL OR COALESCE(vid_access_provider, '') <> '' OR COALESCE(vid_tier_min_level, 0) <> 0",
 	'no gated video is listed (a visitor who is not signed in is shown a 404)');
 $listed_none('event', 'evt_events', 'evt_event_id', 'evt_visibility IS DISTINCT FROM 1', 'no private or unlisted event is listed');
 $listed_none('location', 'loc_locations', 'loc_location_id', 'loc_is_published IS NOT TRUE', 'no unpublished location is listed (location_logic shows them a 404)');
@@ -152,6 +153,22 @@ check($listed('1', '/welcome') === array('/', '/' . $kept),
 check(count($listed('0', '/welcome')) === 3, 'with redirects switched off every address stays');
 check($listed('1', '/login') === array('/' . $kept), 'nor is a homepage that sends visitors to /login');
 check($listed('0', '/login') === array('/' . $gone, '/' . $kept), 'with redirects switched off too');
+
+section('a video for anyone signed in is not listed');
+harness_set_setting_mem('videos_active', '1');
+$videos = array();
+foreach (array('open' => null, 'signed in' => 0) as $who => $level) {
+	$video = new Video(NULL);
+	$video->set('vid_title', 'spp video ' . $who . ' ' . getmypid());
+	$video->set('vid_link', 'spp-video-' . str_replace(' ', '-', $who) . '-' . getmypid());
+	$video->set('vid_min_permission', $level);
+	$video->save();
+	harness_register_row(Video::$tablename, Video::$pkey_column, $video->key);
+	$videos[$who] = $video->get('vid_link');
+}
+$addresses = implode(' ', array_column(Video::seo_public_records(), 'link'));
+check(strpos($addresses, $videos['open']) !== false, 'one with no level is listed', $addresses);
+check(strpos($addresses, $videos['signed in']) === false, 'one at level 0 is not', $addresses);
 
 section('what / does for a homepage setting');
 $welcome = array('route' => null, 'forward' => null);

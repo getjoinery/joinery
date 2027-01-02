@@ -342,6 +342,9 @@ class SdScheduledBlock extends SystemBase {
 	}
 
 	function permanent_delete_all_rules() {
+		if (!$this->key) {
+			return;   // no id to look by: the collection would hold every block's
+		}
 		$rules = new MultiSdScheduledBlockRule(['block_id' => $this->key]);
 		$rules->load();
 		foreach ($rules as $rule) {
@@ -350,6 +353,9 @@ class SdScheduledBlock extends SystemBase {
 	}
 
 	function permanent_delete_all_filters() {
+		if (!$this->key) {
+			return;   // no id to look by: the collection would hold every block's
+		}
 		$filters = new MultiSdScheduledBlockFilter(['block_id' => $this->key]);
 		$filters->load();
 		foreach ($filters as $filter) {
@@ -358,6 +364,9 @@ class SdScheduledBlock extends SystemBase {
 	}
 
 	function permanent_delete_all_services() {
+		if (!$this->key) {
+			return;   // no id to look by: the collection would hold every block's
+		}
 		$services = new MultiSdScheduledBlockService(['block_id' => $this->key]);
 		$services->load();
 		foreach ($services as $service) {
@@ -366,6 +375,9 @@ class SdScheduledBlock extends SystemBase {
 	}
 
 	function permanent_delete($debug = false) {
+		if (!$this->key) {
+			return true;   // never saved, or deleted already: nothing to remove
+		}
 		$this->permanent_delete_all_rules();
 		$this->permanent_delete_all_filters();
 		$this->permanent_delete_all_services();

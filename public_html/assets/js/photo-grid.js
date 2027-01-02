@@ -2,8 +2,10 @@
  * PhotoHelper's photo grid (includes/PhotoHelper.php, grid mode): upload,
  * reorder by drag, set the primary photo, remove. Each grid on the page has a
  * <script type="application/json" data-joinery-photo-grid> block with its
- * prefix, entity, set-primary URL and messages.
+ * prefix, entity, set-primary URL and messages. The set-primary URL is a path
+ * on this site; with any other the star does nothing.
  *
+ * @version 1.1 - the set-primary form goes to this site only
  * @version 1.0
  */
 (function() {
@@ -66,6 +68,7 @@ function setUpGrid(cfg) {
 		var btn = e.target.closest('.joinery-photo-set-primary-btn');
 		if (!btn) return;
 		e.preventDefault();
+		if (typeof window.joinerySameSitePath !== 'function' || !window.joinerySameSitePath(cfg.setPrimaryUrl)) return;
 		var photoId = btn.getAttribute('data-photo-id');
 
 		var form = document.createElement('form');

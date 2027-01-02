@@ -49,7 +49,7 @@ async function open(now, tz, initial) {
 	const parts = {};
 	const nav = [-1, 1].map(dir => { const b = makeElement(); b.dataset.dir = String(dir); return b; });
 	const root = makeElement();
-	root.dataset = { slots: '/slots?slug=x' };
+	root.dataset = { slots: '/api/v1/action/bookings/booking_slots?slug=x' };
 	if (initial) { root.dataset.initial = initial; }
 	root.querySelector = sel => parts[sel] = parts[sel] || makeElement();
 	root.querySelectorAll = sel => sel === '.slotpick-nav' ? nav : [];
@@ -63,7 +63,7 @@ async function open(now, tz, initial) {
 		window: {}, Date: FixedDate, Intl, URLSearchParams, CustomEvent: class {}, console,
 		document: { readyState: 'complete', querySelectorAll: () => [root], getElementById: () => root, createElement: makeElement, addEventListener() {} },
 		joineryBrowserZone: () => tz,
-		joineryApi: { post: async (url, body) => {
+		joineryApi: { listed: (list, name) => name.split('/action/').pop().split('?')[0], post: async (url, body) => {
 			asked.push(body);
 			const slots = [];
 			const stop = new Date(body.end.replace(' ', 'T') + 'Z');

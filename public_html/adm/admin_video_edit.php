@@ -21,6 +21,7 @@
 	}
 
 	if($_POST){
+		Access::demand(Video::access_level('write'), $session);
 
 		if($_POST['vid_url']){
 

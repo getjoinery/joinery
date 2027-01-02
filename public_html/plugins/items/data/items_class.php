@@ -13,6 +13,8 @@ class Item extends SystemBase {
 	public static $prefix = 'itm';
 	public static $tablename = 'itm_items';
 	public static $access_class = 'content';
+	/** Its user column names the author; writing it is the level's (SystemBase::$owner_writes). */
+	public static $owner_writes = false;
 	public static $pkey_column = 'itm_item_id';
 
 	protected static $foreign_key_actions = [

@@ -144,12 +144,12 @@
 			report(id + ': picking an answer sets the select to its id', sel.value === '7', sel.value);
 			return window.__requests[0];
 		}
-		var plain = await search('fwb_plain');
-		report('fwb_plain: a plain endpoint is asked by GET with ?q=, keeping its own query',
-			!!plain && plain.via === 'fetch' && plain.url === '/ajax/fwb_stub_search?type=u&q=ali', JSON.stringify(plain));
+		var plain = $('fwb_plain');
+		report('fwb_plain: an action that is not on the list leaves the plain select',
+			!!plain && plain.style.display !== 'none' && !plain.parentNode.querySelector('input[list]'));
 		var api = await search('fwb_api');
-		report('fwb_api: an /api/v1/ endpoint is asked through joineryApi.post with {q}',
-			!!api && api.via === 'api' && api.action === '/api/v1/action/fwb_stub_search' && api.body && api.body.q === 'ali', JSON.stringify(api));
+		report('fwb_api: the action is asked through joineryApi.post with {q} and the field from its address',
+			!!api && api.via === 'api' && api.action === 'user_search' && JSON.stringify(api.body) === '{"includenone":"1","q":"ali"}', JSON.stringify(api));
 
 		// ── A submit button that asks first ─────────────────────────────────
 		var form2 = $('fwb_form2'), ask = $('fwb_ask');

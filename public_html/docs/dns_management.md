@@ -721,8 +721,18 @@ wizard's sending step (`mail_send_move` action) and the publish box's
 gated-host callout (`dns_action=dns_move`, handled in
 `DnsPublishBox::handle()`).
 
-- **The move is only offered to a domain that serves nothing but this
-  deployment.** `DnsRelocation::foreignUse()` reads the apex — addresses,
+- **Every surface asks `DnsRelocation::refusal()`**, before it shows the offer
+  and again when the press arrives. It answers with the reason in words for
+  the page, or `''` when the move is offered. It puts the next two questions.
+- **The move is only offered to a whole domain.** Nameservers are set at a
+  registrar, for a registered domain. The DNS of `site.example.com` is part of
+  `example.com`'s, so moving it would mean changing the nameservers of
+  `example.com`, and with them its website and mail. The name must be a
+  registered domain (`DnsAuthChecker::organisationalDomain()`) and answer with
+  NS records of its own; a lookup that fails is no offer. Any other name gets
+  its records added by hand where its domain's DNS lives.
+- **And only to one that serves nothing but this deployment.**
+  `DnsRelocation::foreignUse()` reads the apex — addresses,
   mail routing, sender policy — and any sign of life pointing elsewhere (an
   MX the deployment's plan does not carry, an address that is not this
   server's, an SPF for another setup) withholds the offer on both surfaces
@@ -751,10 +761,17 @@ gated-host callout (`dns_action=dns_move`, handled in
   different value, because two SPF records is a permanent failure and the move
   must change nothing observable. After delegation, the ordinary diff rail is
   where a change of value gets consented to.
-- **Nothing is persisted.** Before the nameserver change, pressing the button
-  again re-runs an idempotent seed; after it, the domain's own NS records
+- **Pressing the button again changes nothing.** Before the nameserver change
+  it re-runs an idempotent seed; after it, the domain's own NS records
   identify the new host and every surface takes its normal path. The
   credential lives inside the one request, like every publish credential.
+- **The setup wizard remembers the move it began** (setting
+  `dns_move_pending`: the domain, the destination, its nameservers and what was
+  copied) and goes on showing the handover until the domain's NS records name
+  the new host or the operator cancels. A remembered move for a name that is
+  part of a domain is never a handover: in every stage of the step
+  `dns_relocation_stop_render()` says to leave that domain's nameservers alone,
+  or to set them back, until the operator answers that they are as they were.
 
 ## Tests
 
@@ -770,8 +787,8 @@ gated-host callout (`dns_action=dns_move`, handled in
   leaves behind: green only when the whole plan is in place, amber when it is
   partial, red when nothing reached the provider.
 - `tests/dns/dns_relocation_test.php` — the guided move's pure parts: the
-  offered destinations, the lived-in classification that decides whether the
-  move is offered at all, the seed plan's merge rules, and the handover
+  offered destinations, the whole-domain question and the lived-in
+  classification that decide whether the move is offered at all, the seed plan's merge rules, and the handover
   helpers.
 - `tests/dns/dns_hetzner_driver_test.php` — the Hetzner driver over a mocked
   transport: sibling values surviving a create, a one-value update and a

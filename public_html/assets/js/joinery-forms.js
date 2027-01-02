@@ -12,8 +12,12 @@
  *   - time inputs: [data-time-hour] groups fill their hidden field;
  *   - repeaters: .repeater add and remove buttons;
  *   - colour pickers: .colorpicker-wrapper;
- *   - AJAX search selects: select[data-jy-ajax-select="endpoint"].
+ *   - AJAX search selects: select[data-jy-ajax-select="action"]. The action is
+ *     one of a fixed list; a plugin with a search of its own adds it, with the
+ *     extra fields it sends, in its own script:
+ *     joinerySearchActions['my_plugin/find_thing'] = ['kind'];
  *
+ * @version 1.2 - an AJAX search asks an action on a fixed list (joinerySearchActions)
  * @version 1.1 - a show or hide cancels the field's pending fade: switching an option back within 300 ms left it hidden
  * @version 1.0
  */
@@ -24,53 +28,6 @@
 
     function readBlock(el) {
         try { return JSON.parse(el.textContent); } catch (e) { return null; }
-    }
-
-    // A form with data-ajax="true" posts by fetch and shows what comes back.
-    function ajaxSubmit(form) {
-        form.addEventListener("submit", function(e) {
-            e.preventDefault();
-
-            var formData = new FormData(form);
-
-            fetch(form.action, {
-                method: form.method,
-                body: formData,
-                headers: {
-                    "X-Requested-With": "XMLHttpRequest"
-                }
-            })
-            .then(response => response.json())
-            .then(data => {
-                if (data.success) {
-                    var callback = form.dataset.callback;
-                    if (callback && window[callback]) {
-                        window[callback](data);
-                    } else {
-                        alert(data.message || "Saved successfully");
-                    }
-                } else if (data.errors) {
-                    Object.keys(data.errors).forEach(function(fieldName) {
-                        var field = form.querySelector("[name='" + fieldName + "']");
-                        if (field) {
-                            var errorDiv = field.parentElement.querySelector(".error-message");
-                            if (!errorDiv) {
-                                errorDiv = document.createElement("div");
-                                errorDiv.className = "error-message text-danger";
-                                field.parentElement.appendChild(errorDiv);
-                            }
-                            errorDiv.textContent = data.errors[fieldName].join(", ");
-                        }
-                    });
-                } else if (data.error) {
-                    alert(data.error);
-                }
-            })
-            .catch(error => {
-                console.error("Form submission error:", error);
-                alert("An error occurred. Please try again.");
-            });
-        });
     }
 
     document.addEventListener("DOMContentLoaded", function() {
@@ -104,7 +61,6 @@
             // form natively when valid, which navigates over any page-level
             // submit interception.
             form.joineryValidator = validator;
-            if (cfg.ajax) ajaxSubmit(form);
         });
     });
 })();
@@ -407,25 +363,19 @@ document.addEventListener("DOMContentLoaded", function() {
 
 // ── AJAX search selects ────────────────────────────────────────────────────
 (function() {
+  // The API actions a search box may ask, each with the fields it sends besides
+  // q (from the query string of data-jy-ajax-select). The page only says which
+  // of them.
+  const ACTIONS = window.joinerySearchActions = { user_search: ['includenone'] };
+  // Asks {q, ...} and lists data.items ([{id, text}]).
   class AjaxSearchSelect {
-    constructor(selectEl, ajaxUrl) {
+    constructor(selectEl, action, given) {
       this.select = selectEl;
-      this.ajaxUrl = ajaxUrl;
+      this.action = action;
       this.cache = {};
       this.debounceTimer = null;
-
-      // API-action mode: an /api/v1/ endpoint speaks the JSON envelope — POST
-      // {q, ...} with the browser-session CSRF header and read data.items. Any
-      // query string on the configured URL (e.g. ?includenone=1) folds into the
-      // POST body. Other URLs keep the legacy GET ?q= contract returning a bare
-      // [{id, text}] array.
-      this.isApi = ajaxUrl.indexOf('/api/v1/') === 0;
-      var qpos = ajaxUrl.indexOf('?');
-      this.baseUrl = qpos === -1 ? ajaxUrl : ajaxUrl.slice(0, qpos);
       this.extraParams = {};
-      if (qpos !== -1) {
-        new URLSearchParams(ajaxUrl.slice(qpos + 1)).forEach((v, k) => { this.extraParams[k] = v; });
-      }
+      ACTIONS[action].forEach((f) => { if (given.has(f)) this.extraParams[f] = given.get(f); });
 
       const input = document.createElement('input');
       input.type = 'text';
@@ -485,23 +435,13 @@ document.addEventListener("DOMContentLoaded", function() {
       }
 
       this.debounceTimer = setTimeout(() => {
-        if (this.isApi) {
-          joineryApi.post(this.baseUrl, Object.assign({}, this.extraParams, { q: query }))
-            .then(data => {
-              var items = (data && data.items) ? data.items : [];
-              this.cache[query] = items;
-              this.updateList(items);
-            })
-            .catch(() => {});
-        } else {
-          const separator = this.ajaxUrl.includes('?') ? '&' : '?';
-          fetch(this.ajaxUrl + separator + 'q=' + encodeURIComponent(query))
-            .then(r => r.json())
-            .then(data => {
-              this.cache[query] = data;
-              this.updateList(data);
-            });
-        }
+        joineryApi.post(this.action, Object.assign({}, this.extraParams, { q: query }))
+          .then(data => {
+            var items = (data && data.items) ? data.items : [];
+            this.cache[query] = items;
+            this.updateList(items);
+          })
+          .catch(() => {});
       }, 250);
     }
 
@@ -517,10 +457,14 @@ document.addEventListener("DOMContentLoaded", function() {
     }
   }
 
-  // Every select FormWriter marked with its endpoint (dropinput's ajaxendpoint).
+  // Every select FormWriter marked with its action (dropinput's ajaxendpoint).
+  // One whose action is not on the list stays the plain select it is.
   document.addEventListener('DOMContentLoaded', () => {
     document.querySelectorAll('select[data-jy-ajax-select]').forEach((select) => {
-      new AjaxSearchSelect(select, select.getAttribute('data-jy-ajax-select'));
+      const wanted = select.getAttribute('data-jy-ajax-select');
+      const action = joineryApi.listed(ACTIONS, wanted);
+      if (action) new AjaxSearchSelect(select, action, new URLSearchParams(wanted.split('?')[1] || ''));
+      else console.error('joinery-forms.js: no search action ' + wanted + ' on the list (joinerySearchActions)');
     });
   });
 })();

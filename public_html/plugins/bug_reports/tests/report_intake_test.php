@@ -14,7 +14,7 @@
  * mismatch, unverified; the claimed site is asked about the report's one-time
  * code, and a report with none is unverified), the fourth unverified report
  * from one address in an hour is refused instead of stored, a bad image is
- * noted without refusing the report, a bundle that is not a JSON object naming a site is refused,
+ * noted without refusing the report, an image the disk has no room for is not kept, a bundle that is not a JSON object naming a site is refused,
  * and nothing in a hostile bundle reaches the admin page unescaped.
  *
  * The callback talks to a stand-in client; nothing leaves this box. Skips,
@@ -219,6 +219,24 @@ check($r->key > 0 && !$r->get('rbr_fil_file_id') && strpos((string)$r->get('rbr_
 $r = bri_receive(bri_bundle(), $ip, str_repeat('x', BugReportIntake::IMAGE_MAX_BYTES + 1));
 check($r->key > 0 && strpos((string)$r->get('rbr_image_note'), 'larger than 5 MB') !== false,
 	'an oversize image is dropped and the row says why');
+
+// A good image, with the disk's free room held still at each answer.
+$png = base64_decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==');
+$kept_with = function (int $free) use ($png, $ip): array {
+	DiskSpace::readWith(function () use ($free) { return $free; });
+	try {
+		$r = bri_receive(bri_bundle(), $ip, $png);
+	} finally {
+		DiskSpace::readWith(null);
+	}
+	$file = $r->get('rbr_fil_file_id') ? new File((int)$r->get('rbr_fil_file_id'), TRUE) : null;
+	$source = $file ? (string)$file->get('fil_source') : '';
+	if ($file) { $file->permanent_delete(); }
+	return array($r->key > 0, $source, (string)$r->get('rbr_image_note'));
+};
+check($kept_with(DiskSpace::DEFAULT_FLOOR_BYTES + 1048576) === array(true, BugReportIntake::FILE_SOURCE, ''), 'a good image is kept while the disk has room for it');
+$full = $kept_with(DiskSpace::DEFAULT_FLOOR_BYTES);
+check($full[0] && $full[1] === '' && strpos($full[2], 'no room') !== false, 'with no room beside the disk\'s reserve it is dropped, and the row says why', json_encode($full));
 
 // ----------------------------------------------------------- hostile content
 

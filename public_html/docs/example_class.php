@@ -513,6 +513,8 @@ class Example extends SystemBase
     //   - public content       -> set $api_public_read = true (above), not here
     //   - standard ownership    -> the default already handles it
     //   - another owner column  -> $owner_column (above)
+    //   - content with an author, who reads it but writes it only at the
+    //     model's level         -> $owner_writes = false
     //   - an owner that is not a column (a model owned by its own id, like
     //     User, or a polymorphic subject) -> override access_owner_is()
     // Override ONLY for a real rule of the model's own (a conversation's

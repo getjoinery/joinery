@@ -62,6 +62,7 @@ interface FileRemote {
  * File — uploaded file records: storage (local/cloud), visibility, resizing,
  * serving gates, and signed URLs (docs/file_signed_urls.md).
  *
+ * @version 1.31.1 - level 0 (any signed-in user) is a restriction: is_public() and is_viewable() ask AccessFields
  * @version 1.31 - read_plain_bytes(): a file's opened bytes in memory, for reading its words
  * @version 1.30.2 - level_moved(): whether a check of a copy handed it another level or key wrapping than it
  *                   was loaded with (card 439)
@@ -1948,7 +1949,7 @@ public static function get_by_name($name, $search_deleted = false) {
 	function is_public() {
 		if ($this->get('fil_delete_time')) return false;
 		if ($this->_is_private()) return false;
-		if ($this->get('fil_min_permission')) return false;
+		if (!AccessFields::levelIsOpen($this->get('fil_min_permission'))) return false;
 		if ($this->get('fil_grp_group_id')) return false;
 		if ($this->get('fil_access_provider')) return false;
 		if ($this->get('fil_tier_min_level')) return false;
@@ -2618,15 +2619,9 @@ public static function get_by_name($name, $search_deleted = false) {
 			return $this->_has_drive_grant($session->get_user_id());
 		}
 
-		if($this->get('fil_min_permission')){
-			if (!$session->get_permission()) {
-				return false;
-			}
-			if (!Access::permits((int)$this->get('fil_min_permission'), $session)){
-				return false;
-			}
-	
-		}	
+		if (!AccessFields::levelAllows($this->get('fil_min_permission'), $session)) {
+			return false;
+		}
 	
 		if ($group_id = $this->get('fil_grp_group_id')){
 			require_once(PathHelper::getIncludePath('data/groups_class.php'));

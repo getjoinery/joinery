@@ -11,6 +11,7 @@
  * The page's addresses ride on its wrapper, the store's area words decide them:
  *   data-co-checkout-url, data-co-charge-url.
  *
+ * @version 1.4 - posts only to a path on this site
  * @version 1.3 - the sign-in box posts its own form (the one built here carried no form token, so /login refused it);
  *   a coupon that could not be removed says so
  * @version 1.2 - the checkout and charge addresses come from the page
@@ -20,8 +21,13 @@
  */
 (function() {
     var wrap = document.querySelector('[data-co-checkout-url]');
-    var checkoutUrl = wrap ? wrap.getAttribute('data-co-checkout-url') : '';
-    var chargeUrl = wrap ? wrap.getAttribute('data-co-charge-url') : '';
+    /** An address the page gives, when it is a path on this site. */
+    function pagePath(name) {
+        var path = wrap ? wrap.getAttribute(name) : '';
+        return window.joinerySameSitePath(path) ? path : '';
+    }
+    var checkoutUrl = pagePath('data-co-checkout-url');
+    var chargeUrl = pagePath('data-co-charge-url');
 
     function openSection(sectionKey) {
         var sections = document.querySelectorAll('.checkout-section');

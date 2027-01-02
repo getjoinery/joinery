@@ -1,6 +1,9 @@
 {
     "name": "Joinery Messenger",
-    "version": "0.9.11",
+    "version": "0.9.12",
+    "security_fixes": {
+        "0.9.12": "The Call button of a conversation starts a call and can do nothing else."
+    },
     "description": "WhatsApp-style messaging in the member area: conversations and groups with near-realtime delivery, read receipts, typing indicators, replies, reactions and attachments.",
     "author": "Joinery",
     "license": "PolyForm-Noncommercial-1.0.0",

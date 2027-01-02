@@ -1,6 +1,9 @@
 {
     "name": "Bug Reports",
-    "version": "0.8.13",
+    "version": "0.8.14",
+    "security_fixes": {
+        "0.8.14": "A picture that comes with a problem report is kept only while the disk has room for it."
+    },
     "description": "Receives problem reports from the sites that upgrade from this one: files each report, groups the same error across sites, checks that the sender is a Joinery site, and shows the reports to administrators. Install it on an upgrade source only.",
     "author": "System Developer",
     "license": "PolyForm-Noncommercial-1.0.0",

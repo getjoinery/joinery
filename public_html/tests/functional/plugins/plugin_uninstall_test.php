@@ -33,12 +33,18 @@
  *     removal, once root no longer keeps the request's outcome too
  *   - the vault health row names an unsigned plugin only while its files are here
  *   - the Plugins page asks before it switches a plugin off, for every plugin
+ *   - a plugin whose files name another plugin's tables, settings and app
+ *     credentials (a renamed copy, refused at install) takes none of them along
+ *     when it is uninstalled, wherever the other's folder is; the other is
+ *     still uninstalled whole while the copy lies there; and when it cannot be
+ *     told whose they are, nothing goes
  *
  * Writes go to the test database; the fixture directory and the request file
  * are removed by the test itself.
  *
  * Run:  php tests/functional/plugins/plugin_uninstall_test.php
  *
+ * @version 1.9 - uninstalling a copy of a plugin leaves what is the plugin's
  * @version 1.8 - Deactivate asks first
  * @version 1.7 - a finished removal is remembered past root's outcome, seen by the page or by a sync
  * @version 1.6 - a failed removal is asked for again from the page, its transcript shows, and an uninstalled plugin's
@@ -69,6 +75,9 @@ $NAME = 'zzuninstallfix';
 $SYS  = 'zzuninstallsys';
 $APPS = 'zzuninstallapps';
 $REM  = 'zzuninstallrem';
+$ORIG = 'zzuninstallorig';
+$COPY = 'zzuninstallcopy';
+$PLAIN = 'zzuninstallplain';
 $TABLE = 'zuf_fixture_rows';
 
 /**
@@ -148,20 +157,22 @@ $throws = function (callable $fn) {
 };
 
 // Nothing of an earlier run may be lying about.
-foreach (array($NAME, $SYS, $APPS, $REM) as $n) {
+foreach (array($NAME, $SYS, $APPS, $REM, $ORIG, $COPY, $PLAIN) as $n) {
     $rm_tree(PathHelper::getIncludePath('plugins/' . $n));
     $db->prepare('DELETE FROM plg_plugins WHERE plg_name = ?')->execute(array($n));
 }
 $db->exec("DROP TABLE IF EXISTS $TABLE CASCADE");
 $drop_queued();
 
-harness_defer(function () use ($rm_tree, $db, $NAME, $SYS, $APPS, $REM, $TABLE, $drop_queued) {
+harness_defer(function () use ($rm_tree, $db, $NAME, $SYS, $APPS, $REM, $ORIG, $COPY, $PLAIN, $TABLE, $drop_queued) {
     AppAccess::setDeclarationsForTests(null);
-    foreach (array($NAME, $SYS, $APPS, $REM) as $n) {
+    foreach (array($NAME, $SYS, $APPS, $REM, $ORIG, $COPY, $PLAIN) as $n) {
         $rm_tree(PathHelper::getIncludePath('plugins/' . $n));
         $db->prepare('DELETE FROM plg_plugins WHERE plg_name = ?')->execute(array($n));
     }
     $db->exec("DROP TABLE IF EXISTS $TABLE CASCADE");
+    $db->exec("DELETE FROM del_deletion_rules WHERE del_target_table = '$TABLE'");
+    $db->exec("DELETE FROM stg_settings WHERE stg_name = 'zuf_fixture_key'");
     $drop_queued();
 });
 
@@ -528,5 +539,103 @@ $body = $body_of((string)($answer->data['request_id'] ?? ''));
 check(($body['kind'] ?? '') === 'run_plugin_remover' && ($body['args'] ?? null)
     === array('plugin' => $REM, 'install_id' => (string)Plugin::get_by_plugin_name($REM)->get('plg_install_id')),
     'a plugin with a host remover runs it again, with the install id', json_encode($body));
+
+// ---------------------------------------------------------------------------
+section('A copy of an installed plugin takes nothing of it along');
+
+$KEY = 'zuf_fixture_key';
+$shared = array('settings' => array(array('name' => $KEY, 'default' => '')), 'appAccess' => array($PURPOSE => array('label' => 'Fixture apps')));
+harness_remove_tree(PathHelper::getIncludePath('plugins/' . $NAME));
+$dir = PathHelper::getIncludePath('plugins/' . $ORIG);
+$write_plugin($ORIG, $shared);
+$manager->install($ORIG, false);
+$db->exec("INSERT INTO $TABLE (zuf_label) VALUES ('kept')");
+$setting = Setting::GetByColumn('stg_name', $KEY) ?? new Setting(NULL);
+$setting->set('stg_name', $KEY);
+$setting->set('stg_value', 'typed by an admin');
+$setting->save();
+AppAccess::setDeclarationsForTests(array($ORIG => array($PURPOSE => array('label' => 'Fixture apps'))));
+$password = $mint($PURPOSE, 'Phone');
+AppAccess::setDeclarationsForTests(null);
+$db->exec("INSERT INTO del_deletion_rules (del_source_table, del_target_table, del_target_column, del_action, del_plugin)
+	VALUES ('usr_users', '$TABLE', 'zuf_label', 'cascade', '$ORIG') ON CONFLICT DO NOTHING");
+$there = function () use ($db, $TABLE, $KEY, $table_exists, $exists, $password) {
+    $out = array();
+    if ($table_exists()) { $out[] = $db->query("SELECT count(*) FROM $TABLE WHERE zuf_label = 'kept'")->fetchColumn() . ' row'; }
+    if ($db->query("SELECT count(*) FROM stg_settings WHERE stg_name = '$KEY' AND stg_value = 'typed by an admin'")->fetchColumn()) { $out[] = 'setting'; }
+    if ($exists($password)) { $out[] = 'app password'; }
+    if ($db->query("SELECT count(*) FROM del_deletion_rules WHERE del_target_table = '$TABLE'")->fetchColumn()) { $out[] = 'delete rule'; }
+    return implode(', ', $out);
+};
+$all = '1 row, setting, app password, delete rule';
+check($there() === $all, 'the plugin has a table with a row, a setting, an app password and a delete rule', $there());
+
+// Refused: its table's name is taken. Its classes have other names here.
+$write_plugin($COPY, $shared);
+$refused = $throws(function () use ($manager, $COPY) { $manager->install($COPY, false); });
+$copy = Plugin::get_by_plugin_name($COPY);
+check(strpos($refused, 'collision') !== false && $copy && $copy->get('plg_status') === 'error' && !$copy->was_installed(), 'a copy of it is refused at install', $refused);
+$manager->uninstall($COPY);
+check($there() === $all, 'and uninstalled, leaving all of them', $there());
+check(Plugin::get_by_plugin_name($COPY)->is_uninstalled(), 'its row reads uninstalled');
+check($manager->keptAtUninstall() === array($ORIG => array('setting' => 1, 'app_purpose' => 1, 'table' => 1)), 'what was left, and whose it is, is told', json_encode($manager->keptAtUninstall()));
+
+// One whose row says it was installed, as when new files were put over it.
+Plugin::updateColumns((int)$copy->key, array('plg_status' => 'error', 'plg_uninstalled_time' => null, 'plg_installed_time' => '2026-01-01 00:00:00'));
+$manager->uninstall($COPY);
+check($there() === $all, 'one that was installed once leaves them as well', $there());
+
+// The same files under another name, classes and all, from the page's own button.
+foreach (array('', '/data') as $part) {
+    @mkdir(PathHelper::getIncludePath('plugins') . "/$PLAIN$part", 0755);
+    foreach (glob($dir . $part . '/*') as $f) {
+        if (is_file($f)) { copy($f, PathHelper::getIncludePath('plugins') . "/$PLAIN$part/" . basename($f)); }
+    }
+}
+$throws(function () use ($manager, $PLAIN) { $manager->install($PLAIN, false); });
+list($cell, $html) = $page();
+check(preg_match('~data-jy-confirm="Nothing of this plugin was installed[^"]*"~', $html) === 1, 'the page says beforehand that no data goes');
+list($html, , $err) = harness_page_in_child('', array('uri' => '/admin/admin_plugins', 'post' => array('action' => 'uninstall', 'plugin_name' => $PLAIN),
+    'user' => $admin->key, 'level' => 10, 'code' => $in_child . 'class_exists("ZufFixtureRow' . ucfirst($ORIG) . '") || require(PathHelper::getIncludePath("plugins/' . $ORIG . '/data/' . $ORIG . '_rows_class.php"));'
+        . 'require(PathHelper::getIncludePath("adm/admin_plugins.php"));'));
+check(Plugin::get_by_plugin_name($PLAIN)->is_uninstalled() && $there() === $all, 'a copy with the same class names goes from the page, leaving all of them', $there() . ' ' . substr($err, 0, 300));
+check(strpos($html, "Kept, because they belong to $ORIG: 1 table, 1 setting, 1 kind of app password.") !== false, 'and the page says what stayed', substr(strip_tags((string)strstr($html, 'uninstalled: ')), 0, 300));
+
+// The folder moved to another name: nothing but the ledger knows whose they are.
+harness_remove_tree(PathHelper::getIncludePath('plugins/' . $PLAIN));
+harness_remove_tree(PathHelper::getIncludePath('plugins/' . $COPY));
+harness_remove_tree($dir);
+$write_plugin($COPY, $shared);
+$refused = $throws(function () use ($manager, $COPY) { $manager->install($COPY, false); });
+$copy = Plugin::get_by_plugin_name($COPY);
+check(strpos($refused, "belongs to plugin '$ORIG'") !== false && !$copy->was_installed(), 'with the plugin\'s folder gone its ledger refuses the copy', $refused);
+$manager->uninstall($COPY);
+check($there() === $all, 'and uninstalling the copy leaves them too', $there());
+
+// A folder a sync found, and that went again: sync() uninstalls it by itself.
+Plugin::updateColumns((int)$copy->key, array('plg_status' => 'inactive', 'plg_uninstalled_time' => null, 'plg_installed_time' => null,
+    'plg_last_activated_time' => null, 'plg_install_id' => null));
+harness_remove_tree(PathHelper::getIncludePath('plugins/' . $COPY));
+check(in_array($COPY, $manager->pluginsWithFilesGone()['found'], true), 'a copy that was only ever found, its folder gone');
+$manager->uninstall($COPY);
+check($there() === $all, 'leaves them', $there());
+
+// Whose they are cannot be told.
+$write_plugin($ORIG, $shared);
+$write_plugin($COPY, $shared);
+$throws(function () use ($manager, $COPY) { $manager->install($COPY, false); });
+$db->exec('ALTER TABLE pil_plugin_install_ledger RENAME TO zuf_ledger_away');
+try {
+    $refused = $throws(function () use ($manager, $COPY) { $manager->uninstall($COPY); });
+} finally {
+    $db->exec('ALTER TABLE zuf_ledger_away RENAME TO pil_plugin_install_ledger');
+}
+check(strpos($refused, 'Nothing was removed') !== false && $there() === $all && !Plugin::get_by_plugin_name($COPY)->is_uninstalled(),
+    'when it cannot be told whose they are, the uninstall stops before it removes anything', $refused . ' ' . $there());
+
+// The other way round: the plugin itself goes whole, its refused copy beside it.
+$manager->uninstall($ORIG);
+check($there() === '' && Plugin::get_by_plugin_name($ORIG)->is_uninstalled(), 'the plugin itself is uninstalled whole while a refused copy lies beside it', $there());
+check($manager->keptAtUninstall() === array(), 'with nothing kept', json_encode($manager->keptAtUninstall()));
 
 harness_finish();

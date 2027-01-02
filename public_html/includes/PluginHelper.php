@@ -5,6 +5,7 @@ require_once(__DIR__ . '/ComponentBase.php');
  * PluginHelper - Manages plugin metadata and provides helper functions
  * Extends ComponentBase for common functionality
  *
+ * @version 1.9.2 - removePluginDeletionRules() reads the table names as text and leaves the tables it is told are not the plugin's
  * @version 1.9.1 - validate() reports a dependency check that cannot be run as written (PluginProvisioning::errorsFor)
  * @version 1.9.0 - validate() reports a vault obligation with no entry, and an entry with no obligation (VaultDeclaredHooks, specs/declared_registration.md WP6)
  * @version 1.8.0 - validate() reports what is wrong with a "contracts" block; forgetActiveSet() drops PluginContracts' entries too (specs/declared_registration.md WP1)
@@ -375,41 +376,22 @@ class PluginHelper extends ComponentBase {
     }
     
     /**
-     * Remove all deletion rules for this plugin's models
-     * Public so it can be called during plugin uninstall
+     * Remove the deletion rules that target the table of a model named after
+     * its file (thing_rows_class.php, ThingRows). Public so it can be called
+     * during plugin uninstall, which names in $kept the tables that are not
+     * the plugin's.
+     *
+     * The files are read as text, never loaded: a copy of another plugin
+     * declares that plugin's classes a second time, which ends the program.
      */
-    public function removePluginDeletionRules() {
-        require_once(PathHelper::getIncludePath('data/deletion_rules_class.php'));
-
+    public function removePluginDeletionRules(array $kept = array()) {
         try {
-            // Get all model files for this plugin
-            $plugin_data_dir = $this->getIncludePath('data');
-            if (!is_dir($plugin_data_dir)) {
-                return; // No data models to clean up
-            }
-
-            $db = DbConnector::get_instance()->get_db_link();
-
-            // Find all *_class.php files in plugin's data directory
-            $files = glob($plugin_data_dir . '/*_class.php');
-            foreach ($files as $file) {
-                require_once($file);
-
-                // Extract class name from filename
-                $basename = basename($file, '.php');
-                $class_name = str_replace('_class', '', $basename);
-                $class_name = implode('', array_map('ucfirst', explode('_', $class_name)));
-
-                // Check if class exists and has tablename
-                if (class_exists($class_name)) {
-                    $reflection = new ReflectionClass($class_name);
-                    if ($reflection->hasProperty('tablename')) {
-                        $table = $reflection->getStaticPropertyValue('tablename');
-
-                        // Delete all rules where this table is the target
-                        $stmt = $db->prepare("DELETE FROM del_deletion_rules WHERE del_target_table = ?");
-                        $stmt->execute([$table]);
-                    }
+            $stmt = DbConnector::get_instance()->get_db_link()->prepare("DELETE FROM del_deletion_rules WHERE del_target_table = ?");
+            foreach (PluginInstallIdentity::declaredTables($this->name) as $file => $table) {
+                $class_name = str_replace('_', '', basename($file, '_class.php'));
+                if (!in_array($table, $kept, true)
+                        && preg_match('/^\s*(?:final\s+|abstract\s+)*class\s+' . preg_quote($class_name, '/') . '\b/mi', (string)file_get_contents($file))) {
+                    $stmt->execute([$table]);
                 }
             }
         } catch (Exception $e) {

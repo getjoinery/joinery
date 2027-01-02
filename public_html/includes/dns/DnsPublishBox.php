@@ -24,6 +24,7 @@
  *   diff           the four outcomes, with cutovers called out
  *   all_green      every record is published as planned
  *
+ * @version 1.13 - the move offer and its press both ask DnsRelocation::refusal()
  * @version 1.12 - getFormParts(): choosing another provider keeps the page it was chosen on
  * @version 1.11
  * @changelog 1.11 - urlWith() keeps a fragment last, so a page returning to its own section keeps the box's query
@@ -125,12 +126,11 @@ class DnsPublishBox {
 				if ($missing) {
 					$move = array('error' => 'Enter the ' . $target_class::getLabel()
 						. ' credential to set up your DNS there.');
-				} elseif (($veto = DnsRelocation::foreignUse($plan->getDomain(), $plan)) !== '') {
-					// The box hides the offer for a lived-in domain; a POST
-					// arriving anyway is refused for the same reason.
-					$move = array('error' => 'Moving this domain\'s DNS is not offered: ' . $veto
-						. '. Add the records by hand instead — a move cannot see records on names '
-						. 'it does not know about, and would leave them behind.');
+				} elseif (($veto = DnsRelocation::refusal($plan->getDomain(), $plan)) !== '') {
+					// The box hides the offer; a POST arriving anyway is
+					// refused for the same reason.
+					$move = array('error' => 'Moving this DNS is not offered. ' . $veto
+						. ' Add the records by hand where the domain\'s DNS lives.');
 				} else {
 					$move = DnsRelocation::seed($target_class, $credential, $plan->getDomain(), $plan);
 					unset($credential);   // the only copy, gone before the response is built
@@ -490,13 +490,13 @@ class DnsPublishBox {
 			$vars['state']        = $vars['settled'] ? self::STATE_ALL_GREEN : self::STATE_DIFF;
 		}
 
-		// Whether the gate callout may offer the guided move: only for a
+		// Whether the gate callout may offer the guided move: only for a whole
 		// domain that serves nothing but this deployment. Computed exactly
 		// where the view would render the offer, so the lookups run only then.
 		if ($vars['gate'] !== '' && $vars['detected_key'] === $vars['provider_key']
 				&& $vars['state'] !== self::STATE_ALL_GREEN) {
 			require_once(PathHelper::getIncludePath('includes/dns/DnsRelocation.php'));
-			$vars['move_veto'] = DnsRelocation::foreignUse($plan->getDomain(), $plan);
+			$vars['move_veto'] = DnsRelocation::refusal($plan->getDomain(), $plan);
 		}
 
 		return $vars;

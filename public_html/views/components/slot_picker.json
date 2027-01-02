@@ -1,16 +1,9 @@
 {
     "title": "Slot Picker",
-    "description": "Booking time picker: mini-month on the left, available times on the right, viewer-timezone selector. Loads UTC slots from slots_url and writes the chosen slot's UTC start into a hidden field. Universal HTML5 + vanilla JS.",
+    "description": "Booking time picker: mini-month on the left, available times on the right, viewer-timezone selector. The page that draws it says where the times come from; it writes the chosen slot's UTC start into a hidden field. Universal HTML5 + vanilla JS.",
     "category": "dynamic",
     "config_schema": {
         "fields": [
-            {
-                "name": "slots_url",
-                "label": "Slots URL (JSON)",
-                "type": "textinput",
-                "help": "Endpoint returning {slots:[{start,end}]} (UTC) for a start/end range",
-                "default": ""
-            },
             {
                 "name": "field_name",
                 "label": "Hidden Field Name",

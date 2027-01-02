@@ -454,7 +454,7 @@ class DnsAuthChecker {
 	 * (DMARC alignment). Strict: the same domain. Relaxed: the same
 	 * organisational domain, approximated as the last two labels, or three
 	 * under a two-letter country code with a common second level (co.uk,
-	 * com.au); no public suffix list is shipped.
+	 * com.au) or one of SECOND_LEVELS; no public suffix list is shipped.
 	 */
 	public static function signaturesMatch(string $signing_domain, string $from_domain, string $adkim): bool {
 		$signing_domain = strtolower(rtrim($signing_domain, '.'));
@@ -465,12 +465,19 @@ class DnsAuthChecker {
 		return $adkim !== 's' && self::organisationalDomain($signing_domain) === self::organisationalDomain($from_domain);
 	}
 
+	/** Registries' other second levels, whole: 'web' or 'id' alone would take web.de and id.me for one. */
+	private const SECOND_LEVELS = array('me.uk', 'ltd.uk', 'plc.uk', 'sch.uk', 'nhs.uk', 'or.jp', 'ne.jp', 'go.jp', 'ad.jp', 'gr.jp',
+		'or.kr', 'ne.kr', 'go.kr', 're.kr', 'pe.kr', 'or.id', 'web.id', 'my.id', 'go.id', 'sch.id', 'web.za', 'nom.za', 'or.at', 'gv.at',
+		'or.th', 'in.th', 'go.th', 'idv.tw', 'id.au', 'asn.au', 'gen.nz', 'geek.nz', 'kiwi.nz', 'school.nz', 'govt.nz', 'gob.mx', 'gob.es',
+		'nom.es', 'gob.ar', 'gob.pe', 'nom.pe', 'nom.co', 'web.tr', 'gen.tr', 'bel.tr', 'or.ke', 'ne.ke', 'or.tz', 'firm.in', 'gen.in', 'ind.in');
+
 	/** See signaturesMatch(): the approximate organisational domain. */
 	public static function organisationalDomain(string $domain): string {
 		$labels = explode('.', strtolower(rtrim($domain, '.')));
 		$n = count($labels);
 		$take = ($n >= 3 && strlen($labels[$n - 1]) === 2
-			&& in_array($labels[$n - 2], array('co', 'com', 'net', 'org', 'gov', 'ac', 'edu'), true)) ? 3 : 2;
+			&& (in_array($labels[$n - 2], array('co', 'com', 'net', 'org', 'gov', 'ac', 'edu'), true)
+				|| in_array($labels[$n - 2] . '.' . $labels[$n - 1], self::SECOND_LEVELS, true))) ? 3 : 2;
 		return implode('.', array_slice($labels, -min($take, $n)));
 	}
 

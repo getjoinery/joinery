@@ -3,8 +3,11 @@
  * that browses the site's images and sets a field's URL. Each field is a
  * .imageselector-wrapper carrying data-endpoint, data-pagesize, data-fieldname,
  * data-fieldid and data-placeholder; this file is loaded once per page by the
- * first selector on it.
+ * first selector on it. The action that lists the images is one of a fixed
+ * list; a plugin with a list of its own adds it in its own script:
+ * ImageSelectorManager.actions['my_plugin/images'] = true;
  *
+ * @version 1.1 - the list of images comes from an action on a fixed list
  * @version 1.0
  */
 (function() {
@@ -12,6 +15,9 @@
 
     // Image Selector Manager
     window.ImageSelectorManager = {
+        // The API actions that may list images. A field's data-endpoint only
+        // says which of them.
+        actions: { image_list: true },
         modal: null,
         activeWrapper: null,
         images: [],
@@ -164,26 +170,15 @@
 
             var self = this;
             var wrapper = this.activeWrapper;
-            var endpoint = wrapper.dataset.endpoint;
+            var action = joineryApi.listed(this.actions, wrapper.dataset.endpoint);
             var pageSize = parseInt(wrapper.dataset.pagesize) || 20;
             var searchValue = this.modal.querySelector(".imageselector-search-input").value;
 
-            // API-action mode: an /api/v1/ endpoint speaks the JSON envelope —
-            // POST {q, offset, limit} with the browser-session CSRF header and
-            // read data.{images, total, hasMore}. Other endpoints keep the
-            // legacy GET query-string contract returning a bare payload.
-            var isApi = endpoint.indexOf("/api/v1/") === 0;
-            var fetchPromise;
-            if (isApi) {
-                fetchPromise = joineryApi.post(endpoint, { q: searchValue, offset: self.offset, limit: pageSize })
-                    .catch(function(err) { return { error: err.message || "Error loading images" }; });
-            } else {
-                var url = endpoint + "?limit=" + pageSize + "&offset=" + this.offset;
-                if (searchValue) {
-                    url += "&q=" + encodeURIComponent(searchValue);
-                }
-                fetchPromise = fetch(url).then(function(response) { return response.json(); });
-            }
+            // {q, offset, limit} in, {images, total, hasMore} back.
+            var fetchPromise = (action
+                ? joineryApi.post(action, { q: searchValue, offset: self.offset, limit: pageSize })
+                : Promise.reject(new Error("Error loading images")))
+                .catch(function(err) { return { error: err.message || "Error loading images" }; });
 
             // Show loading
             this.modal.querySelector(".imageselector-loading").style.display = "block";

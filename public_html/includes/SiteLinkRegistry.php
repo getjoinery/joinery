@@ -28,8 +28,9 @@
  *   - menu_link:         pages the menu editor offers to link (any number).
  *   - call:              starting a call from somewhere else, such as a
  *                        conversation (the first one offered). 'url' is the
- *                        member's calls page; 'action' is the API action
- *                        that starts a call and returns its link as 'url'.
+ *                        member's calls page; 'action' is the plugin's API
+ *                        action 'plugin/call_start', which starts a call and
+ *                        returns its link as 'url'.
  *                        Offered only while this member may start one.
  *   - sign_in_option:    other ways to sign in, drawn as buttons on the
  *                        sign-in page above the form (any number). 'url' is
@@ -37,6 +38,7 @@
  *
  * Any link may also carry 'action', an API action name, which is passed on.
  *
+ * @version 1.5.2 - a call role's action is the plugin's call_start
  * @version 1.5.1 - a sign_in_option is drawn above the sign-in form
  * @version 1.5.0 - the sign_in_option role
  * @version 1.4.0 - a plugin's offers are declared in plugin.json (contracts.site_link); offer() is for core and tests

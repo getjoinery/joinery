@@ -170,7 +170,10 @@ public static $owner_column = 'aic_owner_user_id';   // or false: level-only
   `rule_checked_write()`, and before anyone is signed in inside
   `server_initiated_write()`. A model with no owner column is
   level-only, and `$owner_column = false` says the user column records who
-  acted (a log, an error, a login), not who owns the row.
+  acted (a log, an error, a login), not who owns the row. `$owner_writes =
+  false` says the row is content the site shows and its user column names the
+  author or host (a post, a page, a block, a video, an item, a booking type):
+  they read it, and making, changing and deleting it takes the level.
 - **Undeclared is keys.** A model with no class needs 10 for everything, and
   the declaration test fails.
 - **Asking.** `$obj->can_read($session)`, `can_write($session)`,

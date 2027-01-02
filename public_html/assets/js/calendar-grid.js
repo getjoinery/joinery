@@ -7,6 +7,11 @@
  * month an item over several days is one bar per week, laid over the days' cells
  * in the same CSS grid; the week lists it under each of its days.
  *
+ * A grid names its feed (data-feed), and only a feed on this file's list is
+ * asked. A plugin that draws a grid from a feed of its own adds the action in
+ * its own script: joineryCalendarFeeds['my_plugin/my_feed'] = true;
+ *
+ * @version 1.4 - a feed is one of a fixed list (joineryCalendarFeeds)
  * @version 1.3 - an item over several days is a bar in the month and under each of its days in the week; an all-day one is read in its own zone
  * @version 1.2 - of two replies from the feed only the one asked for last is drawn
  * @version 1.1 - a cancelled item is struck through and pale, a tentative one has a dashed outline, and both say so in words
@@ -15,6 +20,8 @@
 (function(){
     if (window.__joineryCalGridInit) { return; }
 
+    // The API actions a grid may ask. The page only says which of them.
+    var ACTIONS = window.joineryCalendarFeeds = { calendar_feed: true, availability_preview: true };
     function parseUTC(s){ return s ? new Date(String(s).replace(' ', 'T') + 'Z') : null; }
     // Grid cells are plain calendar dates (built with new Date(y, m, d)); ymd()
     // reads those components back. Instants — item times and "now" — go
@@ -63,7 +70,7 @@
     function CalGrid(root){
         this.root = root;
         this.view = root.dataset.view || 'month';
-        this.feed = root.dataset.feed || '';
+        this.feed = joineryApi.listed(ACTIONS, root.dataset.feed);
         TZ = root.dataset.timezone || '';
         var init = root.dataset.initial;
         this.cursor = init ? new Date(init + 'T12:00:00') : new Date();
@@ -289,5 +296,6 @@
     };
 
     function initAll(){ document.querySelectorAll('.joinery-calgrid[id]').forEach(function(el){ window.__joineryCalGridInit(el.id); }); }
-    if (document.readyState === 'loading') { document.addEventListener('DOMContentLoaded', initAll); } else { initAll(); }
+    // Once every deferred file has run (base.js sets joineryDomReady): a plugin's feed is on the list by then.
+    if (window.joineryDomReady || document.readyState === 'complete') { initAll(); } else { document.addEventListener('DOMContentLoaded', initAll); }
 })();

@@ -26,7 +26,7 @@ import fs from 'fs';
 import vm from 'vm';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { miniDom, gate } from '../lib/mini_dom.mjs';
+import { miniDom, gate, listed } from '../lib/mini_dom.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = process.argv[2] || path.join(here, '../..');
@@ -177,7 +177,7 @@ const grid = page.el('div', { class: 'joinery-calgrid', id: 'g', 'data-view': 'm
 	page.el('script', { class: 'calgrid-items' }, [JSON.stringify(items)]), page.el('button', { class: 'calgrid-today' }), page.el('span', { class: 'calgrid-title' }),
 	page.el('button', { class: 'calgrid-view', 'data-v': 'week' }), page.el('div', { class: 'calgrid-body' })]);
 page.document.body.appendChild(grid);
-vm.runInNewContext(gridSrc, { window: page.window, document: page.document, CustomEvent: page.Event, Intl, Date, JSON, console, joineryApi: {} });
+vm.runInNewContext(gridSrc, { window: page.window, document: page.document, CustomEvent: page.Event, Intl, Date, JSON, console, joineryApi: { listed } });
 const chips = () => grid.querySelectorAll('.calgrid-chip').map((c) => ({ c, look: c.className.split(' ').filter((n) => n === 'is-cancelled' || n === 'is-tentative').join(' '),
 	said: (c.querySelector('.jy-sr-only') || { textContent: '' }).textContent, tip: c.title }));
 for (const view of ['month', 'week']) {
@@ -201,7 +201,7 @@ function gridOf(list, initial, tz) {
 		p.el('script', { class: 'calgrid-items' }, [JSON.stringify(list)]), p.el('button', { class: 'calgrid-today' }), p.el('span', { class: 'calgrid-title' }),
 		p.el('button', { class: 'calgrid-view', 'data-v': 'week' }), p.el('div', { class: 'calgrid-body' })]);
 	p.document.body.appendChild(g);
-	vm.runInNewContext(gridSrc, { window: p.window, document: p.document, CustomEvent: p.Event, Intl, Date, JSON, console, joineryApi: {} });
+	vm.runInNewContext(gridSrc, { window: p.window, document: p.document, CustomEvent: p.Event, Intl, Date, JSON, console, joineryApi: { listed } });
 	const shown = (c) => c.childNodes.filter((n) => n.nodeType === 3).map((n) => n.data).join('');
 	const timeIn = (c) => (c.querySelector('.calgrid-chip-time') || { textContent: '' }).textContent;
 	return { p, g, shown, timeIn,
@@ -276,7 +276,7 @@ const calendars = (...hidden) => ({ calendars: ['Mine', 'Work', 'Home'].map((nam
 const site = () => {
 	const asked = [];
 	const post = (action, body) => new Promise((ok, no) => asked.push({ action, body, ok: async (d) => { ok(d); await settle(); }, no: async (message) => { no(new Error(message)); await settle(); } }));
-	return { asked, post };
+	return { asked, post, listed };
 };
 let server = site();
 page = open(storage(), { viewer: 7, list: calendars() }, false, server.post);

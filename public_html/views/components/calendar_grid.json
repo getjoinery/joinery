@@ -1,6 +1,6 @@
 {
     "title": "Calendar Grid",
-    "description": "Month/week calendar grid of timed items. Universal HTML5 + vanilla JS. Renders viewer-local times from UTC item data; supports a JSON feed_url for client-side paging.",
+    "description": "Month/week calendar grid of timed items. Universal HTML5 + vanilla JS. Renders viewer-local times from UTC item data; the page that draws it may name a feed for client-side paging.",
     "category": "dynamic",
     "config_schema": {
         "fields": [
@@ -17,13 +17,6 @@
                 "type": "dropinput",
                 "default": "month",
                 "options": { "month": "Month", "week": "Week" }
-            },
-            {
-                "name": "feed_url",
-                "label": "Feed URL (JSON)",
-                "type": "textinput",
-                "help": "Optional endpoint returning {items:[...]} for a start/end range; enables client-side paging",
-                "default": ""
             },
             {
                 "name": "initial_date",

@@ -143,6 +143,9 @@ class SdDevice extends SystemBase {
 	}
 
 	function permanent_delete($debug = false){
+		if (!$this->key) {
+			return true;   // never saved, or deleted already: no id to find its blocks by
+		}
 		// Delete all scheduled blocks for this device
 		$blocks = new MultiSdScheduledBlock(['device_id' => $this->key]);
 		$blocks->load();

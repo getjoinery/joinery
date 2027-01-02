@@ -62,7 +62,7 @@ A file's physical bytes live in a **`FileBlob`** (`fbb_file_blobs`) that the `Fi
 **Public files may also live in a customer-owned cloud bucket.** When cloud storage is enabled (admin page at `/admin/admin_cloud_storage`), public blobs are asynchronously moved to a configured S3-compatible bucket; their bytes leave local disk and the blob's `fbb_storage_driver` flips from `'local'` to `'cloud'`. URL generation, deletion, re-resize, and the public→private permission-flip pull-back all dispatch on the per-blob driver flag. Private files stay local regardless. See [Cloud Storage](cloud_storage.md) for full architecture, settings, migration, and CDN recommendations.
 
 Key methods:
-- `File::is_public()` — checks if a file has no permission restrictions
+- `File::is_public()` — checks if a file has no permission restrictions. `fil_min_permission` 0 is one (anyone signed in); no level is stored as NULL. Who a level lets in is `AccessFields::levelAllows()`, for a file and a video alike
 - `File::get_filesystem_path($size_key)` — finds the file's bytes (via its blob) in whichever directory they live in
 - `File::move_to_correct_directory()` — maintains the visibility invariant (called by `save()`): flips a refcount-1 blob's placement, or copy-on-write-splits a shared blob so the changed file gets its own
 
@@ -253,7 +253,7 @@ PhotoHelper::render_photo_scripts($mode, $entity_type, $entity_id, $options);
 
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
-| `set_primary_url` | string | `''` | URL the set-primary form POSTs to (required) |
+| `set_primary_url` | string | `''` | Path on this site the set-primary form POSTs to (required) |
 | `card_title` | string | `'Photos'` | Card header text |
 | `image_size` | string | `'profile_card'` | ImageSizeRegistry key for display |
 | `confirm_delete_msg` | string | `'Remove this photo?'` | Confirm dialog text |

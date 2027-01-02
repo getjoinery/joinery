@@ -21,6 +21,8 @@ class PageException extends SystemBaseException {}
 class Page extends SystemBase {	public static $prefix = 'pag';
 	public static $tablename = 'pag_pages';
 	public static $access_class = 'content';
+	/** Its user column names the author; writing it is the level's (SystemBase::$owner_writes). */
+	public static $owner_writes = false;
 	public static $pkey_column = 'pag_page_id';
 
 	// REST CRUD exposure (Layer 1). Public catalog content (Bucket A): readable,

@@ -2,6 +2,13 @@
  * The slot picker component (views/components/slot_picker.php): every
  * .joinery-slotpicker on the page.
  *
+ * A picker names its source of open times (data-slots, e.g.
+ * bookings/booking_slots?slug=intro), and only one on this file's list is
+ * asked, with the fields the list gives it. A plugin with open times of its own
+ * adds its action in its own script:
+ * joinerySlotSources['my_plugin/open_times'] = ['room'];
+ *
+ * @version 1.3 - the source of the times is one of a fixed list (joinerySlotSources)
  * @version 1.2 - the last evening of a month shows its times: days are the visitor's, so the slots
  *                are asked for a day past the month at both ends; the next month is the next
  *                month on the 31st too
@@ -11,6 +18,9 @@
 (function(){
     if (window.__joinerySlotPickerInit) { return; }
 
+    // The API actions a picker may ask, each with the fields it sends besides
+    // start and end. The page only says which of them.
+    var ACTIONS = window.joinerySlotSources = { 'bookings/booking_slots': ['slug'] };
     function parseUTC(s){ return s ? new Date(String(s).replace(' ', 'T') + 'Z') : null; }
     function ymdInTz(d, tz){
         // Y-m-d of instant d as seen in tz.
@@ -26,7 +36,10 @@
 
     function SlotPicker(root){
         this.root = root;
-        this.slotsUrl = root.dataset.slots;
+        this.source = joineryApi.listed(ACTIONS, root.dataset.slots);
+        this.asks = {};           // what the source is asked besides the range
+        var given = new URLSearchParams(String(root.dataset.slots || '').split('?')[1] || '');
+        (ACTIONS[this.source] || []).forEach(function(f){ if (given.has(f)) { this.asks[f] = given.get(f); } }, this);
         this.field = root.querySelector('.slotpick-value');
         this.tz = joineryBrowserZone() || 'UTC';   // base.js
         // The month shown, as its first day: every month has one.
@@ -68,18 +81,11 @@
     SlotPicker.prototype.loadMonth = function(){
         var self = this;
         var r = this.monthRange();
-        // The feed is a sessionless /api/v1 action (POST-only, no CSRF header):
-        // any query string on the configured URL (e.g. ?slug=...) folds into the
-        // JSON body along with the range. Slots come from data.slots.
-        var qpos = this.slotsUrl.indexOf('?');
-        var base = qpos === -1 ? this.slotsUrl : this.slotsUrl.slice(0, qpos);
-        var body = {};
-        if (qpos !== -1) {
-            new URLSearchParams(this.slotsUrl.slice(qpos + 1)).forEach(function(v, k){ body[k] = v; });
-        }
-        body.start = r[0];
-        body.end = r[1];
-        joineryApi.post(base, body)
+        // A source not on the list is not asked: a month with no open times.
+        if (!this.source) { this.slots = []; this.regroup(); this.renderMonth(); this.renderTimes(); return; }
+        // The source is a sessionless /api/v1 action (POST-only, no CSRF
+        // header); the slots come from data.slots.
+        joineryApi.post(this.source, Object.assign({}, this.asks, { start: r[0], end: r[1] }))
             .then(function(j){
                 self.slots = (j && j.slots) ? j.slots : []; self.regroup(); self.renderMonth(); self.autoSelect();
             })
@@ -161,5 +167,6 @@
     };
 
     function initAll(){ document.querySelectorAll('.joinery-slotpicker[id]').forEach(function(el){ window.__joinerySlotPickerInit(el.id); }); }
-    if (document.readyState === 'loading') { document.addEventListener('DOMContentLoaded', initAll); } else { initAll(); }
+    // Once every deferred file has run (base.js sets joineryDomReady): a plugin's source is on the list by then.
+    if (window.joineryDomReady || document.readyState === 'complete') { initAll(); } else { document.addEventListener('DOMContentLoaded', initAll); }
 })();

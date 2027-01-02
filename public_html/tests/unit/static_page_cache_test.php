@@ -215,11 +215,49 @@ $mode = fileperms($dir . '/index.json') & 0777;
 check(($mode & 0044) === 0044, 'the index is group- and world-readable', decoct($mode));
 $page_mode = fileperms($dir . '/about.html') & 0777;
 check(($page_mode & 0044) === 0044, 'and so is a cached page', decoct($page_mode));
-if (function_exists('posix_getuid') && posix_getuid() === 0) {
-    check(fileowner($dir . '/index.json') === fileowner($dir), 'run as root, the index is given to the cache directory\'s owner');
-} else {
-    harness_skip('root chowns the index to the cache owner', 'not root');
-}
+
+section('an account the folder does not belong to deletes pages there and makes no file');
+
+$theirs = $dir . '/theirs';
+$someone = posix_geteuid() + 1000;
+StaticPageCache::setCacheDirForTests($theirs);
+foreach (array('/gone', '/stays') as $page) { StaticPageCache::createCache($page, [], $html); }
+$index = json_decode((string)file_get_contents($theirs . '/index.json'), true);
+$index['../outside'] = array('status' => 'cached', 'url' => '/outside', 'time' => time(), 'extension' => '.txt');
+$theirs_index = json_encode($index);
+file_put_contents($theirs . '/index.json', $theirs_index);
+file_put_contents($dir . '/outside.txt', 'somebody\'s');
+unlink($theirs . '/.index.lock');
+symlink($dir . '/made_elsewhere', $theirs . '/.index.lock');
+StaticPageCache::setCacheDirForTests($theirs, $someone);
+StaticPageCache::invalidatePaths(array('/gone', '/outside'), array());
+check(!file_exists($theirs . '/gone.html') && file_exists($theirs . '/stays.html'), 'the page whose content changed is deleted, and no other');
+check(file_exists($dir . '/outside.txt'), 'a name in the index that leads out of the folder deletes nothing');
+check(StaticPageCache::createCache('/new', [], $html) === false && !file_exists($theirs . '/new.html'), 'no page is saved');
+StaticPageCache::markAsNostatic('/stays', []);
+StaticPageCache::tidyIndex();
+check((string)file_get_contents($theirs . '/index.json') === $theirs_index, 'the index stays as it was');
+check(!file_exists($dir . '/made_elsewhere'), 'and no lock file is made, nor anything where its name leads');
+@unlink($dir . '/made_elsewhere');
+unlink($theirs . '/.index.lock');
+StaticPageCache::setCacheDirForTests($theirs);
+$index = StaticPageCache::checkCache('/gone', []) === false ? json_decode((string)file_get_contents($theirs . '/index.json'), true) : array();
+check(isset($index['stays']) && !isset($index['gone']), 'the web user\'s next request for the page drops its entry', json_encode(array_keys($index)));
+array_map('unlink', array_merge(glob($theirs . '/*') ?: array(), glob($theirs . '/.index.lock') ?: array()));
+@rmdir($theirs);
+@unlink($dir . '/outside.txt');
+
+// In a process of its own, on a site whose cache folder is a link.
+$site = $dir . '/site';
+foreach (array('/cache', '/somebodys') as $sub) { mkdir($site . $sub, 0775, true); }
+file_put_contents($site . '/somebodys/notes.txt', 'somebody\'s');
+symlink($site . '/somebodys', $site . '/cache/static_pages');
+$code = 'class PathHelper { static function getSiteRoot() { return ' . var_export($site, true) . '; } }'
+    . ' require ' . var_export(PathHelper::getIncludePath('includes/StaticPageCache.php'), true) . '; echo StaticPageCache::clearAll();';
+$said = trim((string)shell_exec(escapeshellarg(PHP_BINARY) . ' -r ' . escapeshellarg($code) . ' 2>&1'));
+check($said === '0' && file_exists($site . '/somebodys/notes.txt'), 'a cache folder that is a link is left alone on the command line', $said);
+harness_remove_tree($site);
+StaticPageCache::setCacheDirForTests($dir);
 
 section('a CLI clearAll() deletes files and never rewrites the index');
 

@@ -21,6 +21,9 @@
  *     <a data-ceremony-when-done hidden>Done</a>
  *   </div>
  *
+ * The action is one of JOBS below, and its payload keeps the fields JOBS gives
+ * it; a card that names anything else does not run. A new job is a line there.
+ *
  * Label templates take {remaining}, {done}, {total} and pluralize with
  * {s:total} (empty for 1, "s" otherwise).
  *
@@ -31,6 +34,7 @@
  * failure mode that must never become an infinite loop. It stops and says what
  * is left.
  *
+ * @version 1.5 - the action and its fields are on a fixed list (JOBS)
  * @version 1.4 - totalKey: the total comes from the server's answer, for a pass that converts more kinds than it totals
  * @version 1.3 - each batch goes through joineryApi.post(), so a page left open past its session carries on
  * @version 1.2 - the usage example names a core action by its own name (drive_level_batch);
@@ -39,6 +43,12 @@
  */
 window.JoineryCeremonyBatch = (function () {
 	'use strict';
+
+	// The API actions a card may run, each with the fields it sends.
+	var JOBS = {
+		'mailbox/seal_batch': ['alias_id', 'domain_id'],
+		'drive_level_batch': ['folder_id']
+	};
 
 	var DEFAULT_LABELS = {
 		working: 'Working — {remaining} remaining…',
@@ -63,7 +73,12 @@ window.JoineryCeremonyBatch = (function () {
 		} catch (e) {
 			return;
 		}
-		if (!config.action) return;
+		var action = window.joineryApi.listed(JOBS, config && config.action);
+		if (!action) return;
+		var payload = {};
+		JOBS[action].forEach(function (field) {
+			if (config.payload && config.payload[field] !== undefined) payload[field] = config.payload[field];
+		});
 
 		var labels = Object.assign({}, DEFAULT_LABELS, config.labels || {});
 		var doneKey = config.doneKey || 'converted';
@@ -104,7 +119,7 @@ window.JoineryCeremonyBatch = (function () {
 		}
 
 		function batch() {
-			window.joineryApi.post(config.action, config.payload || {}).then(function (d) {
+			window.joineryApi.post(action, payload).then(function (d) {
 				var did = parseInt(d[doneKey], 10) || 0;
 				remaining = parseInt(d[remainingKey], 10) || 0;
 				total = config.totalKey ? (parseInt(d[config.totalKey], 10) || 0) : total + did;

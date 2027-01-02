@@ -4,6 +4,7 @@ require_once(__DIR__ . '/../../includes/PathHelper.php');
 /**
  * admin_plugins_logic — the Plugins page.
  *
+ * @version 1.17 - the message after an uninstall names what stayed because it belongs to core or another plugin
  * @version 1.16 - a site that serves releases makes no local fork of a package its release holds: mark_preserved is
  *                 refused there (AbstractExtensionManager::forkRefusal), and fork_refusals tells the page not to offer it
  * @version 1.15 - fork_security: the security fixes each local fork lacks (ForkRecord::lacksFromSource)
@@ -290,8 +291,21 @@ function admin_plugins_logic(array $input): LogicResult {
 					try {
 						// Data goes now; the files are root's, so uninstall()
 						// queues their removal and the page shows that request.
+						$row = Plugin::get_by_plugin_name($plugin_name);
+						$had_data = $row && $row->was_installed();
 						$root_request_id = $plugin_manager->uninstall($plugin_name, (int)$session->get_user_id());
-						$message = 'Plugin "' . htmlspecialchars($plugin_name) . '" uninstalled: its tables and data are removed.'
+						$kept = '';
+						foreach ($plugin_manager->keptAtUninstall() as $holder => $kinds) {
+							$parts = array();
+							foreach (array('table' => array('table', 'tables'), 'setting' => array('setting', 'settings'), 'app_purpose' => array('kind of app password', 'kinds of app password')) as $kind => $words) {
+								if (!empty($kinds[$kind])) {
+									$parts[] = $kinds[$kind] . ' ' . $words[$kinds[$kind] === 1 ? 0 : 1];
+								}
+							}
+							$kept .= ' Kept, because they belong to ' . htmlspecialchars($holder) . ': ' . implode(', ', $parts) . '.';
+						}
+						$message = 'Plugin "' . htmlspecialchars($plugin_name) . '" uninstalled: '
+							. ($had_data ? 'its tables and data are removed.' : 'nothing of it was installed, so no data is removed.') . $kept
 							. ($root_request_id !== ''
 								? ' The host removes its files within a few minutes.'
 								: ' Its files were already gone.');

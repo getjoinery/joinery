@@ -31,6 +31,8 @@
  * The expensive work (provider API lookups, the record plan) runs only when
  * its stage renders — the step's status closure stays cheap.
  *
+ * @version 3.20 - the move offer asks DnsRelocation::refusal(); a move begun for a name that is part of a domain says,
+ *                 in every stage, to leave that domain's nameservers alone or set them back
  * @version 3.19 - a site that stops using Joinery's email, or unlinks, is told that its subscription goes on and where to cancel it
  * @version 3.18 - the Joinery email service shows only on a site already linked (ServicesClient::offered)
  * @version 3.17 - the Joinery email service is one press: linking returns here and the save follows by itself; its row and
@@ -212,6 +214,20 @@ if (is_array($setup_services_released)) {
 if (is_array($setup_services_left)) {
 	echo '<div class="jy-alert jy-alert-info">This site is no longer linked to Joinery. '
 		. ServicesClient::stillPayingLine($setup_services_left['paying'] ?? null) . '</div>';
+}
+
+// A move that was begun for a name that is part of a domain is no move to
+// finish: whichever face renders, and whichever address the site sends from,
+// it says to leave that domain's nameservers alone until the owner answers.
+$setup_send_mp = json_decode(trim((string)$settings->get_setting('dns_move_pending')), true);
+$setup_send_mp = is_array($setup_send_mp) ? $setup_send_mp : array();
+$setup_send_mp_stop = DnsRelocation::parentDomain((string)($setup_send_mp['domain'] ?? '')) !== '';
+if ($setup_send_mp_stop) {
+	dns_relocation_stop_render((string)$setup_send_mp['domain'], array(
+		'target_label' => (string)($setup_send_mp['target_label'] ?? 'The new host'),
+		'form_action'  => '/setup',
+		'hidden'       => array('action' => 'mail_send_move_cancel', 'step' => 'mail_send'),
+	));
 }
 
 // ---- Which face renders, derived from live state ----
@@ -441,14 +457,16 @@ if ($setup_send_stage === 'dns') {
 		? $setup_send_install_cred['driver'] : '';
 	unset($setup_send_install_cred);
 	$setup_send_move = is_array($setup_send_notice) ? ($setup_send_notice['move'] ?? null) : null;
-	// The move is offered only when the domain serves nothing but this site:
+	// The move is offered only for a whole domain that serves nothing but this
+	// site: a name that is part of a domain has no nameservers of its own, and
 	// visible mail routing, addresses, or a sender policy pointing anywhere
 	// else means a lived-in domain, whose unguessable records a relocation
 	// would strand. Those operators paste the records by hand instead. An
-	// in-flight move renders its handover regardless — that state was made
-	// under this same rule.
+	// in-flight move of a whole domain renders its handover regardless — that
+	// state was made under this same rule.
+	$setup_send_move_refusal = DnsRelocation::refusal($setup_send_domain, $setup_send_plan);
 	$setup_send_can_move = array_key_exists('linode', DnsRelocation::targets())
-		&& DnsRelocation::foreignUse($setup_send_domain, $setup_send_plan) === '';
+		&& $setup_send_move_refusal === '';
 
 	// An in-flight move outlives page loads: the choice and the seeded
 	// handover persist (dns_move_pending) until the domain's NS records
@@ -456,10 +474,7 @@ if ($setup_send_stage === 'dns') {
 	// the operator cancels. A pending row for some other domain is stale
 	// (the From address changed) and is cleared the same way.
 	$setup_send_move_pending = null;
-	$setup_send_mp_raw = trim((string)$settings->get_setting('dns_move_pending'));
-	if ($setup_send_mp_raw !== '') {
-		$setup_send_mp = json_decode($setup_send_mp_raw, true);
-		$setup_send_mp = is_array($setup_send_mp) ? $setup_send_mp : array();
+	if (trim((string)$settings->get_setting('dns_move_pending')) !== '' && !$setup_send_mp_stop) {
 		if ((string)($setup_send_mp['domain'] ?? '') !== $setup_send_domain
 				|| $setup_send_dns_host === (string)($setup_send_mp['target'] ?? '')) {
 			SystemBase::server_initiated_write(function () {
@@ -476,6 +491,12 @@ if ($setup_send_stage === 'dns') {
 	if ($setup_send_move_face === null && $setup_send_move_pending !== null) {
 		$setup_send_move_face = array_merge(array('error' => '', 'zone_created' => false,
 			'nameservers' => array(), 'copied' => array(), 'summary' => ''), $setup_send_move_pending);
+	}
+	// A refused press gets its reason alone: there is no form to try again.
+	$setup_send_move_refused = '';
+	if (!$setup_send_can_move && $setup_send_move_pending === null && $setup_send_move_face !== null) {
+		$setup_send_move_refused = (string)($setup_send_move_face['error'] ?? '');
+		$setup_send_move_face = null;
 	}
 ?>
 <?php if ($setup_send_rcv !== null) { ?>
@@ -561,6 +582,9 @@ if ($setup_send_stage === 'dns') {
 			<li role="presentation"><button type="button" role="tab" data-ms-tab="manual" aria-selected="false">Add records manually</button></li>
 		</ul>
 		<div class="jy-tabs-panel active" id="setup-ms-tab-auto">
+<?php if ($setup_send_move_refused !== '') { ?>
+		<div class="jy-alert jy-alert-error"><?php echo htmlspecialchars($setup_send_move_refused); ?></div>
+<?php } ?>
 <?php if ($setup_send_move_face !== null) { ?>
 <?php
 		// A move is the whole story of this tab while it is under way (or just
@@ -582,6 +606,7 @@ if ($setup_send_stage === 'dns') {
 		<form method="POST" action="/setup" class="jy-mt-2">
 			<input type="hidden" name="action" value="mail_send_move_cancel">
 			<input type="hidden" name="step" value="mail_send">
+			<p class="jy-muted">If you already changed the nameservers, set them back at your registrar before you cancel.</p>
 			<button type="submit" class="btn btn-secondary">Cancel the move — choose another way</button>
 		</form>
 <?php } ?>
@@ -653,6 +678,9 @@ if ($setup_send_stage === 'dns') {
 				records added at <?php echo htmlspecialchars($setup_send_drv_class::getLabel()); ?> won't be used until your DNS moves there.<?php
 				if ($setup_send_drv_move_instead) {
 					echo ' Set the move up below: your records get created at Linode first, then you make one nameserver change at your registrar.';
+				} elseif ($setup_send_drv_key === 'linode' && $setup_send_move_refusal !== '') {
+					echo ' ' . htmlspecialchars($setup_send_move_refusal)
+						. ' Add the records by hand where the DNS lives: they are under "Add records manually".';
 				} ?>
 			</div>
 		</div>

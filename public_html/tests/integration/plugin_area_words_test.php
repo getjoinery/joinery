@@ -251,6 +251,8 @@ check(PluginAreas::assign($B) !== array() && PluginAreas::activeWord($B, 'other'
 
 // ── An update changes a word ────────────────────────────────────────────────
 section('A plugin update that changes an area\'s word moves the area');
+StaticPageCache::setCacheDirForTests(harness_scratch_dir('plugin_area_words_pages'));   // the site's own folder is the web user's
+harness_defer(function () { StaticPageCache::setCacheDirForTests(null); });
 StaticPageCache::createCache('/zzshelf/item', array(), '<html><body>cached zzshelf item page with enough words to be kept</body></html>');
 check(StaticPageCache::checkCache('/zzshelf/item', array()) !== false, 'a page is cached at the old word (precondition)');
 $seo = new SeoPageMetadata(null);

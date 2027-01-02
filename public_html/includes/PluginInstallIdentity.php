@@ -23,7 +23,9 @@
  * id, or refuses (begin()).
  *
  * One owner per thing: a thing another install's ledger holds is refused
- * (record()), so finishing one ledger never removes what another uses.
+ * (record()), so finishing one ledger never removes what another uses. What a
+ * plugin's files name is not proof that it is the plugin's: a copy of a plugin
+ * names the original's tables. Uninstall asks holderOf() first.
  *
  * A record number is never given twice. Core's shared tables name a plugin's
  * record by kind and number, and they outlive its tables, so the highest
@@ -31,6 +33,8 @@
  * (noteNumbers(), plg_last_ids), and the next install of the name goes on from
  * there (raiseNumbers(), clearNote()).
  *
+ * @version 1.3 - holderOf() and notItsOwn(): whose a thing is, asked of core, of every ledger and of the plugins
+ *               that were installed, before an uninstall removes anything
  * @version 1.2 - noteNumbers(), raiseNumbers(), clearNote(): a new install goes on above the numbers the earlier one gave
  * @version 1.1 - reviewer2 R1-R10: a sequence is its longest-named table's; nothing core or another installed
  *               plugin holds is removed; keys and approvals are scrubbed whatever their state
@@ -283,7 +287,7 @@ class PluginInstallIdentity {
 		foreach (array_diff_key(self::relations(), $before) as $rel => $kind) {
 			// A relation another process made meanwhile (update_database making a
 			// core table) is not the migration's.
-			if (self::ownedElsewhere($kind, $rel, $name)) {
+			if (self::holderOf($kind, $rel, $name) !== null) {
 				continue;
 			}
 			$made[$kind][] = $rel;
@@ -576,12 +580,9 @@ class PluginInstallIdentity {
 			}
 			$tables = array_merge($tables, array_keys(SandboxPluginManager::recordedTables($name)));
 		} else {
-			$data_dir = PathHelper::getAbsolutePath("plugins/{$name}/data");
-			foreach (is_dir($data_dir) ? glob($data_dir . '/*_class.php') : array() as $file) {
+			$tables = self::declaredTables($name);
+			foreach (self::classFiles($name) as $file) {
 				$content = (string)file_get_contents($file);
-				if (preg_match('/\$tablename\s*=\s*[\'"]([^\'"]+)[\'"]/', $content, $m)) {
-					$tables[] = $m[1];
-				}
 				if (preg_match_all('/^\s*(?:final\s+|abstract\s+)?class\s+([A-Za-z_][A-Za-z0-9_]*)\s+extends\s+SystemBase\b/m', $content, $mm)) {
 					$out['model_class'] = array_merge($out['model_class'], $mm[1]);
 				}
@@ -641,7 +642,7 @@ class PluginInstallIdentity {
 		$dblink = DbConnector::get_instance()->get_db_link();
 		// A thing a later version handed to core or to another plugin is no
 		// longer this install's to remove: struck, left in place.
-		if (in_array($kind, array('setting', 'table', 'sequence', 'menu'), true) && self::ownedElsewhere($kind, $thing, $plugin)) {
+		if (in_array($kind, array('setting', 'table', 'sequence', 'menu', 'app_purpose'), true) && self::holderOf($kind, $thing, $plugin) !== null) {
 			return true;
 		}
 		if (isset(self::ROW_MODELS[$kind])) {
@@ -740,25 +741,84 @@ class PluginInstallIdentity {
 		}
 	}
 
-	/** @var array<string,array<string,true>>|null kind => things core or another installed plugin holds, for one finish() */
+	/** @return string[] the model files of a plugin with PHP of its own */
+	private static function classFiles(string $name): array {
+		return glob(PathHelper::getAbsolutePath("plugins/{$name}/data") . '/*_class.php') ?: array();
+	}
+
+	/**
+	 * The tables the plugin's model files name, whether they exist or not, read
+	 * as text: a file is never loaded to learn it, for a copy of another plugin
+	 * declares that plugin's classes a second time, which ends the program.
+	 *
+	 * @return array<string,string> model file => table
+	 */
+	public static function declaredTables(string $name): array {
+		$tables = array();
+		foreach (self::classFiles($name) as $file) {
+			if (preg_match('/\$tablename\s*=\s*[\'"]([^\'"]+)[\'"]/', (string)file_get_contents($file), $m) && preg_match(self::SQL_NAME, $m[1])) {
+				$tables[$file] = $m[1];
+			}
+		}
+		return array_unique($tables);
+	}
+
+	/**
+	 * What the plugin's files name and its uninstall leaves: the settings and
+	 * credential purposes of its manifest, and the tables of its models, that
+	 * core or another plugin holds. Of a plugin that was never installed it is
+	 * all of them, for it made none.
+	 *
+	 * @return array<string,array<string,string>> kind => thing => its holder, '' when nobody else holds it
+	 * @throws Throwable when whose one is could not be told
+	 */
+	public static function notItsOwn(Plugin $plugin, array $manifest): array {
+		self::$elsewhere = null;
+		$name = (string)$plugin->get('plg_name');
+		$named = array(
+			'setting'     => array_filter(array_column(array_filter((array)($manifest['settings'] ?? array()), 'is_array'), 'name'), 'is_string'),
+			'app_purpose' => array_map('strval', array_keys((array)($manifest['appAccess'] ?? array()))),
+			'table'       => self::declaredTables($name),
+		);
+		$out = array();
+		foreach ($named as $kind => $things) {
+			$out[$kind] = array();
+			foreach ($things as $thing) {
+				$holder = self::holderOf($kind, $thing, $name);
+				if ($holder !== null || !$plugin->was_installed()) {
+					$out[$kind][$thing] = (string)$holder;
+				}
+			}
+		}
+		return $out;
+	}
+
+	/** @var array<string,array<string,mixed>>|null kind => what core holds, and 'others' => plugin => what it holds, for one finish() */
 	private static $elsewhere = null;
 
 	/**
-	 * Whether core or another installed plugin owns $thing: core's settings
-	 * (settings.json), tables (core data classes) and menu slugs
-	 * (admin_menus.json), and what another installed plugin holds now
-	 * (holdings()). A sequence is owned with its table.
+	 * Who holds $thing when it is not $plugin's to remove: 'core', another
+	 * plugin's name, or null when nobody else does. Asked in this order:
+	 *
+	 *   - core: its settings (settings.json), tables (core data classes) and
+	 *     menu slugs (admin_menus.json);
+	 *   - another plugin's ledger, whatever became of that plugin: off, in
+	 *     error, its folder gone;
+	 *   - what another plugin that was installed holds now (holdings()).
+	 *
+	 * A plugin that was only found in the tree, or refused at install, holds
+	 * nothing (Plugin::was_installed()). A sequence is held with its table.
+	 *
+	 * @throws Throwable when it could not be told; nothing may be removed on that.
+	 *                   A DomainException names the plugin that stands in the way
 	 */
-	private static function ownedElsewhere(string $kind, string $thing, string $plugin): bool {
+	public static function holderOf(string $kind, string $thing, string $plugin): ?string {
 		if ($kind === 'sequence') {
 			$table = self::tableOfSequence($thing);
-			return $table !== null && self::ownedElsewhere('table', $table, $plugin);
+			return $table === null ? null : self::holderOf('table', $table, $plugin);
 		}
-		if ($kind === 'setting') {
-			$d = SettingsDeclarations::get($thing);
-			if ($d !== null && ($d['_source'] ?? '') !== $plugin) {
-				return true;
-			}
+		if ($kind === 'setting' && (SettingsDeclarations::get($thing)['_source'] ?? '') === 'core') {
+			return 'core';
 		}
 		if (self::$elsewhere === null) {
 			self::$elsewhere = array('table' => array(), 'menu' => array(), 'setting' => array());
@@ -774,25 +834,31 @@ class PluginInstallIdentity {
 			self::$elsewhere['others'] = array();
 		}
 		if (isset(self::$elsewhere[$kind][$thing])) {
-			return true;
+			return 'core';
 		}
-		// Another installed plugin's holdings, read once per plugin per finish().
-		$rows = DbConnector::get_instance()->get_db_link()->prepare(
-			"SELECT plg_name FROM plg_plugins WHERE plg_status IS DISTINCT FROM 'uninstalled' AND plg_name <> ?");
-		$rows->execute(array($plugin));
-		foreach ($rows->fetchAll(PDO::FETCH_COLUMN) as $other) {
-			if (!isset(self::$elsewhere['others'][$other])) {
-				try {
-					self::$elsewhere['others'][$other] = self::holdings((string)$other);
-				} catch (Throwable $e) {
-					self::$elsewhere['others'][$other] = array();
-				}
+		$ledger = DbConnector::get_instance()->get_db_link()->prepare(
+			'SELECT pil_plugin FROM pil_plugin_install_ledger WHERE pil_kind = ? AND pil_name = ? AND pil_plugin <> ? LIMIT 1');
+		$ledger->execute(array($kind, $thing, $plugin));
+		$holder = $ledger->fetchColumn();
+		if ($holder !== false) {
+			return (string)$holder;
+		}
+		// What another plugin's files name, read once per plugin per finish().
+		foreach (new MultiPlugin(array()) as $plugin_row) {
+			$other = (string)$plugin_row->get('plg_name');
+			if ($other === $plugin || !$plugin_row->was_installed()) {
+				continue;
+			}
+			try {
+				self::$elsewhere['others'][$other] = self::$elsewhere['others'][$other] ?? self::holdings($other);
+			} catch (Throwable $e) {
+				throw new DomainException("the files of plugin '$other' cannot be read", 0, $e);
 			}
 			if (in_array($thing, self::$elsewhere['others'][$other][$kind] ?? array(), true)) {
-				return true;
+				return $other;
 			}
 		}
-		return false;
+		return null;
 	}
 
 	/**

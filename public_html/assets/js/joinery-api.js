@@ -8,6 +8,10 @@
  * error envelope or network failure — logic-level soft failures the action
  * returns inside `data` (e.g. {ok: false}) pass through resolved.
  *
+ * The action is a name ('word' or 'plugin/word') or an address of the API
+ * ('/api/v1/...', letters, digits, '_', '-' and '/' only). Anything else is
+ * refused without a request: a caller's own words never become another address.
+ *
  * window.joineryApi.postForm(action, formData) is the same call carrying a
  * multipart body (file uploads). Same envelope, same CSRF header, same
  * stale-token retry — an upload after an idle session recovers exactly like
@@ -47,6 +51,10 @@
  * one notice at the top with a Sign in again link back to this page, so no
  * caller has to tell "signed out" apart from "something broke".
  *
+ * window.joineryApi.listed(list, address) is the lookup of a script that serves
+ * several actions: the one the page names, when it is on the script's own list.
+ *
+ * @version 1.8.0 - an action that is no name and no address of the API is refused (actionUrl); listed()
  * @version 1.7.3 - an answer that is not JSON rejects whatever its status (a 200 carrying a page used to resolve
  *   with no result in it)
  * @version 1.7.2 - the signed-out notice dispatches 'joinery:signed-out' (pollers stop on it) and its link
@@ -73,12 +81,28 @@
 		return (meta && meta.content) || '';
 	}
 
+	// Where the site's actions are.
+	var ACTIONS = '/api/v1/action/';
+
+	/** The address of an action's name ('calendar_feed', 'store/checkout_apply_coupon') or of an API address, else ''. */
+	function actionUrl(action) {
+		action = String(action);
+		if (/^[\w-]+(\/[\w-]+)?$/.test(action)) return ACTIONS + action;
+		return /^\/api\/v1(\/[\w-]+)+$/.test(action) ? action : '';
+	}
+
+	/**
+	 * The action `address` names (its name, or its API address), or '' when it is no
+	 * key of `list`. A script that serves several actions keeps them in such a
+	 * list, and the page only says which one.
+	 */
+	function listed(list, address) {
+		var name = String(address || '').split('?')[0].replace(ACTIONS, '');
+		return Object.prototype.hasOwnProperty.call(list, name) ? name : '';
+	}
+
 	function post(action, body) {
-		// Accept an action name ('calendar_feed', 'store/checkout_apply_coupon')
-		// or a full endpoint URL (leading '/') — components configured with a
-		// feed URL pass it straight through.
-		var url = action.charAt(0) === '/' ? action : '/api/v1/action/' + action;
-		return send(url, body, false);
+		return send(actionUrl(action), body, false);
 	}
 
 	/**
@@ -86,11 +110,11 @@
 	 * page unloads finish after it is gone (the browser caps such a body).
 	 */
 	function postForm(action, formData, opts) {
-		var url = action.charAt(0) === '/' ? action : '/api/v1/action/' + action;
-		return send(url, formData, false, opts);
+		return send(actionUrl(action), formData, false, opts);
 	}
 
 	function send(url, body, isRetry, opts) {
+		if (!url) return Promise.reject(new Error('This page asked for something the site does not offer.'));
 		var token = csrf();
 		// A FormData body sets its own multipart Content-Type (with boundary);
 		// naming one here would break it.
@@ -215,6 +239,6 @@
 		return a;
 	}
 
-	window.joineryApi = { post: post, postForm: postForm, csrf: csrf, reportLink: reportLink, notJsonMessage: notJsonMessage,
+	window.joineryApi = { post: post, postForm: postForm, listed: listed, csrf: csrf, reportLink: reportLink, notJsonMessage: notJsonMessage,
 		signInUrl: signInUrl };
 })();

@@ -17,6 +17,7 @@
 	}
 
 	if($_POST){
+		Access::demand(Item::access_level('write'), $session);
 
 		// The item's own columns (the form once posted a post's field names).
 		foreach (array('itm_name', 'itm_description', 'itm_body') as $field) {

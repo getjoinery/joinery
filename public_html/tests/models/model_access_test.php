@@ -11,7 +11,7 @@
  *
  * - access_level() reads the class and the per-verb exceptions; undeclared is keys.
  * - can_read() / can_write() / can_delete(): the owner, else the level.
- * - $owner_column = false makes a model level-only.
+ * - $owner_column = false makes a model level-only; $owner_writes = false leaves the owner reading.
  * - A column stricter than its model refuses a change below its level; an
  *   unchanged value and the owner pass.
  * - The write paths check on a web request: a refusal throws, records
@@ -21,6 +21,7 @@
  *
  * Run: php tests/run.php --filter=model_access
  *
+ * @version 1.6 - content is its author's to read and the level's to write
  * @version 1.5 - a user's name links to their user page only where the reader may open it
  * @version 1.4 - the CLI rule as it is: checked while a person is signed in, under the harness
  * @version 1.3 - a refused write always throws: the log mode is gone
@@ -89,6 +90,23 @@ $log->set('evl_usr_user_id', $owner->key);
 check(EventLog::access_owner_column() === null, 'EventLog has no owner column');
 check(!$log->can_read(new ModelAccessSession(0, $owner->key)), 'the user it names does not read it');
 check(Address::access_owner_column() === 'usa_usr_user_id', 'the conventional column is the owner otherwise');
+
+section('content is its author\'s to read and the level\'s to write');
+$content = array('Video', 'Post', 'Page', 'PageContent', 'Item', 'ItemRelation', 'BookingType');
+foreach ($content as $model) {
+	if (!class_exists($model)) continue;   // its plugin is off here
+	$column = $model::access_owner_column();
+	$level = $model::access_level('write');
+	$row = new $model(NULL);
+	$row->set($column, $owner->key);
+	$below = new ModelAccessSession($level - 1, $owner->key);
+	check(!$row->can_write($below), "$model: a new one under one's own name needs level $level");
+	$row = new $model(1);
+	$row->load_from_data((object)array($model::$pkey_column => 1, $column => $owner->key), array($model::$pkey_column, $column));
+	check($row->can_read(new ModelAccessSession(0, $owner->key)) && !$row->can_write($below) && !$row->can_delete($below),
+		'  the person it names reads a saved one, and neither changes nor deletes it');
+	check($row->can_write(new ModelAccessSession($level, $other->key)), "  level $level changes it");
+}
 
 section('a column stricter than its model');
 $target = new User($other->key, TRUE);

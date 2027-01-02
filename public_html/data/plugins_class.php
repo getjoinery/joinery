@@ -11,6 +11,7 @@ class PluginNotSentException extends PluginException {};
 /**
  * Plugin — a plugin's database row.
  *
+ * @version 1.17 - was_installed(): whether the plugin made anything here
  * @version 1.16 - files_missing_since(): a plugin sync() switched off because its files were missing
  * @version 1.15 - plg_last_ids: the highest numbers an uninstalled plugin's records had, for its next install to go on from
  * @version 1.14 - removal_finished(): root has removed an uninstalled plugin's files, so files here since were put back
@@ -124,6 +125,20 @@ class Plugin extends SystemBase {
 	 */
 	public function is_uninstalled() {
 		return $this->get('plg_status') === self::STATUS_UNINSTALLED;
+	}
+
+	/**
+	 * Whether this plugin holds anything here: it was installed or switched on,
+	 * and not uninstalled since. A row a sync made for a folder it found, and
+	 * one whose install was refused, never made a table or a setting.
+	 * @return bool
+	 */
+	public function was_installed() {
+		if ($this->is_active()) {
+			return true;
+		}
+		return !$this->is_uninstalled() && !$this->get('plg_uninstalled_time')
+			&& ($this->get('plg_installed_time') || $this->get('plg_last_activated_time'));
 	}
 
 	/**

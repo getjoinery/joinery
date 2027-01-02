@@ -6,6 +6,7 @@
  * step mounts an existing ceremony or panel; this logic owns only the shell:
  * step resolution, dismissal, "not now" decisions, and the welcome save.
  *
+ * @version 2.30 - mail_send_move asks DnsRelocation::refusal(); mail_send_move_cancel works whichever service sends
  * @version 2.29 - the calendar import asks which calendar; its upload checks are IcsImporter::importUpload()
  * @version 2.28 - an account that owes a new second factor after a recovery sets it up before the wizard goes on
  * @version 2.27 - leaving Joinery's email or unlinking keeps the subscription that goes on paying, for the step to say
@@ -542,6 +543,14 @@ function setup_logic(array $input): LogicResult {
 		$provider_class = ($service !== '') ? (EmailSender::getDiscoveredProviders()[$service] ?? null) : null;
 		$registrar = $provider_class !== null
 			&& in_array('SendingDomainRegistrar', class_implements($provider_class) ?: array(), true);
+		// The operator changed their mind mid-move: forget the pending state
+		// and the dns stage asks its question fresh. The seeded zone stays at
+		// the destination — records at a host nothing delegates to are inert.
+		if ($action === 'mail_send_move_cancel') {
+			Setting::put('dns_move_pending', '');
+			_setup_state_changed();
+			return LogicResult::redirect('/setup?step=mail_send');
+		}
 		if ($sending_domain === '' || !$registrar) {
 			return LogicResult::redirect('/setup?step=mail_send');
 		}
@@ -644,14 +653,13 @@ function setup_logic(array $input): LogicResult {
 				if ($missing) {
 					$notice['move'] = array('error' => 'Enter the ' . $target_class::getLabel()
 						. ' credential to set up your DNS there.');
-				} elseif (($setup_foreign = DnsRelocation::foreignUse($sending_domain,
+				} elseif (($setup_refusal = DnsRelocation::refusal($sending_domain,
 						_setup_wizard_dns_plan($sending_domain))) !== '') {
-					// The page hides the offer for a lived-in domain; a POST
-					// that arrives anyway (a stale page, a changed domain) is
-					// refused for the same reason it was hidden.
-					$notice['move'] = array('error' => 'Moving this domain\'s DNS is not offered: '
-						. $setup_foreign . '. Add the records by hand instead — a move cannot see '
-						. 'records on names it does not know about, and would leave them behind.');
+					// The page hides the offer; a POST that arrives anyway (a
+					// stale page, a changed domain) is refused for the same
+					// reason it was hidden.
+					$notice['move'] = array('error' => 'Moving this DNS is not offered. ' . $setup_refusal
+						. ' Add the records by hand where the domain\'s DNS lives.');
 				} else {
 					$own_plan = _setup_wizard_dns_plan($sending_domain)
 						?? new DnsRecordPlan($sending_domain, 'setup_wizard');
@@ -679,13 +687,6 @@ function setup_logic(array $input): LogicResult {
 					}
 				}
 			}
-		}
-
-		// The operator changed their mind mid-move: forget the pending state
-		// and the dns stage asks its question fresh. The seeded zone stays at
-		// the destination — records at a host nothing delegates to are inert.
-		if ($action === 'mail_send_move_cancel') {
-			Setting::put('dns_move_pending', '');
 		}
 
 		$_SESSION['setup_mail_send_result'] = $notice;

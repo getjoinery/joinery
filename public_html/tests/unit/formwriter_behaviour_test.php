@@ -23,9 +23,9 @@
  *   - a repeater adds and removes rows within its min and max, numbering
  *     the new row's field names;
  *   - a time input fills its hidden field in 24-hour form;
- *   - an AJAX select searches a plain endpoint (GET ?q=) and an /api/v1/
- *     endpoint (joineryApi.post), lists what comes back, and picking an
- *     entry sets the select;
+ *   - an AJAX select asks its action (joineryApi.post), lists what comes
+ *     back, and picking an entry sets the select; one whose action is not on
+ *     the script's list stays a plain select;
  *   - a submit button with 'confirm' checks the fields, asks with its label,
  *     and only on yes submits as itself (its name and value posted);
  *   - navigate_on_change does not leave the site.
@@ -38,6 +38,7 @@
  *
  * Run: php tests/run.php --only=tests/unit/formwriter_behaviour_test.php
  *
+ * @version 1.4 - a search select asks an action on the script's list, or stays a plain select
  * @version 1.3 - covers the JS files Chrome loads, so a change to them runs this suite
  * @version 1.2 - a confirm button on a validated form with no submitHandler posts its name and value; a refused press drops them (reviewer2 B15)
  * @version 1.1 - the real load order; the confirm button and navigate_on_change (reviewer2 B5)
@@ -102,8 +103,8 @@ $fw->repeater('fwb_rows', 'Rows', array(
 
 $fw->timeinput('fwb_time', 'Time', array('value' => '09:15'));
 
-$fw->dropinput('fwb_plain', 'Plain search', array('options' => array(), 'ajaxendpoint' => '/ajax/fwb_stub_search?type=u'));
-$fw->dropinput('fwb_api', 'API search', array('options' => array(), 'ajaxendpoint' => '/api/v1/action/fwb_stub_search'));
+$fw->dropinput('fwb_plain', 'Plain search', array('options' => array(), 'ajaxendpoint' => '/api/v1/action/fwb_stub_search'));
+$fw->dropinput('fwb_api', 'API search', array('options' => array(), 'ajaxendpoint' => '/api/v1/action/user_search?includenone=1'));
 
 $fw->submitbutton('fwb_submit', 'Send');
 $fw->end_form();

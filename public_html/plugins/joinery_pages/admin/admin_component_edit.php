@@ -61,6 +61,8 @@ $component_type = null;
 
 // Process form submission
 if ($_POST) {
+	Access::demand(PageContent::access_level('write'), $session);
+
 	// Set basic fields
 	$content->set('pac_title', trim($_POST['pac_title']));
 

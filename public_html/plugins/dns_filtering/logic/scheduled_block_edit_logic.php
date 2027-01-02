@@ -28,6 +28,7 @@ function scheduled_block_edit_logic(array $input): LogicResult{
 		// DELETE A SCHEDULED BLOCK (always-on blocks can't be deleted from the UI)
 		$block_id = LibraryFunctions::fetch_variable_local($input, 'block_id', NULL, 'required', 'Block id is required.', 'safemode', 'int');
 		$block = new SdScheduledBlock($block_id, TRUE);
+		$block->assert_found();
 		$block->assert_can_write($session);
 
 		if($block->get('sdb_is_always_on')){
@@ -61,6 +62,7 @@ function scheduled_block_edit_logic(array $input): LogicResult{
 	}
 	$device = new SdDevice($device_id, TRUE);
 	foreach($block_id ? array($device, $block) : array($device) as $record){
+		$record->assert_found();
 		$is_save ? $record->assert_can_write($session) : $record->assert_can_read($session);
 	}
 

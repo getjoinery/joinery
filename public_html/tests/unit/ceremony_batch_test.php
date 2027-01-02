@@ -40,7 +40,7 @@ async function run(config, answers) {
 		dispatchEvent() {},
 	};
 	let asked = 0;
-	const window = { joineryApi: { post() { return Promise.resolve(answers[asked++]); } } };
+	const window = { joineryApi: { listed: (list, name) => name.split('/action/').pop().split('?')[0], post() { return Promise.resolve(answers[asked++]); } } };
 	const document = { readyState: 'complete', querySelectorAll() { return [card]; } };
 	vm.runInNewContext(src, { window, document, CustomEvent: function () {}, Object, String, Number, JSON, parseInt });
 	for (let i = 0; i < 20; i++) await Promise.resolve();
@@ -49,7 +49,7 @@ async function run(config, answers) {
 
 (async () => {
 	const labels = { working: '{remaining} left', done: '{total} message{s:total} sealed', none: 'none', stuck: '{remaining} stuck' };
-	const base = { action: 'x/y', remaining: 5, doneTotal: 2, doneKey: 'sealed', labels };
+	const base = { action: 'mailbox/seal_batch', remaining: 5, doneTotal: 2, doneKey: 'sealed', labels };
 	const passes = [{ sealed: 4, remaining: 1, sealed_total: 2 }, { sealed: 1, remaining: 0, sealed_total: 3 }];
 	process.stdout.write(JSON.stringify({
 		own: await run(base, passes),

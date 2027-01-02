@@ -104,6 +104,7 @@ try {
 		$item->set('odi_subscription_period_end', $period_end);
 		$item->save();
 		$item->load();
+		harness_register_row(OrderItem::$tablename, OrderItem::$pkey_column, $item->key);
 		$lines[] = $item;
 	}
 	// The oldest line is cancelled, so the due query's anchor is the second.

@@ -17,9 +17,11 @@
  * The Drive protection dialog asked for drive/level_batch, a plugin's shape for
  * a core action, so every level change ended in "Unknown action" and its files
  * were converted only later, by the vault's deferred work. Nothing looked: the
- * name is a string in a script. Two shapes are read: a direct call
- * (joineryApi.post('name'), api.post('name'), and get) and a progress-loop
- * config (assets/js/ceremony-batch.js), an action followed by its payload. A
+ * name is a string in a script. Three shapes are read: a direct call
+ * (joineryApi.post('name'), api.post('name'), and get), a progress-loop
+ * config (assets/js/ceremony-batch.js), an action followed by its payload, and
+ * the list of a script that serves several actions (docs/api.md): ACTIONS,
+ * JOBS, actions or remoteActions, each name with its fields or true. A
  * name a script builds at run time ('boards/' + name) is not a literal and is
  * not read. The table of actions in docs/api.md is held to the same rule: each
  * name in it is an exposed action, and its Session column is what the action's
@@ -74,6 +76,15 @@ function action_names_in(string $text): array {
 			}
 		}
 	}
+	// A list: ACTIONS = { name: ['field'], 'plugin/name': true }
+	if (preg_match_all('/\b(?:ACTIONS|JOBS|actions|remoteActions)\s*[:=][^{};]*(\{[^{}]*\})/', $text, $lists, PREG_OFFSET_CAPTURE)) {
+		foreach ($lists[1] as list($list, $at)) {
+			preg_match_all('~[{,]\s*[\'"]?([a-z0-9_]+(?:/[a-z0-9_]+)?)[\'"]?\s*:\s*(?:\[|true\b)~', $list, $m);
+			foreach ($m[1] as $name) {
+				$found[$name] = $found[$name] ?? substr_count($text, "\n", 0, $at) + 1;
+			}
+		}
+	}
 	return $found;
 }
 
@@ -116,6 +127,8 @@ check(action_name_problem($root, 'drive/level_batch') !== null, 'drive/level_bat
 check(action_name_problem($root, 'mailbox/seal_batch') === null, 'mailbox/seal_batch resolves (plugin)');
 $probe = action_names_in("x.setAttribute('data-ceremony-batch', JSON.stringify({\n\taction: 'drive_level_batch',\n\tpayload: { folder_id: 1 }\n}));\napi.post('drive_list', {});");
 check(isset($probe['drive_level_batch'], $probe['drive_list']), 'both shapes are read', json_encode($probe));
+$probe = action_names_in("var ACTIONS = window.someList = {\n\t'mailbox/seal_batch': ['alias_id', 'domain_id'],\n\tcalendar_feed: true\n};");
+check(array_keys($probe) === array('mailbox/seal_batch', 'calendar_feed'), 'and the names on a script\'s list, not their fields', json_encode($probe));
 
 section('Every literal action name a page sends resolves');
 $named = 0;

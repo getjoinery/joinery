@@ -6,6 +6,8 @@
  * It works in conjunction with RouteHelper to cache and serve static HTML versions
  * of public pages, dramatically improving performance for anonymous users.
  *
+ * @version 2.14 - a command-line run of an account the cache folder does not belong to deletes saved pages and writes
+ *                nothing there (folderIsOurs()); a saved page is deleted by its name in the folder, never by a path
  * @version 2.13 - a page that is not kept leaves nothing behind: the index holds kept pages and the marks a person
  *                set, no verdict of the site's own; at most MAX_PER_AREA pages for one first part of the address
  * @version 2.12 - serve() sends a header the router has already sent once, not twice
@@ -267,13 +269,21 @@ class StaticPageCache {
      * the write happen under one lock, so a request never writes back a copy
      * it read before another request's change and loses that change with it.
      * Where the lock file cannot be opened at all the change is made without
-     * it, as every change once was. The flushes that empty this directory
+     * it. An account the folder does not belong to writes no index and takes no
+     * lock: $change deletes its pages, and their entries drop out at the next
+     * request that asks for them (checkCache()). The flushes that empty this directory
      * (utils/upgrade.php, reconcile_site.sh) leave the lock file in place: one
      * removed while held would let the next request lock a new file beside it.
      */
     private static function changeIndex(callable $change): void {
         self::init();
         if (self::$cache_dir === null || self::indexUnavailable()) {
+            return;
+        }
+        if (!self::folderIsOurs()) {
+            self::$index = null;
+            $change(self::loadIndex());
+            self::$index = null;
             return;
         }
         $lock_path = self::$cache_dir . '.index.lock';
@@ -304,15 +314,33 @@ class StaticPageCache {
         }
     }
 
+    /**
+     * Whether this process may make files in the cache folder: a web request,
+     * or a command-line run of the account the folder belongs to. What any
+     * other account (root, a developer) wrote there would go through whatever
+     * the web user put under that name.
+     */
+    private static function folderIsOurs(): bool {
+        if (PHP_SAPI !== 'cli' || !function_exists('posix_geteuid')) {
+            return true;
+        }
+        return (self::$owner_for_tests ?? @fileowner(self::$cache_dir)) === posix_geteuid();
+    }
+
+    /** The account the folder is said to belong to, or null for its real owner. Tests only. */
+    private static $owner_for_tests = null;
+
     /** Logged once per process when the index cannot be read. */
     private static $unreadable_logged = false;
 
     /**
      * Point the cache at a directory of a test's choosing (null: back to the
      * site's). Tests only: every static is reset, so nothing a test wrote is
-     * read back by the next one.
+     * read back by the next one. $owner: the account the folder is said to
+     * belong to (null: its real owner).
      */
-    public static function setCacheDirForTests(?string $dir): void {
+    public static function setCacheDirForTests(?string $dir, ?int $owner = null): void {
+        self::$owner_for_tests = $owner;
         self::$index = null;
         self::$skip_request = false;
         self::$unreadable_logged = false;
@@ -335,6 +363,13 @@ class StaticPageCache {
         if (self::$cache_dir === null) {
             self::$cache_dir = PathHelper::getSiteRoot() . '/cache/static_pages/';
             self::$index_path = self::$cache_dir . 'index.json';
+
+            // A link is no cache folder on the command line: an account other
+            // than the web user would delete the files of whatever it names.
+            if (PHP_SAPI === 'cli' && is_link(rtrim(self::$cache_dir, '/'))) {
+                self::$cache_dir = null;
+                return;
+            }
 
             // Create cache directory if it doesn't exist
             if (!is_dir(self::$cache_dir)) {
@@ -496,24 +531,14 @@ class StaticPageCache {
     }
 
     /**
-     * Files this class writes belong to the cache's owner. Under a root process
-     * (an agent-run upgrade's cache clear, a CLI run) a file would otherwise be
-     * root's, and the pool could not open it: the cache would be silently off
-     * on that node until the next permissions pass.
+     * A file this class wrote is open to every account the cache folder is
+     * open to. Its owner is the folder's already (folderIsOurs()).
      */
     private static function ownLikeCacheDir(string $path, int $mode): void {
         @chmod($path, $mode);
         $gid = @filegroup(self::$cache_dir);
         if ($gid !== false && $gid !== 0) {
-            // Any process may give the file to a group it belongs to (a
-            // developer's CLI run is in the web group); root may give it to any.
             @chgrp($path, $gid);
-        }
-        if (function_exists('posix_getuid') && posix_getuid() === 0) {
-            $uid = @fileowner(self::$cache_dir);
-            if ($uid !== false && $uid !== 0) {
-                @chown($path, $uid);
-            }
         }
     }
 
@@ -860,7 +885,7 @@ class StaticPageCache {
         self::init();
 
         // If cache directory couldn't be initialized, skip caching
-        if (self::$cache_dir === null || self::indexUnavailable()) {
+        if (self::$cache_dir === null || self::indexUnavailable() || !self::folderIsOurs()) {
             return false;
         }
         if (self::hasArrayParam($params) || self::carriesCampaign($params) || self::carriesClickId($params)
@@ -1349,9 +1374,11 @@ class StaticPageCache {
 
     /** Delete the saved page of an index entry, if there is one. */
     private static function deleteSavedPage(string $hash, $entry): void {
-        $file = self::$cache_dir . $hash . (is_array($entry) ? ($entry['extension'] ?? '.html') : '.html');
-        if (file_exists($file)) {
-            @unlink($file);
+        // A name in the folder, never a path: the index is the web user's file,
+        // and other accounts delete pages by it too.
+        $name = $hash . (is_array($entry) ? (string)($entry['extension'] ?? '.html') : '.html');
+        if (strpos($name, '/') === false && file_exists(self::$cache_dir . $name)) {
+            @unlink(self::$cache_dir . $name);
         }
     }
 

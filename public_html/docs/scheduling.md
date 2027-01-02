@@ -39,8 +39,10 @@ Per-period caps (max bookings/day/week) are **not** the generator's job — the 
 
 Two universal HTML5 + vanilla-JS component types in `views/components/`, rendered viewer-local from UTC data:
 
-- **`calendar_grid`** — month/week views of timed items. `ComponentRenderer::render(null, 'calendar_grid', ['items'=>[...], 'view'=>'month', 'feed_url'=>'...', 'initial_date'=>'Y-m-d'])`. With `feed_url` it fetches `{items:[...]}` per range and pages client-side. Emits a `calendardayclick` event (date) for click-to-create.
-- **`slot_picker`** — booking time picker: mini-month + the selected day's times + a viewer-timezone selector (auto-detected, overridable). Loads UTC slots from `slots_url` (`{slots:[{start,end}]}`) and writes the chosen UTC slot start into a hidden field; emits a `slotchosen` event.
+- **`calendar_grid`** — month/week views of timed items. `ComponentRenderer::render(null, 'calendar_grid', ['items'=>[...], 'view'=>'month', 'feed_url'=>'...', 'initial_date'=>'Y-m-d'])`. With `feed_url` (an API action on the list in `assets/js/calendar-grid.js`) it fetches `{items:[...]}` per range and pages client-side. A plugin adds a feed of its own in its own script on the page: `joineryCalendarFeeds['my_plugin/my_feed'] = true;`. Emits a `calendardayclick` event (date) for click-to-create.
+- **`slot_picker`** — booking time picker: mini-month + the selected day's times + a viewer-timezone selector (auto-detected, overridable). Loads UTC slots from `slots_url` (`{slots:[{start,end}]}`; an API action on the list in `assets/js/slot-picker.js`, sent the range and the fields of the address that the list names) and writes the chosen UTC slot start into a hidden field; emits a `slotchosen` event. A plugin adds a source of its own: `joinerySlotSources['my_plugin/open_times'] = ['room'];`.
+
+The page that draws either one passes its address; a saved page block of these types has no field for it.
 
 ## Data layer
 

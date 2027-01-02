@@ -9,10 +9,12 @@
  * HTML5 + vanilla JS.
  *
  * Config (via ComponentRenderer::render):
- *   'slots_url'    - /api/v1 action endpoint (POST {slug?, start, end}) -> data.slots [{start,end}] (UTC)
+ *   'slots_url'    - /api/v1 action endpoint (POST {slug?, start, end}) -> data.slots [{start,end}] (UTC);
+ *                    passed by the page, and one of the list in assets/js/slot-picker.js
  *   'field_name'   - hidden input name receiving the chosen UTC slot start (default 'slot_start')
  *   'initial_date' - Y-m-d whose month to open on (default: today, where the visitor is)
  *
+ * @version 1.3.2 - slots_url is no field of a saved block
  * @version 1.3.1 - opens on the visitor's own month, not the UTC one the page was built in
  * @version 1.3.0 - its script is assets/js/slot-picker.js (no inline script)
  * @version 1.2.0

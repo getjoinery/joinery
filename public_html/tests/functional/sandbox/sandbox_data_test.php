@@ -164,7 +164,8 @@ try {
 	$r = api_request('DELETE', '/api/v1/' . $class . '/' . $id, $low);
 	check($r['status'] !== 200, 'nor staff below the delete level (content: 7)', (string)$r['status']);
 	$r = api_request('DELETE', '/api/v1/' . $class . '/' . $id, $h);
-	check($r['status'] === 200 && !empty($r['json']['data']['qdi_delete_time']), 'Staff at the level delete it, to the trash', $r['status'] . ' ' . substr($r['raw'], 0, 200));
+	check($r['status'] === 200 && (new $class($id, TRUE))->get('qdi_delete_time'), 'Staff at the level delete it, to the trash', $r['status'] . ' ' . substr($r['raw'], 0, 200));
+	check(($r['json']['data'] ?? null) === array('qdi_gizmo_id' => $id), 'and the answer carries its number alone, for the API may not read it', substr($r['raw'], 0, 200));
 
 	section('The class, not the caller, decides');
 	SandboxRecord::setRequestingPlugin($name);

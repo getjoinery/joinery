@@ -248,6 +248,9 @@ function is_stripe_order(){
 	}
 
 	function permanent_delete($debug = false){
+		if (!$this->key) {
+			return true;   // never saved, or deleted already: nothing to remove
+		}
 		//REMOVE ALL ORDER ITEMS FIRST
 		$order_items = $this->get_order_items();
 		foreach($order_items as $order_item) {
@@ -262,7 +265,8 @@ function is_stripe_order(){
 	}
 
 	function get_order_items() {
-		$multi_order_item = new MultiOrderItem(array('order_id' => $this->key));
+		// An order without a key has no lines: -1 matches none, NULL would match every line there is.
+		$multi_order_item = new MultiOrderItem(array('order_id' => (int)($this->key ?? -1)));
 		$multi_order_item->load();
 		return $multi_order_item;
 	}

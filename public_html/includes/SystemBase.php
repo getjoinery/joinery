@@ -381,6 +381,13 @@ abstract class SystemBase {
 	 */
 	public static $owner_column = null;
 
+	/**
+	 * false: the row is content the site shows, and its owner column names the
+	 * author (a post, a page). The author reads it whatever the level; making,
+	 * changing and deleting it is the level's alone.
+	 */
+	public static $owner_writes = true;
+
 	/** Exception property => the verb it replaces. */
 	const ACCESS_EXCEPTIONS = array(
 		'read'             => 'read_permission',
@@ -4204,11 +4211,12 @@ abstract class SystemBase {
 	/**
 	 * The record gates (spec declared_permissions 3.2). A caller may touch this
 	 * row when they own it (access_owner_is()) or their level meets the model's
-	 * level for the verb (access_level()). Models with no owner column are
-	 * level-only. A model with a real rule of its own (owner-only rows, a post's
-	 * author or moderator, a user's target rule) overrides authenticate_read()
-	 * or authenticate_write(); the delete check runs authenticate_write() first,
-	 * so such a rule holds for deletes too. The contract is throw-to-deny.
+	 * level for the verb (access_level()). Where $owner_writes is false the owner
+	 * only reads. Models with no owner column are level-only. A model with a real
+	 * rule of its own (owner-only rows, a post's author or moderator, a user's
+	 * target rule) overrides authenticate_read() or authenticate_write(); the
+	 * delete check runs authenticate_write() first, so such a rule holds for
+	 * deletes too. The contract is throw-to-deny.
 	 *
 	 * is_owner_or_admin() is the same rule for the File serving gate
 	 * (File::is_viewable), so the record gate and the serving gate never drift.
@@ -4218,7 +4226,8 @@ abstract class SystemBase {
 	protected function is_owner_or_admin($user_id, $permission, string $verb = 'read') {
 		// The owner reads, changes and soft-deletes their own row; destroying it
 		// is the level's alone (a member's own purge says so: rule_checked_write()).
-		return ($verb !== 'permanent_delete' && $this->access_owner_is($user_id))
+		// Content is its author's to read, and the level's to write ($owner_writes).
+		return ($verb !== 'permanent_delete' && ($verb === 'read' || static::$owner_writes) && $this->access_owner_is($user_id))
 			|| Access::allows(static::access_level($verb), (int)$permission);
 	}
 

@@ -13,6 +13,8 @@ require_once(PathHelper::getIncludePath('data/settings_class.php'));
  * This consolidated class replaces the previous multi-class structure with
  * a single cohesive manager that extends AbstractExtensionManager
  *
+ * @version 1.55 - uninstall asks first whose the settings, tables and credential purposes in a plugin's files are, and
+ *                leaves what core or another plugin holds; a refused install leaves the row's installed stamp as it was
  * @version 1.54 - what a backup cannot bring back (a view, a trigger, a function) is refused when a plugin's migration makes it at
  *                 install or activation, and named by every sync (BackupSchemaCheck)
  * @version 1.53 - uninstall puts a homepage setting that names one of the plugin's pages back to its default
@@ -494,16 +496,17 @@ class PluginManager extends AbstractExtensionManager {
      * plugin declares under `appAccess`. Deactivating the plugin only makes
      * them refused (AppAccess); installing and activating it again would make
      * each one work again, so uninstall removes them. A purpose an active
-     * plugin still declares is not this plugin's to sweep.
+     * plugin still declares is not this plugin's to sweep, nor is one in $kept,
+     * which another plugin holds (purpose => holder).
      *
      * @return int how many were deleted
      */
-    private function deleteAppCredentials($manifest) {
+    private function deleteAppCredentials($manifest, array $kept = array()) {
         $declared = (is_array($manifest) && is_array($manifest['appAccess'] ?? null)) ? $manifest['appAccess'] : array();
         $deleted = 0;
         foreach (array_keys($declared) as $purpose) {
             $purpose = (string)$purpose;
-            if (!preg_match(AppAccess::NAME_PATTERN, $purpose) || AppAccess::isDeclared($purpose)) {
+            if (!preg_match(AppAccess::NAME_PATTERN, $purpose) || AppAccess::isDeclared($purpose) || isset($kept[$purpose])) {
                 continue;
             }
             foreach (new MultiApiKey(array('purpose' => $purpose)) as $key) {
@@ -1646,6 +1649,7 @@ class PluginManager extends AbstractExtensionManager {
         // a new id is made (spec plugin_install_identity).
         $install_id = PluginInstallIdentity::begin($plugin, (string)$name);
         $this->installing_ids[$name] = $install_id;
+        $stamps = array('plg_installed_time' => $plugin->get('plg_installed_time'), 'plg_uninstalled_time' => $plugin->get('plg_uninstalled_time'));
 
         try {
             DbConnector::transaction(function () use ($name, $plugin, $install_id) {
@@ -1745,8 +1749,13 @@ class PluginManager extends AbstractExtensionManager {
             $this->compatibilityAfterInstall((string)$name);
         } catch (Throwable $e) {
             unset($this->installing_ids[$name]);
-            // Record error on plugin
+            // Record error on plugin. Everything the install made was rolled
+            // back, so the row says no more than before that it was installed
+            // (Plugin::was_installed()).
             try {
+                foreach ($stamps as $column => $value) {
+                    $plugin->set($column, $value);
+                }
                 $plugin->set('plg_status', 'error');
                 $plugin->set('plg_install_error', $e->getMessage());
                 $plugin->save();
@@ -1809,6 +1818,27 @@ class PluginManager extends AbstractExtensionManager {
             throw new Exception("Cannot uninstall plugin '$name': other plugins depend on it: " . implode(', ', $dependents));
         }
 
+        // Whose the things its files name are, asked once, before any of them
+        // goes: a copy of another plugin names that plugin's settings and
+        // tables. What is not this plugin's stays, and so does everything when
+        // it could not be told.
+        $sandboxed = SandboxPlugins::isSandboxed($name);
+        $installed = $sandboxed || $plugin->was_installed();
+        $this->kept_at_uninstall = array();
+        try {
+            $not_ours = $sandboxed ? array('setting' => array(), 'app_purpose' => array(), 'table' => array())
+                : PluginInstallIdentity::notItsOwn($plugin, is_array($manifest) ? $manifest : array());
+        } catch (Throwable $e) {
+            error_log("Plugin uninstall ('$name'): " . $e->getMessage() . ($e->getPrevious() ? ': ' . $e->getPrevious()->getMessage() : ''));
+            throw new Exception("Could not tell whose the tables and settings of plugin '$name' are"
+                . ($e instanceof DomainException ? ', for ' . $e->getMessage() : '') . '. Nothing was removed.');
+        }
+        foreach ($not_ours as $kind => $things) {
+            foreach (array_count_values(array_filter($things, 'strlen')) as $holder => $count) {
+                $this->kept_at_uninstall[$holder][$kind] = $count;
+            }
+        }
+
         // The install's id and what it holds, so the ledger names everything
         // the steps below and finish() remove. A row from before ids existed
         // gets one here.
@@ -1821,7 +1851,9 @@ class PluginManager extends AbstractExtensionManager {
         // A thing another install's ledger holds is that install's: it stays
         // out of this ledger and is not removed here (snapshot() refuses it).
         try {
-            PluginInstallIdentity::snapshot((string)$name, $install_id);
+            if ($installed) {
+                PluginInstallIdentity::snapshot((string)$name, $install_id);
+            }
         } catch (Throwable $e) {
             error_log("Plugin uninstall ('$name'): " . $e->getMessage());
         }
@@ -1831,7 +1863,7 @@ class PluginManager extends AbstractExtensionManager {
 
         // Step 0: Delete the app credentials of the purposes it declares. First,
         // so a refusal leaves everything else in place for a retry.
-        $this->deleteAppCredentials($manifest);
+        $this->deleteAppCredentials($manifest, $not_ours['app_purpose']);
 
         // A homepage setting that names one of its pages. Before the words go:
         // they are what says whose page /events is.
@@ -1844,14 +1876,18 @@ class PluginManager extends AbstractExtensionManager {
         // A sandboxed plugin has no plugin.json or PHP: its settings, menu,
         // tables and the rest of what it owns are SandboxPluginManager's to
         // remove (steps 1-3 and 6-7 below are a native plugin's).
-        $sandboxed = SandboxPlugins::isSandboxed($name);
+        $own_settings = function (array $declared) use ($not_ours) {
+            return array_values(array_filter($declared, function ($d) use ($not_ours) {
+                return !is_array($d) || !is_string($d['name'] ?? null) || !isset($not_ours['setting'][$d['name']]);
+            }));
+        };
         if ($sandboxed) {
             $this->syncMenus($name, ['admin' => [], 'profile' => []]);
         } elseif ($files_gone) {
             // No plugin.json to read: its stored manifest names the settings,
             // and the rules naming its tables go with the tables (below).
             try {
-                Setting::unseed_declared(is_array($manifest) ? ($manifest['settings'] ?? array()) : array());
+                Setting::unseed_declared($own_settings(is_array($manifest) ? ($manifest['settings'] ?? array()) : array()));
             } catch (Exception $e) {
                 error_log("Failed to remove declared settings for plugin '$name' during uninstall: " . $e->getMessage());
             }
@@ -1864,7 +1900,7 @@ class PluginManager extends AbstractExtensionManager {
             // since removed from the manifest are left as orphans by design.
             try {
                 $declared_settings = $plugin_helper->getDeclaredSettings();
-                Setting::unseed_declared($declared_settings);
+                Setting::unseed_declared($own_settings($declared_settings));
             } catch (Exception $e) {
                 error_log("Failed to remove declared settings for plugin '$name' during uninstall: " . $e->getMessage());
             }
@@ -1874,7 +1910,7 @@ class PluginManager extends AbstractExtensionManager {
 
             // Step 3: Remove deletion rules
             try {
-                $plugin_helper->removePluginDeletionRules();
+                $plugin_helper->removePluginDeletionRules(array_keys($not_ours['table']));
             } catch (Exception $e) {
                 error_log("Failed to remove deletion rules for plugin '$name' during uninstall: " . $e->getMessage());
             }
@@ -1916,7 +1952,7 @@ class PluginManager extends AbstractExtensionManager {
             // shared row is known to be its own: nothing is cleared, and its
             // numbers are noted like any plugin's (above).
             SandboxPluginManager::teardown($name);
-        } else {
+        } elseif ($installed) {
             // Step 6: Run uninstall hook. Runs after scaffolding cleanup but before
             // tables are dropped, so the hook can still query the plugin's own
             // tables for external teardown (e.g. revoking cached API keys).
@@ -1937,54 +1973,46 @@ class PluginManager extends AbstractExtensionManager {
             // attachments, reactions, reports).
             $cleared = PluginSharedRows::clear((string)$name, is_array($manifest) ? $manifest : array());
 
-            // Step 7: Drop plugin tables. Regex-extracts table names from *_class.php
-            // files rather than loading the classes (avoids missing-dep issues when
-            // the plugin's code path is partially torn down). Also drops orphan
-            // sequences — Joinery's sequences aren't column-owned in pg_depend, so
-            // DROP TABLE CASCADE doesn't sweep them automatically.
+            // Step 7: Drop plugin tables, less those that are not its own. Their
+            // names are read from its class files as text, which loads none of
+            // them (avoids missing-dep issues when the plugin's code path is
+            // partially torn down). Also drops orphan sequences — Joinery's
+            // sequences aren't column-owned in pg_depend, so DROP TABLE CASCADE
+            // doesn't sweep them automatically.
             $dblink = DbConnector::get_instance()->get_db_link();
-            $data_dir = PathHelper::getAbsolutePath("plugins/{$name}/data");
-            if (is_dir($data_dir)) {
-                foreach (glob($data_dir . '/*_class.php') as $class_file) {
-                    $content = file_get_contents($class_file);
-                    if (preg_match('/\$tablename\s*=\s*[\'"]([^\'"]+)[\'"]/', $content, $matches)) {
-                        $tablename = $matches[1];
-                        if (preg_match('/^[a-zA-Z_][a-zA-Z0-9_]*$/', $tablename)) {
-                            // A table whose rows carry a Fortress anchor seal (the
-                            // mailbox's mailboxes and domains) retires every seal in
-                            // the transaction that drops it (FortressAnchorRows, D5).
-                            $anchor_fact = FortressAnchorRows::factForTable($tablename);
-                            $anchor_ids = array();
-                            if ($anchor_fact !== null
-                                    && $dblink->query("SELECT to_regclass('public." . $tablename . "') IS NOT NULL")->fetchColumn()) {
-                                $anchor_ids = $dblink->query('SELECT ' . FortressAnchor::FACTS[$anchor_fact][1] . ' FROM ' . $tablename)
-                                    ->fetchAll(PDO::FETCH_COLUMN);
-                            }
-                            if ($anchor_ids) {
-                                FortressAnchorRows::bulkWrite($anchor_fact, $anchor_ids, function () use ($dblink, $tablename) {
-                                    $dblink->exec("DROP TABLE IF EXISTS " . $tablename . " CASCADE");
-                                }, true);
-                            } else {
-                                $dblink->exec("DROP TABLE IF EXISTS " . $tablename . " CASCADE");
-                            }
+            foreach (array_diff(PluginInstallIdentity::declaredTables((string)$name), array_keys($not_ours['table'])) as $tablename) {
+                // A table whose rows carry a Fortress anchor seal (the
+                // mailbox's mailboxes and domains) retires every seal in
+                // the transaction that drops it (FortressAnchorRows, D5).
+                $anchor_fact = FortressAnchorRows::factForTable($tablename);
+                $anchor_ids = array();
+                if ($anchor_fact !== null
+                        && $dblink->query("SELECT to_regclass('public." . $tablename . "') IS NOT NULL")->fetchColumn()) {
+                    $anchor_ids = $dblink->query('SELECT ' . FortressAnchor::FACTS[$anchor_fact][1] . ' FROM ' . $tablename)
+                        ->fetchAll(PDO::FETCH_COLUMN);
+                }
+                if ($anchor_ids) {
+                    FortressAnchorRows::bulkWrite($anchor_fact, $anchor_ids, function () use ($dblink, $tablename) {
+                        $dblink->exec("DROP TABLE IF EXISTS " . $tablename . " CASCADE");
+                    }, true);
+                } else {
+                    $dblink->exec("DROP TABLE IF EXISTS " . $tablename . " CASCADE");
+                }
 
-                            $seq_stmt = $dblink->prepare(
-                                "SELECT relname FROM pg_class WHERE relkind = 'S' AND relname LIKE ?"
-                            );
-                            $seq_stmt->execute([$tablename . '\_%']);
-                            foreach ($seq_stmt->fetchAll(PDO::FETCH_COLUMN) as $seqname) {
-                                // A sequence of a longer-named table that is still
-                                // there (abc_things_archive_id_seq beside abc_things)
-                                // is that table's, not this one's.
-                                $owner = PluginInstallIdentity::tableOfSequence((string)$seqname);
-                                if ($owner !== null && strlen($owner) > strlen($tablename)) {
-                                    continue;
-                                }
-                                if (preg_match('/^[a-zA-Z_][a-zA-Z0-9_]*$/', $seqname)) {
-                                    $dblink->exec("DROP SEQUENCE IF EXISTS " . $seqname . " CASCADE");
-                                }
-                            }
-                        }
+                $seq_stmt = $dblink->prepare(
+                    "SELECT relname FROM pg_class WHERE relkind = 'S' AND relname LIKE ?"
+                );
+                $seq_stmt->execute([$tablename . '\_%']);
+                foreach ($seq_stmt->fetchAll(PDO::FETCH_COLUMN) as $seqname) {
+                    // A sequence of a longer-named table that is still
+                    // there (abc_things_archive_id_seq beside abc_things)
+                    // is that table's, not this one's.
+                    $owner = PluginInstallIdentity::tableOfSequence((string)$seqname);
+                    if ($owner !== null && strlen($owner) > strlen($tablename)) {
+                        continue;
+                    }
+                    if (preg_match('/^[a-zA-Z_][a-zA-Z0-9_]*$/', $seqname)) {
+                        $dblink->exec("DROP SEQUENCE IF EXISTS " . $seqname . " CASCADE");
                     }
                 }
             }
@@ -2036,6 +2064,19 @@ class PluginManager extends AbstractExtensionManager {
 
         // Step 9: Ask root to remove the files.
         return $this->requestRemoval($plugin, $requested_by === null ? null : (int)$requested_by);
+    }
+
+    /** @var array<string,array<string,int>> what the last uninstall() left because another holds it */
+    private $kept_at_uninstall = array();
+
+    /**
+     * What the last uninstall() found named in the plugin's files and left
+     * where it is, because core or another plugin holds it.
+     *
+     * @return array<string,array<string,int>> holder ('core' or a plugin) => kind (setting, app_purpose, table) => how many
+     */
+    public function keptAtUninstall(): array {
+        return $this->kept_at_uninstall;
     }
 
     /**

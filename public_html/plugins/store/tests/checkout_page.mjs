@@ -15,7 +15,13 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const src = fs.readFileSync(process.argv[2] || path.join(here, '../assets/js/checkout.js'), 'utf8');
 const { check, settle, finish } = gate();
 
+// base.js's own test of an address.
+const base = fs.readFileSync(path.join(here, '../../../assets/js/base.js'), 'utf8');
+const start = base.indexOf('function joinerySameSitePath(');
+const sameSite = (window) => new Function('window', 'URL', base.slice(start, base.indexOf('\n}', start) + 2) + '; return joinerySameSitePath;')(window, URL);
+
 const { window, document, el } = miniDom('https://site.test/cart/checkout');
+window.joinerySameSitePath = sameSite(window);
 const answers = [];
 const sent = [];
 const joineryApi = { post(action, body) { sent.push([action, body]); return answers.shift()(); } };
@@ -49,4 +55,22 @@ check(!modal.hidden && email.value === 'buyer@example.test' && document.activeEl
 	'Log in opens the box with the address typed, ready for the password', [modal.hidden, email.value]);
 close.click();
 check(modal.hidden, 'x closes the box');
+
+/** Where the order is posted when the page gives this charge address. */
+function posts(charge) {
+	const dom = miniDom('https://site.test/cart/checkout');
+	const forms = [];
+	const make = dom.document.createElement.bind(dom.document);
+	dom.document.createElement = (tag) => { const made = make(tag); if (tag === 'form') { made.submit = () => forms.push(String(made.action || '')); } return made; };
+	dom.window.joinerySameSitePath = sameSite(dom.window);
+	const button = dom.el('button', { type: 'button', 'data-co-action': 'complete' }, ['Complete']);
+	dom.document.body.appendChild(dom.el('div', { 'data-co-checkout-url': '/cart/checkout', 'data-co-charge-url': charge }, [
+		dom.el('input', { id: 'contact_email', value: 'buyer@example.test' }), dom.el('input', { id: 'billing_first_name', value: 'A' }),
+		dom.el('input', { id: 'billing_last_name', value: 'B' }), button]));
+	vm.runInNewContext(src, { window: dom.window, document: dom.document, joineryApi, history: dom.window.history, console, setTimeout });
+	button.click();
+	return forms;
+}
+check(posts('/cart_charge').join() === '/cart_charge', 'the order is posted to the address the page gives', posts('/cart_charge'));
+check(!posts('https://other.test/cart_charge').some((to) => to.includes('other.test')), 'and never to another site', posts('https://other.test/cart_charge'));
 finish();

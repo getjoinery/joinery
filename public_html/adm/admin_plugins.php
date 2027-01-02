@@ -1,5 +1,6 @@
 <?php
 /** @joinery-admin class=config */
+// @version 1.33 - the question before an uninstall says when a plugin was never installed, so nothing but its files goes
 // @version 1.32 - where a local fork may not be made (the site releases come from, a site that passes releases on) the Updates switch and Keep my changes are not offered
 // @version 1.31 - a local fork lists the security fixes its source lists and its own manifest does not, or says that is not known
 // @version 1.30 - a local fork says what it started from and which files differ; its hover no longer says it was uploaded
@@ -716,7 +717,9 @@ $page->begin_box(array('altlinks' => $altlinks));
                                     // Whose they are could not be told, and uninstall clears none then either.
                                     error_log("Plugins page: shared rows of '$raw_name' could not be counted: " . $e->getMessage());
                                 }
-                                $actions['Uninstall'] = $act('Uninstall', 'uninstall', sprintf($uninstall_warning, $shared_rows));
+                                $actions['Uninstall'] = $act('Uninstall', 'uninstall', $is_sandboxed || $plugin['plugin']->was_installed()
+                                    ? sprintf($uninstall_warning, $shared_rows)
+                                    : 'Nothing of this plugin was installed, so no data is deleted. The host removes the plugin files within a few minutes.');
                             }
                         }
                     }

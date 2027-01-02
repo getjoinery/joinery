@@ -8,16 +8,23 @@
  * PayPal send the event again, so the answer comes after the handling: 500
  * when it failed or the signature could not be checked.
  *
+ * Until the signature is checked the request is anybody's: nothing it says goes
+ * into the error log, and one larger than any event of PayPal's is not read.
+ *
+ * @version 1.3 - the event is named in the log once its signature holds, and a body over 1 MB is refused
  * @version 1.2 - says that it receives refunds and reversals too
  * @version 1.1 - the answer follows the handling: a failed event was lost, PayPal having been told it was done
  */
 require_once(PathHelper::getIncludePath('plugins/store/includes/PaypalHelper.php'));
 
-$body = file_get_contents('php://input');
+// PayPal's events are a few KB. The declared length first, so that a longer body is not read at all.
+$body_max = 1048576;
+$body = (int)($_SERVER['CONTENT_LENGTH'] ?? 0) > $body_max ? null : (string)file_get_contents('php://input', false, null, 0, $body_max + 1);
+if ($body === null || strlen($body) > $body_max) {
+    http_response_code(413);
+    exit;
+}
 $event = json_decode($body, true);
-
-// Log for debugging
-error_log("PayPal webhook received: " . (is_array($event) ? ($event['event_type'] ?? 'unknown') : 'unknown'));
 
 if (!is_array($event) || !isset($event['event_type'])) {
     error_log("PayPal webhook: invalid payload");
@@ -57,6 +64,8 @@ try {
     http_response_code(500);
     exit;
 }
+
+error_log('PayPal webhook received: ' . substr(preg_replace('/[^A-Za-z0-9._-]+/', '', (string)$event['event_type']), 0, 60));
 
 // The event is PayPal's, verified above: no person is behind what it writes,
 // so every write from here on is the server's own (spec declared_permissions 3.2).

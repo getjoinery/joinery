@@ -2,6 +2,7 @@
 /**
  * API v1 Endpoint
  *
+ * @version 2.59 - a write to a model the API may not read answers with the row's number alone (api_written_row)
  * @version 2.58 - a linked computer's key is refused outside Drive (ApiAuth::refuseOutsideReach)
  * @version 2.57 - a model with no owner column is listed at its read level only, whatever read rule its rows have
  * @version 2.56 - the borrowed session is given back by SessionControl::set_api_user() itself
@@ -438,6 +439,14 @@ function api_below_read_level($class_name, $auth_data) {
  */
 function api_export_row($object) {
 	return api_hold_back($object, $object->export_for_api());
+}
+
+/**
+ * What a write answers with: the row as a read gives it where the API may read
+ * the model, and its number alone where it may not.
+ */
+function api_written_row($object, $class_name) {
+	return api_flag($class_name, 'api_readable') ? api_export_row($object) : array($class_name::$pkey_column => (int)$object->key);
 }
 
 /** api_export_row() over a row already exported (the sealed-content form too). */
@@ -1113,7 +1122,7 @@ if ($record_class !== null) {
 			$response = array(
 				'api_version' => '1.0',
 				'success_message' => $class_name . ' update successful.',
-				'data' => $object->export_for_api()
+				'data' => api_written_row($object, $class_name)
 			);
 		} catch (Exception $e) {
 			api_record_failed($e, 'update', $request_method . ' ' . $operation, $api_user);
@@ -1158,7 +1167,7 @@ if ($record_class !== null) {
 			$response = array(
 				'api_version' => '1.0',
 				'success_message' => 'New ' . $class_name . ' successful.',
-				'data' => $object->export_for_api()
+				'data' => api_written_row($object, $class_name)
 			);
 		} catch (Exception $e) {
 			api_record_failed($e, 'create', $request_method . ' ' . $operation, $api_user);
@@ -1187,7 +1196,7 @@ if ($record_class !== null) {
 			$response = array(
 				'api_version' => '1.0',
 				'success_message' => 'Deletion successful.',
-				'data' => $object->export_for_api()
+				'data' => api_written_row($object, $class_name)
 			);
 		} catch (Exception $e) {
 			api_record_failed($e, 'delete', $request_method . ' ' . $operation, $api_user);

@@ -11,7 +11,8 @@
  * with a conversation open, slow on the list alone, paused while the tab is
  * hidden, and poked immediately after the member does something.
  *
- * @version 1.4.4
+ * @version 1.4.5
+ * @changelog 1.4.5 - The Call button runs the call plugin's call_start and no other action
  * @changelog 1.4.4 - A message that did not reach the other site offers a link that opens a new email to that person, where the member can write mail here
  * @changelog 1.4.3 - A message that could not be delivered says so in words beside its mark; an open chat shows a waiting message arrive or fail; a chat opened by its address is kept up to date like one picked from the list; a send brings what arrived before it, and lands in the chat it was sent in
  * @changelog 1.4.2 - The last member leaving a protected group is asked before it is deleted
@@ -1546,15 +1547,17 @@
 
 	el.back.addEventListener('click', function () { root.dataset.pane = 'list'; });
 
-	// Call: start a call through the action the page named (another plugin
-	// fills SiteLinkRegistry's call role), send its link into this
-	// conversation the way any message is sent, then open the call.
-	if (el.call) {
+	// Call: start a call, send its link into this conversation the way any
+	// message is sent, then open the call. The page names the plugin (it fills
+	// SiteLinkRegistry's call role); what runs is its call_start, no other action.
+	var callPlugin = el.call && (/^([\w-]+)\/call_start$/.exec(el.call.getAttribute('data-call-action')) || [])[1];
+	if (el.call && !callPlugin) { el.call.remove(); }
+	if (callPlugin) {
 		el.call.addEventListener('click', function () {
 			if (!state.openId) { return; }
 			var conversationId = state.openId;
 			el.call.disabled = true;
-			window.joineryApi.post(el.call.getAttribute('data-call-action'), {}).then(function (call) {
+			window.joineryApi.post(callPlugin + '/call_start', {}).then(function (call) {
 				return api('messenger_send', {
 					conversation_id: conversationId,
 					body: 'Join my call: ' + call.url

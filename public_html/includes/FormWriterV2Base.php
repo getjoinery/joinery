@@ -7,6 +7,7 @@
  *
  * Phase 1: Standalone implementation (no breaking changes to v1)
  *
+ * @version 2.38.4 - the data-ajax form option is gone: no form used it
  * @version 2.38.3 - a checkbox list takes true for disabled or readonly: every option
  * @version 2.38.2 - read_datetimeinput() refuses what is no date or time, in words, before it reaches a conversion or the model
  * @version 2.38.1 - a form built on the command line never starts a session: it emptied the person a run had signed in
@@ -1349,7 +1350,8 @@ abstract class FormWriterV2Base {
      *   - helptext: Help text
      *   - required: Boolean
      *   - placeholder: Placeholder text for search (default: 'Search images...')
-     *   - ajax_endpoint: Custom endpoint URL (default: '/api/v1/action/image_list')
+     *   - ajax_endpoint: the API action that lists the images (default: '/api/v1/action/image_list');
+     *     any other has to be on the script's list (ImageSelectorManager.actions in joinery-image-selector.js)
      *   - page_size: Images per AJAX load (default: 20)
      *
      *   Styling Options (all optional - sensible defaults provided):
@@ -2756,10 +2758,10 @@ abstract class FormWriterV2Base {
 
                     case 'remote':
                         // Remote validation — passed to JoineryValidator's `remote`
-                        // validator verbatim. $param is a URL string or an object
-                        // {url, message, data, dataFieldName, method}. A /api/v1/
-                        // URL speaks the JSON-envelope action contract (data.valid);
-                        // any other URL keeps the legacy text ('true'/'false').
+                        // validator verbatim. $param is the address of an API
+                        // action or an object {url, message, data, dataFieldName};
+                        // the action answers data.valid, and is one the validator
+                        // has on its list (JoineryValidator.remoteActions).
                         if ($param) {
                             $field_js_rules['remote'] = $param;
                             if (is_array($param) && isset($param['message'])) {
@@ -2811,9 +2813,6 @@ abstract class FormWriterV2Base {
         }
         if (!empty($this->options['error_summary_title'])) {
             $cfg['errorSummaryTitle'] = (string)$this->options['error_summary_title'];
-        }
-        if (isset($this->options['data-ajax']) && $this->options['data-ajax'] === 'true') {
-            $cfg['ajax'] = true;
         }
         if ($debug && !empty($this->model_validated_fields)) {
             $cfg['modelFields'] = $this->model_validated_fields;
@@ -3102,13 +3101,13 @@ abstract class FormWriterV2Base {
      * Shared by all theme renderers to avoid duplicating ~100 lines of JS.
      *
      * @param string $id The select element's HTML id
-     * @param string $endpoint The AJAX search endpoint URL
+     * @param string $endpoint The API action that searches
      * @return string Script HTML block
      */
     protected function buildAjaxSelectScript($id, $endpoint) {
         // The select carries its endpoint as data-jy-ajax-select (the
-        // renderer writes it); the script that turns it into a search box is
-        // assets/js/joinery-forms.js.
+        // renderer writes it); the script that turns it into a search box, and
+        // holds the list of actions one may ask, is assets/js/joinery-forms.js.
         return self::scriptOnce('joinery-forms.js');
     }
 

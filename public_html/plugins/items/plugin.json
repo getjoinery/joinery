@@ -1,6 +1,9 @@
 {
     "name": "Items Management",
-    "version": "0.5.5",
+    "version": "0.5.6",
+    "security_fixes": {
+        "0.5.6": "An item is made and changed only at the level the site sets for it. Staff below that level could save one under their own name."
+    },
     "description": "Item tracking and relationship management system",
     "author": "System Developer",
     "license": "PolyForm-Noncommercial-1.0.0",

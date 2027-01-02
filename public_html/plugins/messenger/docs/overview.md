@@ -102,7 +102,7 @@ opens in a new tab; nothing else in a message is turned into markup.
 
 While a plugin fills `SiteLinkRegistry`'s `call` role for the member (Joinery
 Calls does, for a member who may start a call), the thread header has a
-**Call** button. It runs the API action the role names to start a call, sends
+**Call** button. It runs that plugin's `call_start` action, and no other, sends
 `Join my call: LINK` into the open conversation through `messenger_send` like
 any message (sealed in a protected conversation, delivered to another instance
 in a cross-site one), and opens the call. Messenger never names the calls

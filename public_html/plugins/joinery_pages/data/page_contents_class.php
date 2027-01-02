@@ -29,6 +29,8 @@ class PageContent extends SystemBase {
 	public static $prefix = 'pac';
 	public static $tablename = 'pac_page_contents';
 	public static $access_class = 'content';
+	/** Its user column names the author; writing it is the level's (SystemBase::$owner_writes). */
+	public static $owner_writes = false;
 	public static $pkey_column = 'pac_page_content_id';
 
 	// REST CRUD exposure (Layer 1): read and written at the content level. A
