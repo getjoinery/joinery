@@ -12,7 +12,9 @@ function admin_user_add_logic(array $input): LogicResult {
 
 	if (LibraryFunctions::isFormSubmission()){
 
-		$user = User::CreateCompleteNew($input, !empty($input['send_activation_email']), false, false);
+		// Added by staff, so let in: the person may choose a password whether or
+		// not the site takes sign-ups.
+		$user = User::CreateCompleteNew($input, !empty($input['send_activation_email']), false, false, true);
 		SignupFieldRegistry::handle($user, $input, SignupFieldRegistry::CONTEXT_ADMIN_ADD);
 
 		//NOW REDIRECT

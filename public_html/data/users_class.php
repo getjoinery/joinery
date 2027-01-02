@@ -342,6 +342,9 @@ class User extends SystemBase {	public static $prefix = 'usr';
 				if ($user->get('usr_delete_time')) {
 					throw new DisplayableUserException(self::CLOSED_ACCOUNT_MESSAGE);
 				}
+				if (!empty($data['let_in'])) {
+					$user->let_in();
+				}
 				return $user;
 			}
 	
@@ -353,10 +356,10 @@ class User extends SystemBase {	public static $prefix = 'usr';
 					$temp_password_hashed = User::GeneratePassword($password);
 			}
 			else{
-					// Must be >= 8 chars to satisfy GeneratePassword's minimum-length check.
-					// Not surfaced to the user — they reset via the forgot-password flow.
-					$temp_password = bin2hex(random_bytes(8));
-					$temp_password_hashed = User::GeneratePassword($temp_password);
+					// None is stored: that is what says nobody has signed up with
+					// this account yet (never_signed_up()). A caller whose own rule
+					// admits the person passes let_in.
+					$temp_password_hashed = NULL;
 					$email_fill = array('password_temporary' => true);
 			}
 	
@@ -390,8 +393,12 @@ class User extends SystemBase {	public static $prefix = 'usr';
 			$user->prepare();
 			$user->save();
 			$user->load();
+			if (!empty($data['let_in'])) {
+				$user->let_in();
+			}
 			
-			if($send_emails){
+			// Both mails are about an account to sign in to.
+			if($send_emails && !$user->waits_for_sign_ups()){
 				$settings = Globalvars::get_instance();
 				require_once(PathHelper::getIncludePath('includes/EmailTemplateRenderer.php'));
 				require_once(PathHelper::getIncludePath('includes/EmailSender.php'));
@@ -415,7 +422,13 @@ class User extends SystemBase {	public static $prefix = 'usr';
 			}
 	}
 
-	static function CreateCompleteNew($data, $send_emails, $log_in, $set_cookie){
+	/**
+	 * The account for an address, made when there is none, with its phone
+	 * number and address. $let_in: the caller decided this person may sign in
+	 * (let_in()). $log_in opens this browser's session on it, unless it is one
+	 * nobody can sign in to yet.
+	 */
+	static function CreateCompleteNew($data, $send_emails, $log_in, $set_cookie, $let_in = false){
 		$settings = Globalvars::get_instance();
 		$session = SessionControl::get_instance();
 		
@@ -431,8 +444,12 @@ class User extends SystemBase {	public static $prefix = 'usr';
 			if ($user && $user->get('usr_delete_time')) {
 				throw new DisplayableUserException(self::CLOSED_ACCOUNT_MESSAGE);
 			}
+			if ($user && $let_in) {
+				$user->let_in();
+			}
 			if(!$user){
 				$tdata = array(
+					'let_in' => $let_in,
 					'usr_first_name' => $data['usr_first_name'],
 					'usr_last_name' => $data['usr_last_name'] ?? '',
 					'usr_email' => $data['usr_email'] ?? '',
@@ -490,7 +507,10 @@ class User extends SystemBase {	public static $prefix = 'usr';
 		$address->update_coordinates();
 		*/
 
-		if($log_in){
+		if($log_in && !$user->waits_for_sign_ups()){
+			// This browser only typed the address. With a password in place that
+			// nobody knows, choosing one, or adding a passkey, takes the mailed link.
+			$user->let_in();
 			$session->clear_formfields();
 			$session->store_session_variables($user);
 			$session->set_initial_user_id($user->key);
@@ -933,7 +953,7 @@ class User extends SystemBase {	public static $prefix = 'usr';
 
 	private function check_password_hash($password) {
 		$password = trim($password);
-		$stored = trim($this->get('usr_password'));
+		$stored = trim((string)$this->get('usr_password'));
 
 		// Try modern PHP password_verify first (bcrypt or Argon2id)
 		if (password_verify($password, $stored)) {
@@ -1453,6 +1473,70 @@ class User extends SystemBase {	public static $prefix = 'usr';
 		return (bool)$this->get('usr_is_machine');
 	}
 
+	/** What a person whose account waits_for_sign_ups() is told. */
+	const SIGN_UPS_CLOSED = 'This site is not taking sign-ups at the moment, and nobody has signed up with this address. What the site sends you still arrives. If you need to sign in, contact the site.';
+
+	/**
+	 * Whether nobody has signed up with this account: a booking, a waiting
+	 * list, a newsletter or an order made it in passing. The account shows it
+	 * by itself, so there is no mark to keep right: it has no password, never
+	 * had a passkey, has no authenticator app, and nobody gave it a level. A
+	 * passkey taken away counts as one: its person was here, and may come back
+	 * by choosing a password.
+	 */
+	function never_signed_up(): bool {
+		return trim((string)$this->get('usr_password')) === '' && !$this->has_totp_enabled()
+			&& !Access::allows(Access::staffLevel(), (int)$this->get('usr_permission'))
+			&& !($this->key && Passkey::ever_held_by((int)$this->key));
+	}
+
+	/**
+	 * Whether this account cannot be signed in to until the site takes
+	 * sign-ups (register_active). Choosing a first password is signing up, so
+	 * it follows the same setting, asked when the person tries: nothing on the
+	 * account has to change when the setting does. One person is let in sooner
+	 * by let_in(). Asked where every website sign-in opens its session
+	 * (SessionControl::store_session_variables()) and where a mailed code sets
+	 * a password (password_reset_2_logic).
+	 */
+	function waits_for_sign_ups(): bool {
+		return !Globalvars::get_instance()->get_setting('register_active') && $this->never_signed_up();
+	}
+
+	/**
+	 * Whether a visitor who types this account's address (an order, a booking,
+	 * a waiting list) has to sign in to it first. Typing an address proves
+	 * nothing about owning it, so they do, except where nobody can sign in to
+	 * it (waits_for_sign_ups()): there it is taken as an address with no
+	 * account is, and no session is ever opened on it.
+	 */
+	function needs_sign_in_by($signed_in_id): bool {
+		return (int)$this->key !== (int)$signed_in_id && !$this->waits_for_sign_ups();
+	}
+
+	/**
+	 * Let this account's person sign in, whether or not the site takes
+	 * sign-ups: a password nobody knows stands where they have chosen none, so
+	 * Forgot password works for them as for any member. For whoever decided it
+	 * (a staff member, a paid order, a home site's sign-in); returns whether
+	 * anything had to change. Read from the database first: a password chosen
+	 * meanwhile stays.
+	 */
+	function let_in(): bool {
+		$stored = new User((int)$this->key, TRUE);
+		if (!$stored->never_signed_up()) {
+			return false;
+		}
+		$stored->set('usr_password', self::GeneratePassword(bin2hex(random_bytes(32))));
+		// Nobody chose a password: what choosing one ends (a link already
+		// mailed, a recovery under way) goes on.
+		$stored->suppress_session_key_revocation = TRUE;
+		SystemBase::rule_checked_write(function () use ($stored) { $stored->save(); });
+		$this->set_as_stored('usr_password', $stored->get('usr_password'));
+		$this->loaded_password_hash = $this->get('usr_password');
+		return true;
+	}
+
 	function actions_allowed() {
 		if ($this->get('usr_is_disabled')) {
 			return FALSE;
@@ -1588,8 +1672,8 @@ class User extends SystemBase {	public static $prefix = 'usr';
 		// any other way (HTTPS, the server itself, the console) clears the
 		// mark. A silent rehash at sign-in is the same password: no change.
 		$clears_exposure = FALSE;
-		$new_password = ($password_changed || ($this->key === NULL && $this->get('usr_password') !== NULL))
-			&& !$this->suppress_session_key_revocation;
+		$first_password = $this->loaded_password_hash === NULL && $this->get('usr_password') !== NULL;
+		$new_password = ($password_changed || $first_password) && !$this->suppress_session_key_revocation;
 		if ($new_password) {
 			if (PlainHttpPassword::exposing_request()) {
 				$this->set('usr_password_exposed_time', gmdate('Y-m-d H:i:s'));

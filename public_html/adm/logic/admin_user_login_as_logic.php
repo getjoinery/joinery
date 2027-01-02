@@ -61,7 +61,7 @@ function admin_user_login_as_logic(array $input): LogicResult {
 	]);
 
 	// Switch session to target user (includes session_regenerate_id)
-	$session->store_session_variables($user);
+	$session->store_session_variables($user, true);
 
 	// The person stays on the session: what is recorded from here names them
 	// (get_user_id(TRUE)), and a problem report says an administrator is acting.

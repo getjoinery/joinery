@@ -14,10 +14,14 @@
  *     one is signed in to own, so the logic writes them under its own rule
  *     (the honeypot, anti-spam question and CAPTCHA admitted the request);
  *   - an address an account already uses is refused with a sign-in message,
- *     and that account is not changed: typing an address proves nothing.
+ *     and that account is not changed: typing an address proves nothing;
+ *   - where the site takes no sign-ups, the guest's account waits
+ *     (User::waits_for_sign_ups()): nobody can sign in to it, so its address
+ *     joins again as a guest, and the account stays as it was.
  *
  * Run: php tests/run.php --filter=event_waiting_list_guest
  *
+ * @version 1.3 - a guest on a site that takes no sign-ups joins again
  * @version 1.2 - its rows are named by harness_fixture_name(), so another run leaves them alone while this one lives
  * @version 1.1 - the page's address is /events/waiting_list
  * @version 1.0
@@ -33,15 +37,20 @@ if (!$settings->get_setting('events_active') || $settings->get_setting('use_capt
 	harness_finish();
 }
 
-$event = new Event(NULL);
-$event->set('evt_name', harness_fixture_name('waitlist ' . bin2hex(random_bytes(3))));
-$event->set('evt_start_time', gmdate('Y-m-d H:i:s', time() + 86400));
-$event->set('evt_end_time', gmdate('Y-m-d H:i:s', time() + 90000));
-$event->set('evt_status', Event::STATUS_ACTIVE);
-$event->set('evt_visibility', Event::VISIBILITY_PUBLIC);
-$event->save();
-$event->load();
-harness_register_row('evt_events', 'evt_event_id', $event->key);
+$full = array();
+for ($i = 0; $i < 2; $i++) {
+	$event = new Event(NULL);
+	$event->set('evt_name', harness_fixture_name('waitlist ' . bin2hex(random_bytes(3))));
+	$event->set('evt_start_time', gmdate('Y-m-d H:i:s', time() + 86400));
+	$event->set('evt_end_time', gmdate('Y-m-d H:i:s', time() + 90000));
+	$event->set('evt_status', Event::STATUS_ACTIVE);
+	$event->set('evt_visibility', Event::VISIBILITY_PUBLIC);
+	$event->save();
+	$event->load();
+	harness_register_row('evt_events', 'evt_event_id', $event->key);
+	$full[] = $event;
+}
+list($event, $second) = $full;
 $member = make_user('WlMember' . bin2hex(random_bytes(3)), 0);
 
 $previous_method = $_SERVER['REQUEST_METHOD'] ?? null;
@@ -99,5 +108,28 @@ check($after->fetch(PDO::FETCH_ASSOC) == $before, 'the account is not changed');
 $on = $db->prepare('SELECT COUNT(*) FROM ewl_waiting_lists WHERE ewl_usr_user_id = ?');
 $on->execute(array($member->key));
 check((int)$on->fetchColumn() === 0, 'and is not put on the list');
+
+section('where the site takes no sign-ups');
+harness_set_setting_mem('register_active', '0');
+harness_set_setting_mem('email_dry_run', '0');
+$sent = array();
+EmailSender::$capture = function ($template, $to) use (&$sent) { $sent[] = $template . ' ' . $to; return true; };
+harness_defer(function () { EmailSender::$capture = null; });
+$email = 'wl-closed-' . bin2hex(random_bytes(4)) . '@example.com';
+list($result, $error) = wl_post(array('event_id' => $event->key, 'usr_first_name' => 'Wait', 'usr_last_name' => 'Closed', 'usr_email' => $email));
+$guest = User::GetByEmail($email);
+if ($guest) harness_register_model('User', $guest->key);
+check($error === null && $guest && $guest->waits_for_sign_ups(), 'the guest joins, and the account waits', (string)$error);
+check($sent === array(), 'no welcome, and no link to an account nobody can sign in to', implode(', ', $sent));
+list($result, $error) = wl_post(array('event_id' => $second->key, 'usr_first_name' => 'X', 'usr_last_name' => 'Y', 'usr_email' => $email, 'usr_nickname' => 'hijacked'));
+check($error === null && $result && !$result->error, 'the same address joins another event\'s list as a guest', (string)($error ?? $result->error));
+$q = $db->prepare('SELECT ewl_waiting_list_id FROM ewl_waiting_lists WHERE ewl_usr_user_id = ?');
+$q->execute(array($guest->key));
+$rows = $q->fetchAll(PDO::FETCH_COLUMN);
+foreach ($rows as $id) harness_register_row('ewl_waiting_lists', 'ewl_waiting_list_id', $id);
+$now = new User($guest->key, TRUE);
+check(count($rows) === 2 && $now->get('usr_first_name') === 'Wait' && (string)$now->get('usr_nickname') === '', 'on the one account, which keeps the names it had', count($rows) . ' rows');
+list($result, $error) = wl_post(array('event_id' => $second->key, 'usr_first_name' => 'X', 'usr_last_name' => 'Y', 'usr_email' => $member->get('usr_email')));
+check($result && stripos((string)$result->error, 'sign in') !== false, 'a member is still asked to sign in', (string)($error ?? $result->error));
 
 harness_finish();

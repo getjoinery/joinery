@@ -70,7 +70,7 @@ function event_waiting_list_logic(array $input): LogicResult {
 			if($existing && $existing->get('usr_delete_time')){
 				return LogicResult::error(User::CLOSED_ACCOUNT_MESSAGE);
 			}
-			if($existing){
+			if($existing && $existing->needs_sign_in_by(0)){
 				// Typing an address proves nothing about owning it: a visitor never
 				// acts for an existing account, whose owner signs in to join.
 				return LogicResult::error('An account already uses that email address. Please sign in to join the waiting list.');
@@ -78,26 +78,30 @@ function event_waiting_list_logic(array $input): LogicResult {
 
 			// A visitor's signup: no one is signed in to own the new account, its
 			// list subscription or its waiting-list row. The honeypot, anti-spam
-			// question and CAPTCHA above admitted this request.
+			// question and CAPTCHA above admitted this request. An account nobody
+			// can sign in to yet is used as it is.
 			$guest = true;
-			$user = SystemBase::rule_checked_write(function () use ($settings) {
-				$user = User::CreateNew(array(
-					'usr_first_name' => $_POST['usr_first_name'],
-					'usr_last_name' => $_POST['usr_last_name'],
-					'usr_email' => $_POST['usr_email'],
-					'password' => NULL,
-					'send_emails' => true
-				));
-				if (!empty($_POST['privacy'])) {
-					$user->set('usr_terms_accepted_time', gmdate('Y-m-d H:i:s'));
+			$user = SystemBase::rule_checked_write(function () use ($settings, $existing) {
+				$user = $existing;
+				if (!$user) {
+					$user = User::CreateNew(array(
+						'usr_first_name' => $_POST['usr_first_name'],
+						'usr_last_name' => $_POST['usr_last_name'],
+						'usr_email' => $_POST['usr_email'],
+						'password' => NULL,
+						'send_emails' => true
+					));
+					if (!empty($_POST['privacy'])) {
+						$user->set('usr_terms_accepted_time', gmdate('Y-m-d H:i:s'));
+					}
+					if(!empty($_POST['usr_nickname'])){
+						$user->set('usr_nickname', $_POST['usr_nickname']);
+					}
+					// A name nobody knows leaves the site's own zone, which CreateNew() gave.
+					$user->set('usr_timezone', LibraryFunctions::time_zone_name($_POST['usr_timezone'] ?? '') ?: $user->get('usr_timezone'));
+					$user->prepare();
+					$user->save();
 				}
-				if(!empty($_POST['usr_nickname'])){
-					$user->set('usr_nickname', $_POST['usr_nickname']);
-				}
-				// A name nobody knows leaves the site's own zone, which CreateNew() gave.
-				$user->set('usr_timezone', LibraryFunctions::time_zone_name($_POST['usr_timezone'] ?? '') ?: $user->get('usr_timezone'));
-				$user->prepare();
-				$user->save();
 
 				// The newsletter box is the email_lists plugin's, shown only while it is active.
 				if(!empty($_POST['newsletter']) && class_exists('EmailListSubscriptions') && $settings->get_setting('default_mailing_list')){

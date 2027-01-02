@@ -110,6 +110,8 @@ class DisplayMessage {
 }
 
 /**
+ * @version 1.55 - no session opens on an account nobody signed up with while the site takes no sign-ups
+ *   (User::waits_for_sign_ups()), but an administrator's Log in as user
  * @version 1.54 - a bridged session ends once its key no longer opens website sessions (ApiKey::opens_web_session)
  * @version 1.53 - form_stepup(): what a page tells its forms about the confirmation they need; a remembered sign-in waits
  *   through Login2fa::leavePending(); a confirmation is kept by the session's fingerprint, never its id
@@ -779,8 +781,9 @@ class SessionControl{
 			return FALSE;
 		}
 
-		// A machine account signs in nowhere (store_session_variables()).
-		if ($user_obj->actions_allowed() !== TRUE || $user_obj->is_machine_account()) {
+		// A machine account signs in nowhere, and one nobody signed up with not
+		// while the site takes no sign-ups (store_session_variables()).
+		if ($user_obj->actions_allowed() !== TRUE || $user_obj->is_machine_account() || $user_obj->waits_for_sign_ups()) {
 			$this->delete_cookie('tt');
 			return FALSE;
 		}
@@ -2558,8 +2561,9 @@ class SessionControl{
 		return !$_SESSION['terms_accepted'];
 	}
 
-	// Log somebody into the site and store their information in the session
-	function store_session_variables($user) {
+	// Log somebody into the site and store their information in the session.
+	// $by_admin: an administrator enters the account (Log in as user).
+	function store_session_variables($user, bool $by_admin = false) {
 		// The signed-in identity moves here: nobody's held row outlives it (get_user()).
 		self::forget_user();
 		if (!$user->actions_allowed()) {
@@ -2570,6 +2574,9 @@ class SessionControl{
 		// checkout, log in as user) arrives here.
 		if ($user->is_machine_account()) {
 			throw new SystemDisplayablePermanentError('This is a machine account. It has no website sign-in.');
+		}
+		if (!$by_admin && $user->waits_for_sign_ups()) {
+			throw new SystemDisplayablePermanentError(User::SIGN_UPS_CLOSED);
 		}
 
 		// Whoever was signed in here leaves now (Log in as user, a second

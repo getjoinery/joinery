@@ -389,6 +389,7 @@ $rule_permitted = array(
 	'data/file_changes_class.php'  => 'the change feed recording a mutation its caller already made; the row is the file owner\'s',
 	'data/file_key_grants_class.php' => 'a file\'s key grants to each recipient, once the caller may share the file',
 	'data/files_class.php'         => 'an uploaded file\'s row, owned by the folder\'s owner, once the caller\'s Drive access admits the upload',
+	'data/users_class.php'         => 'the password nobody knows that lets a person in (let_in), once a staff member, a paid order or a home site decided it',
 	'logic/register_logic.php'     => 'sign-up: the new account, created before anyone is signed in, once the sign-up rules admit it',
 	'plugins/joinery_sso/includes/JoinerySso.php' => 'single sign-on: the arriving person\'s account, its link and its name and email, before anyone is signed in; the code their home site redeemed is the authority',
 	'logic/password_reset_2_logic.php' => 'a password reset, before anyone is signed in: the reset code proved is the authority',

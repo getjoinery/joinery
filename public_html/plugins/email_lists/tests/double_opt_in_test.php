@@ -124,6 +124,7 @@ if ($vu) {
 	check($reg && $reg->get('mlr_confirm_source') === MailingListRegistrant::SOURCE_LINK && $reg->get('mlr_confirm_time')
 		&& (string)$reg->get('mlr_confirm_ip') === '192.0.2.78' && $reg->get('mlr_confirm_email') === $v, 'with the time, IP, source and address');
 	check((bool)(new User($vu->key, TRUE))->get('usr_email_is_verified'), 'and the address is verified');
+	check((new User($vu->key, TRUE))->never_signed_up(), 'but nobody has signed up with it: on a site that takes no sign-ups it cannot be signed in to');
 	check((new User($vu->key, TRUE))->get('usr_first_name') === 'Doi' && (new User($vu->key, TRUE))->get('usr_last_name') === 'Visitor', 'the new account carries the typed names');
 	check($a->is_consented($vu->key) && count($pending_rows($v)) === 0, 'the person is in the audience and the request is gone');
 	$res = harness_call_logic('plugins/email_lists/logic/confirm_logic.php', 'confirm_logic', array('t' => $token), 'GET');

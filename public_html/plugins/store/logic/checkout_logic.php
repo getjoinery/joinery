@@ -221,7 +221,7 @@ function checkout_logic(array $input): LogicResult{
 	$require_login = 0;
 	if (!empty($cart->billing_user['billing_email'])) {
 		$billing_account = User::GetByEmail($cart->billing_user['billing_email']);
-		if ($billing_account && (int)$billing_account->key !== (int)$session->get_user_id()) {
+		if ($billing_account && $billing_account->needs_sign_in_by($session->get_user_id())) {
 			$require_login = 1;
 		}
 	}

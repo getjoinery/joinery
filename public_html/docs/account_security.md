@@ -789,6 +789,36 @@ account — so even a hostile reset lands the attacker in a re-locked vault.
 
 **Sign-ups are their own switch.** `register_active` (factory off) decides one thing: whether a stranger may register. Resetting a password, by any of its routes, and setting a first password on an account an admin made work either way, so a site that takes no sign-ups still lets its members back in. The register link on the welcome and sign-in pages follows the switch.
 
+**Nobody signs up by another way while it is off.** A booking, a waiting list, a
+newsletter and an order each make an account for the address they are given, and
+choosing a first password on one is signing up. The account shows by itself that
+nobody has signed up with it (`User::never_signed_up()`): no password, no passkey
+ever, no authenticator app, no level. There is no mark to set or clear.
+
+| | Sign-ups off | Sign-ups on |
+|---|---|---|
+| What the site mails them (receipts, reminders, newsletters) | arrives | arrives |
+| Booking or ordering again with the address | as a guest, on the same account | sign in first |
+| "Forgot password" | their mailbox is told that sign-ups are closed | mails the link that sets a password |
+| The button in a signup email | confirms the address | confirms it and goes on to `/password-set` |
+| Any website sign-in | refused | as for any member |
+
+Turning the switch on lets every one of them choose a password, with nothing to do
+for any one. While it is off, four things let one person in (`User::let_in()`, which
+stores a password nobody knows, so "Forgot password" works for them as for any
+member): a paid order, for the buyer and each person a line that cost money is for;
+**Let this person sign in** on their user page, which also mails them the link; an
+admin or a staff API key adding them; and an arrival by Single Sign-On where that
+site makes accounts for new people. An admin's **Log in as user** enters such an
+account, lets nobody else in, and does not choose its first password.
+
+The question is `User::waits_for_sign_ups()`, asked in `store_session_variables()`,
+by a remembered browser, and where a mailed code sets a password. A page that asks a
+visitor to sign in to the account they typed asks `User::needs_sign_in_by()`. Code
+that makes an account passes `'let_in' => true` to `User::CreateNew()` only when its
+own rule decided that the person may sign in. Pinned by
+`tests/account_security/sign_ups_closed_test.php`.
+
 **Activation is a button.** Opening the activation link verifies nothing:
 `/login?act_code=` (the link the activation email carries) and
 `/profile?act_code=` send the code to `/verify-email`, which shows a "Verify my
@@ -804,10 +834,8 @@ presses the button on a link mailed within `Activation::SIGN_IN_MINUTES` is
 signed in by it. The code is spent as it does so, so the email is a sign-in
 once; the account's IP restriction applies, and an account that holds a second
 factor on the `every_login` cadence goes to `/verify-totp` first. A link older
-than that verifies and asks for a sign-in. A member with no password yet is
-signed in by the button for as long as the link lives, under the same rules and
-once too, and lands on `/password-set`; after that "Forgot password" is their
-way in. The press must carry the form token this browser's session issued, as a
+than that verifies and asks for a sign-in. A member with no password yet lands on
+`/password-set`, and an older link sends them to "Forgot password". The press must carry the form token this browser's session issued, as a
 sign-in form's does: without it another site's page could press the button with
 a code of its own, and the page shows the button again. Either way the member lands where
 they belong: a plugin claims its own members with a public static method

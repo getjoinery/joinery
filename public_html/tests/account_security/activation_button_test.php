@@ -38,6 +38,7 @@
  *
  * Run: php tests/run.php db --filter=activation_button
  *
+ * @version 1.6 - a member with no password is signed in by the button for as long as any other is, and not by an older link
  * @version 1.5 - another site cannot press the button; a member with no password is signed in by it once
  * @version 1.4 - the button's sign-in lands where RouteHelper::memberHomepage() says
  * @version 1.3 - a recovery address is confirmed by the button too
@@ -198,20 +199,25 @@ $res = $press($c7);
 check(empty($_SESSION['usr_user_id']) && $res->redirect === '/login?msgtext=email_verified&return=' . rawurlencode('/profile/harness-home'),
 	'an older link sends them to sign in, then to that page', var_export($res->redirect, true));
 
-section('A member with no password is signed in once, under the same rules');
-$passwordless = function (string $label, array $more = array()) use ($unverified, $age) {
+section('A member with no password is signed in under the same rules, and chooses one');
+$passwordless = function (string $label, array $more = array()) use ($unverified) {
 	list($user, $code) = $unverified($label);
 	$user->set('usr_password', NULL);
 	foreach ($more as $column => $value) { $user->set($column, $value); }
 	$user->save();
-	$age($code);
 	return array($user, $code);
 };
+list($u12, $c12) = $passwordless('ActBtnNoPwOld');
+$age($c12);
+$_SESSION = array();
+$res = $press($c12);
+check(empty($_SESSION['usr_user_id']) && $res->redirect === '/login?msgtext=email_verified_no_password' && $is_verified($u12),
+	'an older link signs nobody in and sends them to choose a password by Forgot password', var_export($res->redirect, true));
 list($u9, $c9) = $passwordless('ActBtnNoPw');
 $_SESSION = array();
 $res = $press($c9);
 check((int)($_SESSION['usr_user_id'] ?? 0) === (int)$u9->key && $res->redirect === '/password-set' && $is_verified($u9),
-	'the button signs them in on an older link too, to choose a password', var_export($res->redirect, true));
+	'the button signs them in, to choose a password', var_export($res->redirect, true));
 $_SESSION = array();
 $res = $press($c9);
 check(empty($_SESSION['usr_user_id']) && ($res->data['state'] ?? '') === 'invalid', 'pressed again, it signs nobody in', var_export($res->redirect, true));
@@ -219,7 +225,7 @@ check(strpos((string)($res->data['message'] ?? ''), 'Forgot password') !== false
 list($u10, $c10) = $passwordless('ActBtnNoPwIp', array('usr_allowed_ips' => json_encode(array('198.51.100.7'))));
 $_SESSION = array();
 $res = $press($c10);
-check(empty($_SESSION['usr_user_id']) && $res->redirect === '/login?msgtext=email_verified', 'not from an address the account does not allow', var_export($res->redirect, true));
+check(empty($_SESSION['usr_user_id']) && $res->redirect === '/login?msgtext=email_verified_no_password', 'not from an address the account does not allow', var_export($res->redirect, true));
 list($u11, $c11) = $passwordless('ActBtnNoPw2f', array('usr_2fa_cadence' => 'every_login'));
 $u11->enable_totp('JBSWY3DPEHPK3PXP');
 $_SESSION = array();

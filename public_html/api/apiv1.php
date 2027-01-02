@@ -2,6 +2,7 @@
 /**
  * API v1 Endpoint
  *
+ * @version 2.60 - a person added with a staff key may sign in on a site that takes no sign-ups (User::let_in())
  * @version 2.59 - a write to a model the API may not read answers with the row's number alone (api_written_row)
  * @version 2.58 - a linked computer's key is refused outside Drive (ApiAuth::refuseOutsideReach)
  * @version 2.57 - a model with no owner column is listed at its read level only, whatever read rule its rows have
@@ -1162,6 +1163,11 @@ if ($record_class !== null) {
 				// there (a user by their email): it is shown only to a caller
 				// who could have written it.
 				api_authorize_row($object, 'authenticate_write', $auth_data);
+			}
+			// A person added with a staff key was added on purpose, as on the admin
+			// page. A plugin's own key may be carrying a visitor's form.
+			if ($object instanceof User && $sandbox_plugin === null) {
+				$object->let_in();
 			}
 
 			$response = array(

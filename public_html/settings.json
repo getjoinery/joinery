@@ -465,7 +465,8 @@
       "options": {
         "1": "Yes",
         "0": "No"
-      }
+      },
+      "helptext": "With No, nobody can register. People who book, order something free, or join a waiting list or newsletter still can, and get their email, but cannot choose a password or sign in. A paid order lets a person in, and so does the button on their user page. With Yes, each of them can choose a password."
     },
     {
       "name": "show_admin_bar",

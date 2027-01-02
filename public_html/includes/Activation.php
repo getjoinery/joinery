@@ -424,9 +424,18 @@ class Activation {
 	 * recovery address, each with its own code carrying the address it went to.
 	 * Setting the password with one ends the other (endAccountLinks()). Returns
 	 * whether the copy to the account's email went; an account with no email
-	 * gets only the recovery copy, if it has one.
+	 * gets only the recovery copy, if it has one. An account that waits for
+	 * sign-ups (User::waits_for_sign_ups()) is mailed that instead of a link.
 	 */
 	static function email_forgotpw_send(User $user){
+		// Choosing a first password is signing up. The page answers as it always
+		// does; only the address's owner is told that it is closed.
+		if ($user->waits_for_sign_ups()) {
+			$site = (string)Globalvars::get_instance()->get_setting('site_name');
+			return EmailSender::sendText($user->get('usr_email'), trim($site . ' is not taking sign-ups'),
+				"Someone asked to choose a password for this address. " . User::SIGN_UPS_CLOSED . "\n\n"
+				. "If you did not ask for this, you can ignore this email.");
+		}
 		$success = FALSE;
 		if ($user->get('usr_email')) {
 			// The reset email tells the member the link expires after 24 hours.

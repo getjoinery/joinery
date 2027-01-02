@@ -385,6 +385,16 @@ class Passkey extends SystemBase {
 		return $names;
 	}
 
+	/** Whether this account ever held a passkey: one taken away since counts, and so does one made for another address. */
+	public static function ever_held_by(int $user_id): bool {
+		foreach (array(false, true) as $deleted) {
+			if ((new MultiPasskey(array('user_id' => $user_id, 'any_domain' => true, 'deleted' => $deleted)))->count_all() > 0) {
+				return true;
+			}
+		}
+		return false;
+	}
+
 	/**
 	 * Whether this account has any credential that could still hold a vault
 	 * key — `capable`, or `unknown` and therefore worth attempting.

@@ -106,9 +106,10 @@ function book_logic(array $input): LogicResult {
 				// Typing an address proves nothing about owning it. A booking, its
 				// intake answers and its manage link go to an existing account only
 				// when that account is the one signed in; anyone else is asked to
-				// sign in. A brand-new address still books as a guest below.
+				// sign in. A brand-new address still books as a guest below, and so
+				// does one whose account nobody can sign in to yet.
 				$existing = User::GetByEmail($email);
-				if ($existing && (int)$existing->key !== $session_user_id) {
+				if ($existing && ($existing->get('usr_delete_time') || $existing->needs_sign_in_by($session_user_id))) {
 					$account_refusal = $existing->get('usr_delete_time')
 						? User::CLOSED_ACCOUNT_MESSAGE
 						: 'An account already uses that email address. Please sign in to book with it.';
@@ -122,7 +123,7 @@ function book_logic(array $input): LogicResult {
 					return null;
 				}
 
-				// The signed-in invitee's own account, or a new guest record.
+				// The signed-in invitee's own account, a guest's from before, or a new guest record.
 				$client = $existing;
 				if (!$client) {
 					$parts = preg_split('/\s+/', $name, 2);

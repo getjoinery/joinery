@@ -7,6 +7,7 @@ require_once(__DIR__ . '/../../includes/PathHelper.php');
 /**
  * admin_user_logic — the user detail page.
  *
+ * @version 1.11 - Let this person sign in (let_in), for an account nobody has signed up with
  * @version 1.10 - a lost passkey that encrypted content still needs is kept, and the password can be let past it for a while
  * @version 1.9 - the tier given to the user by hand goes to the page
  * @version 1.8 - an administrator recovered through DNS in the last 30 days resets no one's factors, and no
@@ -130,6 +131,20 @@ function admin_user_logic(array $input): LogicResult {
 			return LogicResult::redirect('/admin/admin_user?usr_user_id='.$user->key);
 		}
 
+		else if($action == 'let_in'){
+			// What adding a person does for a new account (admin_user_add_logic).
+			// They choose the password: the link goes to their own address.
+			Access::demand('personal:write', $session);
+			$user->assert_can_write($session);
+			if (!$user->let_in()) {
+				admin_user_say($session, 'This person can sign in already.', true);
+			} else if (Activation::email_forgotpw_send($user)) {
+				admin_user_say($session, 'This person can sign in now. We sent ' . $user->get('usr_email') . ' a link to choose a password. It works for 24 hours; after that they can use Forgot password.', true);
+			} else {
+				admin_user_say($session, 'This person can sign in now, but the link to choose a password could not be sent. They can use Forgot password on the sign-in page.', false);
+			}
+			return LogicResult::redirect('/admin/admin_user?usr_user_id='.$user->key);
+		}
 		else if($action == 'try_address_again'){
 			Access::demand('personal:write', $session);
 			$address = (string)$user->get('usr_email');
@@ -351,6 +366,8 @@ function admin_user_logic(array $input): LogicResult {
 
 	// Prepare all data for view
 	$page_vars['user'] = $user;
+	$page_vars['never_signed_up'] = $user->key && !$user->get('usr_delete_time') && (string)$user->get('usr_email') !== '' && $user->never_signed_up();
+	$page_vars['may_let_in'] = $page_vars['never_signed_up'] && $user->waits_for_sign_ups() && $user->can_write($session);
 	$page_vars['show_all'] = $show_all;
 	$page_vars['list_limit'] = $list_limit;
 	$page_vars['phone_numbers'] = $phone_numbers;

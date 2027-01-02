@@ -1,7 +1,8 @@
 {
     "name": "Store",
-    "version": "1.0.42",
+    "version": "1.0.43",
     "security_fixes": {
+        "1.0.43": "On a site that takes no sign-ups, a free order or a declined card no longer makes an account its buyer can sign in to. A paid order does.",
         "1.0.42": "The error log takes nothing from a PayPal event before its signature is checked. The Stripe payments page shows no other order's notes beside a payment whose order was deleted.",
         "1.0.40": "Checkouts from one network make at most 50 accounts an hour that no payment has been taken for: each was made before its card was charged, and had no limit.",
         "1.0.39": "The AI is told that a buyer's answers on an order are the buyer's words.",

@@ -1,6 +1,9 @@
 {
     "name": "Event Manager",
-    "version": "0.9.21",
+    "version": "0.9.22",
+    "security_fixes": {
+        "0.9.22": "On a site that takes no sign-ups, joining a waiting list no longer makes an account its guest can sign in to. The same address joins another list as a guest."
+    },
     "contracts": {
         "store.fulfillment": [
             { "key": "event_registration", "class": "EventRegistrationFulfillment" }

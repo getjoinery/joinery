@@ -495,6 +495,7 @@ try {
 		check((int)$created->get('usr_permission') !== 10,
 			'created user is NOT elevated (floor stripped before CreateNew)',
 			'got ' . $created->get('usr_permission'));
+		check(!$created->never_signed_up(), 'and let in as one added on the admin page is: they may choose a password whether or not the site takes sign-ups');
 	} else {
 		check(false, 'created user row could be loaded for assertion', $r['raw']);
 	}

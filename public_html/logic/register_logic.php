@@ -151,6 +151,12 @@ require_once(PathHelper::getIncludePath('includes/LogicResult.php'));
 		if ($existing && $existing->get('usr_delete_time')) {
 			return LogicResult::error(User::CLOSED_ACCOUNT_MESSAGE, $page_vars);
 		}
+		else if ($existing && $existing->never_signed_up()) {
+			// From a booking, a waiting list, a newsletter or an order. The mailed
+			// link proves the address is theirs before anyone gets in to it.
+			return LogicResult::error('We know this email address from a booking, an order or a mailing list, but nobody has signed up with it yet. To sign up, <a href="/password-reset-1?e='
+				. htmlspecialchars(rawurlencode((string)$existing->get('usr_email')), ENT_QUOTES, 'UTF-8') . '">ask for a link by email</a> and choose a password.', $page_vars);
+		}
 		else if ($existing) {
 			return LogicResult::error('An account has already been registered with this email address.  Please go back and double check the email you entered or <a href="/password-reset-1">click here</a> if you forgot your password.', $page_vars);
 		}

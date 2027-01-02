@@ -1134,4 +1134,23 @@ $refused = false;
 try { $reserved->prepare(); } catch (DisplayableBookingTypeException $e) { $refused = true; }
 check($refused, 'A booking page cannot take the slug manage');
 
+// ============================================================================
+section('Where the site takes no sign-ups');
+
+harness_set_setting_mem('register_active', '0');
+bk_signin(null);
+$host9 = bk_host('Closed', 'UTC');
+list($day, $dow) = bk_future_day(11);
+bk_window(bk_schedule($host9, 'UTC'), $dow, '09:00:00', '12:00:00');
+$type = bk_type($host9);
+$again = 'bkflow_' . $RUN . '_again@dev.getjoinery.com';
+$first = bk_from_redirect(bk_submit($type->get('bty_slug'), $day . ' 09:00:00', array('invitee_email' => $again)));
+$second = bk_from_redirect(bk_submit($type->get('bty_slug'), $day . ' 10:00:00', array('invitee_email' => $again)));
+$client = $first ? (int)$first->get('bkn_usr_user_id_client') : 0;
+check($client && $second && (int)$second->get('bkn_usr_user_id_client') === $client,
+	'A guest books again with the same address, on the same account: there is no sign-in to ask for');
+check($client && (new User($client, TRUE))->waits_for_sign_ups(), 'And nobody can sign in to that account');
+$res = bk_submit($type->get('bty_slug'), $day . ' 11:00:00', array('invitee_email' => (string)make_user('BkClosedMember')->get('usr_email')));
+check(!$res->redirect && strpos(implode(' ', bk_errors($res)), 'sign in') !== false, 'A member is still asked to sign in', implode(' ', bk_errors($res)));
+
 harness_finish();

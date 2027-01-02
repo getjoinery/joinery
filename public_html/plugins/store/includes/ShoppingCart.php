@@ -271,7 +271,7 @@ class ShoppingCart {
 		if (!$billing_account && ($refusal = self::new_account_email_refusal($email)) !== null) {
 			return $refusal;
 		}
-		if ($billing_account && (int)$billing_account->key !== (int)SessionControl::get_instance()->get_user_id()) {
+		if ($billing_account && $billing_account->needs_sign_in_by(SessionControl::get_instance()->get_user_id())) {
 			return 'An account already uses ' . $email . '. Log in to check out with it.';
 		}
 		// A line for someone else makes their account on the return too.

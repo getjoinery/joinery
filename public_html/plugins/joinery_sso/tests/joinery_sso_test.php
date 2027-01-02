@@ -345,7 +345,29 @@ harness_set_setting_mem('joinery_sso_create_accounts', '0');
 $trip = $start();
 $res = sso_callback_logic($trip, $answer(array('account' => $name_of(1), 'email' => $ghost_email)));
 check(!$res->redirect && User::GetByEmail($ghost_email) === null, 'with new accounts switched off, a stranger is refused');
+$open = Globalvars::get_instance()->get_setting('register_active');
+harness_set_setting_mem('register_active', '0');
+$passing = User::CreateNew(array('usr_first_name' => 'In', 'usr_last_name' => 'Passing', 'usr_email' => harness_fixture_email('SsoPassing' . $suffix), 'send_emails' => false));
+harness_register_user($passing);
+$trip = $start();
+$res = sso_callback_logic($trip, $answer(array('account' => $name_of(70), 'email' => $passing->get('usr_email'))));
+check(!$res->redirect && empty($_SESSION['loggedin']) && JoinerySso::homeOf($passing) === null && (new User($passing->key, TRUE))->never_signed_up(),
+	'and so is one whose address a booking or a list left here: nobody has signed up with it');
 harness_set_setting_mem('joinery_sso_create_accounts', '1');
+$trip = $start();
+$res = sso_callback_logic($trip, $answer(array('account' => $name_of(70), 'email' => $passing->get('usr_email'))));
+$now = new User($passing->key, TRUE);
+check($res->redirect && (int)($_SESSION['usr_user_id'] ?? 0) === (int)$passing->key && JoinerySso::homeOf($passing) === $home_address,
+	'switched on, they arrive at that account, whether or not the site takes sign-ups', json_encode($res->data['refusal'] ?? null));
+check(!$now->never_signed_up() && $now->get('usr_email_is_verified') && $now->get('usr_is_activated') && SetupSteps::leftWizard($now),
+	'as a new one: the address confirmed, and no set-up wizard');
+$trip = $start();
+$new_closed = harness_fixture_email('SsoClosed' . $suffix);
+$res = sso_callback_logic($trip, $answer(array('account' => $name_of(71), 'email' => $new_closed)));
+$made = User::GetByEmail($new_closed);
+if ($made) { harness_register_user($made); }
+check($res->redirect && $made && (int)($_SESSION['usr_user_id'] ?? 0) === (int)$made->key && !$made->waits_for_sign_ups(), 'and somebody with no account gets one there, and is let in');
+harness_set_setting_mem('register_active', $open);
 
 $local = make_user('SsoLocal' . $suffix);
 $local->set('usr_is_activated', true);

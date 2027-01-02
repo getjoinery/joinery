@@ -4,21 +4,24 @@
  * points at /login?act_code=; /login, /profile and the ScrollDaddy profile send
  * any act_code here) opens this page, which asks for one click: "Verify my
  * email". The click (a POST) verifies the address and continues as the link
- * used to: a member with no password is signed in, once, and sets one, and a signed-in
- * member returns to where the link pointed. Anyone else is signed in by it
- * when the link was mailed within Activation::SIGN_IN_MINUTES (the code is
- * spent, and a second factor the account holds is still asked for), and sent
- * where they belong (Activation::landingFor(): a plugin's page for its own
- * members, else where a sign-in lands). An older link verifies and asks for a
- * sign-in.
+ * used to: a signed-in member returns to where the link pointed. Anyone else is
+ * signed in by it when the link was mailed within Activation::SIGN_IN_MINUTES
+ * (the code is spent, and a second factor the account holds is still asked
+ * for), and sent where they belong (Activation::landingFor(): a plugin's page
+ * for its own members, else where a sign-in lands), or to choose a password
+ * when they have none. An older link verifies and asks for a sign-in.
  *
  * Verifying an account works whether or not registration is open: an admin
- * adds members on a site that takes no sign-ups, and they verify here too.
+ * adds members on a site that takes no sign-ups, and they verify here too. An
+ * account nobody signed up with is verified and no more while it is closed
+ * (User::waits_for_sign_ups()).
  *
  * Opening the link verifies nothing and does not spend the code, so a mail
  * scanner fetching it cannot verify the address, or confirm what verifying it
  * confirms (account.email_verified, method activation), on the person's behalf.
  *
+ * @version 1.7 - an account nobody signed up with is not signed in while the site takes no sign-ups; a member with no
+ *                password is signed in for as long as any other is, and by an older link sent to Forgot password
  * @version 1.6 - the button's form token is checked (another site's page cannot press it), and a member with no
  *                password is signed in once, from an address they allow, with the second factor they owe
  * @version 1.5 - with nowhere claimed, a member lands where RouteHelper::memberHomepage() says
@@ -85,15 +88,12 @@ function verify_email_logic(array $input): LogicResult {
 		return LogicResult::redirect('/profile');
 	}
 
-	// Not signed in and no password yet: sign them in so they can set one,
-	// whatever the link's age, for they cannot sign in any other way. The code
-	// is spent by it as below; after that "Forgot password" is the way in.
-	if (!$activated_user->get('usr_password')) {
-		if (!Login2fa::mayBeVouched($activated_user)) {
-			return LogicResult::redirect('/login?msgtext=email_verified');
-		}
-		Activation::deleteTempCode($act_code);
-		return LogicResult::redirect(Login2fa::signInVouched($activated_user, '/password-set', 'activation link'));
+	// The address is confirmed, and there is nothing to sign in to yet. The
+	// code is not spent: the site may take sign-ups while it still lives.
+	if ($activated_user->waits_for_sign_ups()) {
+		$page_vars['state'] = 'verified';
+		$page_vars['message'] = 'Your email address is confirmed. ' . User::SIGN_UPS_CLOSED;
+		return LogicResult::render($page_vars);
 	}
 
 	// Not signed in, on a link mailed a short while ago: the button signs them
@@ -101,13 +101,17 @@ function verify_email_logic(array $input): LogicResult {
 	// second factor the account holds is still asked for.
 	if ($signs_in && Login2fa::mayBeVouched($activated_user)) {
 		Activation::deleteTempCode($act_code);
-		$dest = $then === 'profile' ? '/profile'
-			: ($landing ?: RouteHelper::memberHomepage());
+		$dest = !$activated_user->get('usr_password') ? '/password-set'
+			: ($then === 'profile' ? '/profile' : ($landing ?: RouteHelper::memberHomepage()));
 		return LogicResult::redirect(Login2fa::signInVouched($activated_user, $dest, 'activation link'));
 	}
 
 	// An older link verifies and asks for a sign-in, which returns them to
-	// where they belong.
+	// where they belong; with nothing to sign in with yet, a password is
+	// chosen first.
+	if ($activated_user->never_signed_up()) {
+		return LogicResult::redirect('/login?msgtext=email_verified_no_password');
+	}
 	if ($landing !== '') {
 		return LogicResult::redirect('/login?msgtext=email_verified&return=' . rawurlencode($landing));
 	}

@@ -12,7 +12,10 @@
  * Ten lookups per network per 15 minutes; past that every address reports
  * exists=false. The checkout page still asks for the sign-in before payment.
  *
- * @version 1.1.0
+ * An account nobody can sign in to yet (User::waits_for_sign_ups()) is none
+ * here: there is no sign-in to offer, and the checkout asks for none.
+ *
+ * @version 1.2.0
  */
 
 function checkout_check_email_logic(array $input): LogicResult {
@@ -25,7 +28,7 @@ function checkout_check_email_logic(array $input): LogicResult {
 			&& RequestLogger::check_attempt_limit('checkout_check_email', 10, 900, NULL)) {
 		RequestLogger::log('checkout_check_email', 'lookup', TRUE);
 		$user = User::GetByEmail($email);
-		$exists = ($user !== null && $user !== false);
+		$exists = $user && !$user->waits_for_sign_ups();
 	}
 
 	return LogicResult::render(array('exists' => $exists));

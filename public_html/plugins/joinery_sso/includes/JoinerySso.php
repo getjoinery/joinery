@@ -31,6 +31,8 @@
  * Every write this plugin makes with nobody signed in, or on a page view, is
  * made in this file (tests/unit/core_api_mechanical_test.php lists it).
  *
+ * @version 1.4 - an account nobody has signed up with (User::never_signed_up()) is a new arrival: the setting for those
+ *   decides
  * @version 1.3 - in the 30 days after a DNS recovery no new link is made and a changed email is not copied
  * @version 1.2 - no vouching for an account entered through Log in as user
  * @version 1.1 - an account made for an arriving person is not taken to the set-up wizard, which asked for a password it does not have
@@ -314,22 +316,25 @@ class JoinerySso {
 		}
 
 		$user = User::GetByEmail($email);
+		if ($user !== null && $user->get('usr_delete_time')) {
+			throw new JoinerySsoRefusal(User::CLOSED_ACCOUNT_MESSAGE);
+		}
+		// 4. Nobody here yet: no account, or one that a booking or a list made
+		// and nobody has signed up with.
+		$newcomer = $user === null || $user->never_signed_up();
+		if ($newcomer && !Globalvars::get_instance()->get_setting('joinery_sso_create_accounts')) {
+			throw new JoinerySsoRefusal('You have no account on this site, and it is not making new ones for people arriving from ' . $host . '.');
+		}
 		if ($user === null) {
-			// 4. Nobody here yet.
-			if (!Globalvars::get_instance()->get_setting('joinery_sso_create_accounts')) {
-				throw new JoinerySsoRefusal('You have no account on this site, and it is not making new ones for people arriving from ' . $host . '.');
-			}
 			return array('user' => null, 'link' => null, 'first' => true);
 		}
 
 		// 3. A local account already has that email. Linking it must need no
 		// less than Forgot Password needs for the same account: a confirmed
 		// address here, recovery by email allowed, and (the caller's part) any
-		// second factor it holds.
-		if ($user->get('usr_delete_time')) {
-			throw new JoinerySsoRefusal(User::CLOSED_ACCOUNT_MESSAGE);
-		}
-		if (!$user->get('usr_is_activated')) {
+		// second factor it holds. A newcomer's address is confirmed by this
+		// arrival, and their account holds no sign-in of anyone else's.
+		if (!$newcomer && !$user->get('usr_is_activated')) {
 			throw new JoinerySsoRefusal('An account here already uses ' . $email . ', and its address was never confirmed. Sign in to it here with its password and confirm the address, or ask an admin of this site.');
 		}
 		if (self::isStaff($user)) {
@@ -403,6 +408,7 @@ class JoinerySso {
 			throw new JoinerySsoRefusal('Your account changed while you were signing in. Start again from the sign-in page.');
 		}
 
+		$newcomer = $user === null || $user->never_signed_up();
 		if ($user === null) {
 			$first = trim(strip_tags((string)($identity['first_name'] ?? '')));
 			$last  = trim(strip_tags((string)($identity['last_name'] ?? '')));
@@ -411,15 +417,21 @@ class JoinerySso {
 				$first = $guess['first_name'];
 				$last  = $last !== '' ? $last : $guess['last_name'];
 			}
-			// No password of the person's own (CreateNew stores one nobody
-			// knows), no welcome or activation mail: the home site confirmed
-			// the address, and that is recorded as every proof of one is.
+			// No password of the person's own (let_in stores one nobody knows)
+			// and no welcome or activation mail.
 			$user = User::CreateNew(array(
 				'usr_first_name' => $first,
 				'usr_last_name'  => $last,
 				'usr_email'      => $email,
 				'send_emails'    => false,
+				'let_in'         => true,
 			));
+		} elseif ($newcomer) {
+			$user->let_in();
+		}
+		if ($newcomer) {
+			// The home site confirmed the address, and that is recorded as every
+			// proof of one is.
 			$user->email_verify_user(TRUE, TRUE, 'single_sign_on');
 			// The set-up wizard opens with this site's own passkeys and asks for
 			// a password here first: this account has none, and signs in at its

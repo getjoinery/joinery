@@ -246,6 +246,7 @@ require_once(PathHelper::getIncludePath('includes/LogicResult.php'));
 
 	$login_messages = array(
 		'email_verified'=>'Your email is confirmed. Sign in to continue.',
+		'email_verified_no_password'=>'Your email is confirmed. Use "Forgot password" to choose your password.',
 		'email_not_verified'=>'Your email address was unable to be verified because of an incorrect or expired verification code.  Please log in to resend your verification code',
 		'login_to_email_verify'=>'Please log in to verify your email address.',
 		'activation_sent'=>ApiAuth::refusalWords('activation_required', $email),
@@ -259,7 +260,7 @@ require_once(PathHelper::getIncludePath('includes/LogicResult.php'));
 	if(isset($input['msgtext'])){
 		if (array_key_exists($input['msgtext'], $login_messages)) {
 			// A confirmed email is good news, so it is not headed as a warning.
-			$confirmed = ($input['msgtext'] === 'email_verified');
+			$confirmed = in_array($input['msgtext'], array('email_verified', 'email_verified_no_password'), true);
 			$message = new DisplayMessage(htmlspecialchars($login_messages[$input['msgtext']]), $confirmed ? 'Email confirmed' : 'Login warning', '/\/login.*/', $confirmed ? DisplayMessage::MESSAGE_ANNOUNCEMENT : DisplayMessage::MESSAGE_WARNING, DisplayMessage::MESSAGE_DISPLAY_IN_PAGE, "loginbox", TRUE);
 			$session->save_message($message);
 		}

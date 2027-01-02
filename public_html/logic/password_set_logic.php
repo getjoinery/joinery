@@ -1,10 +1,10 @@
 <?php
 /**
+ * @version 1.6 - an administrator in Log in as user does not choose the person's first password
  * @version 1.5 - an account with a second factor confirms it first, as on every other password form: a session opened by
  *   a key alone chooses no password
  * @version 1.4 - the page says the password was set, not that a code was sent
  * @version 1.3 - the two passwords are compared exactly: two number-like ones ('1e7', '10000000') are not the same
- * @version 1.2 - open whether or not the site takes sign-ups (register_active gates registering only)
  * @version 1.1 - the terms checkbox appears only for terms the person owes (TermsOwed)
  */
 require_once(__DIR__ . '/../includes/PathHelper.php');
@@ -32,6 +32,9 @@ require_once(PathHelper::getIncludePath('includes/LogicResult.php'));
 		// with it. Asked as the page opens too, before anything is typed. A
 		// no-op for an account with no second factor.
 		if ($account->get('usr_password') === NULL) {
+			if (Access::person((int)$account->key) !== (int)$account->key) {
+				return LogicResult::error('Only the person whose account this is can choose its first password. You are signed in as them through Log in as user.');
+			}
 			$stepup = $session->require_recent_second_factor('/password-set');
 			if ($stepup !== null) {
 				return $stepup;

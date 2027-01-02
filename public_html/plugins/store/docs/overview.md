@@ -62,8 +62,14 @@ A guest's checkout makes a new account from the billing email, and a line for
 somebody else makes one from theirs. Neither is mailed before the order has gone
 through (paid, or completed for nothing): then the buyer gets the welcome and the
 link that proves their address, and the others the link. A declined card or a
-checkout that was left mails nobody (`_cart_charge_account_mail()`). Paying as an
-account that already exists needs that account's sign-in: the checkout page
+checkout that was left mails nobody (`_cart_charge_account_mail()`). Where the site
+takes no sign-ups, paying is what lets these people sign in: once a payment has gone
+through, the buyer and each person a line that cost money is for (`User::let_in()`). Each of them
+gets the welcome, which says how to choose a password.
+A free order lets nobody in, and mails its receipt alone; its buyer checks out again
+with the same address as a guest (see
+[Account Security](../../../docs/account_security.md), "Sign-ups are their own
+switch"). Paying as an account that already exists needs that account's sign-in: the checkout page
 asks for it before it offers payment, and `cart_charge` refuses a charge to an
 existing account other than the one signed in. A free order completes when the
 billing form posts to `/cart/charge`; a GET there persists something only when

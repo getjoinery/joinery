@@ -29,6 +29,11 @@
  *    after the bank or with another card, the accounts it needed count no more.
  *  - They go out once the order's lines are written, and also when writing
  *    them failed: the account is made and paid for all the same.
+ *  - Where the site takes no sign-ups, a paid order lets its people sign in:
+ *    the buyer, and each person a line that cost money is for. A free order or
+ *    a declined card lets nobody in, mails no link and opens no session; its
+ *    buyer checks out again as a guest. Only the browser whose checkout made
+ *    the account and paid is signed in to it.
  *
  * Stripe is stood in for and every mail is kept here; nothing is sent.
  *
@@ -50,6 +55,7 @@ if (session_id() === '') { @session_start(); }
 eb_settings();
 harness_set_setting_mem('email_dry_run', '0');
 harness_set_setting_mem('activation_required_login', '0');
+harness_set_setting_mem('register_active', '1');
 $mails = array();
 /** The order lines each mail found written, in turn. */
 $lines_then = array();
@@ -204,6 +210,7 @@ $fill($pin, $one);
 $said = $pays($one, eb_stripe(), $free);
 check($signed_in_as() === (int)User::GetByEmail($one)->key && $said[0] && $so_far() === 3, 'that order signed the guest in as the address they typed: another to it counts again', $so_far() . ' ' . $text($said));
 $proven = User::GetByEmail($one);
+check(!$proven->never_signed_up() && User::GetByEmail($mate)->never_signed_up(), 'so a password nobody knows stands on it: this browser cannot choose the first one without the mailed link');
 $proven->set('usr_email_is_verified', true);
 $proven->save();
 $_SESSION = array('loggedin' => 1, 'usr_user_id' => (int)$proven->key, 'permission' => 0, 'test_mode' => true, 'send_emails' => false);
@@ -304,6 +311,81 @@ $fill($shirt, $late, $pal);
 $said = $pays($late, eb_stripe());
 check($said[0] && $unpaid() === 50, 'at fifty, somebody who has an account still buys, for a friend who has one too', $text($said));
 if ($from === null) { unset($_SERVER['REMOTE_ADDR']); } else { $_SERVER['REMOTE_ADDR'] = $from; }
+
+section('Where the site takes no sign-ups');
+harness_set_setting_mem('register_active', '0');
+$waits = function (string $email): bool { $user = User::GetByEmail($email); return $user && $user->waits_for_sign_ups(); };
+$receipt = array('purchase_receipt_default');
+$free_one = $address('nfree');
+$free_mate = $address('nfreemate');
+$guest($pin, $free_one, $free_mate);
+$said = $pays($free_one, eb_stripe(), $free);
+check($said[0] && $said[2] === array($free_one => $receipt), 'a free order goes through and mails its receipt, no welcome and no link', $text($said));
+check($waits($free_one) && $waits($free_mate) && $signed_in_as() === 0 && empty($_SESSION['terms_accepted']), 'it lets nobody in, and no browser is signed in to its account');
+$guest($pin, $free_one);
+$said = $pays($free_one, eb_stripe(), $free);
+check($said[0] && $waits($free_one) && $signed_in_as() === 0, 'its buyer orders again as a guest: there is no sign-in to ask for', $text($said));
+$asked = function (string $email): bool {
+	return !empty(harness_call_logic('plugins/store/logic/checkout_check_email_logic.php', 'checkout_check_email_logic', array('email' => $email))->data['exists']);
+};
+$has_one = make_user('CamClosed' . $run);
+check(!$asked($free_one) && $asked($has_one->get('usr_email')), 'nor does the checkout page offer one, as it does to a member');
+
+$card = $address('ncard');
+$card_mate = $address('ncardmate');
+$guest($shirt, $card, $card_mate);
+$said = $pays($card, eb_stripe(array('authorize' => function () { throw new SystemDisplayablePermanentError('Your card was declined.'); })));
+check(!$said[0] && $said[2] === array() && $waits($card) && $waits($card_mate) && $signed_in_as() === 0, 'a declined card lets nobody in either', $text($said));
+$said = $pays($card, eb_stripe());
+check($said[0] && !$waits($card) && !$waits($card_mate) && ($said[2][$card] ?? null) === $both && ($said[2][$card_mate] ?? null) === array('new_account_content', 'activation_content'),
+	'the next card pays: the buyer and the person the line is for are let in, and the welcome tells both how to choose a password', $text($said));
+check($signed_in_as() === 0, 'this browser did not make that account just now, so it is not signed in');
+
+$first = $address('nfirst');
+$guest($shirt, $first);
+$said = $pays($first, eb_stripe());
+check($said[0] && $signed_in_as() === (int)User::GetByEmail($first)->key, 'one that pays at the first try is signed in to the account it made', $text($said));
+$guest($shirt, $first);
+$said = $pays($first, eb_stripe());
+check(strpos($said[1], 'already uses') !== false && $said[2] === array() && $signed_in_as() === 0, 'let in, it is a member: the next browser to type the address has to sign in', $text($said));
+
+$waiting = $address('nwaiting');
+User::CreateNew(array('usr_first_name' => 'In', 'usr_last_name' => 'Passing', 'usr_email' => $waiting, 'password' => NULL, 'send_emails' => false));
+$mixed = $address('nmixed');
+$guest($shirt, $mixed);
+ShoppingCart::current()->add_item($pin, array('product_version' => $pin->get_product_versions(TRUE)->get(0)->key, 'email' => $waiting, 'full_name_first' => 'For', 'full_name_last' => 'Them'));
+$said = $pays($mixed, eb_stripe());
+check($said[0] && !$waits($mixed) && $waits($waiting) && !isset($said[2][$waiting]), 'a paid order does not let in the person its free line is for', $text($said));
+$guest($shirt, $waiting);
+$said = $pays($waiting, eb_stripe());
+check($said[0] && !$waits($waiting) && $signed_in_as() === 0, 'an address that waits is let in by paying, and whoever typed it is not signed in', $text($said));
+$welcome = array('new_account_content');
+$reader = function (string $name) use ($address): string {
+	$email = $address($name);
+	$user = User::CreateNew(array('usr_first_name' => 'List', 'usr_last_name' => 'Reader', 'usr_email' => $email, 'password' => NULL, 'send_emails' => false));
+	$user->email_verify_user(TRUE, TRUE, 'list_confirmation');
+	return $email;
+};
+$reads = $reader('nreads');
+$guest($shirt, $reads);
+$said = $pays($reads, eb_stripe());
+check($said[0] && !$waits($reads) && ($said[2][$reads] ?? null) === array_merge($welcome, $receipt),
+	'somebody whose address a newsletter proved is let in, and the welcome says how to choose a password', $text($said));
+$long = $address('nlong');
+User::CreateNew(array('usr_first_name' => 'In', 'usr_last_name' => 'Passing', 'usr_email' => $long, 'password' => NULL, 'send_emails' => false));
+$db = DbConnector::get_instance()->get_db_link();
+$db->prepare("UPDATE usr_users SET usr_signup_date = now() - interval '30 days' WHERE usr_email = ?")->execute(array($long));
+$guest($shirt, $long);
+$said = $pays($long, eb_stripe());
+check($said[0] && ($said[2][$long] ?? null) === $both, 'so is somebody who joined a waiting list a month ago, whose address is not proven', $text($said));
+$reads_too = $reader('nreadstoo');
+$reads_free = $reader('nreadsfree');
+$pays_for = $address('npaysfor');
+$guest($shirt, $pays_for, $reads_too);
+ShoppingCart::current()->add_item($pin, array('product_version' => $pin->get_product_versions(TRUE)->get(0)->key, 'email' => $reads_free, 'full_name_first' => 'For', 'full_name_last' => 'Them'));
+$said = $pays($pays_for, eb_stripe());
+check($said[0] && ($said[2][$reads_too] ?? null) === $welcome && $waits($reads_free) && !isset($said[2][$reads_free]), 'so is one a paid line is for, and not one a free line is for', $text($said));
+harness_set_setting_mem('register_active', '1');
 
 section('Somebody known already');
 $member = make_user('CamMember' . $run);

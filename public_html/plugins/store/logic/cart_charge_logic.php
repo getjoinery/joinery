@@ -11,22 +11,27 @@
  * try made. So the link goes to an address that is not proven and has no link
  * still good, and the welcome to an account that never had one and signed up
  * today or yesterday: an older member who never proved their address is no
- * newcomer.
+ * newcomer. An account nobody can sign in to yet (a free order, where the site
+ * takes no sign-ups) is mailed neither. One this order let in ($let_in) is
+ * always mailed the welcome: it says how to choose a password, which the link
+ * to confirm an address does not.
  *
  * Best-effort: without the mail the person gets in by the password reset.
  */
-function _cart_charge_account_mail(User $user, bool $welcome = false, bool $has_password = false): void {
+function _cart_charge_account_mail(User $user, bool $welcome = false, bool $let_in = false): void {
 	try {
-		if (!$user->key || !$user->get('usr_email') || $user->get('usr_email_is_verified')
-				|| Activation::CheckForActiveCode($user->key, Activation::EMAIL_VERIFY)) {
+		if (!$user->key || !$user->get('usr_email') || $user->waits_for_sign_ups()) {
 			return;
 		}
+		$link = !$user->get('usr_email_is_verified') && !Activation::CheckForActiveCode($user->key, Activation::EMAIL_VERIFY);
 		$is_new = substr((string)$user->get('usr_signup_date'), 0, 10) >= gmdate('Y-m-d', time() - 86400);
-		if ($welcome && $is_new && !Activation::hasHadCode((int)$user->key, Activation::EMAIL_VERIFY)) {
+		if ($let_in || ($link && $welcome && $is_new && !Activation::hasHadCode((int)$user->key, Activation::EMAIL_VERIFY))) {
 			EmailSender::sendTemplate('new_account_content', $user->get('usr_email'),
-				array('password_temporary' => !$has_password, 'recipient' => $user->export_as_array()));
+				array('password_temporary' => true, 'recipient' => $user->export_as_array()));
 		}
-		Activation::email_activate_send($user);
+		if ($link) {
+			Activation::email_activate_send($user);
+		}
 	}
 	catch (Throwable $e) {
 		error_log("Account mail after checkout failed for user {$user->key}: " . $e->getMessage());
@@ -229,7 +234,7 @@ function _cart_charge_show_completed(string $ref): LogicResult {
 	$session = SessionControl::get_instance();
 	if (empty($data['payer_user_id']) && !$session->get_user_id() && !empty($data['made_user_id'])) {
 		$buyer = new User((int)$data['made_user_id'], TRUE);
-		if ($buyer->key) {
+		if ($buyer->key && !$buyer->waits_for_sign_ups()) {
 			$session->store_session_variables($buyer);
 		}
 	}
@@ -1033,7 +1038,6 @@ require_once(PathHelper::getIncludePath('includes/LogicResult.php'));
 	//HANDLE THE BILLING USER
 	// On a gateway's return, the billing details are the ones the payment was
 	// recorded with, and "who was signed in" is who was when it was made.
-	$buyer_has_password = ($return === null && !empty($_POST['password']));   // one of their own, typed now
 	$billing_details = ($return !== null) ? (array)($return['record']['billing_user'] ?? array()) : (array)$cart->billing_user;
 	$payer_session_user = ($return !== null) ? ($return['record']['payer_user_id'] ?? null) : $session->get_user_id();
 	$billing_user = User::GetByEmail($billing_details['billing_email'] ?? '');
@@ -1047,7 +1051,7 @@ require_once(PathHelper::getIncludePath('includes/LogicResult.php'));
 	// names another account than the one signed in when it was made (an
 	// account made from that email since) is not completed: the buyer has
 	// paid, so they are told to contact the site, and it is logged.
-	if($billing_user && (int)$billing_user->key !== (int)$payer_session_user){
+	if($billing_user && $billing_user->needs_sign_in_by($payer_session_user)){
 		if($return !== null){
 			return $refuse('records billing as account ' . $billing_user->key . ' but was made by '
 				. ($payer_session_user ? 'account ' . $payer_session_user : 'a guest'),
@@ -1078,15 +1082,12 @@ require_once(PathHelper::getIncludePath('includes/LogicResult.php'));
 			'usr_last_name' => $billing_details['billing_last_name'] ?? '',
 			'usr_email' => $billing_details['billing_email'] ?? '',
 		);
-		
-		if($buyer_has_password){
-			$user_data['password'] = $_POST['password'];
-		}
 		if($unpaid && ($too_many = ShoppingCart::unpaid_accounts_refusal(1)) !== null){
 			return _checkout_error($too_many);
 		}
 		// Without mail: that goes when the order has gone through
-		// (_cart_charge_account_mail()).
+		// (_cart_charge_account_mail()). Nor is the browser signed in yet where
+		// the site takes no sign-ups: paying is what lets this person in, below.
 		$billing_user = User::CreateCompleteNew($user_data, false, $in_buyers_session, false);
 		$made_billing_user = true;
 		if(!$billing_user){
@@ -1098,7 +1099,7 @@ require_once(PathHelper::getIncludePath('includes/LogicResult.php'));
 		// Implicit consent was shown under the Continue button on the cart billing form.
 		$billing_user->set('usr_terms_accepted_time', gmdate('Y-m-d H:i:s'));
 		$billing_user->save();
-		if($in_buyers_session){
+		if($in_buyers_session && !$billing_user->waits_for_sign_ups()){
 			$_SESSION['terms_accepted'] = true;
 		}
 	}
@@ -1504,16 +1505,50 @@ require_once(PathHelper::getIncludePath('includes/LogicResult.php'));
 	$confirmation_surveys = array();
 	$problems = array();   // sentences for the operator about what was delivered
 
-	$send_r1_r2_r3 = function() use (&$line_summaries, &$applied_coupon_codes, &$billing_user, &$order, &$currency_symbol, $buyer_has_password, $resolved_users) {
+	// Paying lets its people sign in, whether or not the site takes sign-ups:
+	// the buyer, and each person a line that cost money is for. Here and not
+	// where the accounts are made, which is before the card is charged; and
+	// never for what was free, which anyone can order.
+	$let_in = array();   // the accounts that could not be signed in to until now
+	if($payment_service !== 'none'){
+		$paid_for = array($billing_user);
+		foreach($cart->items as $key => $cart_item){
+			list($quantity, $product, $data, $price, $discount, $product_version) = $cart_item;
+			if($price - $discount > 0){
+				$paid_for[] = $resolved_users[$key];
+			}
+		}
+		try {
+			foreach($paid_for as $person){
+				$waited = $person->waits_for_sign_ups();
+				if($person->let_in() && $waited){
+					$let_in[(int)$person->key] = true;
+				}
+			}
+			// The account this checkout made, as one made on a site that takes
+			// sign-ups was signed in when it was made.
+			if(!empty($made_billing_user) && $in_buyers_session && !$session->get_user_id()){
+				$session->store_session_variables($billing_user);
+			}
+		}
+		catch (Throwable $let_in_e) {
+			error_log("Order {$order->key}: the people it is for could not be let in: " . $let_in_e->getMessage());
+			$problems[] = 'The people this order is for may not be able to sign in. Their user pages say so, and have a button for it.';
+		}
+	}
+
+	$send_r1_r2_r3 = function() use (&$line_summaries, &$applied_coupon_codes, &$billing_user, &$order, &$currency_symbol, $resolved_users, $let_in) {
 		$applied_coupon_codes_list = array_keys($applied_coupon_codes);
 
 		// Before the receipts, the accounts this checkout made: the buyer's, and
 		// that of each person a line is for. Here and not earlier, because a mail
 		// server that does not answer must not keep a paid order from its lines.
 		ShoppingCart::accounts_paid_for(array_merge(array($billing_user), $resolved_users));
-		_cart_charge_account_mail($billing_user, true, $buyer_has_password);
+		_cart_charge_account_mail($billing_user, true, isset($let_in[(int)$billing_user->key]));
+		unset($let_in[(int)$billing_user->key]);
 		foreach ($resolved_users as $line_user) {
-			_cart_charge_account_mail($line_user);
+			_cart_charge_account_mail($line_user, false, isset($let_in[(int)$line_user->key]));
+			unset($let_in[(int)$line_user->key]);
 		}
 
 		$build_line_for_template = function($summary, $for_billing_view) {

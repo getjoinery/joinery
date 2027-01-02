@@ -1,5 +1,7 @@
 <?php
 /**
+ * @version 1.10 - a first password on an account nobody signed up with waits until the site takes sign-ups
+ *                 (User::waits_for_sign_ups()); any other password is reset whether or not it does
  * @version 1.9 - a code mailed to a mailbox of this site sets no password for an account a touch alone signs in; one
  *                mailed to a recovery address elsewhere does
  * @version 1.8 - the two passwords are compared exactly: two number-like ones ('1e7', '10000000') are not the same
@@ -7,7 +9,6 @@
  * @version 1.6 - a reset code a DNS account recovery issued completes that recovery in the same save as the password
  * @version 1.5 - a reset code that does not open is logged, so the five-tries limit on this form counts something
  * @version 1.4 - refuses the password that crossed plain http as the new one (specs/plain_http_sign_in.md)
- * @version 1.3 - open whether or not the site takes sign-ups (register_active gates registering only)
  * @version 1.2 - opened with no act_code, the page shows its form instead of warning on the missing key
  * @version 1.1 - the terms checkbox appears only for terms the person owes (TermsOwed); its links sit above
  *                 it, where they render, instead of inside the label FormWriter escapes
@@ -75,6 +76,9 @@ require_once(PathHelper::getIncludePath('includes/LogicResult.php'));
 		$reset_id = Activation::getIdFromTempCode((string)$act_code, Activation::PASSWORD_RESET);
 		if ($reset_id) {
 			$reset_user = new User($reset_id, TRUE);
+			if ($reset_user->waits_for_sign_ups()) {
+				return LogicResult::error(User::SIGN_UPS_CLOSED);
+			}
 			if ($reset_user->get('usr_password_exposed_time') !== NULL && !PlainHttpPassword::exposing_request()
 					&& $reset_user->check_password($input['usr_password'])) {
 				return LogicResult::error('Choose a password different from the one that crossed unprotected.');

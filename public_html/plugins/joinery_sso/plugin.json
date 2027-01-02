@@ -1,7 +1,8 @@
 {
     "name": "Joinery Single Sign-On",
-    "version": "0.7.6",
+    "version": "0.7.7",
     "security_fixes": {
+        "0.7.7": "With accounts for new people off, somebody whose address is known only from a booking, an order or a newsletter is refused like any new arrival, not linked.",
         "0.7.6": "An account just recovered through DNS is not linked to another site, and a sign-in that skipped the second factor is asked for it before a link is made.",
         "0.7.5": "Adding a site to the single sign-on lists asks for a confirmation first, and an administrator using Log in as user can no longer sign in to another site as that member."
     },

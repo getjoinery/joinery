@@ -1,5 +1,6 @@
 <?php
 /** @joinery-admin class=personal */
+// @version 1.8 - an account nobody has signed up with says so, and a button lets its person sign in
 // @version 1.7 - a passkey that may not work at this site's address says so
 // @version 1.6 - a lost passkey that encrypted content needs: a button lets the password past it for a while
 // @version 1.5 - the Subscription Tier card says when a tier was given by hand
@@ -140,6 +141,26 @@ array(
 						<tr>
 							<td class="p-1" style="width: 35%;">Status:</td>
 							<td class="p-1"><span class="badge badge-warning">Disabled</span></td>
+						</tr>
+						<?php endif; ?>
+						<?php if($page_vars['never_signed_up']): ?>
+						<tr>
+							<td class="p-1" style="width: 35%;">Status:</td>
+							<td class="p-1">
+								<span class="badge badge-info">Has not signed up</span>
+								No password yet.
+								<?php if($user->waits_for_sign_ups()): ?>
+									Can't sign in while this site takes no sign-ups.
+								<?php else: ?>
+									Can sign in after choosing one.
+								<?php endif; ?>
+								<?php if($page_vars['may_let_in']): ?>
+									<?php echo AdminPage::action_button('Let this person sign in', '/admin/admin_user', array(
+										'hidden'  => array('action' => 'let_in', 'usr_user_id' => $user->key),
+										'confirm' => 'Let this person sign in? We send them a link to choose a password.',
+									)); ?>
+								<?php endif; ?>
+							</td>
 						</tr>
 						<?php endif; ?>
 						<?php if($user->is_machine_account()): ?>
