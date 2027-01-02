@@ -1149,7 +1149,7 @@ card has that much memory or less, so the 35B model's image-reading part is not
 loaded on an 8 GB card and that model reports no vision there), and its
 Ollama settings (`AiHostProfiles::ollamaEnv()`): those every paired computer uses
 (`OLLAMA_NO_CLOUD` among them), with the profile's own `ollama_env` laid over them
-on a Mac. The window is one of these (`OLLAMA_CONTEXT_LENGTH`): 65,536 tokens on a
+on a Mac. The window is one of these (`OLLAMA_CONTEXT_LENGTH`): 131,072 tokens on a
 Mac with 32 GB or more, 24,576 on a smaller Mac and on a Windows PC, whose graphics
 card has no room to spare. Every model on the computer gets the same window. A
 computer paired with several sites uses the settings of the one it was paired with
@@ -1359,7 +1359,9 @@ its first file, so its name does not matter.
   breaks off halfway fails, because its first part is with the site already, and so
   does one without a first word after five minutes. Muse reads about 160 tokens a
   second on an M1 Max, so a prompt of more than some 47,000 tokens it has not read
-  before ends that way; Qwen4 reads a full window in under a minute and a half.
+  before ends that way; Qwen4 reads a full window in about three minutes. Splash keeps
+  the chats it has read in memory, so the next question in one reads only what is new,
+  until the other model is loaded, Splash restarts, or an hour passes without a request.
 - *The helper.* Splash needs a small model of its own beside each large one (0.8 GB
   for Qwen4, 1.8 GB for Muse), from Hugging Face, pinned by revision and SHA-256. It
   downloads in the background, after Splash itself, once the Mac is ready and while

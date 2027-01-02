@@ -214,7 +214,7 @@ mod tests {
     #[test]
     fn only_a_mac_gets_the_settings_measured_on_one() {
         let window = |c: &Computer| pick(c).unwrap().1["OLLAMA_CONTEXT_LENGTH"].clone();
-        assert_eq!(window(&mac(32)), "65536");
+        assert_eq!(window(&mac(32)), "131072");
         assert_eq!(window(&mac(16)), "24576");
         assert_eq!(window(&mac(8)), "24576");
         assert_eq!(window(&pc(64, Some((8, "NVIDIA T1000 8GB")))), "24576");

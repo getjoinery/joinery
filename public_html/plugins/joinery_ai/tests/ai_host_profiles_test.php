@@ -238,8 +238,8 @@ check(($env['OLLAMA_NO_CLOUD'] ?? '') === 'true', 'Ollama\'s cloud models are sw
 $envFor = function (string $platform, int $memory_gb, ?int $gpu_gb = null, ?string $gpu = null) {
 	return AiHostProfiles::ollamaEnv(AiHostProfiles::forComputer($platform, $memory_gb, $gpu_gb, $gpu), $platform);
 };
-$window = array('OLLAMA_CONTEXT_LENGTH' => '65536');
-check($envFor('macos', 32) === array_merge($env, $window), 'a 32 GB Mac gets the 65,536-token window, and every other setting as it is', json_encode($envFor('macos', 32)));
+$window = array('OLLAMA_CONTEXT_LENGTH' => '131072');
+check($envFor('macos', 32) === array_merge($env, $window), 'a 32 GB Mac gets the 131,072-token window, and every other setting as it is', json_encode($envFor('macos', 32)));
 check($envFor('macos', 128) === array_merge($env, $window), 'and so does a larger Mac');
 check($env['OLLAMA_CONTEXT_LENGTH'] === '24576' && $envFor('macos', 16) === $env, 'a 16 GB Mac keeps the smaller window', json_encode($envFor('macos', 16)));
 check($envFor('macos', 8) === $env, 'and so does an 8 GB one', json_encode($envFor('macos', 8)));
