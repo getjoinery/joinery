@@ -36,6 +36,7 @@
  * Nothing of a request or an answer is logged, and the row it passes through is
  * deleted at the end.
  *
+ * @version 1.3.0 - the list of models says how much each takes in (context_length)
  * @version 1.2.0 - the address a computer's app shows: refused once that computer was removed, and its own model answers for a name nobody has
  * @version 1.1.1 - a place is a database lock, given back however the request ends
  * @version 1.1.0 - busy is a 503 with Retry-After; programs hold a third of the PHP workers at most
@@ -285,18 +286,29 @@ class AiUse {
 	}
 
 	/**
-	 * The list of models, each once. Codex asks with its `client_version` and
-	 * shows what it is told only in its own form.
+	 * The list of models, each once, with the window it runs with: a program
+	 * that is not told one guesses, and its long chats fail on a smaller one.
+	 * Of several computers with one model the smallest window is told, since any
+	 * of them may answer. Codex asks with its `client_version` and shows what it
+	 * is told only in its own form.
 	 */
 	public static function models(array $hosts, bool $for_codex): array {
 		$facts = array();
 		foreach ($hosts as $of_host) {
-			foreach ($of_host as $f) $facts[(string)$f['id']] = $facts[(string)$f['id']] ?? $f;
+			foreach ($of_host as $f) {
+				$id = (string)$f['id'];
+				$facts[$id] = $facts[$id] ?? $f;
+				$least = (int)($facts[$id]['loaded_context'] ?? 0);
+				$window = (int)($f['loaded_context'] ?? 0);
+				if ($window > 0 && ($least === 0 || $window < $least)) $facts[$id]['loaded_context'] = $window;
+			}
 		}
 		if (!$for_codex) {
 			$list = array();
-			foreach (array_keys($facts) as $id) {
-				$list[] = array('id' => (string)$id, 'object' => 'model', 'created' => 0, 'owned_by' => 'joinery-local-ai');
+			foreach ($facts as $id => $f) {
+				$window = (int)($f['loaded_context'] ?? 0);
+				$list[] = array('id' => (string)$id, 'object' => 'model', 'created' => 0, 'owned_by' => 'joinery-local-ai')
+					+ ($window > 0 ? array('context_length' => $window) : array());
 			}
 			return array('object' => 'list', 'data' => $list);
 		}

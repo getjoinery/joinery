@@ -1256,6 +1256,8 @@ address, `http://NUMBER:11441/KEY/v1`, and *Copy the address* is all there is to
 the key is in it, a model name the computer does not have is answered by the computer's
 own model, and whatever else a program sends as a key is ignored. It answers
 `GET /v1/models` and POST to `/v1/chat/completions`, `/v1/responses` and `/v1/messages`.
+The list of models says how many tokens each takes in at once (`context_length`), so a
+program that reads it, Goose for one, keeps its chats within that.
 A program that adds `/v1` to an address by itself may do so. A desktop
 program made of web pages has an engine that asks before it lets a page read another
 computer's answers; over an address with the right key in it the app says yes, and tells
@@ -1531,7 +1533,9 @@ one computer alone has, to end it without the others.
 - *What it answers* (`includes/AiUse.php`, `includes/AiUseAnswer.php`, route in `serve.php`):
   `GET models` and POST to `chat/completions`, `responses` and `messages`, with or without
   `/v1`. Models are those of the running computers whose app answers programs
-  (`AiHost::forPrograms()`; the app says `answers_programs` in its report, from 0.2.10). A
+  (`AiHost::forPrograms()`; the app says `answers_programs` in its report, from 0.2.10), each
+  with the window it runs with (`context_length`); of several computers that have a model, the
+  smallest window, since any of them may answer. A
   program that sends `client_version` gets the list in the form Codex reads, so it shows the
   model's real name.
 - *The way through.* The request is queued as an `AiHostJob` with the path it came for

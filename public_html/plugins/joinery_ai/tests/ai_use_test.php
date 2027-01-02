@@ -72,6 +72,11 @@ $list = AiUse::models(array(3 => array(array('id' => 'own', 'context' => 262144,
 $m = $list['models'][0] ?? array();
 check(($m['slug'] ?? '') === 'own' && $m['context_window'] === 65536 && $m['visibility'] === 'list' && $m['input_modalities'] === array('text', 'image'),
 	'Codex is told the model with the window it really has', json_encode($m));
+$facts = function ($id, $window) { return array('id' => $id, 'context' => 1048576, 'loaded_context' => $window); };
+$list = AiUse::models(array(3 => array($facts('own', 131072), $facts('unsaid', null)), 5 => array($facts('own', 24576), $facts('unsaid', null)), 7 => array($facts('own', null))), false);
+check(array_column($list['data'], 'context_length', 'id') === array('own' => 24576), 'any other program too: the smallest window of the computers that have the model, and none that nobody said', json_encode($list));
+$list = AiUse::models(array(3 => array($facts('own', null)), 5 => array($facts('own', 131072))), true);
+check(($list['models'][0]['context_window'] ?? 0) === 131072, 'a computer that does not say its window does not hide the one that does', json_encode($list['models'][0]['context_window'] ?? null));
 
 check(AiUse::workersIn("[www]\npm = ondemand\npm.max_children = 5\n[other]\npm.max_children = 40\n; pm.max_children = 9\n[www]\npm.max_children = 8\n[global]\n") === 8
 	&& AiUse::workersIn("[global]\n;[www]\npm.max_children = 4\n") === null, 'the site\'s PHP workers are read as PHP reads them');
@@ -190,7 +195,7 @@ check($r['text'] === 'one é two' && $again === 'running' && $r['code'] === 200 
 AiHostJob::release($job);
 
 $r = api_request('GET', $pc . '/models');
-check($r['status'] === 200 && in_array($MODEL, array_column($r['json']['data'] ?? array(), 'id'), true), 'the list names its model', substr($r['raw'], 0, 200));
+check($r['status'] === 200 && (array_column($r['json']['data'] ?? array(), 'context_length', 'id')[$MODEL] ?? 0) === 65536, 'the list names its model, and how much it takes in', substr($r['raw'], 0, 200));
 $r = api_request('GET', $pc . '/models?client_version=0.180.0');
 check(in_array($MODEL, array_column($r['json']['models'] ?? array(), 'slug'), true), 'to Codex in its own form', substr($r['raw'], 0, 200));
 

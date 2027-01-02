@@ -708,8 +708,16 @@ impl Door {
         let mut stands = Stands::Outside { _stranger: stranger };
         let mut in_address = false;
         match self.read(&mut stream, &mut stands, &mut in_address) {
-            Ok(Wanted::Models(names)) => {
-                let list: Vec<Value> = names.iter().map(|n| json!({"id": n, "object": "model", "created": 0, "owned_by": "joinery-local-ai"})).collect();
+            Ok(Wanted::Models(names, window)) => {
+                let one = |name: &String| {
+                    let mut model = json!({"id": name, "object": "model", "created": 0, "owned_by": "joinery-local-ai"});
+                    // A program that is not told guesses, and its long chats fail on a smaller one.
+                    if let Some(tokens) = window {
+                        model["context_length"] = tokens.into();
+                    }
+                    model
+                };
+                let list: Vec<Value> = names.iter().map(one).collect();
                 say(&mut stream, 200, in_address, &json!({"object": "list", "data": list}));
             }
             Ok(Wanted::Answer(question)) => {
@@ -749,7 +757,7 @@ impl Door {
         };
         let asked_for = after_version(path);
         if head.method == "GET" && asked_for == "/models" {
-            return Ok(Wanted::Models(models));
+            return Ok(Wanted::Models(models, window));
         }
         let Some(path) = PATHS.into_iter().find(|p| head.method == "POST" && after_version(p) == asked_for) else {
             return Err(Refusal(404, format!("Nothing answers {} {path} here. There are GET /v1/models and POST {}.", head.method, PATHS.join(", "))));
@@ -834,7 +842,8 @@ fn after_version(path: &str) -> &str {
 enum Wanted {
     /// A page's engine asks whether the page may.
     MayI,
-    Models(Vec<String>),
+    /// Their names, and what each takes in at once.
+    Models(Vec<String>, Option<u64>),
     Answer(Question),
 }
 
@@ -2068,6 +2077,19 @@ pub(crate) mod tests {
         for way in ["/v1", "/v1/", "/v2/models", "/v1x/models", "/models/v1", "/v1/api/tags"] {
             assert!(app.raw("127.0.0.1", &format!("GET /{}{way} HTTP/1.1\r\n\r\n", app.key)).contains("Nothing answers GET"), "{way}");
         }
+    }
+
+    #[test]
+    fn the_list_says_what_a_model_takes_in() {
+        let app = App::new("others-window");
+        let list = || -> Value {
+            let said = app.raw("127.0.0.1", &format!("GET /{}/v1/models HTTP/1.1\r\n\r\n", app.key));
+            serde_json::from_str(said.split_once("\r\n\r\n").unwrap().1).unwrap()
+        };
+        let model = |id: &str| json!({"id": id, "object": "model", "created": 0, "owned_by": "joinery-local-ai", "context_length": 65536});
+        assert_eq!(list(), json!({"object": "list", "data": [model(MODEL), model("other")]}));
+        app.others.status.lock().unwrap().window = None;
+        assert!(list()["data"][0].get("context_length").is_none(), "nothing is made up when the settings name none");
     }
 
     /// A desktop program made of web pages has an engine that asks before a page

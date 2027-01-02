@@ -1,6 +1,6 @@
 {
     "name": "Joinery AI",
-    "version": "0.9.62",
+    "version": "0.9.63",
     "security_fixes": {
         "0.9.61": "One mail can no longer stop the AI from reading the others, nor keep what a run spent from counting towards the monthly limit.",
         "0.9.59": "The page that adds a computer no longer takes its name from the address it was opened with, says what an added computer is sent, and the admin gets a mail when one is added.",
