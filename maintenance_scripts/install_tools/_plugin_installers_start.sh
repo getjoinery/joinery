@@ -3,6 +3,7 @@
 # _plugin_installers_start.sh - run the platform's host installers: core's
 # first, then every active plugin's.
 #
+# Version: 2.85 - data_root_encrypt is no root request kind: a data root is encrypted with the install or never
 # Version: 2.84 - a plugin's installer and remover run only from the copy the site's own release holds
 #                 (verify_package.php --as-released): an earlier copy is signed too, with the faults it had.
 #                 --check-package=PLUGIN answers that for whatever else starts a plugin's file as root
@@ -1186,10 +1187,9 @@ if [[ "${MACHINE}" == "0" ]] && [[ ! -f "${CONFIG_FILE}" ]]; then
     if grep -q " ${SITE_ROOT}/config\$" /etc/joinery/data_binds 2>/dev/null \
        && ! findmnt -n --mountpoint "${SITE_ROOT}/config" >/dev/null 2>&1; then
         # The data root's tick first: a plain data root that is only unmounted
-        # (an encrypt's start cut off) is mounted again by it, and this run
-        # goes on (B50); an encrypted one waits for its key. Root runs it only
-        # from a root-owned tree: the tree owner's record is in config/, which
-        # is not here.
+        # is mounted again by it, and this run goes on (B50); an encrypted one
+        # waits for its key. Root runs it only from a root-owned tree: the tree
+        # owner's record is in config/, which is not here.
         DATA_ROOT_TOOL="${TOOLS_DIR}/joinery_data_root.sh"
         if [[ "$(id -u)" == "0" && -f "${DATA_ROOT_TOOL}" && -f "${TOOLS_DIR}/_tree_trust.sh" ]]; then
             # shellcheck source=_tree_trust.sh
@@ -2890,7 +2890,7 @@ run_root_requests() {
         fi
 
         case "${kind}" in
-            # The same seventeen as RootRequest::KINDS, and no more. install_package
+            # The same sixteen as RootRequest::KINDS, and no more. install_package
             # installs a staged upload only after root has verified it against
             # the release key, or on the owner's acknowledgement checked
             # against the second-factor marker (RootRequest::PACKAGE_KIND).
@@ -2901,7 +2901,7 @@ run_root_requests() {
             # that is neither active nor the applied look (ThemeRemoval).
             upgrade|install_plugin|install_theme|install_package|\
             write_agent_files|save_doc|set_receives_upgrades|remove_plugin|\
-            remove_theme|data_root_encrypt|data_root_reseal|data_root_rekey|data_root_tpm2_off|\
+            remove_theme|data_root_reseal|data_root_rekey|data_root_tpm2_off|\
             run_plugin_installer|run_plugin_remover|publish_upgrade|host_helper) : ;;
             *)
                 echo "root request: ${id} names no known kind - refused" >&2

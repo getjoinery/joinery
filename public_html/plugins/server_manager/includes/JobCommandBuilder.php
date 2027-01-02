@@ -8,6 +8,7 @@
  * the two bootstrap jobs, which the plane runs itself before the machine has an
  * agent to dispatch to.
  *
+ * @version 1.215 - no job encrypts a data root, nor tells a machine its provider's disk encryption
  * @version 1.214 - build_build_own_agent(): the site that writes new release numbers has its own agent build
  *                  itself from the agent's source and restart into it, with no release
  * @version 1.213 - a node's API key goes to an https address only (api_creds_problem)
@@ -4741,29 +4742,7 @@ class JobCommandBuilder {
 		return ['primitive' => 'data_root_enrol', 'params' => []];
 	}
 
-	/**
-	 * Encrypt a node's data root where it stands (D5): the data_root_encrypt
-	 * word. keep_provider_layer is the D-L exception (the five machines that
-	 * predate the one-layer rule keep the provider's disk encryption too);
-	 * the caller decides it from what the provider reports (D1a).
-	 */
-	public static function build_data_root_encrypt($node, bool $keep_provider_layer = false) {
-		if ((string)$node->get('mgn_container_name') !== '') {
-			throw new Exception("'{$node->get('mgn_slug')}' is a site container; its data is its volumes, encrypted when its host's data root is.");
-		}
-		if (!self::has_primitive($node, 'data_root_encrypt')) {
-			throw new Exception(
-				"Node '{$node->get('mgn_slug')}' cannot encrypt its data root. "
-				. AgentVocabulary::needs_newer_agent_text($node, ['data_root_encrypt']));
-		}
-		return self::build_data_root_encrypt_primitive($node, $keep_provider_layer);
-	}
-
-	public static function build_data_root_encrypt_primitive($node, bool $keep_provider_layer = false) {
-		return ['primitive' => 'data_root_encrypt', 'params' => $keep_provider_layer ? ['keep_provider_layer' => true] : []];
-	}
-
-	/** Undo it, online (D5 step 7): the data_root_decrypt word. */
+	/** An encrypted data root back to plain, online (D5 step 7): the data_root_decrypt word. */
 	public static function build_data_root_decrypt($node) {
 		if (!self::has_primitive($node, 'data_root_decrypt')) {
 			throw new Exception(
@@ -4825,33 +4804,6 @@ class JobCommandBuilder {
 
 	public static function build_data_root_recipient_primitive($node, string $public_key = '') {
 		return ['primitive' => 'data_root_recipient', 'params' => ['public_key' => $public_key]];
-	}
-
-	/**
-	 * The provider's own disk encryption under a machine, as this management
-	 * node knows it (E2, B114): the data_root_provider_layer word. Its
-	 * joinery_data_root.sh then refuses to encrypt the data root in place
-	 * while it is enabled, unless this side keeps both layers on a management
-	 * node, and its site's Backups page says why. DataRootLayers::push_provider_layer
-	 * sends it.
-	 */
-	public static function build_data_root_provider_layer($node, string $layer) {
-		if (!in_array($layer, array('enabled', 'disabled'), true)) {
-			throw new Exception("The provider's disk encryption is told as enabled or disabled, not '{$layer}'.");
-		}
-		if (self::container_node_host($node) !== null) {
-			throw new Exception("Node '{$node->get('mgn_slug')}' is a site in a container: its host's machine is told the provider's layer.");
-		}
-		if (!self::has_primitive($node, 'data_root_provider_layer')) {
-			throw new Exception(
-				"Node '{$node->get('mgn_slug')}' cannot be told the provider's disk encryption under it. "
-				. AgentVocabulary::needs_newer_agent_text($node, ['data_root_provider_layer']));
-		}
-		return self::build_data_root_provider_layer_primitive($node, $layer);
-	}
-
-	public static function build_data_root_provider_layer_primitive($node, string $layer = '') {
-		return ['primitive' => 'data_root_provider_layer', 'params' => ['layer' => $layer]];
 	}
 
 	/**

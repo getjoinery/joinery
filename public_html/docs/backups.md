@@ -2424,17 +2424,10 @@ still stands, and the Status box says **Last attempt:** when it is about a
 backup no older than the last proof.
 
 `BackupVerifyLauncher` is the site side (`newest_run`, `last_verified`,
-`last_passed_whole_site`, `due`, `request`, `run`, `start`). `request()` signs
+`due`, `request`, `run`, `start`). `request()` signs
 for a standalone backup only the three names it is made of, since every such
 backup of the site lies in one folder; a key file or an index that is missing
 gets no link, and the verify fails on it by name.
-
-**Encrypting a disk where it stands asks for a whole-site proof.** It goes
-ahead only when a whole-site backup of the site's own passed a verify within
-the last day and none has failed since (`DataRootStatus::encrypt_offer()`,
-through `verified_backup_recent()` and `last_passed_whole_site()`). A
-database-only backup holds no files, so its pass does not count, and does not
-hide a whole-site one either.
 
 ### The file store is checked too
 

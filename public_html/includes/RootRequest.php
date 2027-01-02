@@ -32,6 +32,7 @@
  * that repairs a broken box would mean a box too broken to reach its database
  * is a box that cannot be repaired.
  *
+ * @version 1.17 - data_root_encrypt is gone: a data root is encrypted with the install or never
  * @version 1.16 - EXIT_TOO_NEW: an install refused because its package is from a newer release than this site
  * @version 1.15 - remove_theme {name}: a deleted theme's files, as remove_plugin for a plugin's (ThemeRemoval)
  * @version 1.14 - $queue_stand_in: under the test harness every kind of request goes to a folder nothing reads, where
@@ -95,7 +96,6 @@ class RootRequest {
 		'set_receives_upgrades',   // {type, name, value}: the fork mark in a theme's or plugin's live manifest
 		'remove_plugin',           // delete plugins/<name> once its row says uninstalled (PluginRemoval)
 		'remove_theme',            // delete theme/<name> once its row says uninstalled and the site does not use it (ThemeRemoval)
-		'data_root_encrypt',       // encrypt this server's data root, sealed to this site's own proven recovery key
 		'data_root_reseal',        // seal the data root's break-glass copy to this site's own proven recovery key
 		'data_root_rekey',         // re-encrypt this server's data root under a new volume key (a key that may have been seen)
 		'data_root_tpm2_off',      // {}: the TPM2 chip no longer opens this server's data root; each boot asks for its key
@@ -170,18 +170,19 @@ class RootRequest {
 	 * reach the publisher as one argv word.
 	 */
 	/*
-	 * data_root_encrypt, data_root_reseal, data_root_rekey, data_root_tpm2_off
-	 * (specs/hosted_data_promise_disk_encryption.md WP4, D2, D8): a server not
-	 * hosted by an operator, encrypted, sealed and re-keyed from its own
-	 * Backups page. The request carries nothing; root reads the conditions
-	 * (DataRootStatus) and the key itself. The key is this site's backup
-	 * recovery key, the one every backup is already sealed to, so a web tier
-	 * that could swap it to its own (it is a setting) already has the backups;
-	 * the break-glass copy trusts nothing the backups do not. The one
-	 * exception is data_root_encrypt's optional tpm2 'off' (B43), and it can
-	 * only make the machine stricter: with it the TPM2 chip never opens the
-	 * data root. Nothing read from a request lets the chip back in; that is
-	 * root's own command (joinery_data_root.sh tpm2 on).
+	 * data_root_reseal, data_root_rekey, data_root_tpm2_off
+	 * (specs/hosted_data_promise_disk_encryption.md WP4, D2, D8): an encrypted
+	 * server not hosted by an operator, sealed and re-keyed from its own
+	 * Backups page. No kind encrypts one that is not: a data root is encrypted
+	 * with the install or never, so a broken-into site cannot ask for it. The
+	 * request carries nothing; root reads the conditions (DataRootStatus) and
+	 * the key itself. The key is this site's backup recovery key, the one every
+	 * backup is already sealed to, so a web tier that could swap it to its own
+	 * (it is a setting) already has the backups; the break-glass copy trusts
+	 * nothing the backups do not. data_root_tpm2_off can only make the machine
+	 * stricter: from then on the TPM2 chip never opens the data root (B43).
+	 * Nothing read from a request lets the chip back in; that is root's own
+	 * command (joinery_data_root.sh tpm2 on).
 	 */
 
 	/**

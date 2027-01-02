@@ -591,7 +591,7 @@
 	if ($head_provision) {
 		$head_report = json_decode((string)$node->get('mgn_last_host_report'), true);
 		$head_layers = $head_provision->data_root_line(is_array($head_report) ? ($head_report['data_root_encryption'] ?? null) : null,
-			class_exists('DataRootEncryptionOffer') ? DataRootEncryptionOffer::provider_layer($node) : null);
+			class_exists('DataRootLayers') ? DataRootLayers::provider_layer($node) : null);
 	}
 	// The encryption layers are reference, kept under Details, unless they are
 	// two where one is the rule (E4): then they are said here.
@@ -601,7 +601,7 @@
 	}
 	if (class_exists('DataRootLayers') && $node->hosts_site()) {
 		$head_count = DataRootLayers::of($node);
-		if ($head_count['count'] === 2 && !DataRootEncryptionOffer::may_keep_provider_layer($node)) {
+		if ($head_count['count'] === 2 && !DataRootLayers::may_keep_provider_layer($node)) {
 			$addr_html .= '<div class="small fw-normal text-warning">' . htmlspecialchars($head_count['line']) . '</div>';
 		} else {
 			$layers_detail[] = htmlspecialchars($head_count['line']);

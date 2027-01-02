@@ -619,13 +619,13 @@ check(JobResultProcessor::sanitise_host_report(array())['never_load'] === null
 		&& JobResultProcessor::sanitise_host_report(JobResultProcessor::sanitise_host_report(array('never_load' => 'unknown')))['never_load'] === 'unknown',
 	'a report from before never_load keeps it null, read back too; unknown stays unknown');
 $capped = JobResultProcessor::sanitise_host_report($hostile);
-check(!isset($capped['surprise']) && count($capped) === 49 && array_key_exists('never_load', $capped) && array_key_exists('last_boot', $capped) && array_key_exists('kernel_event_times_24h', $capped) && array_key_exists('conntrack', $capped) && array_key_exists('parser_jail', $capped) && array_key_exists('script_version', $capped) && array_key_exists('php_workers', $capped) && array_key_exists('security_pending', $capped) && array_key_exists('services_needing_restart', $capped) && array_key_exists('data_root_encryption', $capped) && array_key_exists('sites', $capped) && array_key_exists('site_security', $capped)
+check(!isset($capped['surprise']) && count($capped) === 48 && array_key_exists('never_load', $capped) && array_key_exists('last_boot', $capped) && array_key_exists('kernel_event_times_24h', $capped) && array_key_exists('conntrack', $capped) && array_key_exists('parser_jail', $capped) && array_key_exists('script_version', $capped) && array_key_exists('php_workers', $capped) && array_key_exists('security_pending', $capped) && array_key_exists('services_needing_restart', $capped) && array_key_exists('data_root_encryption', $capped) && array_key_exists('sites', $capped) && array_key_exists('site_security', $capped)
 	&& array_key_exists('mail_gateway', $capped) && array_key_exists('host_restrictions', $capped)
 	&& array_key_exists('data_root_script', $capped) && array_key_exists('boot_id', $capped)
 	&& array_key_exists('site_engine', $capped) && array_key_exists('data_root_stopped', $capped)
 	&& array_key_exists('hardening', $capped) && array_key_exists('site_refresh', $capped)
-	&& array_key_exists('data_root_provider_layer', $capped) && array_key_exists('package_fixes', $capped),
-	'unknown keys are dropped and every known key is present (data_root_encryption, host_restrictions, data_root_script, data_root_stopped, data_root_provider_layer, boot_id, site_engine, hardening, site_refresh, security_pending, services_needing_restart, sites, script_version among them)', var_export(array_keys($capped), true));
+	&& array_key_exists('package_fixes', $capped),
+	'unknown keys are dropped and every known key is present (data_root_encryption, host_restrictions, data_root_script, data_root_stopped, boot_id, site_engine, hardening, site_refresh, security_pending, services_needing_restart, sites, script_version among them)', var_export(array_keys($capped), true));
 check($capped['parser_jail'] === array('state' => 'refused', 'reason' => 'Landlock ABI 4'), 'a parser jail reason keeps plain text only', var_export($capped['parser_jail'], true));
 check($capped['php_sandbox'] === array('state' => 'not_fenced', 'reason' => 'sudo still lets the web user run bsomething/b', 'binding' => 'unknown'), 'a PHP fence reason keeps plain text only', var_export($capped['php_sandbox'], true));
 check(JobResultProcessor::host_report_php_sandbox(array('state' => 'fenced', 'binding' => 'any_page', 'binding_reason' => 'the site <b> is old'))
@@ -705,11 +705,6 @@ $sv_of = function ($v) { return JobResultProcessor::sanitise_host_report(array('
 check(JobResultProcessor::sanitise_host_report(array())['script_version'] === null && $sv_of('1.51') === '1.51'
 	&& $sv_of('1.51<b>') === 'unknown' && $sv_of(1.51) === 'unknown' && $sv_of('12345.1') === 'unknown',
 	'script_version: null from an older node, kept when it is a version number, unknown otherwise');
-check($capped['data_root_provider_layer'] === null, 'a node that sends no data_root_provider_layer: not reported (null), never unknown (B114)');
-$layer_of = function ($v) { return JobResultProcessor::sanitise_host_report(array('data_root_provider_layer' => $v))['data_root_provider_layer']; };
-check($layer_of('enabled') === 'enabled' && $layer_of('disabled') === 'disabled' && $layer_of('unknown') === 'unknown'
-	&& $layer_of('ENABLED') === 'unknown' && $layer_of('enabled; reboot') === 'unknown' && $layer_of(array('enabled')) === 'unknown',
-	'data_root_provider_layer is enabled or disabled as sent, and anything else is unknown (B114)');
 check($capped['data_root_encryption'] === null, 'a node that sends no data_root_encryption: not reported (null), never "none"');
 check($capped['mail_gateway'] === null, 'a node that sends no mail_gateway: not reported (null), never "none"');
 $mg = JobResultProcessor::sanitise_host_report(array('mail_gateway' => array('version' => '1.0.0<x>', 'state' => 'running', 'restarts' => '2',
@@ -2082,8 +2077,6 @@ $opened = array();
 foreach (array('failed', 'stopped', 'unverified') as $k) { $opened[] = IncidentBackupVerdict::incident($undone_node, $k, 'warning'); }
 check((IncidentBackupVerdict::for_node($undone_node)['kind'] ?? '') === 'uncleaned' && $opened === array(null, null, null),
 	'the incidents read the same verdict, and it is none of theirs', json_encode($opened));
-$offer = array_column(DataRootEncryptionOffer::preconditions($undone_node), 'ok', 'label');
-check(($offer['A verified backup, newer than a day'] ?? null) === true, 'nor does it stop what asks for a verified backup', json_encode($offer));
 $undone_run(array());
 $h = NodeMonitorHealth::fleet_backup_health($undone_node, $undone_policy);
 check(!$h['is_problem'] && $h['kind'] === 'ok', 'a run that says nothing of it, from a node where it finished or an older one, leaves the node healthy', json_encode($h));
@@ -3068,17 +3061,17 @@ foreach (new MultiManagementJob(array('node_id' => $rk_node->key, 'job_type' => 
 // ---------------------------------------------------------------------------
 section('A data root job that ends asks for the machine after it (B62)');
 // The node page, the enrolment and the address swap's check read the last host
-// report; an encryption ends its job once under way, and an enrolment writes
+// report; a decryption ends its job once under way, and an enrolment writes
 // the holder the machine reports.
 $dr_node = jrp_node(array(
 	'mgn_agent_public_key' => base64_encode(str_repeat("\x0b", 32)),
 	'mgn_agent_version'    => AgentVocabulary::FLOOR,
-	'mgn_agent_primitives' => 'check_status,host_report,data_root_encrypt,data_root_enrol,data_root_decrypt',
+	'mgn_agent_primitives' => 'check_status,host_report,data_root_enrol,data_root_decrypt',
 ));
-$dr_out = "=== [Step 1/1] data_root_encrypt ===\n" . json_encode(array('api_version' => '1.0', 'data' => array(
-	'output' => "The data root is back, and encrypting in the background.\n"))) . "\n[Step 1/1 OK]";
-$dr_job = jrp_job($dr_node, 'data_root_encrypt', $dr_out);
-check(JobResultProcessor::process_if_due($dr_job), 'a finished data_root_encrypt is a job this processor folds');
+$dr_out = "=== [Step 1/1] data_root_decrypt ===\n" . json_encode(array('api_version' => '1.0', 'data' => array(
+	'output' => "The data root is decrypting in the background.\n"))) . "\n[Step 1/1 OK]";
+$dr_job = jrp_job($dr_node, 'data_root_decrypt', $dr_out);
+check(JobResultProcessor::process_if_due($dr_job), 'a finished data_root_decrypt is a job this processor folds');
 $queued = jrp_pending_host_reports($dr_node->key);
 foreach ($queued as $id) { harness_register_row('mjb_management_jobs', 'mjb_management_job_id', $id); }
 check(count($queued) === 1, 'one host_report is queued behind it', var_export($queued, true));
@@ -3092,7 +3085,7 @@ JobResultProcessor::process($dr_enrol2);
 $queued = jrp_pending_host_reports($dr_node->key);
 foreach ($queued as $id) { harness_register_row('mjb_management_jobs', 'mjb_management_job_id', $id); }
 check(count($queued) === 1, 'a report finished before the enrolment ended is no cover: one is asked for after it', var_export($queued, true));
-foreach (array('data_root_encrypt', 'data_root_decrypt', 'data_root_rekey', 'data_root_migrate', 'data_root_recipient', 'data_root_enrol') as $t) {
+foreach (array('data_root_decrypt', 'data_root_rekey', 'data_root_migrate', 'data_root_recipient', 'data_root_enrol') as $t) {
 	check(in_array($t, JobResultProcessor::processable_types(), true), "$t is a type this processor knows");
 }
 

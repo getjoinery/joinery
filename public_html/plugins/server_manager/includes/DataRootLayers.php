@@ -4,13 +4,15 @@
  * ours (its data root's backing, from its host report) and its provider's
  * (recorded on its provision when it was made, or from the provider's own
  * listing by the daily machine transfer watch), and the sum
- * (specs/site_copy_final_test.md E4). One is the rule; two only on a
+ * (specs/site_copy_final_test.md E4). One is the rule; two are borne only on a
  * management node, which never copies itself onto a new server
- * (DataRootEncryptionOffer::may_keep_provider_layer); none of ours with the
- * provider's off is no layer at all.
+ * (may_keep_provider_layer); none of ours with the provider's off is no layer
+ * at all. Ours is decided when a server is installed and never added later.
  *
  * A container's data is its host's: its layers are its host's.
  *
+ * @version 1.3 - provider_layer() and may_keep_provider_layer() are here; the machine is no longer told its provider's
+ *                layer, which only an encryption in place asked for, and there is none
  * @version 1.2 - push_provider_layer: the machine is told the provider's layer this management node knows, so
  *                joinery_data_root.sh refuses to encrypt it in place while it is on, and its site's own
  *                Backups page says why (specs/site_copy_final_test.md E2, B114)
@@ -38,7 +40,7 @@ class DataRootLayers {
 		} elseif (is_array($enc) && isset($enc['backing'])) {
 			$ours = strpos((string)$enc['backing'], 'luks-') === 0;
 		}
-		$provider = DataRootEncryptionOffer::provider_layer($machine);
+		$provider = self::provider_layer($machine);
 		$count = ($ours === null || $provider === 'unknown') ? null : (int)$ours + (int)($provider === 'enabled');
 		$said = array('enabled' => 'on', 'disabled' => 'off', 'unknown' => 'unknown')[$provider];
 		$line = ($count === null ? 'Encryption layers: not known' : 'Encryption layers: ' . $count)
@@ -78,59 +80,70 @@ class DataRootLayers {
 			}
 		}
 		if ($n) {
-			DataRootEncryptionOffer::forget_layers();
+			self::$layer_seen = array();
 		}
 		return $n;
 	}
 
-	/** How long the same layer is not sent to a machine again: one host report's worth. */
-	const PROVIDER_LAYER_RESEND_SECONDS = 3600;
-
-	/** The first joinery_data_root.sh that records the provider's layer (provider-layer) and refuses by it. */
-	const PROVIDER_LAYER_SCRIPT_MIN_VERSION = '1.32';
+	/** What provider_layer() has read this request, by node: the volume case asks the provider. */
+	private static $layer_seen = array();
 
 	/**
-	 * Tell a machine the provider's layer under it, when what it last reported
-	 * recording (its host report's data_root_provider_layer) is not what this
-	 * management node knows (E2, B114). Nothing on the machine can ask the
-	 * provider, and its site's own Backups page asks root to encrypt it in
-	 * place: with the fact recorded, joinery_data_root.sh refuses while the
-	 * provider's layer is on, as the node page does, and the site says why.
-	 *
-	 * Sent only where this side knows the layer (an unknown one is never
-	 * sent), to a machine (a container's is its host's) with a data root,
-	 * whose agent has the word and whose release's joinery_data_root.sh takes
-	 * it, and the same value once an hour at most. A report from before
-	 * host_report 1.41 (no such key) asks nothing; a machine with no data root
-	 * has nothing to encrypt, and is told once it has one.
+	 * The provider's own encryption under this node's data root: 'enabled',
+	 * 'disabled' or 'unknown'. The server's disk's, recorded on its
+	 * provision; but a data root on a storage volume (its host report names
+	 * the device) sits under the volume's, which the provider is asked.
 	 */
-	public static function push_provider_layer(ManagedNode $node, array $report): bool {
-		$reported = $report['data_root_provider_layer'] ?? null;
-		$script = $report['data_root_script'] ?? null;
-		$script_version = is_array($script) ? (string)($script['release_version'] ?? '') : '';
-		if (!is_string($reported) || !preg_match('/^[0-9]+(\.[0-9]+)*$/', $script_version)
-				|| version_compare($script_version, self::PROVIDER_LAYER_SCRIPT_MIN_VERSION, '<')
-				|| JobCommandBuilder::container_node_host($node) !== null) {
-			return false;
+	public static function provider_layer(ManagedNode $node): string {
+		$key = (int)$node->key;
+		if (!isset(self::$layer_seen[$key])) {
+			self::$layer_seen[$key] = self::read_provider_layer($node);
 		}
-		$known = DataRootEncryptionOffer::provider_layer($node);
-		if (!in_array($known, array('enabled', 'disabled'), true) || $reported === $known
-				|| !JobCommandBuilder::has_primitive($node, 'data_root_provider_layer')) {
-			return false;
+		return self::$layer_seen[$key];
+	}
+
+	private static function read_provider_layer(ManagedNode $node): string {
+		$provision = IpSwapMove::provision_of($node) ?? HeldCloudAccounts::host_server_record($node);
+		if (!$provision) {
+			return 'unknown';
 		}
-		$db = DbConnector::get_instance()->get_db_link();
-		$q = $db->prepare("SELECT 1 FROM mjb_management_jobs WHERE mjb_mgn_managed_node_id = ? AND mjb_job_type = 'data_root_provider_layer'
-			AND mjb_commands->'params'->>'layer' = ? AND mjb_create_time > now() - (? * interval '1 second') LIMIT 1");
-		$q->execute(array($node->key, $known, self::PROVIDER_LAYER_RESEND_SECONDS));
-		if ($q->fetchColumn()) {
-			return false;
+		$report = json_decode((string)$node->get('mgn_last_host_report'), true);
+		$pool = is_array($report) ? ($report['disk_pool'] ?? null) : null;
+		$device = is_array($pool) ? (string)($pool['device'] ?? '') : '';
+		if ($device !== '') {
+			$volume = self::volume_layer($provision, $device);
+			if ($volume !== '') {
+				return $volume;
+			}
+		}
+		$v = (string)$provision->get('cvp_provider_disk_encryption');
+		return in_array($v, array('enabled', 'disabled'), true) ? $v : 'unknown';
+	}
+
+	/** The volume's layer, '' where the device is a disk of the server itself, 'unknown' where it cannot be read. */
+	private static function volume_layer(CustomerCloudProvision $provision, string $device): string {
+		$oca_id = (int)$provision->get('cvp_oca_operator_cloud_account_id');
+		$account = $oca_id ? new OperatorCloudAccount($oca_id, TRUE) : null;
+		if (!$account || !$account->key || !$account->usable()) {
+			return 'unknown';
 		}
 		try {
-			ManagementJob::createFromBuild($node->key, 'data_root_provider_layer',
-				JobCommandBuilder::build_data_root_provider_layer($node, $known), null, null);
-			return true;
+			$driver = $account->driver();
+			if (!($driver instanceof CloudVolumeFacts)) {
+				return 'unknown';
+			}
+			return $driver->volumeEncryption((string)$provision->get('cvp_instance_id'), $device);
 		} catch (Exception $e) {
-			return false;
+			return 'unknown';
 		}
+	}
+
+	/**
+	 * May this machine have the provider's layer under ours? Only a management
+	 * node: it never copies itself onto a new server, so two layers stay two
+	 * until it is replaced, and nobody is asked to do anything about it.
+	 */
+	public static function may_keep_provider_layer(ManagedNode $node): bool {
+		return $node->is_self() || $node->is_management_node();
 	}
 }

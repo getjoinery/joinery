@@ -260,22 +260,12 @@ chk "and when it mounts: exit 0, said, and the once-said note cleared" \
     "$rc|$(grep -c 'mounted it again' <<< "$out")|$( [ -e "$T/root/run/joinery/data-root.not-mounted" ] && echo flag || echo none)" "0|1|none"
 chk "and what stopped with it (every consumer requires the target) is started again (B51)" \
     "$(grep -c '^systemctl start --no-block default.target$' "$LOG")" "1"
-# A start cut off after cryptsetup opened the volume leaves its mapping over the
-# plain image, holding the loop device the mount needs (B49).
-cp "$T/bin/cryptsetup" "$T/cryptsetup.b49"
-stub cryptsetup 'echo "cryptsetup $*" >> "$GATE_LOG"; [ "$1" = close ] && rm -f "$GATE_T/root/dev/mapper/joinery-data"; exit 0'
-unmount; mkdir -p "$T/root/dev/mapper"; : > "$T/root/dev/mapper/joinery-data"; : > "$LOG"
-run tick >/dev/null 2>&1
-chk "plain, not mounted, the volume's mapping left open: closed, then the data root started (B49)" \
-    "$(grep -n -e '^cryptsetup close joinery-data$' -e '^systemctl start joinery-data.target$' "$LOG" | cut -d: -f2 | cut -d' ' -f1-2 | paste -sd,)|$( [ -e "$T/root/dev/mapper/joinery-data" ] && echo open || echo closed)" \
-    "cryptsetup close,systemctl start|closed"
-cp "$T/cryptsetup.b49" "$T/bin/cryptsetup"
 # The root copy a run's unit starts follows the tree once no run needs it (B46).
 mkdir -p "$T/root/usr/local/sbin"; echo '# an older release' > "$T/root/usr/local/sbin/joinery-data-root"
 run tick >/dev/null 2>&1
 chk "the root copy of this tool an older run installed: brought up to this one at the tick (B46)" \
     "$(cmp -s "$T/root/usr/local/sbin/joinery-data-root" "$SCRIPT" && echo same || echo old)" "same"
-echo '# an older release' > "$T/root/usr/local/sbin/joinery-data-root"; echo 'reencrypt=encrypt' >> "$T/root/etc/joinery/data_root"
+echo '# an older release' > "$T/root/usr/local/sbin/joinery-data-root"; echo 'reencrypt=reencrypt' >> "$T/root/etc/joinery/data_root"
 run tick >/dev/null 2>&1
 chk "but never while a run is recorded: the run resumes on the copy it started with" \
     "$(cmp -s "$T/root/usr/local/sbin/joinery-data-root" "$SCRIPT" && echo same || echo old)" "old"
@@ -336,7 +326,7 @@ chk "a filesystem something will not let go of: exit 1, said, started again, no 
     "$rc|$(grep -c 'still mounted at /srv/joinery /var/spool/postfix/dev/log' <<< "$out")|$(grep -c -e '^systemctl start joinery-data.target$' -e '^systemctl start --no-block apache2.service docker.socket postfix.service postgresql@16-main.service$' "$LOG")|$( [ -e "$SF" ] && echo kept || echo gone)" \
     "1|1|2|gone"
 rm -rf "$T/root/proc" "$T/bin/fuser"
-echo 'reencrypt=encrypt' >> "$T/root/etc/joinery/data_root"; touch "$T/mounted"; : > "$LOG"
+echo 'reencrypt=reencrypt' >> "$T/root/etc/joinery/data_root"; touch "$T/mounted"; : > "$LOG"
 out="$(run stop 2>&1)"; rc=$?
 chk "stop while a run is recorded: refused, nothing stopped" "$rc|$(grep -c 'is running' <<< "$out")|$(grep -c '^systemctl stop' "$LOG")" "1|1|0"
 sed -i '/^reencrypt=/d' "$T/root/etc/joinery/data_root"
@@ -351,13 +341,9 @@ chk "and what the stop stopped is started again" "$(grep -c '^systemctl start --
 cp "$T/systemctl.b17" "$T/bin/systemctl"; : > "$LOG"
 unmount; : > "$LOG"
 ( exec 8>>"$T/root/run/joinery/data-root.lock"; flock 8; run tick >/dev/null 2>&1 )
-chk "while a run holds the data root's lock (an encrypt's start): left stopped" "$(grep -c '^systemctl start joinery-data.target$' "$LOG")" "0"
+chk "while a run holds the data root's lock: left stopped" "$(grep -c '^systemctl start joinery-data.target$' "$LOG")" "0"
 cp "$T/systemctl.b42" "$T/bin/systemctl"
 touch "$T/mounted"
-mkdir -p "$T/root/run/joinery/data-root-key.Ab12Cd" "$T/root/etc/joinery/data-root"; : > "$T/root/srv/joinery.img.recovery"; : > "$T/root/etc/joinery/data-root/driving-slot.recovery"
-out="$(run tick 2>&1)"; out2="$(run tick 2>&1)"
-chk "plain and mounted: the keys and sealed copies a cut-off start left go, said once (B42)" \
-    "$(ls -d "$T"/root/run/joinery/data-root-key.* "$T/root/srv/joinery.img.recovery" "$T/root/etc/joinery/data-root/driving-slot.recovery" 2>/dev/null | wc -l)|$(grep -c 'start left behind' <<< "$out")|$(grep -c 'start left behind' <<< "$out2")" "0|1|0"
 
 echo "=== tick: the units ==="
 : > "$LOG"
@@ -494,7 +480,7 @@ for how in tick grow "grow 40G" "grow 37G"; do
 done
 : > "$LOG"; out="$(run grow 35G 2>&1)"; rc=$?
 chk "grow to the size the filesystem has: refused" "$rc|$(grep -c 'is 35.0 GiB already' <<< "$out")|$(grep -c '^fallocate' "$LOG")" "1|1|0"
-# An encrypted volume's file is larger than its filesystem by its 32 MiB header, always: no growth was cut short.
+# An encrypted volume's file is larger than its filesystem by its header, always: no growth was cut short.
 truncate -s $(( 35 * G + 32 * 1024 * 1024 )) "$T/root/srv/joinery.img"
 : > "$LOG"; out="$(run tick 2>&1)"
 chk "a file larger by a header, with room left: nothing to do" "$(grep -c -e '^fallocate' -e '^xfs_growfs' "$LOG")|$out" "0|"
@@ -913,8 +899,8 @@ echo "=== a device ==="
 rm -rf "$T/root/etc/joinery" "$T/root/etc/fstab" "$T/root/srv/joinery.img" "$T/root/srv/joinery" "$SD" "$T/root/run"
 unmount; : > "$LOG"; echo $((50 * G)) > "$T/devsize"
 out="$(run create /dev/sdb 2>&1)"; rc=$?
-chk "create on a device: exit 0, formatted 32 MiB short of its end (an in-place encrypt's header), recorded with its UUID" \
-    "$rc|$(grep -c "^mkfs.xfs -q -n ftype=1 -s size=4096 -d size=$(( 50 * G - 32 * 1024 * 1024 )) /dev/sdb$" "$LOG")|$(grep -c '^backing=device$' "$T/root/etc/joinery/data_root")|$(grep -c '^uuid=0b9c5a6e-1111-4222-8333-944455556666$' "$T/root/etc/joinery/data_root")" "0|1|1|1"
+chk "create on a device: exit 0, the filesystem takes the whole device, recorded with its UUID" \
+    "$rc|$(grep -c "^mkfs.xfs -q -n ftype=1 -s size=4096 /dev/sdb$" "$LOG")|$(grep -c '^backing=device$' "$T/root/etc/joinery/data_root")|$(grep -c '^uuid=0b9c5a6e-1111-4222-8333-944455556666$' "$T/root/etc/joinery/data_root")" "0|1|1|1"
 chk "fstab mounts it by UUID, prjquota, nofail; no loop, no direct I/O unit" \
     "$(grep -c '^UUID=0b9c5a6e-1111-4222-8333-944455556666 /srv/joinery xfs prjquota,nofail 0 0$' "$T/root/etc/fstab")|$(grep -c '^fallocate' "$LOG")|$( [ -e "$SD/joinery-data-dio.service" ] && echo dio || echo none)" "1|0|none"
 figs data 50*G 45*G 5*G
@@ -927,7 +913,7 @@ chk "and reads the device by its UUID, which a reboot cannot rename (reviewer2 F
     "$(grep -c '^blockdev --getsize64 /dev/disk/by-uuid/0b9c5a6e-1111-4222-8333-944455556666$' "$LOG")" "1"
 echo $((80 * G)) > "$T/devsize"
 out="$(run tick 2>&1)"
-chk "once the provider has grown it, the filesystem follows, to 32 MiB short of its end" "$(grep -c "^xfs_growfs -D $(( (80 * G - 32 * 1024 * 1024) / 4096 )) $T/root/srv/joinery$" "$LOG")" "1"
+chk "once the provider has grown it, the filesystem follows, to its end" "$(grep -c "^xfs_growfs $T/root/srv/joinery$" "$LOG")" "1"
 out="$(run grow 90G 2>&1)"; rc=$?
 chk "grow SIZE on a device is refused: the provider grows it" "$rc|$(grep -c 'when its provider grows the device' <<< "$out")" "1|1"
 

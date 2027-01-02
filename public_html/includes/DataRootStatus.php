@@ -10,23 +10,20 @@
  * files it comes from are root's. A site in a container sees no such file, and
  * says nothing; its host's page says it.
  *
- * ENCRYPTING FROM HERE. A server that is not hosted by an operator is
- * encrypted from its own Backups page, its break-glass copy sealed to this
- * site's own proven recovery key (D2). The page cannot do it: the web user
- * runs nothing as root. It asks, through RootRequest ('data_root_encrypt',
- * 'data_root_reseal'), and the root side checks everything again itself.
+ * ENCRYPTED WITH THE INSTALL OR NEVER. Nothing here, and nothing this site can
+ * ask of root, encrypts a data root that is not: an owner who wants one makes a
+ * new server with it and moves the site there. What an encrypted one can be
+ * asked from the Backups page (seal the break-glass copy to this site's own
+ * proven recovery key, a new volume key, the chip kept out) goes through
+ * RootRequest, and the root side checks everything again itself.
  *
  * TPM2 (B43). A chip's slot opens the data root for whoever boots the server
  * as it is: it keeps a disk taken out of the server locked, not the server
  * taken whole. Where the server has a chip, the page offers the stricter way
- * only (encrypt without it, or stop it opening an encrypted one); letting the
- * chip back in is root's own command on the server.
+ * only (stop it opening the data root); letting the chip back in is root's own
+ * command on the server.
  *
- * ONE LAYER (specs/site_copy_final_test.md E2). A server whose provider
- * encrypts its disk is not encrypted here as well: its management node
- * records that provider's layer on the server (provider_layer in the status
- * file), and encrypt_offer says to copy the site onto a new server instead.
- *
+ * @version 1.5 - encrypt_offer() and verified_backup_recent() are gone: no site asks for its data root to be encrypted
  * @version 1.4 - the verified backup an encryption needs is a whole-site one: a database-only backup holds no files
  * @version 1.3 - sealed_to() takes the key's whole fingerprint; useStatusFileForTest()
  * @version 1.2 - encrypt_offer refuses while the provider's own disk encryption is on (provider_layer, B114)
@@ -41,9 +38,6 @@ class DataRootStatus {
 
 
 	const STATUS_FILE = '/run/joinery/data-root.status';
-
-	/** The verified backup an encryption needs first, at most this old. */
-	const BACKUP_MAX_AGE_SECONDS = 86400;
 
 	/** @var string|null a test's status file, in place of the server's */
 	private static $status_file_for_test = null;
@@ -139,44 +133,5 @@ class DataRootStatus {
 	/** What opened it at the last boot, in words, or ''. */
 	public static function opened_by(?array $st): string {
 		return self::encrypted($st) ? trim((string)($st['opened_by'] ?? '')) : '';
-	}
-
-	/**
-	 * Whether this site may encrypt its own data root, and what is missing:
-	 * ['offered' => bool, 'ready' => bool, 'reasons' => [...]]. Offered only
-	 * where data_root_encryption_offered is on and this site sees a data root
-	 * that is not encrypted.
-	 */
-	public static function encrypt_offer(?array $st): array {
-		$offered = is_array($st) && !self::encrypted($st)
-			&& (string)Globalvars::get_instance()->get_setting('data_root_encryption_offered') === '1';
-		$reasons = array();
-		if ($offered) {
-			if (!BackupRecoveryKey::is_ready()) {
-				$reasons[] = 'Set up this site\'s recovery key and prove you hold it first: the break-glass copy is sealed to it.';
-			}
-			if (!self::verified_backup_recent()) {
-				$reasons[] = 'Verify a whole-site backup first: one that passed within the last day. A database-only one does not count.';
-			}
-			// One layer is the rule (specs/site_copy_final_test.md E2, B114): its
-			// management node records the provider's own encryption here, and
-			// root refuses to add ours under it (joinery_data_root.sh 1.32).
-			if (($st['provider_layer'] ?? '') === 'enabled') {
-				$reasons[] = 'This server\'s provider already encrypts its disk, and one layer of encryption is the rule, so it is '
-					. 'not encrypted again where it stands. Copy the site onto a new server instead, made with our encryption '
-					. 'and the provider\'s off: its management node makes the copy.';
-			}
-		}
-		return array('offered' => $offered, 'ready' => $offered && !$reasons, 'reasons' => $reasons);
-	}
-
-	/** A whole-site backup of this site's own verified as passing within the last day, and none failed since. */
-	public static function verified_backup_recent(): bool {
-		$row = BackupVerifyLauncher::last_passed_whole_site();
-		if (!$row) {
-			return false;
-		}
-		$at = strtotime((string)$row->get('bkh_verify_time') . ' UTC');
-		return $at !== false && (time() - $at) < self::BACKUP_MAX_AGE_SECONDS;
 	}
 }

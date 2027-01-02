@@ -5,6 +5,8 @@
  * Called when a job transitions to 'completed'. Extracts meaningful data
  * from raw command output and updates related records.
  *
+ * @version 1.218 - no data_root_encrypt or data_root_provider_layer job, and a host report's data_root_provider_layer is
+ *                  dropped as any key it does not know
  * @version 1.217 - build_own_agent is listed: its answer is the job's own output and status
  * @version 1.216 - an arrival count from a site that names no rule for unmatched mail reads without a warning
  * @version 1.215 - a result that could not be stored says so on its job's page (NOT_RECORDED), until a later look stores it
@@ -4374,16 +4376,14 @@ HTML;
 	/**
 	 * The data root words whose job's own output is the whole record: what
 	 * they changed shows in the machine's next host report, asked for as they
-	 * end (B62). An encryption, its undo and a re-key end their job once they
+	 * end (B62). A decryption and a re-key end their job once they
 	 * are under way; the report then says how far, and the uptime pass keeps
 	 * asking while it does (RunNodeUptimeChecks::data_root_run_under_way).
 	 */
-	private static function process_data_root_encrypt($job) { self::report_after_machine_change($job); }
 	private static function process_data_root_decrypt($job) { self::report_after_machine_change($job); }
 	private static function process_data_root_rekey($job) { self::report_after_machine_change($job); }
 	private static function process_data_root_migrate($job) { self::report_after_machine_change($job); }
 	private static function process_data_root_recipient($job) { self::report_after_machine_change($job); }
-	private static function process_data_root_provider_layer($job) { self::report_after_machine_change($job); }
 
 	/**
 	 * A job that changed what the host report says about a machine ended: a
@@ -6754,9 +6754,6 @@ HTML;
 				} elseif (($report['data_root_encryption'] ?? null) === 'none') {
 					DataRootEscrowSync::from_plain_report($node, $report['disk_pool'] ?? null);
 				}
-				// The provider's own layer, as the machine last recorded it: told
-				// again when this side knows otherwise (E2, B114).
-				DataRootLayers::push_provider_layer($node, $report);
 				// A reboot this plane asked for, seen to have happened: the boot
 				// id is not the one the reboot_machine job recorded.
 				self::reboot_seen($node, $report, $read_at);
@@ -6907,10 +6904,6 @@ HTML;
 			// never shows it filling.
 			'disk_pool'                    => array_key_exists('disk_pool', $in) ? self::host_report_disk_pool($in['disk_pool']) : null,
 			'data_root_encryption'         => array_key_exists('data_root_encryption', $in) ? self::host_report_data_root_encryption($in['data_root_encryption']) : null,
-			// The provider's own disk encryption as the machine's management node
-			// last recorded it there (host_report 1.41); null from an older node.
-			'data_root_provider_layer'     => array_key_exists('data_root_provider_layer', $in)
-				? (in_array($in['data_root_provider_layer'], array('enabled', 'disabled'), true) ? $in['data_root_provider_layer'] : 'unknown') : null,
 			// The data root script's version beside the release's, and each service it orders
 			// after the data root (host_report 1.23); null from an older node.
 			'data_root_script'             => array_key_exists('data_root_script', $in) ? self::host_report_data_root_script($in['data_root_script']) : null,

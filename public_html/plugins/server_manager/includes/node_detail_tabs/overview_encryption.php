@@ -17,6 +17,8 @@
  *
  * Included by overview.php with $page, $node and $base_url in scope.
  *
+ * @version 1.16 - no Encrypt here: a data root is encrypted when its server is installed or never, so the card shows
+ *                only for one that is, or whose key is held here; the decryption says it cannot be taken back
  * @version 1.15 - its buttons sit side by side
  * @version 1.14 - the unlock's ceremony is a JSON block (no inline script)
  * @version 1.13 - a stored report missing newer fields reads with their defaults
@@ -48,37 +50,6 @@ $dre_report = json_decode((string)$node->get('mgn_last_host_report'), true);
 $dre_raw = is_array($dre_report) ? ($dre_report['data_root_encryption'] ?? null) : null;
 $dre_enc = $dre_raw === null ? null : JobResultProcessor::host_report_data_root_encryption($dre_raw);
 $dre_row = DataRootEscrow::for_node((int)$node->key);
-// A plain data root, where this management node offers to encrypt it (D5, D-O).
-$dre_pool = is_array($dre_report) ? ($dre_report['disk_pool'] ?? null) : null;
-$dre_offer = $dre_enc === 'none' && is_array($dre_pool) && (string)$node->get('mgn_container_name') === ''
-	&& DataRootEncryptionOffer::offered();
-if ($dre_offer && !$dre_row) {
-	echo '<div id="node-data-root-encryption"></div>';
-	$page->begin_box(['title' => 'Encrypted data root']);
-	echo '<p class="mb-2">Not encrypted. Its data root can be encrypted where it stands: its services stop for seconds, then it encrypts in the background, at idle disk priority, for hours, and they stop again for seconds when it finishes.</p>';
-	echo '<ul class="small mb-2">';
-	foreach (DataRootEncryptionOffer::preconditions($node) as $p) {
-		echo '<li>' . ($p['ok'] ? '<span class="text-success">&#10003;</span> ' : '<span class="text-danger">&#10007;</span> ')
-			. htmlspecialchars($p['label']) . ($p['note'] !== '' ? ' <span class="text-muted">(' . htmlspecialchars($p['note']) . ')</span>' : '') . '</li>';
-	}
-	$layer = DataRootEncryptionOffer::provider_layer($node);
-	echo '<li>The provider\'s disk encryption: ' . ($layer === 'disabled' ? 'off, so this is the one layer'
-		: ($layer === 'enabled' ? '<strong>on</strong>' : '<strong>not known</strong>')
-		. ': one layer is the rule. ' . (DataRootEncryptionOffer::may_keep_provider_layer($node)
-			? 'A management node never copies itself, so it may keep both until it is replaced.'
-			: DataRootEncryptionOffer::provider_layer_fix($node, 'its <a href="' . $base_url . '&tab=copy">Copy tab</a>'))) . '</li>';
-	echo '</ul>';
-	$ready = DataRootEncryptionOffer::ready($node);
-	echo '<form id="data_root_encrypt_form" method="post" action="' . $base_url . '">'
-		. '<input type="hidden" name="action" value="data_root_encrypt">' . SmAdminCsrf::field();
-	if ($layer !== 'disabled' && DataRootEncryptionOffer::may_keep_provider_layer($node)) {
-		echo '<div class="form-check mb-2"><input class="form-check-input" type="checkbox" name="keep_provider_layer" value="1" id="keep_provider_layer">'
-			. '<label class="form-check-label small" for="keep_provider_layer">Keep the provider\'s layer as well (two layers; this node page will say so)</label></div>';
-	}
-	echo '<button type="button" class="btn btn-sm btn-primary"' . ($ready ? '' : ' disabled')
-		. ' data-jy-confirm="Encrypt this data root where it stands? Its sites and services stop for a few seconds, then it encrypts in the background for hours, and they stop again for a few seconds when it finishes, as its logs move onto it. A reboot part-way opens it with the recovery key." data-jy-submit="data_root_encrypt_form">Encrypt the data root</button></form>';
-	$page->end_box();
-}
 if (is_array($dre_enc) || $dre_row) {
 	$dre_h = function ($v) { return htmlspecialchars((string)$v); };
 	// A stored time, in the viewer's own zone.
@@ -106,13 +77,13 @@ if (is_array($dre_enc) || $dre_row) {
 			: '<strong class="text-danger">locked</strong>: waiting for its key; its sites and services start once it opens');
 		$row_out('Volume', $dre_enc['backing'] === 'luks-device' ? 'LUKS2 on a device' : 'LUKS2 in an image file on the root disk');
 		if (($dre_enc['reencrypt'] ?? '') !== '') {
-			$row_out(($dre_enc['reencrypt'] === 'encrypt' ? 'Encrypting' : ($dre_enc['reencrypt'] === 'reencrypt' ? 'Re-encrypting under a new key' : 'Decrypting')),
+			$row_out(array('reencrypt' => 'Re-encrypting under a new key', 'decrypt' => 'Decrypting')[$dre_enc['reencrypt']] ?? 'Changing',
 				'<span class="text-warning">' . ($dre_enc['reencrypt_percent'] !== '' ? $dre_h($dre_enc['reencrypt_percent']) . '% done' : 'running')
 				. ', in the background at idle disk priority; a reboot part-way opens with the recovery key, then it resumes</span>');
 		}
-		$layer_now = DataRootEncryptionOffer::provider_layer($node);
+		$layer_now = DataRootLayers::provider_layer($node);
 		$row_out('Layers', $layer_now === 'enabled'
-			? '<strong>two</strong>: the provider\'s disk encryption and ours. This machine predates the one-layer rule; it ends when the machine is replaced.'
+			? '<strong>two</strong>: the provider\'s disk encryption and ours. One is the rule; it ends when the machine is replaced.'
 			: ($layer_now === 'disabled' ? 'one: ours (the provider\'s disk encryption is off)' : 'ours; the provider\'s disk encryption is not known'));
 		// What is not on the encrypted volume, each with its reason (D10).
 		$row_out('Stays on the root disk', '<span class="small">TLS private keys (the unlock page needs them); the SSH host keys '
@@ -258,7 +229,6 @@ if (is_array($dre_enc) || $dre_row) {
 		echo '</div>';
 	}
 
-	// Undo (D5 step 7): back to plain, online, from wherever it stands.
 	// A recovery key that may have been seen (D8): the volume key changes too.
 	if (is_array($dre_enc) && $dre_open && ($dre_enc['reencrypt'] ?? '') === ''
 			&& JobCommandBuilder::has_primitive($node, 'data_root_rekey')) {
@@ -266,11 +236,12 @@ if (is_array($dre_enc) || $dre_row) {
 			. '<input type="hidden" name="action" value="data_root_rekey">' . SmAdminCsrf::field()
 			. '<button type="button" class="btn btn-sm btn-outline-secondary" data-jy-confirm="Re-encrypt this data root under a new volume key? Do this when someone else could have seen the recovery key it was sealed to: from then on that key opens no copy of its disk. It runs in the background for hours; its escrow slot is made again with a new secret. One machine at a time." data-jy-submit="data_root_rekey_form">Re-encrypt under a new key&hellip;</button></form>';
 	}
-	if (is_array($dre_enc) && $dre_open && !in_array(($dre_enc['reencrypt'] ?? ''), array('decrypt', 'reencrypt'), true)
+	// Back to plain (D5 step 7), online. There is no way back on this server.
+	if (is_array($dre_enc) && $dre_open && ($dre_enc['reencrypt'] ?? '') === ''
 			&& JobCommandBuilder::has_primitive($node, 'data_root_decrypt')) {
 		echo '<form id="data_root_decrypt_form" method="post" action="' . $base_url . '" class="mt-3 svm-inline-block me-2">'
 			. '<input type="hidden" name="action" value="data_root_decrypt">' . SmAdminCsrf::field()
-			. '<button type="button" class="btn btn-sm btn-outline-secondary" data-jy-confirm="Decrypt this data root, back to plain, online? It runs in the background for hours; its data is readable in a copy of its disk from then on." data-jy-submit="data_root_decrypt_form">Decrypt (undo)</button></form>';
+			. '<button type="button" class="btn btn-sm btn-outline-secondary" data-jy-confirm="Decrypt this data root, back to plain, online? It runs in the background for hours; its data is readable in a copy of its disk from then on. This cannot be taken back: a server is encrypted when it is installed or never, so encryption again would mean copying the site onto a new server." data-jy-submit="data_root_decrypt_form">Decrypt&hellip;</button></form>';
 	}
 
 	if ($dre_row && $held_here) {

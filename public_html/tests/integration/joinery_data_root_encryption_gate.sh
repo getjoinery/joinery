@@ -17,8 +17,9 @@
 #
 #   php tests/run.php --only=tests/integration/joinery_data_root_encryption_gate.sh
 #
-#   - provider-layer (E2, B114): recorded, shown, in the site's status file; encrypt
-#     refused while it says enabled, unless --keep-provider-layer.
+#   - encrypted with the install or never: encrypt is refused, and so is create
+#     --encrypted on a data root that stands without it or on a host that holds
+#     a site or a database; nothing is stopped or written.
 #   - encrypted (hosted_data_promise_disk_encryption WP1): create --encrypted
 #     refuses without a recovery recipient, seals the key before the volume is
 #     written, formats LUKS2 in the standard configuration, enrols a TPM2 chip,
@@ -400,145 +401,88 @@ ST="$R/run/joinery/data-root.status"
 chk "the status the site reads: encrypted, open, whose key and who set it, the copy" \
     "$(grep -c -e '^backing=luks-file$' -e '^encrypted=1$' -e '^open=1$' -e "^recipient_fingerprint=$(printf '%s' "$NEWPUB" | base64 -d | sha256sum | awk '{ print $1 }')$" -e '^recipient_set_by=operator$' "$ST")|$(stat -c %a "$ST")" "5|644"
 
-echo "--- encrypt an existing data root where it stands (D5) ---"
+echo "--- a data root that stands without encryption is never encrypted ---"
+cp -a "$R" "$T/root.held"
 rm -rf "${R:?}/etc/joinery/data_root" "${R:?}/srv/joinery.img.recovery" "${R:?}/srv/joinery" "${SD:?}" "${R:?}/run" "${R:?}/dev/mapper"
-rm -f "$R/etc/joinery/data-root/driving-slot.recovery" "$R/etc/joinery/data_binds"
 mkdir -p "$R/srv/joinery"; truncate -s $(( 8 * G )) "$R/srv/joinery.img"
 printf 'backing=file\nsource=/srv/joinery.img\n' > "$C"
 printf '%s\n/srv/joinery.img /srv/joinery xfs loop,prjquota,nofail 0 0\n' '# joinery-data-root (joinery_data_root.sh)' > "$R/etc/fstab"
 touch "$T/mounted"; figs data 8*G 1*G 7*G
-stub xfs_info 'echo "meta-data=/dev/loop7 isize=512 agcount=4 agsize=524288 blks"; echo "         =                       sectsz=512   attr=2, projid32bit=1"; echo "data     =                       bsize=4096   blocks=2097152, imaxpct=25"'
-# A bind something holds open (T-F2: a message being queued) keeps the filesystem
-# mounted after the data root's own mount stops.
-mkdir -p "$R/proc/self"
-printf '%s\n' '36 25 7:7 / /srv/joinery rw,relatime - xfs /dev/loop7 rw' '41 25 7:7 /mail/postfix /var/spool/postfix rw,relatime - xfs /dev/loop7 rw' > "$R/proc/self/mountinfo"
-: > "$LOG"
-out="$(run encrypt 2>&1)"; rc=$?
-chk "encrypt with the filesystem still mounted at a busy bind: refused, nothing written, the data root started again" \
-    "$rc|$(grep -c 'still mounted at /srv/joinery /var/spool/postfix' <<< "$out")|$(grep -c -e '^cryptsetup reencrypt' -e '^fallocate' "$LOG")|$(grep -c '^systemctl start joinery-data.target$' "$LOG")|$( [ -e "$R/etc/joinery/data-root/driving-slot.recovery" ] && echo sealed || echo none)" \
-    "1|1|0|1|none"
-# The same bind held by a service (rsyslog's socket in Postfix's chroot): stopped for
-# the start, the bind unmounted, and the run goes on.
-printf '%s\n' '36 25 7:7 / /srv/joinery rw,relatime - xfs /dev/loop7 rw' '41 25 7:7 /mail/postfix /var/spool/postfix rw,relatime - xfs /dev/loop7 rw' > "$R/proc/self/mountinfo"
-mkdir -p "$R/proc/4242" "$R/proc/4343"; echo '0::/system.slice/rsyslog.service' > "$R/proc/4242/cgroup"
-# The run's own service keeps one too: a site's Backups page asks through the
-# host converger (B42). Stopping it would stop this run part-way.
-echo '0::/system.slice/joinery-host-converger.service' > "$R/proc/4343/cgroup"; cp "$R/proc/4343/cgroup" "$R/proc/self/cgroup"
-stub fuser 'case "$*" in *var/spool/postfix*) echo 4242 4343 ;; esac'
-cp "$T/bin/systemctl" "$T/systemctl.d5"
-stub systemctl 'case "$*" in "stop srv-joinery.mount") sed -i "\# /srv/joinery #d" "$GATE_T/root/proc/self/mountinfo" ;; "stop var-spool-postfix.mount") sed -i "\# /var/spool/postfix #d" "$GATE_T/root/proc/self/mountinfo" ;; esac
-exec "$GATE_T/systemctl.d5" "$@"'
-held_binds() { printf '%s\n' '36 25 7:7 / /srv/joinery rw,relatime - xfs /dev/loop7 rw' '41 25 7:7 /mail/postfix /var/spool/postfix rw,relatime - xfs /dev/loop7 rw' > "$R/proc/self/mountinfo"; }
-# A start that ends after the services stopped, however it ends, starts them again
-# on the data root as it was, and leaves no keys or sealed copies behind (B42).
-start_undone() {  # what the transcript says
-    printf '%s' "$(grep -c '^systemctl start joinery-data.target$' "$LOG")|$(grep -c '^systemctl start .*rsyslog.service' "$LOG")|$(grep -c 'as it was, unencrypted, and its services started again' <<< "$1")|$( [ -e "$R/srv/joinery.img.recovery" ] || [ -e "$R/etc/joinery/data-root/driving-slot.recovery" ] && echo sealed || echo none)|$(ls -d "$R"/run/joinery/data-root-key.* 2>/dev/null | wc -l)|$(grep -c '^backing=file$' "$C")"
-}
-cp "$T/bin/fallocate" "$T/fallocate.ok"
-stub fallocate 'echo "fallocate $*" >> "$GATE_LOG"; exit 1'
-held_binds; touch "$T/mounted"; : > "$LOG"
-out="$(run encrypt 2>&1)"; rc=$?
-chk "a step that fails after the stop: exit 1, the data root and its services started again, nothing kept" \
-    "$rc|$(start_undone "$out")" "1|1|1|1|none|0|1"
-stub fallocate 'kill -TERM $PPID; exit 1'
-held_binds; touch "$T/mounted"; : > "$LOG"
-out="$(run encrypt 2>&1)"; rc=$?
-chk "a TERM part-way (whatever ran it was stopped): the same, exit 143" "$rc|$(start_undone "$out")" "143|1|1|1|none|0|1"
-cp "$T/fallocate.ok" "$T/bin/fallocate"
+NEVER='encrypted when it is made, with the install, and never later'
+# What a refused order must not have done: a stop, a key, a write to the volume or its record.
+touched() { grep -c -e '^systemctl stop' -e '^cryptsetup' -e '^fallocate' -e '^mkfs' -e '^agent data-root seal' "$LOG"; }
+for how in "encrypt" "encrypt --keep-provider-layer" "encrypt --no-tpm2" "create --encrypted" "create --encrypted 16G"; do
+    : > "$LOG"; out="$(run $how 2>&1)"; rc=$?
+    chk "$how on a plain data root: refused, says why, nothing touched" \
+        "$rc|$(grep -c "$NEVER" <<< "$out")|$(touched)|$(grep -c '^backing=file$' "$C")|$( [ -e "$T/mounted" ] && echo mounted)" "1|1|0|1|mounted"
+done
+: > "$LOG"; out="$(run create 2>&1)"; rc=$?
+chk "create without --encrypted on it: as ever, there already" "$rc|$(grep -c 'already mounted' <<< "$out")" "0|1"
+# No data root, and a host in use: made now, a move onto it would be the same order by another name.
+rm -rf "${R:?}/etc/joinery/data_root" "${R:?}/srv/joinery.img" "${R:?}/srv/joinery" "${R:?}/etc/fstab"; unmount
+mkdir -p "$R/var/lib/postgresql/18"
+: > "$LOG"; out="$(run create --encrypted 16G 2>&1)"; rc=$?
+chk "create --encrypted on a host with a database: refused, nothing made" \
+    "$rc|$(grep -c "$NEVER" <<< "$out")|$(touched)|$( [ -e "$R/srv/joinery.img" ] && echo img || echo none)" "1|1|0|none"
+rm -rf "${R:?}/var/lib/postgresql"
+mkdir -p "$R/var/www/html/there/config"; : > "$R/var/www/html/there/config/Globalvars_site.php"
+: > "$LOG"; out="$(run create --encrypted 16G 2>&1)"; rc=$?
+chk "create --encrypted on a host with a site: refused, nothing made" \
+    "$rc|$(grep -c "$NEVER" <<< "$out")|$(touched)|$( [ -e "$R/srv/joinery.img" ] && echo img || echo none)" "1|1|0|none"
+rm -rf "${R:?}"; mv "$T/root.held" "$R"; touch "$T/mounted"
+
+echo "--- a decryption: its start, and while it runs (D5) ---"
+RL="$R/run/joinery/host-installers.s1.lock"
+: > "$R/dev/mapper/joinery-data"; figs data 8*G 1*G 7*G
+chk "before it: encrypted, no run" "$(grep -c '^backing=luks-file$' "$C")|$(grep -c '^reencrypt=.' "$C")" "1|0"
+rm -f "$R/etc/joinery/data-root/driving-slot.recovery"
+touch "$T/seal_fails"; : > "$LOG"; out="$(run decrypt 2>&1)"; rc=$?
+chk "its driving key cannot be sealed: refused, no slot added, nothing recorded" \
+    "$rc|$(grep -c 'could not seal the driving key' <<< "$out")|$(grep -c -e '^agent data-root add-slot' -e '^cryptsetup reencrypt' "$LOG")|$(grep -c '^reencrypt=.' "$C")" "1|1|0|0"
+rm -f "$T/seal_fails"
 cp "$T/bin/cryptsetup" "$T/cryptsetup.ok"
 stub cryptsetup 'echo "cryptsetup $*" >> "$GATE_LOG"; [ "$1" = reencrypt ] && exit 1; exit 0'
-held_binds; touch "$T/mounted"; : > "$LOG"
-out="$(run encrypt 2>&1)"; rc=$?
-chk "cryptsetup's start fails: its loop device let go, a header it left undone, then the same" \
-    "$rc|$(awk '/^cryptsetup reencrypt/ { f = 1 } f && /^losetup -d \/dev\/loop7$/ { n++ } END { print n + 0 }' "$LOG")|$(grep -c '^cryptsetup luksDump' "$LOG")|$(start_undone "$out")" "1|1|1|1|1|1|none|0|1"
-# The TERM that lands while cryptsetup's start runs waits for it to end, and it
-# ends with the volume open: the mapping goes before its loop device can (B49).
-stub cryptsetup 'echo "cryptsetup $*" >> "$GATE_LOG"; case "$1" in reencrypt) mkdir -p "$GATE_T/root/dev/mapper"; : > "$GATE_T/root/dev/mapper/joinery-data"; kill -TERM $PPID ;; close) rm -f "$GATE_T/root/dev/mapper/joinery-data" ;; esac; exit 0'
-held_binds; touch "$T/mounted"; rm -f "$R/dev/mapper/joinery-data"; : > "$LOG"
-out="$(run encrypt 2>&1)"; rc=$?
-chk "a TERM while cryptsetup's start opens the volume: the mapping closed before its loop device is let go, then the same (B49)" \
-    "$rc|$(awk '/^cryptsetup reencrypt/ { f = 1 } f && /^cryptsetup close joinery-data$/ && !c { c = NR } f && /^losetup -d \/dev\/loop7$/ && !l { l = NR } END { print (c && l && c < l) ? "close,detach" : "close=" c " detach=" l }' "$LOG")|$( [ -e "$R/dev/mapper/joinery-data" ] && echo open || echo closed)|$(start_undone "$out")" \
-    "143|close,detach|closed|1|1|1|none|0|1"
+: > "$LOG"; out="$(run decrypt 2>&1)"; rc=$?
+chk "cryptsetup cannot start it: said, and no run recorded" \
+    "$rc|$(grep -c 'the data root is as it was' <<< "$out")|$(grep -c -e '^reencrypt=.' -e '^driving_slot=.' -e '^decrypt_header=.' "$C")|$(grep -c '^systemctl restart' "$LOG")" "1|1|0|0"
 cp "$T/cryptsetup.ok" "$T/bin/cryptsetup"
-truncate -s $(( 8 * G )) "$R/srv/joinery.img"
-# The provider's own disk encryption (specs/site_copy_final_test.md E2, B114):
-# its management node records it here, and encrypt refuses while it says
-# enabled, unless --keep-provider-layer (a management node). Every reason is
-# said at once, before anything stops, so a run refused for another reason
-# still shows whether this one holds.
-PL_REASON="the provider's own disk encryption is on under this machine"
-out="$(run provider-layer maybe 2>&1)"; rc=$?
-chk "provider-layer: a value that is not enabled or disabled is refused, nothing written" \
-    "$rc|$(grep -c 'provider-layer is enabled or disabled' <<< "$out")|$( [ -e "$R/etc/joinery/data-root/provider_layer" ] && echo written || echo none)" "1|1|none"
-chk "provider-layer: unknown until it is told" "$(run provider-layer)" "provider's disk encryption: unknown"
-out="$(run provider-layer enabled 2>&1)"; rc=$?
-chk "provider-layer enabled: recorded, shown, and in the status file the site reads" \
-    "$rc|$(grep -c '^layer=enabled$' "$R/etc/joinery/data-root/provider_layer")|$(run provider-layer)|$(grep -c '^provider_layer=enabled$' "$R/run/joinery/data-root.status")" \
-    "0|1|provider's disk encryption: enabled|1"
-held_binds; touch "$T/mounted"; : > "$LOG"
-out="$(run encrypt 2>&1)"; rc=$?
-chk "encrypt while it says enabled: refused, naming why, nothing stopped or written" \
-    "$rc|$(grep -c "$PL_REASON" <<< "$out")|$(grep -c -e '^systemctl stop' -e '^cryptsetup reencrypt' -e '^fallocate' -e '^agent data-root seal' "$LOG")" "1|1|0"
-mv "$R/etc/joinery/data-root/recovery_recipient" "$T/recipient.held"
-held_binds; touch "$T/mounted"; : > "$LOG"
-out="$(run encrypt --keep-provider-layer 2>&1)"; rc=$?
-chk "encrypt --keep-provider-layer while it says enabled: not this reason (refused here for its missing recipient)" \
-    "$rc|$(grep -c "$PL_REASON" <<< "$out")|$(grep -c 'no recovery recipient is set' <<< "$out")" "1|0|1"
-run provider-layer disabled >/dev/null 2>&1
-held_binds; touch "$T/mounted"; : > "$LOG"
-out="$(run encrypt 2>&1)"; rc=$?
-chk "provider-layer disabled: encrypt is not refused for it" \
-    "$rc|$(grep -c "$PL_REASON" <<< "$out")|$(grep -c '^layer=disabled$' "$R/etc/joinery/data-root/provider_layer")|$(grep -c '^provider_layer=disabled$' "$R/run/joinery/data-root.status")" "1|0|1|1"
-mv "$T/recipient.held" "$R/etc/joinery/data-root/recovery_recipient"
-held_binds; touch "$T/mounted"
-printf 'url=https://holder.example\nslot=0\n' > "$R/etc/joinery/data-root/holder"
-# What opened a volume earlier this boot (a decrypt before this fix left it).
-mkdir -p "$R/run/joinery"; echo 'the escrow holder, https://holder.example, at 2026-10-14 17:31:22 UTC' > "$R/run/joinery/data-root.opened-by"
-# A restore holds its site's converger off by this lock, and writes its database while it does.
-RL="$R/run/joinery/host-installers.s1.lock"
-: > "$LOG"
-( exec 8>>"$RL"; flock 8; JOINERY_LOCK_WAIT_SECONDS=0 run encrypt 8>&- > "$T/busy" 2>&1; echo $? > "$T/busy.rc" )
-chk "encrypt while a restore runs: refused, says what, nothing stopped or written" \
-    "$(cat "$T/busy.rc")|$(grep -c 'a restore or a host converger run is at work on this machine (host-installers.s1.lock)' "$T/busy")|$(grep -c -e '^systemctl stop' -e '^cryptsetup reencrypt' -e '^fallocate' -e '^agent data-root seal' "$LOG")" "1|1|0"
-: > "$LOG"
-# Asked for on a site's Backups page, it is started by that site's converger, which has the lock itself.
-out="$( { exec 9>>"$RL"; flock 9; JOINERY_LOCK_WAIT_SECONDS=0 run encrypt; } 2>&1)"; rc=$?
-chk "a service that keeps a file on a bind: stopped for the start, the bind unmounted, started again after" \
-    "$(grep -c 'rsyslog.service keep a file on it' <<< "$out")|$(grep -c '^systemctl stop rsyslog.service$' "$LOG")|$(grep -c '^systemctl stop var-spool-postfix.mount$' "$LOG")|$(grep -c '^systemctl start .*rsyslog.service' "$LOG")" "1|1|1|1"
-chk "but never the service this run is part of (B42)" "$(grep -c 'joinery-host-converger' "$LOG")|$(grep -c 'joinery-host-converger' <<< "$out")" "0|0"
-cp "$T/systemctl.d5" "$T/bin/systemctl"; rm -f "$T/bin/fuser"; rm -rf "$R/proc"
-chk "encrypt: exit 0, and says it encrypts in the background" "$rc|$(grep -c 'encrypting in the background' <<< "$out")" "0|1"
-chk "encrypt: says the services stop again when it finishes (B59)" "$(grep -c 'When it finishes, the services stop again' <<< "$out")" "1"
-chk "the volume it opened is recorded as opened by its encryption, not by what opened one earlier (B68)" \
-    "$(grep -c '^its encryption, at 20[0-9-]* [0-9:]* UTC$' "$R/run/joinery/data-root.opened-by")|$(grep -c escrow "$R/run/joinery/data-root.opened-by")" "1|0"
-chk "the escrow holder and slot an earlier encryption recorded: gone with the old header (B55)" \
-    "$( [ -e "$R/etc/joinery/data-root/holder" ] && echo kept || echo gone)" "gone"
-chk "the image grows by the 32 MiB the header takes, which XFS never sees" "$(grep -c "^fallocate -l $(( 8 * G + 32 * 1024 * 1024 )) $R/srv/joinery.img$" "$LOG")" "1"
-chk "both keys sealed before the volume is written: the volume key, then the driving slot's" \
-    "$(grep -n -e '^agent data-root seal' -e '^cryptsetup reencrypt' "$LOG" | cut -d: -f2 | cut -d' ' -f1-4 | paste -sd,)" \
-    "agent data-root seal --recipient,agent data-root seal --recipient,cryptsetup reencrypt --encrypt --init-only"
-chk "LUKS2 started in place: the filesystem's own 512-byte sectors, the standard slot, 32 MiB reduced, no keyring" \
-    "$(grep -c -- '^cryptsetup reencrypt --encrypt --init-only --batch-mode --disable-keyring --type luks2 --cipher aes-xts-plain64 --key-size 512 --sector-size 512 --pbkdf pbkdf2 --hash sha256 --pbkdf-force-iterations 1000000 --reduce-device-size 33554432 --volume-key-file .*/volume.key --key-slot 0 --key-file .*/slot.key /dev/loop7 joinery-data$' "$LOG")" "1"
-chk "recorded: luks-file, encrypting, its driving slot and that slot's sealed copy" \
-    "$(grep -c -e '^backing=luks-file$' -e '^reencrypt=encrypt$' -e '^driving_slot=0$' -e '^driving_sidecar=/etc/joinery/data-root/driving-slot.recovery$' "$C")" "4"
-chk "the fstab line is gone: the mount is a unit of its own now" "$(grep -c joinery.img "$R/etc/fstab")" "0"
+# An encryption an older script began, still recorded: neither finished as a
+# decryption nor decrypted over, both of which deleted the keys it needs.
+cp "$C" "$T/conf.held"; mkdir -p "$R/run/joinery/data-root-encrypt"; : > "$R/dev/mapper/joinery-data"
+printf 'reencrypt=encrypt\ndriving_slot=1\ndriving_sidecar=/etc/joinery/data-root/driving-slot.recovery\n' >> "$C"
+echo sealed > "$R/etc/joinery/data-root/driving-slot.recovery"; echo secret > "$R/run/joinery/data-root-encrypt/slot.key"
+echo sealed-vk > "$R/srv/joinery.img.recovery"
+leftover() { find "$R/etc/joinery" "$R/srv/joinery.img.recovery" "$R/run/joinery/data-root-encrypt" "$R/usr/local/sbin" -type f -exec cksum {} + 2>/dev/null | sort; }
+was="$(leftover)"
+for how in encrypt-resume decrypt "create --encrypted"; do
+    : > "$LOG"; out="$(run $how 2>&1)"; rc=$?
+    case "$how" in create*) want=0; why='already mounted' ;; decrypt) want=1; why="'encrypt' is recorded as running" ;; *) want=1; why="does not know how to finish" ;; esac
+    chk "$how with an older script's encryption recorded: every key and the record stay, and it is said" \
+        "$rc|$(grep -c "$why" <<< "$out")|$( [ "$(leftover)" = "$was" ] && echo same || echo changed)|$(grep -c -e '^cryptsetup' -e '^agent data-root' -e '^systemctl stop' "$LOG")" "$want|1|same|0"
+done
+cp "$T/conf.held" "$C"; rm -f "$R/etc/joinery/data-root/driving-slot.recovery" "$R/run/joinery/data-root-encrypt/slot.key"
+: > "$LOG"; out="$(run decrypt 2>&1)"; rc=$?
+chk "decrypt: exit 0, and says it runs in the background" "$rc|$(grep -c 'decrypting in the background' <<< "$out")" "0|1"
+chk "its driving key sealed before the slot is added, then the run started through it, the header apart, no keyring" \
+    "$(grep -e '^agent data-root seal' -e '^agent data-root add-slot' -e '^cryptsetup reencrypt' "$LOG" | cut -d' ' -f1-3 | paste -sd,)|$(grep -c -- "^cryptsetup reencrypt --decrypt --init-only --batch-mode --disable-keyring --header $R/etc/joinery/data-root/.* --key-slot 4 --key-file .*/slot.key /dev/loop7$" "$LOG")" \
+    "agent data-root seal,agent data-root add-slot,cryptsetup reencrypt --decrypt|1"
+chk "recorded: decrypting, its driving slot and that slot's sealed copy" \
+    "$(grep -c -e '^backing=luks-file$' -e '^reencrypt=decrypt$' -e '^driving_slot=4$' -e '^driving_sidecar=/etc/joinery/data-root/driving-slot.recovery$' "$C")" "4"
 chk "the run's unit: never SIGKILLed, never the OOM killer's, after the data root but never requiring it" \
     "$(grep -c -e '^SendSIGKILL=no$' -e '^OOMScoreAdjust=-1000$' -e '^IOSchedulingClass=idle$' -e '^After=joinery-data.target$' "$SD/joinery-data-encrypt.service")|$(grep -c '^Requires=' "$SD/joinery-data-encrypt.service")" "4|0"
-chk "and it is started, without waiting" "$(grep -c '^systemctl start --no-block joinery-data-encrypt.service$' "$LOG")" "1"
+chk "and it is started, without waiting" "$(grep -c '^systemctl restart --no-block joinery-data-encrypt.service$' "$LOG")" "1"
 chk "the driving secret is kept in /run for the run" "$( [ -s "$R/run/joinery/data-root-encrypt/slot.key" ] && echo kept)" "kept"
-rm -f "$R/run/joinery/data-root-encrypt.progress"; mkdir -p "$R/dev/mapper"; : > "$R/dev/mapper/joinery-data"
+rm -f "$R/run/joinery/data-root-encrypt.progress"
 chk "status before cryptsetup's first progress line: starting, not a question mark (B27)" \
-    "$(run status 2>&1 | grep -c "running: encryption, starting, at idle")" "1"
-rm -f "$R/dev/mapper/joinery-data"
-out="$(run encrypt 2>&1)"; rc=$?
-chk "a second encrypt: refused, it is running" "$rc|$(grep -c 'encrypted already' <<< "$out")" "1|1"
-: > "$LOG"; run tick >/dev/null 2>&1
-chk "no growth while it runs: the table is the run's" "$(grep -c -e '^fallocate' -e '^dmsetup reload' "$LOG")" "0"
+    "$(run status 2>&1 | grep -c "running: decryption, starting, at idle")" "1"
+out="$(run create --encrypted 2>&1)"; rc=$?
+chk "create --encrypted on one being decrypted: refused, it will not be encrypted" "$rc|$(grep -c "$NEVER" <<< "$out")" "1|1"
+out="$(run decrypt 2>&1)"; rc=$?
+chk "a second decrypt: refused, it is running" "$rc|$(grep -c 'being decrypted already' <<< "$out")" "1|1"
 # The volume open and the data root filling: the tick, a hand's grow and a restore's.
 cp "$T/fig_data" "$T/fig_data.held"; figs data 8*G 7*G 1*G
-mkdir -p "$R/dev/mapper"; : > "$R/dev/mapper/joinery-data"
 : > "$LOG"; run tick >/dev/null 2>&1; rc=$?
-chk "the tick with the volume open and little room left: no growth either" "$rc|$(grep -c -e '^fallocate' -e '^dmsetup reload' "$LOG")" "0|0"
+chk "the tick while it runs and little room left: no growth, the table is the run's" "$rc|$(grep -c -e '^fallocate' -e '^dmsetup reload' "$LOG")" "0|0"
 # Growing one on a device would go straight to the volume's table: 7 GiB more to take there.
 cp "$R/sys/dev/block/7:7/size" "$T/size.held"; echo $(( 32 * G / 512 )) > "$R/sys/dev/block/7:7/size"
 for backing in luks-device luks-file; do
@@ -546,17 +490,24 @@ for backing in luks-device luks-file; do
     for how in "grow" "grow 20G" "grow nowait"; do
         : > "$LOG"; out="$(run $how 2>&1)"; rc=$?
         chk "$how while it runs ($backing): refused, says why, touches nothing" \
-            "$rc|$(grep -c 'cannot grow while its encryption is running' <<< "$out")|$(grep -c -e '^fallocate' -e '^dmsetup reload' -e '^losetup -c' -e '^xfs_growfs' "$LOG")" "1|1|0"
+            "$rc|$(grep -c 'cannot grow while its decryption is running' <<< "$out")|$(grep -c -e '^fallocate' -e '^dmsetup reload' -e '^losetup -c' -e '^xfs_growfs' "$LOG")" "1|1|0"
     done
 done
-mv "$T/size.held" "$R/sys/dev/block/7:7/size"
-mv "$T/fig_data.held" "$T/fig_data"; rm -f "$R/dev/mapper/joinery-data"
+sed -i 's/^reencrypt=.*/reencrypt=/' "$C"
+cp "$T/bin/dmsetup" "$T/dmsetup.ok"
+stub dmsetup 'echo "dmsetup $*" >> "$GATE_LOG"; [ "$1" = table ] && printf "0 1000 crypt aes-xts-plain64 :0: 0 7:7 32768\n1000 52427800 linear 252:9 0\n"; exit 0'
+: > "$LOG"; out="$(run grow nowait 2>&1)"; rc=$?
+chk "a volume whose table has more than one line is never resized: the reload would keep the first only" \
+    "$rc|$(grep -c 'the encrypted volume did not grow with it' <<< "$out")|$(grep -c '^dmsetup reload' "$LOG")" "1|1|0"
+cp "$T/dmsetup.ok" "$T/bin/dmsetup"; sed -i 's/^reencrypt=.*/reencrypt=decrypt/' "$C"
+mv "$T/size.held" "$R/sys/dev/block/7:7/size"; mv "$T/fig_data.held" "$T/fig_data"
+truncate -s $(( 8 * G )) "$R/srv/joinery.img"
 # A boot that opened the volume and never started the run (T-F2, after a cut in a decrypt).
-mkdir -p "$R/dev/mapper"; : > "$R/dev/mapper/joinery-data"; cp "$T/bin/systemctl" "$T/systemctl.run"
+cp "$T/bin/systemctl" "$T/systemctl.run"
 stub systemctl 'echo "systemctl $*" >> "$GATE_LOG"; [ "$2" = is-active ] && exit 3; exit 0'
 : > "$LOG"; out="$(run tick 2>&1)"
 chk "a recorded run that is not running: the tick starts it again" \
-    "$(grep -c '^systemctl start --no-block joinery-data-encrypt.service$' "$LOG")|$(grep -c 'encryption was not running; started again' <<< "$out")" "1|1"
+    "$(grep -c '^systemctl start --no-block joinery-data-encrypt.service$' "$LOG")|$(grep -c 'decryption was not running; started again' <<< "$out")" "1|1"
 cp "$T/systemctl.run" "$T/bin/systemctl"; : > "$LOG"; run tick >/dev/null 2>&1
 chk "and leaves a running one alone" "$(grep -c '^systemctl start --no-block joinery-data-encrypt.service$' "$LOG")" "0"
 rm -f "$R/dev/mapper/joinery-data"
@@ -580,124 +531,7 @@ last_step_waits() {
     pkill -P "$p" 2>/dev/null; wait "$p"; LAST_RC=$?; LAST_SAID="$(cat "$T/busy")"
 }
 
-echo "--- an encryption that is done, and waits for a restore to end before its last step ---"
-cp -a "$R" "$T/root.held"; cp -a "$T/bin" "$T/bin.held"; cp "$T/fig_data" "$T/fig_data.held"
-: > "$R/dev/mapper/joinery-data"; echo $(( 32 * G / 512 )) > "$R/sys/dev/block/7:7/size"
-stub cryptsetup 'echo "cryptsetup $*" >> "$GATE_LOG"; [ "$1" = luksDump ] && cat "$GATE_T/dump.txt"; exit 0'
-stub fstrim 'echo "fstrim $*" >> "$GATE_LOG"'
-grep -q '^tpm2=' "$C" || echo 'tpm2=off' >> "$C"
-figs root 100*G 20*G 80*G; figs data 8*G 7*G 1*G
-grown() { grep -e '^fallocate -l' -e '^losetup -c' -e '^dmsetup reload' -e '^dmsetup resume' -e '^xfs_growfs' "$LOG" | cut -d' ' -f1-2 | paste -sd,; }
-printf 'LUKS header information\nRequirements:\tonline-reencrypt-v2 \n' > "$T/dump.txt"
-: > "$LOG"; out="$(run grow nowait 2>&1)"; rc=$?
-chk "its header still marked: no growth" "$rc|$(grep -c 'cannot grow while its encryption' <<< "$out")|$(grown)" "1|1|"
-printf 'LUKS header information\nRequirements:\t(no requirements)\n' > "$T/dump.txt"
-sed -i 's/^reencrypt=.*/reencrypt=decrypt/' "$C"; : > "$LOG"; out="$(run grow nowait 2>&1)"; rc=$?
-sed -i 's/^reencrypt=.*/reencrypt=reencrypt/' "$C"; out2="$(run grow nowait 2>&1)"; rc2=$?
-sed -i 's/^reencrypt=.*/reencrypt=encrypt/' "$C"
-chk "an undo or a re-key never grows, its header marked or not" \
-    "$rc|$rc2|$(grep -c 'cannot grow while its' <<< "$out")$(grep -c 'cannot grow while its' <<< "$out2")|$(grown)" "1|1|11|"
-cp -a "$R" "$T/root.tick"; : > "$LOG"; run tick >/dev/null 2>&1
-chk "the converger's tick grows it as well" "$(grown)" "fallocate -l,losetup -c,dmsetup reload,dmsetup resume,xfs_growfs $R/srv/joinery"
-rm -rf "${R:?}"; mv "$T/root.tick" "$R"
-grow_while_it_waits() { : > "$T/log.held"; cat "$LOG" > "$T/log.held"; : > "$LOG"; GREW="$(run grow nowait 2>&1)|$(grown)"; }
-mkdir -p "$R/var/www/html/fresh/config"; : > "$R/var/www/html/fresh/config/Globalvars_site.php"; rm -f "$R/run/joinery/host-installers.fresh.lock"
-last_step_waits grow_while_it_waits
-chk "its last step waits in place, says so once, holds no other site's converger off, and touches nothing" "$WAITED" "1|1|1|0"
-chk "the data root grows meanwhile: that restore may be what fills it" "$GREW" \
-    "data root: grew from 8.0 GiB to 19.0 GiB|fallocate -l,losetup -c,dmsetup reload,dmsetup resume,xfs_growfs $R/srv/joinery"
-chk "once the restore has ended it goes on: the driving slot gone, the header backed up, encrypted on record" \
-    "$LAST_RC|$(grep -c '^cryptsetup luksRemoveKey' "$LOG")|$(grep -c '^cryptsetup luksHeaderBackup' "$LOG")|$(grep -c '^reencrypt=encrypt$' "$C")|$(grep -c 'data root: encrypted\.' <<< "$LAST_SAID")" "0|1|1|0|1"
-chk "a site whose converger has not run since the boot is held off as well" "$( [ -e "$R/run/joinery/host-installers.fresh.lock" ] && echo held)" "held"
-stub dmsetup 'echo "dmsetup $*" >> "$GATE_LOG"; [ "$1" = table ] && printf "0 1000 crypt aes-xts-plain64 :0: 0 7:7 32768\n1000 52427800 linear 252:9 0\n"; exit 0'
-: > "$LOG"; out="$(run grow nowait 2>&1)"; rc=$?
-chk "a volume whose table has more than one line is never resized: the reload would keep the first only" \
-    "$rc|$(grep -c 'the encrypted volume did not grow with it' <<< "$out")|$(grep -c '^dmsetup reload' "$LOG")" "1|1|0"
-rm -rf "${R:?}" "${T:?}/bin"; mv "$T/root.held" "$R"; mv "$T/bin.held" "$T/bin"; mv "$T/fig_data.held" "$T/fig_data"
-
-echo "--- an encrypt cut off in its start, after cryptsetup wrote the header (T-F2) ---"
-# The header a power cut left on a 1 GB Linode, 2026-10-12: cryptsetup had moved the first
-# 16 MiB to the room at the end and written the header; nothing was encrypted.
-cat > "$T/cut_dump.txt" <<'DUMP'
-LUKS header information
-Version:       	2
-Epoch:         	4
-Metadata area: 	16384 [bytes]
-Keyslots area: 	16744448 [bytes]
-UUID:          	5b264164-ba43-42ea-88d7-09410efd180a
-Label:         	(no label)
-Subsystem:     	(no subsystem)
-Flags:       	(no flags)
-Requirements:	online-reencrypt-v2 
-
-Data segments:
-  0: linear
-	offset: 11827937280 [bytes]
-	length: 16777216 [bytes]
-	cipher: (no SW encryption)
-
-  1: linear
-	offset: 16777216 [bytes]
-	length: 11794382848 [bytes]
-	cipher: (no SW encryption)
-
-  2: linear
-	offset: 11827937280 [bytes]
-	length: 16777216 [bytes]
-	cipher: (no SW encryption)
-	flags : backup-moved-segment
-
-  3: linear
-	offset: 0 [bytes]
-	length: 11811160064 [bytes]
-	cipher: (no SW encryption)
-	flags : backup-previous
-
-  4: crypt
-	offset: 16777216 [bytes]
-	length: (whole device)
-	cipher: aes-xts-plain64
-	sector: 512 [bytes]
-	flags : backup-final
-
-Keyslots:
-  1: reencrypt (unbound)
-	Key:        8 bits
-	Priority:   ignored
-	Mode:       encrypt
-	Direction:  backward
-	Resilience: datashift
-	Shift size: 16777216[bytes]
-	Area offset:290816 [bytes]
-	Area length:4096 [bytes]
-	Digest ID:  1
-Tokens:
-DUMP
-cp "$C" "$T/conf.running"; cp "$T/bin/cryptsetup" "$T/cryptsetup.ok"
-printf 'backing=file\nsource=/srv/joinery.img\n' > "$C"
-printf '%s\n/srv/joinery.img /srv/joinery xfs loop,prjquota,nofail 0 0\n' '# joinery-data-root (joinery_data_root.sh)' > "$R/etc/fstab"
-rm -f "$T/mounted"; truncate -s 11844714496 "$R/srv/joinery.img"; figs data 11*G 1*G 10*G
-: > "$R/etc/joinery/data-root/driving-slot.recovery"; : > "$R/srv/joinery.img.recovery"
-stub dd 'echo "dd $*" >> "$GATE_LOG"'
-stub cryptsetup 'echo "cryptsetup $*" >> "$GATE_LOG"; case "$1" in isLuks) exit 1 ;; esac; exit 0'
-: > "$LOG"; run tick >/dev/null 2>&1
-chk "cut off before the header: nothing to undo, and the data root started again (B42)" \
-    "$(grep -c '^dd ' "$LOG")|$(stat -c %s "$R/srv/joinery.img")|$(grep -c '^systemctl start joinery-data.target$' "$LOG")" "0|11844714496|1"
-rm -f "$T/mounted"
-stub cryptsetup 'echo "cryptsetup $*" >> "$GATE_LOG"; case "$1" in isLuks) exit 0 ;; luksDump) cat "$GATE_T/cut_dump.txt" ;; esac; exit 0'
-: > "$LOG"; out="$(run tick 2>&1)"
-chk "cut off after the header: the moved 16 MiB goes back over it" \
-    "$(grep -c "^dd if=$R/srv/joinery.img of=$R/srv/joinery.img bs=1M iflag=skip_bytes,count_bytes oflag=seek_bytes conv=notrunc,fsync skip=11827937280 seek=0 count=16777216 status=none$" "$LOG")" "1"
-chk "the image back to its length, the record still plain, its sealed copies gone, mounted again" \
-    "$(stat -c %s "$R/srv/joinery.img")|$(grep -c '^backing=file$' "$C")|$(ls "$R/etc/joinery/data-root/driving-slot.recovery" "$R/srv/joinery.img.recovery" 2>/dev/null | wc -l)|$(grep -c '^systemctl start joinery-data.target$' "$LOG")|$(grep -c 'start is undone' <<< "$out")" \
-    "11811160064|1|0|1|1"
-sed 's/^  1: linear$/  1: crypt/' "$T/cut_dump.txt" > "$T/cut_dump2.txt"
-stub cryptsetup 'echo "cryptsetup $*" >> "$GATE_LOG"; case "$1" in isLuks) exit 0 ;; luksDump) cat "$GATE_T/cut_dump2.txt" ;; esac; exit 0'
-truncate -s 11844714496 "$R/srv/joinery.img"; rm -f "$T/mounted"; : > "$LOG"; out="$(run tick 2>&1)"
-chk "a header with data encrypted already: left for a person, nothing written" "$(grep -c '^dd ' "$LOG")|$(grep -c 'left as it is for a person' <<< "$out")" "0|1"
-rm -f "$T/bin/dd"; cp "$T/conf.running" "$C"; cp "$T/cryptsetup.ok" "$T/bin/cryptsetup"; touch "$T/mounted"
-
-echo "--- each site's config/ onto the encrypted data root, once its encryption is done (D9) ---"
+echo "--- each site's config/ onto the encrypted data root, while no run is under way (D9) ---"
 touch "$T/hide_on_mount"; rm -rf "${T:?}/hidden"
 stub fstrim 'echo "fstrim $*" >> "$GATE_LOG"'
 B="$R/etc/joinery/data_binds"
@@ -717,7 +551,7 @@ printf '%s\n' 'apache2.service loaded active running The Apache HTTP Server' \
 mkdir -p "$R$S/config/backup-ledger"
 printf '<?php\n' > "$R$S/config/Globalvars_site.php"; echo key > "$R$S/config/backup_site_key"; echo l > "$R$S/config/backup-ledger/a"
 : > "$LOG"; JOINERY_TEST_ROOT_VIEW="$T/hidden" run tick >/dev/null 2>&1
-chk "while it encrypts, config/ stays where it is" "$(cat "$B" 2>/dev/null | grep -c " $S/config$")|$(cat "$R$S/config/backup_site_key")" "0|key"
+chk "while a run is under way, config/ stays where it is" "$(cat "$B" 2>/dev/null | grep -c " $S/config$")|$(cat "$R$S/config/backup_site_key")" "0|key"
 sed -i 's/^reencrypt=.*/reencrypt=/' "$C"
 # The service the run is part of: this gate's own may be cron's.
 stub ps 'cat "$GATE_T/own_unit"'
@@ -727,7 +561,7 @@ chk "a run that is part of a service PHP's folders need stopped (cron) leaves bo
     "$(grep -c 'this run is part of cron.service' <<< "$out")|$(grep -c ' /var/lib/php/' "$B")|$(cat "$R/var/lib/php/sessions/sess_1")|$(stat -c %a "$R/var/lib/php/sessions")|$(grep -c '^systemctl stop .*cron.service' "$LOG")" "2|0|s|1733|0"
 echo joinery-host-converger.service > "$T/own_unit"
 out="$(JOINERY_TEST_ROOT_VIEW="$T/hidden" run tick 2>&1)"
-chk "once it is done, the tick moves it onto the data root, recorded as a bind" \
+chk "with none under way, the tick moves it onto the data root, recorded as a bind" \
     "$(grep -c "^sites/encsite/config $S/config$" "$B")|$(cat "$R/srv/joinery/sites/encsite/config/backup_site_key")|$(cat "$R/srv/joinery/sites/encsite/config/backup-ledger/a")" "1|key|l"
 chk "seen at its path through the mount" "$(cat "$R$S/config/Globalvars_site.php")" "<?php"
 m="$(stat -c %a "$T/hidden$S/config")"; chmod 700 "$T/hidden$S/config"
@@ -766,7 +600,7 @@ sed -i 's/^backing=luks-file$/backing=file/' "$C"; rm -f "$R/dev/mapper/joinery-
 chk "decrypted, /var/log still on the data root: rsyslog still waits for it and journald lets go of it; the early-boot copies go" \
     "$( [ -f "$SD/rsyslog.service.d/joinery-data-root.conf" ] && echo waits)|$( [ -f "$SD/joinery-journal-flush.service" ] && echo flush)|$( [ -f "$SD/systemd-update-utmp.service" ] && echo copy || echo package)" "waits|flush|package"
 sed -i 's/^backing=file$/backing=luks-file/' "$C"; : > "$R/dev/mapper/joinery-data"; run tick >/dev/null 2>&1
-chk "encrypted again: the early-boot copies are back" "$(head -n 1 "$SD/systemd-update-utmp.service" | grep -c 'joinery_data_root.sh')" "1"
+chk "on an encrypted one: the early-boot copies are there" "$(head -n 1 "$SD/systemd-update-utmp.service" | grep -c 'joinery_data_root.sh')" "1"
 echo "boot record" > "$T/hidden/var/log/wtmp"; echo "early" > "$T/hidden/var/log/cloud-init.log"; : > "$T/hidden/var/log/btmp"
 rm -f "$R/run/joinery/data-root.log-swept"; : > "$LOG"
 out="$(JOINERY_TEST_ROOT_VIEW="$T/hidden" run tick 2>&1)"
@@ -786,7 +620,6 @@ out="$(run move-in sites/other/config /var/www/html/other/config 2>&1)"; rc=$?
 chk "move-in to a place that holds data already: refused, nothing changed" \
     "$rc|$(grep -c 'holds data already' <<< "$out")|$(cat "$R/var/www/html/other/config/f")|$(cat "$B" | grep -c other)" "1|1|x|0"
 rm -rf "${R:?}/var/www/html/other" "${R:?}/srv/joinery/sites/other" "${T:?}/hide_on_mount" "${R:?}/dev/mapper/joinery-data" "${R:?}/etc/php" "${T:?}/active_units"
-sed -i 's/^reencrypt=.*/reencrypt=encrypt/' "$C"
 
 echo "--- a decrypt that finishes (B68) ---"
 sed -i 's/^reencrypt=.*/reencrypt=decrypt/' "$C"; echo 'tpm2=off' >> "$C"
@@ -819,24 +652,27 @@ chk "a line that is there is left alone" "$(grep -c '/srv/joinery.img /srv/joine
 rm -f "$T/bin/cp"; cp "$T/mount.ok" "$T/bin/mount"; cp "$T/systemctl.ok" "$T/bin/systemctl"; cp "$T/conf.decrypt" "$C"
 mkdir -p "$R/run/joinery"; echo 'the escrow holder, https://holder.example, at 2026-10-14 17:31:22 UTC' > "$R/run/joinery/data-root.opened-by"
 rm -f "$R/dev/mapper/joinery-data" "$R/run/joinery/data-root.not-mounted"; touch "$T/mounted"; : > "$LOG"
+# A site whose converger has not run since the boot has no lock file yet.
+mkdir -p "$R/var/www/html/fresh/config"; : > "$R/var/www/html/fresh/config/Globalvars_site.php"; rm -f "$R/run/joinery/host-installers.fresh.lock"
 still_decrypting() { RECORDED="$(grep -c '^reencrypt=decrypt$' "$C")"; }
 last_step_waits still_decrypting
 chk "its last step while a restore runs: waits in place, says so once, holds no other site's converger off, touches nothing" "$WAITED|$RECORDED" "1|1|1|0|1"
 out="$LAST_SAID"; rc=$LAST_RC
 chk "plain again, and the record of what opened the volume gone with the volume" \
     "$rc|$(grep -c '^backing=file$' "$C")|$(grep -c 'decrypted, and mounted as it was' <<< "$out")|$( [ -e "$R/run/joinery/data-root.opened-by" ] && echo kept || echo gone)" "0|1|1|gone"
+chk "a site whose converger has not run since the boot is held off as well" "$( [ -e "$R/run/joinery/host-installers.fresh.lock" ] && echo held)" "held"
 chk "and the TPM2 choice goes with the encryption (B43)" "$(grep -c '^tpm2=' "$C")" "0"
 cp "$T/blkid.ok" "$T/bin/blkid"
 
 echo "--- a create that does not finish leaves nothing ---"
-rm -rf "${R:?}/etc/joinery/data_root" "${R:?}/srv/joinery.img" "${R:?}/srv/joinery.img.recovery" "${R:?}/srv/joinery" "${SD:?}" "${R:?}/run" "${R:?}/dev/mapper"
+rm -rf "${R:?}/etc/joinery/data_root" "${R:?}/srv/joinery.img" "${R:?}/srv/joinery.img.recovery" "${R:?}/srv/joinery" "${SD:?}" "${R:?}/run" "${R:?}/dev/mapper" "${R:?}/var/www/html"
 unmount; touch "$T/seal_fails"; : > "$LOG"
 out="$(run create --encrypted 16G 2>&1)"; rc=$?
 chk "the seal fails: exit 1, no volume written, nothing left" \
     "$rc|$(grep -c 'could not seal' <<< "$out")|$(grep -c luksFormat "$LOG")|$( [ -e "$R/srv/joinery.img" ] && echo img)$( [ -e "$C" ] && echo conf)$( [ -e "$R/srv/joinery.img.recovery" ] && echo sidecar)|$(ls "$R/run/joinery" 2>/dev/null | grep -c data-root-key)" "1|1|0||0"
 rm -f "$T/seal_fails"
 echo "--- born encrypted on a machine with a chip, never to use it (B43) ---"
-rm -rf "${R:?}/etc/joinery/data_root" "${R:?}/srv/joinery.img" "${R:?}/srv/joinery.img.recovery" "${R:?}/srv/joinery" "${SD:?}" "${R:?}/run" "${R:?}/dev/mapper"
+rm -rf "${R:?}/etc/joinery/data_root" "${R:?}/srv/joinery.img" "${R:?}/srv/joinery.img.recovery" "${R:?}/srv/joinery" "${SD:?}" "${R:?}/run" "${R:?}/dev/mapper" "${R:?}/var/www/html"
 unmount; mkdir -p "$R/dev"; : > "$R/dev/tpmrm0"; : > "$LOG"
 out="$(run create --encrypted --no-tpm2 16G 2>&1)"; rc=$?
 chk "create --encrypted --no-tpm2: no chip enrolled, recorded tpm2=off, and said" \

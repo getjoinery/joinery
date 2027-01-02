@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+#VERSION 3.86 - server and docker asked for --encrypted-data-root stop where the data root cannot be made encrypted: one that
+#               stands already without it, a host that holds data, one with Docker on it, or a container. They said so at most, and went on.
+#               A data root is encrypted with the install or never
 #VERSION 3.85 - what it downloads is unpacked as root's own files, whatever owners and modes the archive names, and a
 #               theme's or plugin's archive has to hold its one folder and nothing else (unpack_download)
 #VERSION 3.84 - site refuses a name its database account cannot take (a hyphen, a digit first, over 41 characters)
@@ -3469,7 +3472,8 @@ do_site_engine_host() {  # MGMT_NODE_URL NODE_NAME MULTI_TENANT DATA_ROOT NO_OUT
     fi
     bash "$SCRIPT_DIR/joinery_data_root.sh" check > /dev/null 2>&1 || rc=$?
     case "$rc" in
-        0) print_success "The data root is mounted" ;;
+        0) data_root_is_as_asked || exit 1
+           print_success "The data root is mounted" ;;
         2) if [ "$ENCRYPTED_DATA_ROOT" -eq 1 ]; then
                encrypted_data_root_prepare || exit 1
                bash "$SCRIPT_DIR/joinery_data_root.sh" create --encrypted $(no_tpm2_flag) ${data_root:+"$data_root"} || exit 1
@@ -3584,9 +3588,13 @@ do_docker_install() {
         # Docker is already on keeps its data where it is (moving it is
         # joinery_data_root.sh migrate's); asked for one, it says so.
         if bash "$SCRIPT_DIR/docker_disk_pool.sh" check; then
+            data_root_is_as_asked || exit 1
             print_success "Docker keeps its data on the data root (/srv/joinery/docker)"
         elif [ -n "$DATA_ROOT" ]; then
             print_error "--data-root must be made before Docker is installed, and Docker is already on this host. Build a new host with install.sh docker --data-root=${DATA_ROOT} and move the sites onto it."
+            exit 1
+        elif [ "$ENCRYPTED_DATA_ROOT" -eq 1 ]; then
+            print_error "--encrypted-data-root is for a new host, and Docker is already on this one. Build a new host with install.sh docker --encrypted-data-root and move the sites onto it."
             exit 1
         else
             print_info "Docker keeps its data where it is: it was installed before this host had a data root"
@@ -4278,6 +4286,17 @@ no_tpm2_needs_encryption() {
         exit 1
     fi
 }
+# A data root is encrypted with the install or never, so a host that has one
+# already and was asked for an encrypted one is either that, or the install
+# stops here: going on would leave a server its owner believes is encrypted.
+# Called only once joinery_data_root.sh check has passed: on a data root that
+# stands, create --encrypted changes nothing and answers the question.
+data_root_is_as_asked() {
+    [ "$ENCRYPTED_DATA_ROOT" -eq 1 ] || return 0
+    bash "$SCRIPT_DIR/joinery_data_root.sh" create --encrypted > /dev/null && return 0
+    print_error "--encrypted-data-root was asked for, and this host's data root is not that (above). Nothing that keeps data was installed."
+    return 1
+}
 encrypted_data_root_prepare() {
     local tool="$SCRIPT_DIR/joinery_data_root.sh"
     if [ -z "$RECOVERY_PUBLIC_KEY" ]; then
@@ -4303,7 +4322,8 @@ server_data_root() {  # [SIZE|DEVICE]
     local want="${1:-}" tool="$SCRIPT_DIR/joinery_data_root.sh" rc=0 pair rel target held=""
     bash "$tool" check >/dev/null 2>&1 || rc=$?
     case "$rc" in
-        0) print_info "The data root is mounted at /srv/joinery"
+        0) data_root_is_as_asked || return 1
+           print_info "The data root is mounted at /srv/joinery"
            [ -z "$want" ] || print_info "--data-root=${want} was not used: the data root exists and grows by itself" ;;
         1) print_error "This host has a data root that is not mounted: $(bash "$tool" check 2>&1 | sed 's/^joinery_data_root: //')"
            print_error "Nothing that keeps data is installed until it is: see joinery_data_root.sh status"
@@ -4312,6 +4332,10 @@ server_data_root() {  # [SIZE|DEVICE]
                target="${pair#* }"
                if [ -d "$target" ] && [ -n "$(ls -A "$target" 2>/dev/null)" ]; then held="${held} ${target}"; fi
            done
+           if [ -n "$held" ] && [ "$ENCRYPTED_DATA_ROOT" -eq 1 ]; then
+               print_error "--encrypted-data-root is for a new server, and this one already keeps data at${held}. Build a new server with it and move the sites onto that."
+               return 1
+           fi
            if [ -n "$held" ]; then
                print_warning "No data root made: this host already keeps data at${held}, which stays where it is (joinery_data_root.sh migrate moves it)"
                return 0
@@ -4476,6 +4500,9 @@ do_server_setup() {
     # Not in a container image: a site container's data is its volumes.
     if ! is_docker; then
         server_data_root "$DATA_ROOT" || exit 1
+    elif [ "$ENCRYPTED_DATA_ROOT" -eq 1 ]; then
+        print_error "--encrypted-data-root is for a host; a container's data is its volumes, encrypted when its host's data root is. Nothing was installed."
+        exit 1
     elif [ -n "$DATA_ROOT" ]; then
         print_warning "--data-root is for a host; a container's data is its volumes. Not used."
     fi

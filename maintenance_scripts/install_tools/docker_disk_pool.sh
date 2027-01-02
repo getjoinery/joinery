@@ -3,6 +3,8 @@
 # docker_disk_pool.sh - a Docker host's disk pool, and each site's allowance in
 # it (specs/multi_tenant_docker_hosts.md WP4).
 #
+# Version: 2.9 - create --encrypted on a host whose data root stands without encryption is refused; the pool was
+#                made on it and nothing said. A data root is encrypted with the install or never.
 # Version: 2.8 - create all passes through: the data root takes the whole givable disk (hosting_launch B4)
 # Version: 2.7 - create --encrypted --no-tpm2 passes through: the TPM2 chip never opens the data root (B43).
 # Version: 2.6 - can-cap on the site container engine refuses a volumes folder whose project is in the sites'
@@ -272,6 +274,10 @@ do_create() {
         [[ "$want" =~ ^[0-9]+[KMGT]?$ ]] || die "the size is a number with G, M or T (68G), or a device under /dev, not '${want}'"
     fi
     [[ "$EUID" -eq 0 || -n "$ROOT" ]] || die "this must be run as root"
+    # Asked for encrypted: on a data root that stands, create changes nothing and says whether it is.
+    if [[ -n "$enc" ]] && data_root check >/dev/null 2>&1; then
+        data_root create --encrypted >/dev/null || die "--encrypted was asked for, and this host's data root is not that (above). Nothing was changed."
+    fi
 
     # The site container engine keeps its storage on the data root from its
     # first start (install.sh docker --site-engine): the pool is the data root

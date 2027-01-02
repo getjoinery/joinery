@@ -132,36 +132,6 @@ check(!$d['due'] && strpos($d['reason'], 'due on 2026-09-16') !== false && strpo
 $d = BackupVerifyLauncher::due(7, '2026-09-16 10:30:00');
 check($d['due'] && (int)$d['run']->key === (int)$moved->key, 'and it is due when the interval is over, with no newer backup needed', $d['reason']);
 
-// ── The disk may be encrypted ───────────────────────────────────────────────
-section('Only a passed whole-site backup lets this server\'s disk be encrypted where it stands');
-
-$ago = function ($hours) { return gmdate('Y-m-d H:i:s', time() - (int)($hours * 3600)); };
-$proof = function (array $f) use ($mk, $ago) {
-	return $mk($f + array('start' => $ago(30), 'verify_level' => 2, 'verify_time' => $ago($f['hours'])));
-};
-$clear();
-check(!DataRootStatus::verified_backup_recent(), 'nothing verified: no');
-$proof(array('alone' => true, 'type' => 'database', 'hours' => 2, 'verify_outcome' => 'pass'));
-check(BackupVerifyLauncher::last_verified() !== null && !DataRootStatus::verified_backup_recent(),
-	'a database-only backup that passed two hours ago holds no files: no');
-harness_set_setting_mem('data_root_encryption_offered', '1');
-$offer = DataRootStatus::encrypt_offer(array('backing' => 'file', 'encrypted' => '0'));
-check(!$offer['ready'] && strpos(implode(' ', $offer['reasons']), 'Verify a whole-site backup first') !== false,
-	'and the page says which kind it takes', implode(' ', $offer['reasons']));
-$proof(array('alone' => true, 'hours' => 5, 'verify_outcome' => 'pass'));
-check(DataRootStatus::verified_backup_recent(), 'a whole-site one passed earlier the same day: yes, the database-only pass hides nothing');
-$proof(array('alone' => true, 'type' => 'database', 'hours' => 1, 'verify_outcome' => 'fail'));
-check(DataRootStatus::verified_backup_recent(), 'nor does a database-only one that failed');
-$proof(array('alone' => true, 'hours' => 0.5, 'verify_outcome' => 'fail'));
-check(!DataRootStatus::verified_backup_recent(), 'a whole-site one that failed since: no');
-$proof(array('chain' => 'chain-20260901_040000', 'hours' => 0.2, 'verify_outcome' => 'pass'));
-check(DataRootStatus::verified_backup_recent(), 'a chain that passed after it: yes');
-$clear();
-$proof(array('alone' => true, 'hours' => 25, 'verify_outcome' => 'pass'));
-check(!DataRootStatus::verified_backup_recent(), 'one that passed more than a day ago: no');
-$proof(array('alone' => true, 'profile' => 'manager', 'hours' => 1, 'verify_outcome' => 'pass'));
-check(!DataRootStatus::verified_backup_recent(), 'nor one of the management node\'s copies');
-harness_set_setting_mem('data_root_encryption_offered', '0');
 $clear();
 
 $r0 = $mk(array('seq' => 0, 'start' => '2026-09-01 04:00:00', 'verify_time' => '2026-09-02 10:00:00',

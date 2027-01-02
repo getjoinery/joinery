@@ -4867,6 +4867,59 @@ check(strpos($pool_b43, '--no-tpm2) notpm="--no-tpm2" ;;') !== false
 $nt = (string)shell_exec('bash -c ' . escapeshellarg('NO_TPM2=1; ' . (preg_match('/^no_tpm2_flag\(\) \{.*\}$/m', $inst_b43, $m) ? $m[0] : '') . '; echo "[$(no_tpm2_flag)]"; NO_TPM2=0; echo "[$(no_tpm2_flag)]"') . ' 2>&1');
 check(trim($nt) === "[--no-tpm2]\n[]", 'no_tpm2_flag says --no-tpm2 only when asked', $nt);
 
+section('Asked for an encrypted data root, an install makes one or stops');
+
+// A data root is encrypted with the install or never, so an install that goes
+// on without it leaves a server its owner believes is encrypted for good.
+$sdr = '';
+foreach (array('server_data_root', 'data_root_is_as_asked') as $fn) {
+	check(preg_match('/^' . $fn . '\(\) \{.*?^\}$/ms', $inst_b43, $m) === 1, "{$fn}() is there to run");
+	$sdr .= ($m[0] ?? '') . "\n";
+}
+$sdr_dir = harness_scratch_dir('install_encrypted');
+file_put_contents($sdr_dir . '/joinery_data_root.sh', '#!/bin/bash' . "\n"
+	. 'echo "$*" >> "$0.log"; case "$1" in check) exit "$DR_CHECK" ;; create) exit "$DR_CREATE" ;; esac; exit 0' . "\n");
+mkdir($sdr_dir . '/pg'); mkdir($sdr_dir . '/empty');
+/** server_data_root with the data root's tool answering as told: array(exit code, what was said, what the tool was asked). */
+$sdr_run = function (int $encrypted, int $check, int $create, string $data) use ($sdr, $sdr_dir) {
+	@unlink($sdr_dir . '/joinery_data_root.sh.log');
+	$script = 'export DR_CHECK=' . $check . ' DR_CREATE=' . $create . '; SCRIPT_DIR=' . escapeshellarg($sdr_dir) . '; ENCRYPTED_DATA_ROOT=' . $encrypted
+		. '; NO_MAIL_SERVER=0; SERVER_DATA_BINDS=("postgresql ' . $sdr_dir . '/' . $data . '"); no_tpm2_flag() { :; }; encrypted_data_root_prepare() { :; }'
+		. '; print_error() { echo "ERROR $*"; }; print_info() { :; }; print_step() { :; }; print_success() { echo "OK $*"; }; print_warning() { echo "WARN $*"; }'
+		. "\n" . $sdr . "server_data_root; echo \"rc=\$?\"\n";
+	$said = (string)shell_exec('bash -c ' . escapeshellarg($script) . ' 2>&1');
+	return array(preg_match('/rc=(\d+)/', $said, $m) ? (int)$m[1] : -1, $said, (string)@file_get_contents($sdr_dir . '/joinery_data_root.sh.log'));
+};
+list($rc, $said, $asked) = $sdr_run(1, 0, 1, 'empty');
+check($rc === 1 && strpos($said, 'ERROR --encrypted-data-root was asked for') !== false && strpos($asked, 'bind') === false,
+	'a data root that stands without it: the install stops, nothing put on it', $said . $asked);
+list($rc, $said, $asked) = $sdr_run(1, 0, 0, 'empty');
+check($rc === 0 && strpos($asked, 'bind') !== false, 'one that stands with it: it goes on', $said . $asked);
+list($rc, $said, $asked) = $sdr_run(0, 0, 1, 'empty');
+check($rc === 0 && strpos($asked, 'create') === false, 'not asked for: a data root that stands is taken as it is', $said . $asked);
+file_put_contents($sdr_dir . '/pg/PG_VERSION', "18\n");
+list($rc, $said, $asked) = $sdr_run(1, 2, 0, 'pg');
+check($rc === 1 && strpos($said, 'this one already keeps data') !== false && strpos($asked, 'create') === false,
+	'a server that keeps data already: the install stops, where it warned and went on without', $said . $asked);
+list($rc, $said, $asked) = $sdr_run(0, 2, 0, 'pg');
+check($rc === 0 && strpos($said, 'WARN No data root made') !== false, 'not asked for: that server goes on without a data root, as ever', $said . $asked);
+list($rc, $said, $asked) = $sdr_run(1, 2, 0, 'empty');
+check($rc === 0 && strpos($asked, 'create --encrypted --server') !== false, 'a new server: made, encrypted', $said . $asked);
+check(substr_count($inst_b43, 'data_root_is_as_asked || exit 1') === 2
+	&& preg_match('/elif \[ "\$ENCRYPTED_DATA_ROOT" -eq 1 \]; then\s+print_error "--encrypted-data-root is for a new host/', $inst_b43) === 1,
+	'install.sh docker asks the same of a data root that stands, and stops on a host that has Docker and none');
+check(preg_match('/^    if ! is_docker; then\n        server_data_root .*?^    fi$/ms', $inst_b43, $m) === 1, 'the step that makes a server\'s data root is there to run');
+$in_container = function (int $encrypted) use ($m) {
+	return (string)shell_exec('bash -c ' . escapeshellarg('DATA_ROOT=""; ENCRYPTED_DATA_ROOT=' . $encrypted
+		. '; is_docker() { return 0; }; server_data_root() { echo MADE; }; print_error() { echo "ERROR $*"; }; print_warning() { echo "WARN $*"; }'
+		. "\n" . ($m[0] ?? '') . "\necho 'went on'\n") . ' 2>&1');
+};
+$said = $in_container(1);
+check(strpos($said, 'ERROR --encrypted-data-root is for a host') === 0 && strpos($said, 'went on') === false,
+	'install.sh server in a container: it stops there too, where it went on without a word', $said);
+check($in_container(0) === "went on\n", 'not asked for: a container\'s install goes on', $in_container(0));
+check(strpos($pool_b43, 'data_root create --encrypted >/dev/null || die') !== false, 'and docker_disk_pool.sh create --encrypted too');
+
 section('A companion test site has no test site of its own (one_data_root B1)');
 
 // install.sh site --with-test-site initialises <site>_test like any site, so its

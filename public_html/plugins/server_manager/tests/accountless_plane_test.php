@@ -4,7 +4,7 @@
  * tier: test-db
  * env: any
  * needs: []
- * covers: [public_html/plugins/server_manager/views/admin/host_add.php, public_html/plugins/server_manager/includes/CloudAccounts.php, public_html/plugins/server_manager/includes/DataRootEscrowSync.php, public_html/plugins/server_manager/includes/DataRootEncryptionOffer.php, public_html/plugins/server_manager/includes/NodeRemoval.php]
+ * covers: [public_html/plugins/server_manager/views/admin/host_add.php, public_html/plugins/server_manager/includes/CloudAccounts.php, public_html/plugins/server_manager/includes/DataRootEscrowSync.php, public_html/plugins/server_manager/includes/NodeRemoval.php]
  */
 /**
  * A management node that holds no cloud account at all: one owner's, for the
@@ -117,12 +117,6 @@ try {
 		$report($customer, 'operator');
 		check(!DataRootEscrowSync::sealed_to_operator($customer),
 			'a machine moved to its customer\'s account is its owner\'s to seal, whatever key it still holds');
-		$report($joined, 'operator');
-		$pre = DataRootEncryptionOffer::preconditions($joined);
-		check(($pre[0]['label'] ?? '') === 'Its key copy kept here' && !empty($pre[0]['ok']),
-			'the encryption checklist says the key copy is kept here, not that it is in one of our accounts');
-		$pre = DataRootEncryptionOffer::preconditions($later);
-		check(($pre[0]['label'] ?? '') === 'In one of our accounts', 'one of ours reads In one of our accounts');
 
 		section('Hosted at says Not recorded until something places the machine');
 		check(!CloudAccounts::hosted_at_known($later) && CloudAccounts::hosted_at_text($later) === CloudAccounts::NOT_RECORDED,

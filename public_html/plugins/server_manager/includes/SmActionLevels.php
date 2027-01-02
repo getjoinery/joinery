@@ -13,6 +13,7 @@
  * A page asks refuse_post() before its handlers run. An action not named for
  * its page needs 10, so a new one is refused until it is placed.
  *
+ * @version 1.37 - data_root_encrypt is gone: no action encrypts a data root
  * @version 1.36 - update_agent, the Upgrades page's button that has the site's own agent build itself, is 8 as Publish is
  * @version 1.35 - deleting a host's record (host_add) is level 10, as removing a node
  * @version 1.34 - php_sandbox, the switch for a machine's PHP fence, is gone
@@ -74,7 +75,7 @@ final class SmActionLevels {
 			// Destructive or key-changing (10)
 			'reboot_machine' => 10, 'auto_reboot' => 10, 'move_to_plane' => 10, 'recreate_site' => 10,
 			'data_root_migrate' => 10, 'data_root_enrol' => 10, 'data_root_unlock' => 10, 'data_root_escrow_retire' => 10,
-			'data_root_encrypt' => 10, 'data_root_decrypt' => 10, 'data_root_rekey' => 10, 'data_root_escrow_excuse' => 10,
+			'data_root_decrypt' => 10, 'data_root_rekey' => 10, 'data_root_escrow_excuse' => 10,
 			'restore_database' => 10, 'restore_project' => 10, 'restore_chain' => 10, 'move_backup_storage' => 10,
 			'adopt_cloud_server' => 10, 'save_api_credential' => 10, 'approve_join' => 10, 'reject_join' => 10,
 			'unpair_agent' => 10, 'delete_node' => 10, 'decommission_node' => 10, 'remove_site_certificate' => 10,

@@ -3,6 +3,7 @@
 /**
  * admin_backups — the Backups page.
  *
+ * @version 1.41 - a data root that is not encrypted is not shown, and no Encrypt is offered: that is the install's
  * @version 1.40 - verifying and rehearsing are offered for a standalone backup too, and their text is true of both kinds;
  *                while nothing has passed a verification, Status no longer says that backups are kept until one does
  * @version 1.39 - Status says what clean-ups after the backups have not finished for days, since when and why
@@ -357,91 +358,62 @@ if ($sealing_ready && class_exists('DataRootEscrowSync')) {
 }
 // This server's data root (specs/hosted_data_promise_disk_encryption.md WP4):
 // whether it is encrypted, what opened it, whose key its break-glass copy is
-// sealed to, and on a server not hosted by an operator, encrypting it from here.
-// A plain data root is shown only where encrypting it is offered (D-O: a
-// release reaches production while the feature is dormant).
+// sealed to. Shown on a server whose data root is encrypted only: one is
+// encrypted with the install or never, so there is nothing to do here about
+// one that is not.
 $dr = DataRootStatus::read();
-$dr_offer = DataRootStatus::encrypt_offer($dr);
-if ($dr !== null && (DataRootStatus::encrypted($dr) || $dr_offer['offered'])) {
+if (DataRootStatus::encrypted($dr)) {
 	$site_fpr = $sealing_ready ? (string)BackupRecoveryKey::key_report()['fingerprint'] : '';
-	// $variant names a second form for the same action (its own CSRF token and button).
-	$dr_form = function ($action, $label, $confirm, $hidden = array(), $variant = '') use ($page) {
-		$fw = $page->getFormWriter($action . $variant . '_form');
+	$dr_form = function ($action, $label, $confirm) use ($page) {
+		$fw = $page->getFormWriter($action . '_form');
 		$fw->begin_form();
 		$fw->hiddeninput('action', '', array('value' => $action));
-		foreach ($hidden as $name => $value) {
-			$fw->hiddeninput($name, '', array('value' => $value));
-		}
-		$fw->submitbutton('btn_' . $action . $variant, $label, array('class' => 'btn btn-sm btn-outline-primary mt-1',
+		$fw->submitbutton('btn_' . $action, $label, array('class' => 'btn btn-sm btn-outline-primary mt-1',
 			'confirm' => $confirm));
 		$fw->end_form();
 	};
 	echo '<tr id="data-root"><th>Data root</th><td>';
-	if (DataRootStatus::encrypted($dr)) {
-		$sealed = DataRootStatus::sealed_to($dr, $site_fpr);
-		echo 'Encrypted (LUKS2)';
-		if (($dr['reencrypt'] ?? '') !== '') {
-			echo '; ' . (array('encrypt' => 'encrypting', 'decrypt' => 'decrypting', 'reencrypt' => 're-encrypting under a new key')[$dr['reencrypt']] ?? 'changing') . ' in the background'
-				. (($dr['reencrypt_percent'] ?? '') !== '' ? ', ' . htmlspecialchars($dr['reencrypt_percent']) . '% done' : '');
-		}
-		$by = DataRootStatus::opened_by($dr);
-		if ($by !== '') {
-			echo '. Opened at the last boot by ' . htmlspecialchars($by);
-		}
-		$fpr = (string)($dr['recipient_fingerprint'] ?? '');
-		if ($fpr !== '') {
-			echo '. Its break-glass copy is sealed to <code>' . htmlspecialchars(substr($fpr, 0, 16)) . '&hellip;</code> ('
-				. ($sealed === 'this_site' ? 'this site\'s recovery key' : ($sealed === 'operator' ? 'your operator\'s recovery key' : 'another key')) . ')';
-		}
-		echo '.';
-		$reseal = false;
-		foreach (DataRootStatus::advice($dr, $site_fpr, $sealing_ready) as $a) {
-			echo '<div class="alert alert-' . htmlspecialchars($a['level']) . ' small mt-2 mb-0">' . htmlspecialchars($a['text']) . '</div>';
-			$reseal = $reseal || $a['reseal'];
-		}
-		// A recovery key that may have been seen (D8): the volume key changes too.
-		if ($sealed === 'this_site' && ($dr['reencrypt'] ?? '') === '') {
-			$dr_form('data_root_rekey', 'Re-encrypt under a new key…',
-				'Re-encrypt this server\'s data root under a new volume key? Do this after rotating a recovery key someone else could have seen: from then on that key opens no copy of its disk. It runs in the background for hours.');
-		}
-		// A TPM2 chip opens it for whoever boots the server whole (B43).
-		if (DataRootStatus::tpm2_chip($dr)) {
-			if (DataRootStatus::tpm2_off($dr)) {
-				echo '<div class="small text-muted mt-1">Its TPM2 chip is not used: each boot asks for the recovery key. Letting the chip open it again is a command on the server, as root: <code>joinery_data_root.sh tpm2 on</code>.</div>';
-			} else {
-				echo '<div class="small text-muted mt-1">' . htmlspecialchars(DataRootStatus::TPM2_TEXT) . '</div>';
-				if (($dr['reencrypt'] ?? '') === '') {
-					$dr_form('data_root_tpm2_off', 'Ask for the key at every boot…',
-						'Stop this server\'s TPM2 chip opening its data root? From the next boot it waits for the recovery key, at the console or on its unlock page, before its sites start. Letting the chip back in is a command on the server, as root.');
-				}
+	$sealed = DataRootStatus::sealed_to($dr, $site_fpr);
+	echo 'Encrypted (LUKS2)';
+	if (($dr['reencrypt'] ?? '') !== '') {
+		echo '; ' . (array('decrypt' => 'decrypting', 'reencrypt' => 're-encrypting under a new key')[$dr['reencrypt']] ?? 'changing') . ' in the background'
+			. (($dr['reencrypt_percent'] ?? '') !== '' ? ', ' . htmlspecialchars($dr['reencrypt_percent']) . '% done' : '');
+	}
+	$by = DataRootStatus::opened_by($dr);
+	if ($by !== '') {
+		echo '. Opened at the last boot by ' . htmlspecialchars($by);
+	}
+	$fpr = (string)($dr['recipient_fingerprint'] ?? '');
+	if ($fpr !== '') {
+		echo '. Its break-glass copy is sealed to <code>' . htmlspecialchars(substr($fpr, 0, 16)) . '&hellip;</code> ('
+			. ($sealed === 'this_site' ? 'this site\'s recovery key' : ($sealed === 'operator' ? 'your operator\'s recovery key' : 'another key')) . ')';
+	}
+	echo '.';
+	$reseal = false;
+	foreach (DataRootStatus::advice($dr, $site_fpr, $sealing_ready) as $a) {
+		echo '<div class="alert alert-' . htmlspecialchars($a['level']) . ' small mt-2 mb-0">' . htmlspecialchars($a['text']) . '</div>';
+		$reseal = $reseal || $a['reseal'];
+	}
+	// A recovery key that may have been seen (D8): the volume key changes too.
+	if ($sealed === 'this_site' && ($dr['reencrypt'] ?? '') === '') {
+		$dr_form('data_root_rekey', 'Re-encrypt under a new key…',
+			'Re-encrypt this server\'s data root under a new volume key? Do this after rotating a recovery key someone else could have seen: from then on that key opens no copy of its disk. It runs in the background for hours.');
+	}
+	// A TPM2 chip opens it for whoever boots the server whole (B43).
+	if (DataRootStatus::tpm2_chip($dr)) {
+		if (DataRootStatus::tpm2_off($dr)) {
+			echo '<div class="small text-muted mt-1">Its TPM2 chip is not used: each boot asks for the recovery key. Letting the chip open it again is a command on the server, as root: <code>joinery_data_root.sh tpm2 on</code>.</div>';
+		} else {
+			echo '<div class="small text-muted mt-1">' . htmlspecialchars(DataRootStatus::TPM2_TEXT) . '</div>';
+			if (($dr['reencrypt'] ?? '') === '') {
+				$dr_form('data_root_tpm2_off', 'Ask for the key at every boot…',
+					'Stop this server\'s TPM2 chip opening its data root? From the next boot it waits for the recovery key, at the console or on its unlock page, before its sites start. Letting the chip back in is a command on the server, as root.');
 			}
 		}
-		if ($reseal) {
-			$dr_form('data_root_reseal', 'Seal it to this site\'s recovery key',
-				'Seal this server\'s break-glass copy to this site\'s recovery key? Whoever holds the key it is sealed to now can no longer open a copy of its disk made from then on.');
-		}
-	} else {
-		echo 'Not encrypted: a copy of this server\'s disk holds its data in plain text.';
-		$offer = $dr_offer;
-		if ($offer['offered']) {
-			foreach ($offer['reasons'] as $why) {
-				echo '<div class="small text-muted mt-1">' . htmlspecialchars($why) . '</div>';
-			}
-			if ($offer['ready']) {
-				$encrypt_confirm = 'Encrypt this server\'s data root where it stands? Its services stop for a few seconds, then it encrypts in the background for hours, and they stop again for a few seconds when it finishes, as its logs move onto it. Its break-glass copy is sealed to this site\'s recovery key, so a reboot part-way, or a lost key slot, opens with that key.';
-				if (DataRootStatus::tpm2_chip($dr)) {
-					// B43: the chip, or the key at every boot.
-					echo '<div class="small text-muted mt-1">' . htmlspecialchars(DataRootStatus::TPM2_TEXT) . '</div>';
-					$dr_form('data_root_encrypt', 'Encrypt the data root',
-						$encrypt_confirm . ' At each boot its TPM2 chip opens it.');
-					$dr_form('data_root_encrypt', 'Encrypt it, asking for the key at every boot',
-						$encrypt_confirm . ' Its TPM2 chip is never used: each boot waits for the recovery key, at the console or on its unlock page, before its sites start.',
-						array('tpm2' => 'off'), '_keyed');
-				} else {
-					$dr_form('data_root_encrypt', 'Encrypt the data root', $encrypt_confirm);
-				}
-			}
-		}
+	}
+	if ($reseal) {
+		$dr_form('data_root_reseal', 'Seal it to this site\'s recovery key',
+			'Seal this server\'s break-glass copy to this site\'s recovery key? Whoever holds the key it is sealed to now can no longer open a copy of its disk made from then on.');
 	}
 	echo '</td></tr>';
 }

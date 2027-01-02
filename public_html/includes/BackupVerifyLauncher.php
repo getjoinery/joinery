@@ -19,6 +19,7 @@
  * level in the background the way Run now starts a backup, and the result
  * lands on the run's own history row where Recent backups shows it.
  *
+ * @version 1.8 - last_passed_whole_site() is gone with its one reader, encrypting a disk where it stands
  * @version 1.7 - a standalone backup is verified as a chain is: newest_run() is the newest backup of either kind, and
  *                request() names a standalone one by its archive; last_passed_whole_site() is what encrypting the
  *                disk asks; due() says a backup was verified only of that backup
@@ -85,25 +86,6 @@ class BackupVerifyLauncher {
 			array('profile' => BackupProfile::SITE, 'verified' => true, 'deleted' => false),
 			array('bkh_verify_time' => 'DESC'), 1, 0);
 		foreach ($rows as $row) { return $row; }
-		return null;
-	}
-
-	/**
-	 * The whole-site backup of this site's own that last passed a verify, or
-	 * null: what a disk encrypted where it stands could be rebuilt from
-	 * (DataRootStatus::verified_backup_recent()). A database-only backup holds
-	 * no files, so its verify counts for nothing here and hides nothing. A
-	 * whole-site backup that failed since is the last word, and answers null.
-	 *
-	 * @return BackupHistory|null
-	 */
-	public static function last_passed_whole_site() {
-		$rows = new MultiBackupHistory(
-			array('profile' => BackupProfile::SITE, 'type' => 'project', 'verified' => true, 'deleted' => false),
-			array('bkh_verify_time' => 'DESC'), 1, 0);
-		foreach ($rows as $row) {
-			return (string)$row->get('bkh_verify_outcome') === BackupVerifier::RESULT_PASS ? $row : null;
-		}
 		return null;
 	}
 

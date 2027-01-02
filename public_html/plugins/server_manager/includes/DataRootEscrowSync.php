@@ -24,7 +24,7 @@
  * A PLAIN DATA ROOT (B55): a node whose report says its data root is mounted
  * and not encrypted holds none of this holder's key slots, whatever was enrolled
  * before its decryption. What this holder kept for it goes, as before it was
- * ever encrypted, and an encryption made again enrols afresh. A retired row
+ * ever encrypted. A retired row
  * stays: it records a key this holder gave up.
  *
  * A DORMANT COPY (B58) is enrolled and sent its recipient as any machine is,
@@ -124,8 +124,8 @@ class DataRootEscrowSync {
 	}
 
 	/**
-	 * Whether the machine's last host report says an encryption, its undo or
-	 * a re-key is running on its data root. A boot mid-run opens only with the
+	 * Whether the machine's last host report says a decryption or a
+	 * re-key is running on its data root. A boot mid-run opens only with the
 	 * recovery key; the uptime pass asks such a machine for its report more
 	 * often (RunNodeUptimeChecks), and nothing reboots it from here
 	 * (JobCommandBuilder::reboot_refusal).
@@ -184,7 +184,7 @@ class DataRootEscrowSync {
 		if ($node->is_self()) {
 			return false;
 		}
-		// An encryption, its undo or a change of key under way: the mapping's
+		// A decryption or a change of key under way: the mapping's
 		// key is the run's, and a slot made from it now may not open the next
 		// boot. The first report after the run ends enrols it (B67).
 		if ((string)($enc['reencrypt'] ?? '') !== '') {
@@ -207,8 +207,8 @@ class DataRootEscrowSync {
 	/**
 	 * An enrolment job within the retry window that has not succeeded. One
 	 * that succeeded holds nothing back: a machine reported not enrolled after
-	 * it is another machine on this node (a switch-over) or a header made
-	 * again (an encryption after a decryption), and is enrolled at once (B60).
+	 * it is another machine on this node (a switch-over), and is enrolled at
+	 * once (B60).
 	 */
 	private static function enrol_job_recent(ManagedNode $node): bool {
 		$db = DbConnector::get_instance()->get_db_link();

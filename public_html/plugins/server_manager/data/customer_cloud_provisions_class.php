@@ -1036,8 +1036,8 @@ class CustomerCloudProvision extends SystemBase {
 	 * What the machine reports now wins over how it was born: its host
 	 * report's data_root_encryption ('none', or the encrypted volume's facts)
 	 * and the provider's layer under the data root as the node page reads it
-	 * (DataRootEncryptionOffer::provider_layer()). A data root encrypted in
-	 * place after its provision read 'not encrypted by us' (B44).
+	 * (DataRootLayers::provider_layer()): one decrypted since its provision is
+	 * not encrypted by us (B44).
 	 */
 	public function data_root_line($reported = null, ?string $provider_layer = null): string {
 		$encrypted = (bool)$this->get('cvp_data_root_encrypted');

@@ -19,6 +19,7 @@
  * is no known action (the shell then renders the page). The shell owns the
  * actual header()/redirect — logic files never exit().
  *
+ * @version 1.125 - no action encrypts a data root: that is decided when a server is installed
  * @version 1.124 - a site copy's move and its start tried again say what follows where the copy starts first, and the
  *                  start tried again takes the DNS token its records still need
  * @version 1.123 - saving the API credential and disconnecting the agent say what follows: no job goes over SSH or the API
@@ -286,7 +287,6 @@ class NodeDetailActions {
 		'data_root_enrol'          => 'overview',
 		'data_root_unlock'         => 'overview',
 		'data_root_escrow_retire'  => 'overview',
-		'data_root_encrypt'        => 'overview',
 		'data_root_decrypt'        => 'overview',
 		'data_root_rekey'          => 'overview',
 		'data_root_escrow_excuse'  => 'overview',
@@ -860,14 +860,6 @@ class NodeDetailActions {
 					'Unlock sent. The machine takes it the next time it asks, within ten seconds, and starts its services; this page shows it open once its next report arrives.',
 					'Unlock sent', $page_regex, DisplayMessage::MESSAGE_ANNOUNCEMENT, DisplayMessage::MESSAGE_DISPLAY_IN_PAGE));
 				return $base_url;
-			}
-
-			case 'data_root_encrypt': {
-				// Encrypt it where it stands (D5): the recipient, then the
-				// start; DataRootEncryptionOffer refuses, naming why, while any
-				// precondition is unmet or encryption is not offered here.
-				$job = DataRootEncryptionOffer::queue($node, !empty($_POST['keep_provider_layer']), $uid);
-				return self::jobUrl($job);
 			}
 
 			case 'data_root_decrypt': {

@@ -155,7 +155,7 @@ $run_report = function (string $reencrypt) {
 		'reencrypt' => $reencrypt, 'reencrypt_percent' => $reencrypt === '' ? '' : '42.0')));
 };
 $running = srt_node($tag, 'drrun', array('mgn_agent_public_key' => 'harnesstest-key', 'mgn_agent_primitives' => 'host_report',
-	'mgn_last_host_report_time' => $six_min, 'mgn_last_host_report' => $run_report('encrypt')));
+	'mgn_last_host_report_time' => $six_min, 'mgn_last_host_report' => $run_report('decrypt')));
 $settled = srt_node($tag, 'drdone', array('mgn_agent_public_key' => 'harnesstest-key', 'mgn_agent_primitives' => 'host_report',
 	'mgn_last_host_report_time' => $six_min, 'mgn_last_host_report' => $run_report('')));
 foreach (array($running, $settled) as $n) {

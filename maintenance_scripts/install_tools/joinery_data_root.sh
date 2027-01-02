@@ -4,6 +4,11 @@
 # /srv/joinery, on a filesystem of its own (specs/one_data_root.md), and on an
 # encrypted volume where it was made so (specs/hosted_data_promise_disk_encryption.md).
 #
+# Version: 1.47 - a data root is encrypted when it is made (create --encrypted) or never: encrypt is refused, and its start, its
+#                undo, its last step and the tick's repair of a start cut off are gone, with the record of the provider's
+#                own disk encryption (provider-layer) and the 32 MiB a plain data root on a device kept free for a header,
+#                which only it asked for. create --encrypted on a host that has a plain data root is refused, where it
+#                said so and answered as if it had been done. decrypt and rekey are as they were
 # Version: 1.46 - a move looks for a running upgrade in root's folder for the site as well as in uploads/
 # Version: 1.45 - whether a mount of a removed site, a running encryption or the chip's slot is there is read from the whole
 #                answer, and held in memory: a quiet grep ends at its first match, and a long answer still being written
@@ -195,20 +200,12 @@
 #                     a LUKS2 volume under the XFS, opened at boot by
 #                     joinery-data-unlock.service; refused until recipient
 #                     has been given the recovery public key.
-#   joinery_data_root.sh encrypt [--keep-provider-layer]
-#                     Root. The existing data root is encrypted where it
-#                     stands (D5): down for the seconds of the start, then
-#                     online at idle priority in joinery-data-encrypt.service.
-#                     Refused while provider-layer says enabled, unless
-#                     --keep-provider-layer: one layer is the rule, and only a
-#                     management node keeps the provider's as well.
-#   joinery_data_root.sh provider-layer [enabled|disabled]
-#                     The provider's own disk encryption under this machine,
-#                     as its management node knows it: shown, or, as root, set.
-#                     Nothing on the machine can read it from the provider.
 #   joinery_data_root.sh decrypt
-#                     Root. Undo: back to plain, online, from wherever an
-#                     encryption stands.
+#                     Root. Back to plain, online. It cannot be encrypted
+#                     again where it stands.
+#   joinery_data_root.sh rekey
+#                     Root. Re-encrypted under a new volume key, online, after
+#                     a recovery key somebody may have seen.
 #   joinery_data_root.sh recipient [PUBLIC_KEY]
 #                     The recovery public key (base64) the encrypted data
 #                     root's break-glass copy is sealed to: shown, or, as
@@ -220,8 +217,8 @@
 #   joinery_data_root.sh grow [SIZE|nowait]
 #                     Root. A file grows in place, to SIZE or by D7's step. A
 #                     device grows once its provider has grown it. Refused
-#                     while an encryption, its undo or a re-key runs. nowait:
-#                     by D7's step, unless another run is at work here.
+#                     while a decryption or a re-key runs. nowait: by D7's
+#                     step, unless another run is at work here.
 #   joinery_data_root.sh status
 #                     What backs it, its size, use and free space, whether it
 #                     can still grow, and what is under it.
@@ -264,8 +261,8 @@
 #                     Run again, it moves only what is not moved.
 #
 # WHY A FILESYSTEM OF ITS OWN. One place to measure, cap, grow, back up and
-# move, the same on every install; and the one shape that can later be
-# encrypted underneath with nothing above it changing.
+# move, the same on every install; and the one shape that can be encrypted
+# underneath with nothing above it changing.
 #
 # THE FILE. fallocate allocates every block, so the data root can never
 # promise space the disk does not have. The loop device reads the file with
@@ -299,9 +296,13 @@
 # directory underneath each one is root's, mode 000 and immutable: while the
 # data root is down, nothing writes to the root disk in its place.
 #
-# ENCRYPTED (specs/hosted_data_promise_disk_encryption.md). LUKS2 under the
-# XFS, every setting in LUKS_FORMAT and LUKS_SLOT below and nowhere else. The
-# volume key is 512 random bits made in /run and gone when create ends; the
+# ENCRYPTED (specs/hosted_data_promise_disk_encryption.md). Chosen when the
+# data root is made, with the install, and never later: no order encrypts a
+# data root that holds data, whoever sends it, so nobody who breaks into a site
+# or a management node can lock the data of a server that is not encrypted.
+# Encryption for an existing server is a move onto a new one made with it.
+# LUKS2 under the XFS, every setting in LUKS_FORMAT and LUKS_SLOT below and
+# nowhere else. The volume key is 512 random bits made in /run and gone when create ends; the
 # machine's disks never hold it. What reaches it: the break-glass copy, the
 # key sealed to the recovery recipient (the joinery-agent binary does the
 # sealing, the same sealed box a backup's envelope uses, so
@@ -341,8 +342,7 @@ NOT_MOUNTED_FLAG="${ROOT}/run/joinery/data-root.not-mounted"
 # Stopped by hand (stop): when, then the services and sockets stop stopped,
 # which start starts again. In /run, so the next boot starts it as ever.
 STOPPED_FLAG="${ROOT}/run/joinery/data-root.stopped"
-# What opened the encrypted volume this boot, written by the agent's unlock, and
-# by an encrypt's start for the volume it opens.
+# What opened the encrypted volume this boot, written by the agent's unlock.
 OPENED_BY="${ROOT}/run/joinery/data-root.opened-by"
 # The tick looked once this boot at the data root's own mount point underneath it; it holds
 # how that stands (lock_data_root_mountpoint).
@@ -432,9 +432,6 @@ DATA_ROOT_DIR="${ROOT}/etc/joinery/data-root"
 RECIPIENT="${DATA_ROOT_DIR}/recovery_recipient"
 # Every recovery key this machine was moved off, one fingerprint and when per line.
 RETIRED_RECIPIENTS="${DATA_ROOT_DIR}/retired_recipients"
-# The provider's own disk encryption under this machine, as its management
-# node knows it (provider-layer): enabled or disabled; absent is unknown.
-PROVIDER_LAYER="${DATA_ROOT_DIR}/provider_layer"
 # The break-glass copy: beside the image, or, for a device, on the root disk.
 SIDECAR_FILE_REAL="${IMAGE_REAL}.recovery"
 SIDECAR_DEVICE_REAL="/etc/joinery/data-root/volume.recovery"
@@ -582,13 +579,6 @@ luks_source() {
 mapping_open() { [[ -e "${ROOT}${MAPPER_REAL}" ]]; }
 
 recipient_get() { awk -F= -v k="$1" '$1 == k { sub(/^[^=]*=/, ""); print; exit }' "$RECIPIENT" 2>/dev/null || true; }
-
-# enabled, disabled, or unknown when nothing has said.
-provider_layer_get() {
-    local v
-    v="$(awk -F= '$1 == "layer" { print $2; exit }' "$PROVIDER_LAYER" 2>/dev/null || true)"
-    case "$v" in enabled|disabled) printf '%s' "$v" ;; *) printf 'unknown' ;; esac
-}
 
 # A key slot this platform did not make, or nothing (D1): every slot is ours
 # (PBKDF2-SHA256 at a count in LUKS_ITERATIONS_MADE) or systemd's TPM2 token
@@ -1053,8 +1043,8 @@ ensure_units() {
         for unit in $CONSOLE_WAITERS; do
             put "${SYSTEMD_DIR}/${unit}.d/${DROPIN_NAME}" "$(console_dropin_text)"
         done
-        # An encryption (or its undo) running: its unit, which a boot starts
-        # once the data root is open (D5).
+        # A decryption or a re-key running: its unit, which a boot starts once
+        # the data root is open (D5).
         if [[ -n "$(conf_get reencrypt)" ]]; then
             put "${SYSTEMD_DIR}/${ENCRYPT_UNIT}" "$(encrypt_unit_text)"
         elif [[ -f "${SYSTEMD_DIR}/${ENCRYPT_UNIT}" ]]; then
@@ -1242,6 +1232,14 @@ loop_attach() {
     printf '%s' "$dev"
 }
 
+# Encrypted at the install or never: an encrypted data root is made on a host
+# that holds no site, no database and no Docker yet. Made later, a move onto it
+# (migrate) would be the encryption of a server that is in use.
+past_install() {
+    command -v dockerd >/dev/null 2>&1 || [[ -n "$(ls -A "${ROOT}/var/lib/postgresql" 2>/dev/null)" ]] \
+        || [[ "$(migrate_places)" == *sites/* ]]
+}
+NOT_IN_PLACE="a data root is encrypted when it is made, with the install, and never later. For an encrypted one, make a new server with it and move the sites onto that. Nothing was changed."
 do_create() {
     local arg want="" device="" bytes givable fsize encrypted=0 floor="$CREATE_FLOOR" install_room="$INSTALL_ROOM"
     for arg in "$@"; do
@@ -1257,13 +1255,11 @@ do_create() {
     take_lock
 
     if [[ -f "$CONF" ]]; then
+        (( encrypted == 0 )) || { is_luks && [[ "$(reencrypt_mode)" != "decrypt" ]]; } || die "$NOT_IN_PLACE"
         if mounted_ok; then
             ensure_units || die "the data root is mounted, but its units could not be written; fix the reason above, then run this again"
             say "The data root is already mounted at ${MNT_REAL}"
             [[ -z "$want" ]] || say "The size ${want} was not used: an existing data root grows by itself (or: joinery_data_root.sh grow ${want})"
-            if (( encrypted )) && ! is_luks; then
-                say "It is not encrypted; encrypting an existing data root is joinery_data_root.sh encrypt's"
-            fi
             return 0
         fi
         die "this host has a data root (${CONF}) that is not mounted: $(check_reason). Nothing was changed."
@@ -1274,7 +1270,10 @@ do_create() {
     if [[ -n "$(find "$MNT" -mindepth 1 -maxdepth 1 2>/dev/null | head -n 1 || true)" ]]; then
         die "${MNT_REAL} is not empty; the data root would hide what is in it. Nothing was changed."
     fi
-    (( encrypted == 0 )) || luks_preflight
+    if (( encrypted )); then
+        ! past_install || die "$NOT_IN_PLACE"
+        luks_preflight
+    fi
 
     if ! command -v mkfs.xfs >/dev/null 2>&1; then
         say "Installing xfsprogs..."
@@ -1306,15 +1305,7 @@ do_create() {
             fs_dev="$device"
         fi
         say "Formatting ${device} for the data root..."
-        local -a fs_size=()
-        if (( ! encrypted )); then
-            # The last 32 MiB stay outside the filesystem: an in-place encrypt
-            # puts its header there, with nothing to ask of the provider (D5).
-            local dbytes
-            dbytes="$(blockdev --getsize64 "${ROOT}${device}" 2>/dev/null || true)"
-            [[ "$dbytes" =~ ^[0-9]+$ ]] && (( dbytes > 2 * ENCRYPT_HEADER_ROOM )) && fs_size=(-d "size=$(( (dbytes - ENCRYPT_HEADER_ROOM) / 4096 * 4096 ))")
-        fi
-        mkfs.xfs -q -n ftype=1 -s size=4096 "${fs_size[@]}" "$fs_dev" || die "could not format ${device}"
+        mkfs.xfs -q -n ftype=1 -s size=4096 "$fs_dev" || die "could not format ${device}"
         mkdir -p "$(dirname "$CONF")"
         if (( encrypted )); then
             printf '# Written by joinery_data_root.sh (specs/hosted_data_promise_disk_encryption.md). What backs %s.\nbacking=luks-device\nsource=%s\nuuid=%s\nsidecar=%s\n' \
@@ -1347,9 +1338,8 @@ do_create() {
             # The install goes on writing to the root disk after this (its
             # packages, the site's tree), so the first size leaves room for
             # that above the reserve: otherwise a small root disk ends the
-            # install under its reserve, where the data root cannot grow, an
-            # in-place encrypt has no room for its header, and disk_headroom
-            # opens a case on a new machine.
+            # install under its reserve, where the data root cannot grow and
+            # disk_headroom opens a case on a new machine.
             local room=$(( givable > install_room ? givable - install_room : 0 ))
             bytes="$(max "$FIRST_MIN" $(( rsize * FIRST_ROOT_PCT / 100 / GIB * GIB )))"
             (( bytes <= room )) || bytes=$(( room / GIB * GIB ))
@@ -1464,29 +1454,6 @@ do_recipient() {
         "$key" "$fpr" "$set_by" > "${RECIPIENT}.tmp.$$" && chmod 644 "${RECIPIENT}.tmp.$$" && mv -f "${RECIPIENT}.tmp.$$" "$RECIPIENT" \
         || { rm -f "${RECIPIENT}.tmp.$$"; die "could not write ${RECIPIENT}"; }
     say "recovery recipient: ${fpr}"
-}
-
-# The provider's own disk encryption under this machine (E2): shown, or set by
-# its management node, which reads it from the provider (nothing on the
-# machine can). encrypt refuses while it says enabled, unless the management
-# node keeps both layers on itself (--keep-provider-layer). It works where the
-# host has no data root yet.
-do_provider_layer() {
-    local v="${1:-}"
-    if [[ -z "$v" ]]; then
-        say "provider's disk encryption: $(provider_layer_get)"
-        return 0
-    fi
-    case "$v" in enabled|disabled) ;; *) die "provider-layer is enabled or disabled" ;; esac
-    need_root
-    mkdir -p "$DATA_ROOT_DIR"
-    if [[ "$(provider_layer_get)" != "$v" ]]; then
-        printf '# Written by joinery_data_root.sh provider-layer (specs/site_copy_final_test.md E2).\n# The provider'"'"'s own disk encryption under this machine, as its management node knows it.\nlayer=%s\n' \
-            "$v" > "${PROVIDER_LAYER}.tmp.$$" && chmod 644 "${PROVIDER_LAYER}.tmp.$$" && mv -f "${PROVIDER_LAYER}.tmp.$$" "$PROVIDER_LAYER" \
-            || { rm -f "${PROVIDER_LAYER}.tmp.$$"; die "could not write ${PROVIDER_LAYER}"; }
-    fi
-    write_public_status
-    say "provider's disk encryption: ${v}"
 }
 
 # ---------------------------------------------------------------------------
@@ -1668,10 +1635,9 @@ move_in_copy() {  # REL TARGET
 
 # On an encrypted data root, everything that holds the data is on it: each
 # bare-metal site's config/ (D9), and /var/log, PHP's sessions and temporary
-# files and the DKIM keys (D10), each once it is there. Only once the
-# encryption is finished (never into a part-plain volume), and only while it
-# is open. The freed blocks are handed back to the provider's storage after
-# a move.
+# files and the DKIM keys (D10), each once it is there. Not while a decryption
+# or a re-key runs, and only while the volume is open. The freed blocks are
+# handed back to the provider's storage after a move.
 luks_moves_due() {
     is_luks || return 0
     [[ -z "$(conf_get reencrypt)" ]] || return 0
@@ -2599,34 +2565,28 @@ migrate_forget_old() {
 }
 
 # ---------------------------------------------------------------------------
-# encrypt, decrypt (specs/hosted_data_promise_disk_encryption.md D5)
+# rekey, decrypt (specs/hosted_data_promise_disk_encryption.md D5, D8)
 # ---------------------------------------------------------------------------
 #
-# An existing data root is encrypted where it stands, by LUKS2's own online
-# encryption, not copied into a second image. The site is down for the
-# seconds of the start; the encryption itself then runs for hours at idle I/O
+# LUKS2's own online rewriting of an encrypted data root: under a new volume
+# key (rekey), or back to plain (decrypt). It runs for hours at idle I/O
 # priority while everything works (encrypt-resume, in
-# joinery-data-encrypt.service).
+# joinery-data-encrypt.service). Neither makes a plain data root encrypted.
 #
-# THE KEYS. A new volume key, sealed to the recovery recipient as the
-# break-glass copy before anything is written, so the recovery key opens the
-# result from its first second. And a driving slot: a part-way device opens
-# only through a key slot, not a volume key, so its random secret is sealed to
-# the recipient as a pending copy, and otherwise kept only in /run. A reboot
-# part-way opens by the recovery key through the pending copy (the unlock does
-# this), which also puts the secret back in /run for the run to resume.
-#
-# SECTORS. The filesystem keeps the sector size it was made with: an XFS made
-# on the image itself has 512-byte sectors, and dm-crypt refuses to encrypt it
-# in larger ones. A data root born encrypted has 4096.
+# THE DRIVING SLOT. A part-way device opens only through a key slot, not a
+# volume key, so the slot that drives the run has a random secret, sealed to
+# the recovery recipient as a pending copy, and otherwise kept only in /run. A
+# reboot part-way opens by the recovery key through the pending copy (the
+# unlock does this), which also puts the secret back in /run for the run to
+# resume.
 #
 # CRASHES. A power cut or a kernel crash part-way is what LUKS2's data-shift
 # resilience is for: the next open repairs the hotzone, and the run resumes.
 # A SIGTERM (a stop, a shutdown) finishes the current hotzone and exits. A
-# SIGKILL of a running encryption is the one thing it cannot survive in place:
-# it leaves the hotzone suspended, writes to the data root wait, and only a
-# reboot (the crash path) recovers it. So the run's unit is never sent
-# SIGKILL and is never the OOM killer's choice.
+# SIGKILL of a running one is the one thing it cannot survive in place: it
+# leaves the hotzone suspended, writes to the data root wait, and only a
+# reboot (the crash path) recovers it. So the run's unit is never sent SIGKILL
+# and is never the OOM killer's choice.
 
 ENCRYPT_UNIT="joinery-data-encrypt.service"
 ENCRYPT_RUN_DIR="${ROOT}/run/joinery/data-root-encrypt"
@@ -2635,9 +2595,6 @@ DRIVING_SIDECAR_REAL="/etc/joinery/data-root/driving-slot.recovery"
 DECRYPT_HEADER_REAL="/etc/joinery/data-root/decrypt.header"
 HEADER_BACKUP_REAL="/etc/joinery/data-root/header.backup"
 INSTALLED_SELF_REAL="/usr/local/sbin/joinery-data-root"
-# Room past the end of the filesystem for the LUKS2 header (D5): the default
-# 16 MiB of metadata and keyslots, doubled, as cryptsetup's own example.
-ENCRYPT_HEADER_ROOM=$((32 * 1024 * 1024))
 # A change of volume key keeps a checksum of each sector of the area it is
 # rewriting, and after a crash rewrites that area sector by sector before the
 # volume opens. Left to cryptsetup the area is as large as the header has room
@@ -2648,14 +2605,14 @@ REKEY_HOTZONE="8M"
 encrypt_unit_text() {
     cat <<EOF
 # Written by joinery_data_root.sh (specs/hosted_data_promise_disk_encryption.md D5).
-# The data root's in-place encryption (or its undo), online, at idle I/O
-# priority. Never sent SIGKILL and never the OOM killer's: a killed run leaves
+# The data root's decryption, or its re-encryption under a new key, online, at
+# idle I/O priority. Never sent SIGKILL and never the OOM killer's: a killed run leaves
 # its hotzone suspended and the data root waiting for a reboot.
-# Ordered after the data root, never requiring it: the undo's finish stops the
+# Ordered after the data root, never requiring it: a decryption's finish stops the
 # mount to move it off the mapping, and a Requires= would stop this unit, and
 # the finish with it, half-way.
 [Unit]
-Description=Joinery data root: encrypt it where it stands, online
+Description=Joinery data root: decrypt it, or re-encrypt it under a new key, online
 After=${TARGET_UNIT}
 
 [Service]
@@ -2725,8 +2682,7 @@ fstab_line() {  # present|absent
 }
 
 # KEY VALUE [KEY VALUE...] ('' removes one): every pair in one rename, so a
-# crash between two of them can never leave half a change recorded (T-F2: the
-# start of an encryption recorded its backing, and not its run).
+# crash between two of them can never leave half a change recorded.
 conf_set() {
     local keys="" i
     for (( i = 1; i <= $#; i += 2 )); do keys+="${!i}"$'\n'; done
@@ -2753,31 +2709,12 @@ luks_dev() {
 
 reencrypt_mode() { conf_get reencrypt; }
 
-# Whether a run is at work on the volume's table, so nothing may resize it. An
-# encryption whose work is done, and that only waits for a restore to end before
-# its last step, is not: the data root grows then, since that restore is what
-# may be filling it. cryptsetup loads the final table before it takes its mark
-# off the header. The table an undo leaves is a plain one, which nothing here
-# resizes. A header that cannot be read answers yes.
-run_rewrites() {
-    local mode dev dump
-    mode="$(reencrypt_mode)"
-    [[ -n "$mode" ]] || return 1
-    [[ "$mode" == encrypt ]] && mapping_open && dev="$(luks_dev)" || return 0
-    dump="$(cryptsetup luksDump "$dev" 2>/dev/null)" && [[ -n "$dump" ]] || return 0
-    [[ "$dump" == *online-reencrypt* ]]
-}
-
 # The filesystem's size in bytes, from XFS itself.
 xfs_bytes() {
     local bsize blocks
     read -r bsize blocks < <(xfs_info "$1" 2>/dev/null | awk '/^data/ { for (i = 1; i <= NF; i++) { if ($i ~ /^bsize=/) b = substr($i, 7); if ($i ~ /^blocks=/) n = substr($i, 8) } } END { gsub(/,/, "", n); print b, n }')
     [[ "$bsize" =~ ^[0-9]+$ && "$blocks" =~ ^[0-9]+$ ]] || return 1
     printf '%s' $(( bsize * blocks ))
-}
-
-xfs_sector() {
-    xfs_info "$1" 2>/dev/null | awk '/sectsz=/ { for (i = 1; i <= NF; i++) if ($i ~ /^sectsz=/) { print substr($i, 8); exit } }' | tr -d ','
 }
 
 # The consumers running now (UP_STATES), to start again after the start step.
@@ -2811,232 +2748,16 @@ consumer_sockets() {
     return 0
 }
 
-do_encrypt() {
-    local keep_layer=0 arg why=() backing source dev sidecar_real bytes fsize sector tpm2_choice=""
-    for arg in "$@"; do
-        case "$arg" in
-            --keep-provider-layer) keep_layer=1 ;;
-            --no-tpm2) tpm2_choice=off ;;
-            *) die "encrypt takes --keep-provider-layer and --no-tpm2 only" ;;
-        esac
-    done
-    need_root
-    [[ -f "$CONF" ]] || die "this host has no data root to encrypt"
-    # Before this script's own lock, which a converger run may be waiting for.
-    hold_runners 60 || die "a restore or a host converger run is at work on this machine (${RUNNER_HELD}), and an encryption's start stops the services under it. Nothing was changed; run it again once that has ended."
-    take_lock
-    is_luks && die "the data root is encrypted already$( [[ -n "$(reencrypt_mode)" ]] && printf ' (its %s is running: joinery_data_root.sh status)' "$(reencrypt_mode)")"
-    backing="$(conf_get backing)"; source="$(conf_get source)"
-
-    # D5 step 1: everything that would stop it, said at once, nothing changed.
-    do_check ready >/dev/null 2>&1 || why+=("the data root is not ready: $(ready_reason)")
-    [[ -f "$RECIPIENT" ]] && recipient_ok || why+=("no recovery recipient is set (joinery_data_root.sh recipient PUBLIC_KEY)")
-    # One layer is the rule (specs/site_copy_final_test.md E2): a machine whose
-    # provider encrypts its disk is copied onto a new server born with ours and
-    # the provider's off. Only a management node, which never copies itself,
-    # keeps both, and its management node says so with --keep-provider-layer.
-    [[ "$(provider_layer_get)" != enabled || "$keep_layer" -eq 1 ]] \
-        || why+=("the provider's own disk encryption is on under this machine: one layer is the rule, so copy the site onto a new server instead (its management node's Copy tab), which is born encrypted by us with the provider's off")
-    "$AGENT_BIN" data-root check-recipient "$RECIPIENT" >/dev/null 2>&1 || why+=("the joinery-agent at ${AGENT_BIN#"$ROOT"} cannot seal to the recovery key")
-    command -v cryptsetup >/dev/null 2>&1 || why+=("cryptsetup is not installed")
-    [[ ! -e "${ROOT}${MAPPER_REAL}" ]] || why+=("${MAPPER_REAL} is already open")
-    fsize="$(xfs_bytes "$MNT" || true)"
-    sector="$(xfs_sector "$MNT" || true)"
-    [[ "$fsize" =~ ^[0-9]+$ ]] || why+=("the data root's filesystem size cannot be read (xfs_info ${MNT_REAL})")
-    [[ "$sector" == "512" || "$sector" == "4096" ]] || why+=("the data root's sector size cannot be read (xfs_info ${MNT_REAL})")
-    case "$backing" in
-        file)
-            sidecar_real="$SIDECAR_FILE_REAL"
-            local givable
-            givable="$(root_givable || echo 0)"
-            (( givable >= ENCRYPT_HEADER_ROOM )) || why+=("the root disk cannot give the 32 MiB the encrypted volume's header needs")
-            ;;
-        device)
-            sidecar_real="$SIDECAR_DEVICE_REAL"
-            bytes="$(blockdev --getsize64 "$(luks_source)" 2>/dev/null || true)"
-            [[ "$bytes" =~ ^[0-9]+$ && "$fsize" =~ ^[0-9]+$ ]] && (( bytes - fsize >= ENCRYPT_HEADER_ROOM )) \
-                || why+=("${source} has no 32 MiB past the end of its filesystem for the header: grow the volume at its provider by 32 MiB first")
-            ;;
-        *) why+=("the data root's backing is ${backing}, which this does not encrypt") ;;
-    esac
-    if (( ${#why[@]} > 0 )); then
-        printf 'joinery_data_root: cannot encrypt the data root:\n' >&2
-        printf '  - %s\n' "${why[@]}" >&2
-        die "Nothing was changed."
-    fi
-    install_self
-
-    # Step 2: the keys, in /run, sealed before anything is written.
-    local keys
-    mkdir -p "${ROOT}/run/joinery"
-    keys="$(mktemp -d "${ROOT}/run/joinery/data-root-key.XXXXXX")" || die "could not make a place in /run for the keys"
-    CREATE_KEYS="$keys"
-    CREATE_MADE=("${ROOT}${sidecar_real}" "${ROOT}${DRIVING_SIDECAR_REAL}")
-    trap create_abort EXIT
-    ( umask 077
-      head -c 64 /dev/urandom > "${keys}/volume.key"
-      head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n' > "${keys}/slot.key" ) || die "could not make the keys"
-    mkdir -p "$DATA_ROOT_DIR"
-    "$AGENT_BIN" data-root seal --recipient "$RECIPIENT" < "${keys}/volume.key" > "${ROOT}${sidecar_real}.tmp.$$" \
-        && chmod 600 "${ROOT}${sidecar_real}.tmp.$$" && mv -f "${ROOT}${sidecar_real}.tmp.$$" "${ROOT}${sidecar_real}" \
-        || die "could not seal the new volume key to the recovery key. Nothing was changed."
-    "$AGENT_BIN" data-root seal --recipient "$RECIPIENT" --slot < "${keys}/slot.key" > "${ROOT}${DRIVING_SIDECAR_REAL}.tmp.$$" \
-        && chmod 600 "${ROOT}${DRIVING_SIDECAR_REAL}.tmp.$$" && mv -f "${ROOT}${DRIVING_SIDECAR_REAL}.tmp.$$" "${ROOT}${DRIVING_SIDECAR_REAL}" \
-        || die "could not seal the driving slot's secret to the recovery key. Nothing was changed."
-    "$AGENT_BIN" data-root identity >/dev/null || die "could not make this machine's unlock identity. Nothing was changed."
-    # A new header holds no escrow slot. The holder and slot an earlier
-    # encryption of this machine recorded go: its enrolment is made afresh, and
-    # never removes a slot of this header by that old number.
-    rm -f "${DATA_ROOT_DIR}/holder"
-    durable "${ROOT}${sidecar_real}" "${ROOT}${DRIVING_SIDECAR_REAL}" "${DATA_ROOT_DIR}/unlock_identity"
-    sync
-    trap - EXIT
-
-    # Step 3: offline, seconds. Every consumer stops with the mount (each one
-    # requires the target, which requires the mount). From the first stop to
-    # the last start, any way this run ends (a refusal, a failure, a signal)
-    # starts again what it stopped (encrypt_start_exit).
-    local -a sockets=()
-    mapfile -t sockets < <(consumer_sockets | sort -u)
-    mapfile -t ENC_RUNNING < <({ active_consumers; printf '%s\n' "${sockets[@]}"; } | grep -v '^$' | sort -u)
-    ENC_KEYS="$keys"
-    ENC_STAGE=stopped
-    trap encrypt_start_exit EXIT
-    trap 'exit 129' HUP; trap 'exit 130' INT; trap 'exit 143' TERM
-    say "Stopping the data root and its services for the start (seconds)..."
-    # Which filesystem the data root is, so that every mount of it, the
-    # binds included, can be seen to be gone before the volume is written.
-    local fs_id held
-    fs_id="$(fs_id_at "$MNT_REAL")"
-    (( ${#sockets[@]} == 0 )) || systemctl stop "${sockets[@]}" || true
-    systemctl stop "$MOUNT_UNIT" || die "the data root did not stop; nothing was changed"
-    # A bind that something holds open (a cron job's log, a message being
-    # queued) does not unmount, and keeps the filesystem live on its old
-    # loop device: writing the volume under it would interleave with its
-    # writes (T-F2). Nothing starts until it is gone.
-    held="$(mounts_of_fs "$fs_id")"
-    if [[ -n "$held" ]]; then
-        # Services that keep a file there: rsyslog keeps its socket in
-        # Postfix's chroot (/var/spool/postfix/dev/log) on every Ubuntu host.
-        # Stopped for the start and started again with the rest.
-        local -a holders=()
-        # shellcheck disable=SC2086
-        mapfile -t holders < <(holder_units $held)
-        if (( ${#holders[@]} > 0 )); then
-            say "data root: ${holders[*]} keep a file on it; stopping them for the start"
-            ENC_RUNNING+=("${holders[@]}")
-            systemctl stop "${holders[@]}" 2>/dev/null || true
-            local m
-            for m in $held; do
-                systemctl stop "$(systemd-escape -p --suffix=mount "$m")" 2>/dev/null || umount "$m" 2>/dev/null || true
-            done
-            held="$(mounts_of_fs "$fs_id")"
-        fi
-    fi
-    [[ -z "$held" ]] || die "the data root's filesystem is still mounted at ${held}: something there would not let go. Nothing was changed; its services are started again. Try again when it is idle."
-    if [[ "$backing" == "file" ]]; then
-        losetup -n -O NAME -j "$IMAGE_REAL" 2>/dev/null | while read -r d; do losetup -d "$d" 2>/dev/null || true; done
-        fallocate -l $(( $(image_bytes) + ENCRYPT_HEADER_ROOM )) "$IMAGE" || die "could not add 32 MiB to ${IMAGE_REAL}"
-        dev="$(loop_attach)" || die "could not attach ${IMAGE_REAL} to a loop device"
-    else
-        dev="$(luks_source)"
-    fi
-    say "Starting the encryption (LUKS2, aes-xts-plain64, 512-bit key, ${sector}-byte sectors)..."
-    # From here the volume may hold the header: an end before it is recorded
-    # is undone as the tick undoes a start a power cut left (encrypt_start_undo).
-    ENC_STAGE=header
-    cryptsetup reencrypt --encrypt --init-only --batch-mode --disable-keyring --type luks2 \
-        --cipher aes-xts-plain64 --key-size 512 --sector-size "$sector" "${LUKS_SLOT[@]}" \
-        --reduce-device-size "$ENCRYPT_HEADER_ROOM" --volume-key-file "${keys}/volume.key" \
-        --key-slot 0 --key-file "${keys}/slot.key" "$dev" "$MAPPING" \
-        || die "cryptsetup could not start the encryption"
-    rm -f "${keys}/volume.key"
-    # The driving secret, where the run (and a resumed one) reads it.
-    mkdir -p "$ENCRYPT_RUN_DIR"; chmod 700 "$ENCRYPT_RUN_DIR"
-    mv -f "${keys}/slot.key" "${ENCRYPT_RUN_DIR}/slot.key"
-    rmdir "$keys" 2>/dev/null || true
-    # From here the data root is the encrypted volume: no fstab line, its own units.
-    local luks_uuid=""
-    [[ "$backing" == "device" ]] && luks_uuid="$(cryptsetup luksUUID "$dev")"
-    if [[ -n "$luks_uuid" ]]; then
-        conf_set backing "luks-${backing}" sidecar "$sidecar_real" uuid "$luks_uuid" reencrypt encrypt driving_slot 0 driving_sidecar "$DRIVING_SIDECAR_REAL" tpm2 "$tpm2_choice"
-    else
-        conf_set backing "luks-${backing}" sidecar "$sidecar_real" reencrypt encrypt driving_slot 0 driving_sidecar "$DRIVING_SIDECAR_REAL" tpm2 "$tpm2_choice"
-    fi
-    ENC_STAGE=recorded
-    # The volume open now was opened by this start, not by whatever opened
-    # one at boot (B68).
-    { printf 'its encryption, at %s\n' "$(date -u '+%Y-%m-%d %H:%M:%S UTC')" > "$OPENED_BY" && chmod 644 "$OPENED_BY"; } 2>/dev/null || true
-    fstab_line absent || true   # said; its line mounts nothing, and stops nothing (nofail)
-    ensure_units || say "WARNING: the units could not all be written; see above"
-    # The record, the units and the run's enable link on disk before anything runs on them.
-    sync
-    systemctl start "$TARGET_UNIT" || say "WARNING: ${TARGET_UNIT} did not start; see: systemctl status ${MOUNT_UNIT}"
-    (( ${#ENC_RUNNING[@]} == 0 )) || systemctl start "${ENC_RUNNING[@]}" || say "WARNING: not every service started again: ${ENC_RUNNING[*]}"
-    ENC_STAGE=""
-    trap - EXIT HUP INT TERM
-    mounted_ok || die "the encryption has started, but ${MNT_REAL} is not mounted; see: systemctl status ${MOUNT_UNIT}"
-    # Step 4: online, at idle priority.
-    systemctl start --no-block "$ENCRYPT_UNIT" || say "WARNING: ${ENCRYPT_UNIT} did not start; see: systemctl status ${ENCRYPT_UNIT}"
-    say "The data root is back, and encrypting in the background (joinery_data_root.sh status shows how far). When it finishes, the services stop again for a few seconds, as the logs move onto it. A reboot part-way opens it with the recovery key."
-}
-
-# The start's end, whichever way it came, once the services were stopped:
-# what it stopped starts again, on the data root as the volume now is.
-#   stopped:  nothing written to the volume; its sealed copies and keys go,
-#             and the data root starts plain, as it was.
-#   header:   cryptsetup may have written the header and the record does
-#             not say so: the start is undone (the data stays where it is),
-#             then as stopped.
-#   recorded: the record says encrypting: the data root starts on the
-#             volume, and the run with it.
-ENC_STAGE=""
-ENC_KEYS=""
-ENC_RUNNING=()
-encrypt_start_exit() {
-    local rc=$?
-    trap - EXIT HUP INT TERM
-    set +e
-    case "$ENC_STAGE" in
-        stopped|header)
-            if [[ "$ENC_STAGE" == header ]]; then
-                # cryptsetup opens the volume as its start ends, and a signal
-                # waits for it to end: the mapping holds the loop device, and
-                # nothing mounts the image until it is closed (B49).
-                mapping_open && { cryptsetup close "$MAPPING" 2>/dev/null || say "data root: WARNING: ${MAPPER_REAL} did not close"; }
-                # The loop device this start attached; nothing else has the image now.
-                [[ "$(conf_get backing)" == file ]] && losetup -n -O NAME -j "$IMAGE_REAL" 2>/dev/null | while read -r d; do losetup -d "$d" 2>/dev/null || true; done
-                if ! encrypt_start_undo; then
-                    # A header it does not know: left for a person, with the
-                    # keys that open it (sealed beside it, and in /run).
-                    say "data root: NOT STARTED AGAIN: the volume holds a start this cannot undo; its services stay stopped"
-                    exit "$rc"
-                fi
-            fi
-            # The copies sealed for a volume that was not made go too.
-            rm -f "${ROOT}${SIDECAR_FILE_REAL}" "${ROOT}${SIDECAR_DEVICE_REAL}" "${ROOT}${DRIVING_SIDECAR_REAL}" "${ENCRYPT_RUN_DIR}/slot.key"
-            [[ -z "$ENC_KEYS" ]] || rm -rf "$ENC_KEYS"
-            systemctl start "$TARGET_UNIT" 2>/dev/null
-            (( ${#ENC_RUNNING[@]} == 0 )) || systemctl start "${ENC_RUNNING[@]}" 2>/dev/null
-            say "data root: as it was, unencrypted, and its services started again"
-            ;;
-        recorded)
-            [[ -z "$ENC_KEYS" ]] || rm -rf "$ENC_KEYS"
-            systemctl start "$TARGET_UNIT" 2>/dev/null
-            (( ${#ENC_RUNNING[@]} == 0 )) || systemctl start "${ENC_RUNNING[@]}" 2>/dev/null
-            systemctl start --no-block "$ENCRYPT_UNIT" 2>/dev/null
-            say "data root: the encryption is recorded; the data root and its services started again on the volume"
-            ;;
-    esac
-    exit "$rc"
-}
-
-# The run: encrypt (or decrypt) online until done, then finish. The unit's.
+# The run: decrypt or re-encrypt online until done, then finish. The unit's.
 do_encrypt_resume() {
     need_root
     local mode key slot dev rc=0 header=()
     mode="$(reencrypt_mode)"
-    [[ -n "$mode" ]] || { say "data root: no encryption is running"; return 0; }
+    [[ -n "$mode" ]] || { say "data root: no decryption or re-key is running"; return 0; }
+    # Anything else recorded is no run of this script's (an encryption an older
+    # one began): finishing it as a decryption would delete the volume's keys.
+    [[ "$mode" == "decrypt" || "$mode" == "reencrypt" ]] \
+        || { say "data root: '${mode}' is recorded as running, which this script does not know how to finish. Nothing was changed."; return 1; }
     if [[ "$mode" == "decrypt" ]]; then
         dev="$(luks_dev)" || { say "data root: the volume's device cannot be found"; return 1; }
         if ! mapping_open && backing_is_plain "$dev"; then
@@ -3056,7 +2777,7 @@ do_encrypt_resume() {
     # Already done (a run that finished and was stopped before it noted it).
     if [[ "$(cryptsetup luksDump "${header[@]}" "$dev" 2>/dev/null)" == *online-reencrypt* ]]; then
         say "data root: ${mode}ing online, at idle priority"
-        # The driving slot is named for an encryption or its undo. A change
+        # The driving slot is named for a decryption. A change
         # of volume key has two slots behind the one secret, the old key's
         # and the new key's, and cryptsetup refuses --key-slot for it.
         local slot_args=(--key-slot "$slot")
@@ -3077,13 +2798,12 @@ do_encrypt_resume() {
         fi
     fi
     case "$mode" in
-        encrypt)   encrypt_finish "$dev" "$key" ;;
         reencrypt) rekey_finish "$dev" "$key" ;;
         *)         decrypt_finish "$dev" ;;
     esac
 }
 
-# The end of an encryption or of its undo stops services, so it waits for a
+# The end of a decryption stops services, so it waits for a
 # restore to end: in place, however long that takes, since a unit that ends and
 # is started again reads as a broken service. Between two short tries it holds
 # no lock, so the other sites' convergers run meanwhile. The pause is not the
@@ -3100,41 +2820,9 @@ finish_hold_runners() {
     done
 }
 
-# D5 step 6: the driving slot and its pending copy go, the header is backed up.
-encrypt_finish() {  # DEV KEYFILE
-    local dev="$1" key="$2"
-    finish_hold_runners
-    # A TPM2 chip is enrolled now, through the driving slot before it goes: no
-    # slot can be added while an encryption is part-way.
-    if tpm2_wanted && [[ "$("$AGENT_BIN" data-root slots "$dev" 2>/dev/null)" != *token=systemd-tpm2* ]]; then
-        if systemd-cryptenroll --unlock-key-file="$key" --tpm2-device=auto --tpm2-pcrs=7 "$dev" >/dev/null 2>&1; then
-            say "data root: TPM2: this machine's chip opens it at boot"
-        else
-            say "data root: WARNING: enrolling the TPM2 chip failed; it opens with the recovery key"
-        fi
-    fi
-    cryptsetup luksRemoveKey --batch-mode "$dev" "$key" || { say "data root: encrypted, but the driving slot did not go; it is tried again"; return 1; }
-    rm -f "${ROOT}$(conf_get driving_sidecar)" "$key" "$ENCRYPT_PROGRESS"
-    rmdir "$ENCRYPT_RUN_DIR" 2>/dev/null || true
-    rm -f "${ROOT}${HEADER_BACKUP_REAL}"
-    cryptsetup luksHeaderBackup "$dev" --header-backup-file "${ROOT}${HEADER_BACKUP_REAL}" \
-        && chmod 600 "${ROOT}${HEADER_BACKUP_REAL}" || say "data root: WARNING: the header backup was not taken"
-    conf_set reencrypt "" driving_slot "" driving_sidecar ""
-    # Each site's config/ moves in now, so its secrets are never in a part-plain volume (D9).
-    luks_moves_due || say "data root: WARNING: something on the root disk did not move onto it (above); the tick tries again each minute"
-    luks_hardening
-    # The root disk's freed blocks may hold data from before (copies a move
-    # kept until a reboot): handed back to the provider's storage now.
-    command -v fstrim >/dev/null 2>&1 && fstrim "${ROOT}/" >/dev/null 2>&1 || true
-    date -u +%s > "${DATA_ROOT_DIR}/encrypted-since"
-    ensure_units >/dev/null || true
-    say "data root: encrypted. Copies of the root disk and provider backups made before now still hold its data in plain text: purge them."
-    systemctl disable "$ENCRYPT_UNIT" >/dev/null 2>&1 || true
-}
-
 # A leaked recovery key (D8): the volume key itself changes, online. LUKS2
 # re-encryption under a new volume key, driven by a slot of its own sealed to
-# the recovery key, so a reboot part-way opens with it, as an encryption does.
+# the recovery key, so a reboot part-way opens with it.
 # The new volume key is sealed to the recovery key as a pending copy before
 # anything is written. Every other slot goes with the old volume key: at the
 # finish the TPM2 chip is enrolled again, and the escrow slot is made again
@@ -3145,7 +2833,7 @@ do_rekey() {
     need_root
     take_lock
     is_luks || die "the data root is not encrypted"
-    [[ -z "$(reencrypt_mode)" ]] || die "an encryption, its undo or a re-encryption is running (joinery_data_root.sh status)"
+    [[ -z "$(reencrypt_mode)" ]] || die "a decryption or a re-encryption is running (joinery_data_root.sh status)"
     mapping_open && mounted_ok || die "the data root is not open and mounted: $(ready_reason)"
     [[ -f "$RECIPIENT" ]] || die "no recovery recipient is set: the new volume key is sealed to it"
     install_self
@@ -3244,7 +2932,7 @@ luks_escrow_rekey_due() {
     return 1
 }
 
-# Undo (D5 step 7): back to plain, online. A key slot drives it (one with a
+# Back to plain (D5 step 7), online. A key slot drives it (one with a
 # random secret, added with the volume key from the open mapping), and the
 # header goes to a file on the root disk, which a part-way device opens with.
 do_decrypt() {
@@ -3255,35 +2943,28 @@ do_decrypt() {
     mode="$(reencrypt_mode)"
     [[ "$mode" != "decrypt" ]] || die "the data root is being decrypted already (joinery_data_root.sh status)"
     [[ "$mode" != "reencrypt" ]] || die "the data root is being re-encrypted under a new volume key; decrypt it once that is done"
+    [[ -z "$mode" ]] || die "'${mode}' is recorded as running on the data root; decrypt it once that is done. Nothing was changed."
     mapping_open && mounted_ok || die "the data root is not open and mounted: $(ready_reason)"
     install_self
     dev="$(luks_dev)" || die "the volume's device cannot be found"
     keys="$ENCRYPT_RUN_DIR"
     mkdir -p "$keys"; chmod 700 "$keys"
-    if [[ "$mode" == "encrypt" ]]; then
-        # Stopping an encryption part-way: its own driving slot drives the undo.
-        systemctl stop "$ENCRYPT_UNIT" 2>/dev/null || true
-        [[ -s "${keys}/slot.key" ]] || die "the encryption's driving key is not in /run; open the data root with the recovery key first"
-        slot="$(conf_get driving_slot)"
-    else
-        ( umask 077; head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n' > "${keys}/slot.key" ) || die "could not make the driving key"
-        "$AGENT_BIN" data-root seal --recipient "$RECIPIENT" --slot < "${keys}/slot.key" > "${ROOT}${DRIVING_SIDECAR_REAL}" \
-            && chmod 600 "${ROOT}${DRIVING_SIDECAR_REAL}" && durable "${ROOT}${DRIVING_SIDECAR_REAL}" \
-            || die "could not seal the driving key to the recovery key. Nothing was changed."
-        # The agent adds the slot, authorised by the volume key it reads from
-        # the open mapping; both reach cryptsetup through pipes.
-        slot="$("$AGENT_BIN" data-root add-slot "$dev" < "${keys}/slot.key")" \
-            || { rm -f "${ROOT}${DRIVING_SIDECAR_REAL}" "${keys}/slot.key"; die "could not add the driving key slot. Nothing was changed."; }
-        [[ "$slot" =~ ^[0-9]+$ ]] || die "the driving key slot's number did not come back"
-    fi
+    ( umask 077; head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n' > "${keys}/slot.key" ) || die "could not make the driving key"
+    "$AGENT_BIN" data-root seal --recipient "$RECIPIENT" --slot < "${keys}/slot.key" > "${ROOT}${DRIVING_SIDECAR_REAL}" \
+        && chmod 600 "${ROOT}${DRIVING_SIDECAR_REAL}" && durable "${ROOT}${DRIVING_SIDECAR_REAL}" \
+        || die "could not seal the driving key to the recovery key. Nothing was changed."
+    # The agent adds the slot, authorised by the volume key it reads from
+    # the open mapping; both reach cryptsetup through pipes.
+    slot="$("$AGENT_BIN" data-root add-slot "$dev" < "${keys}/slot.key")" \
+        || { rm -f "${ROOT}${DRIVING_SIDECAR_REAL}" "${keys}/slot.key"; die "could not add the driving key slot. Nothing was changed."; }
+    [[ "$slot" =~ ^[0-9]+$ ]] || die "the driving key slot's number did not come back"
     rm -f "${ROOT}${DECRYPT_HEADER_REAL}"
     conf_set driving_slot "$slot" driving_sidecar "$DRIVING_SIDECAR_REAL" decrypt_header "$DECRYPT_HEADER_REAL" reencrypt decrypt
     sync
     say "Decrypting the data root online, at idle priority..."
     if ! cryptsetup reencrypt --decrypt --init-only --batch-mode --disable-keyring --header "${ROOT}${DECRYPT_HEADER_REAL}" \
             --key-slot "$slot" --key-file "${keys}/slot.key" "$dev"; then
-        if [[ -n "$mode" ]]; then conf_set reencrypt "$mode" decrypt_header ""
-        else conf_set reencrypt "" decrypt_header "" driving_slot "" driving_sidecar ""; fi
+        conf_set reencrypt "" decrypt_header "" driving_slot "" driving_sidecar ""
         die "cryptsetup could not start the decryption; the data root is as it was"
     fi
     durable "${ROOT}${DECRYPT_HEADER_REAL}"
@@ -3343,7 +3024,7 @@ decrypt_finish() {  # DEV
     systemctl daemon-reload
     ensure_units >/dev/null || true
     rm -f "${ROOT}${DECRYPT_HEADER_REAL}" "${ROOT}${DRIVING_SIDECAR_REAL}" "${ROOT}${SIDECAR_FILE_REAL}" "${ROOT}${SIDECAR_DEVICE_REAL}" \
-        "${ROOT}${HEADER_BACKUP_REAL}" "${ENCRYPT_RUN_DIR}/slot.key" "$ENCRYPT_PROGRESS" "${DATA_ROOT_DIR}/encrypted-since"
+        "${ROOT}${HEADER_BACKUP_REAL}" "${ENCRYPT_RUN_DIR}/slot.key" "$ENCRYPT_PROGRESS"
     mount "$MNT" || { say "data root: the plain data root did not mount (see above, and dmesg); tried again every minute"; return 1; }
     systemctl start "$TARGET_UNIT" || true
     (( ${#running[@]} == 0 )) || systemctl start "${running[@]}" || true
@@ -3356,7 +3037,7 @@ backing_is_plain() {  # DEV
     [[ "$(blkid -p -s TYPE -o value "$1" 2>/dev/null)" == "xfs" ]]
 }
 
-# What a running encrypt or decrypt has done, for status and the host report.
+# What a running decryption or re-key has done, for status and the host report.
 reencrypt_progress() {
     [[ -n "$(reencrypt_mode)" ]] || return 0
     local line pct
@@ -3670,8 +3351,8 @@ grow_file_to() {
 mapping_resize() {
     local table len dev offset sectors want
     table="$(dmsetup table "$MAPPING" 2>/dev/null)" || return 1
-    # One line is a finished volume. More is one part-way, or whose encryption
-    # could not load its last table: the reload below would keep the first only.
+    # One line is a finished volume. More is one part-way: the reload below
+    # would keep the first only.
     [[ "$table" != *$'\n'* ]] || return 1
     read -r _ len _ _ _ _ dev offset _ <<< "$table"
     [[ "$len" =~ ^[0-9]+$ && "$offset" =~ ^[0-9]+$ && "$dev" =~ ^[0-9]+:[0-9]+$ ]] || return 1
@@ -3711,12 +3392,7 @@ grow_device() {
     read -r fsize _ _ < <(df_bytes "$MNT") || return 0
     [[ "$dsize" =~ ^[0-9]+$ ]] || return 0
     (( dsize > fsize + GIB )) || return 1
-    # To 32 MiB short of the device: an in-place encrypt puts its header there,
-    # and a filesystem grown into all of it would leave none (D5).
-    local bsize
-    bsize="$(xfs_info "$MNT" 2>/dev/null | sed -n 's/^data *= *bsize=\([0-9]*\).*/\1/p')"
-    [[ "$bsize" =~ ^[0-9]+$ ]] || bsize=4096
-    xfs_growfs -D $(( (dsize - ENCRYPT_HEADER_ROOM) / bsize )) "$MNT" >/dev/null \
+    xfs_growfs "$MNT" >/dev/null \
         || die "${dev} is $(gib "$dsize"), but the filesystem did not grow with it; run: xfs_growfs ${MNT_REAL}"
     read -r fsize _ _ < <(df_bytes "$MNT") || true
     say "data root: grew with ${dev} to $(gib "$fsize")"
@@ -3733,7 +3409,7 @@ do_grow() {
         take_lock
     fi
     # Its table is that run's: no reload, so no growth until it is done.
-    ! run_rewrites || die "cannot grow while its $(reencrypt_mode)ion is running (joinery_data_root.sh status shows how far)"
+    [[ -z "$(reencrypt_mode)" ]] || die "cannot grow while its $(reencrypt_mode)ion is running (joinery_data_root.sh status shows how far)"
     case "$(conf_get backing)" in
         device|luks-device)
             [[ -z "$want" ]] || die "a data root on a device grows when its provider grows the device; then run: joinery_data_root.sh grow"
@@ -3774,20 +3450,6 @@ do_grow() {
 # The upkeep a tick does on a mounted data root: its units, and growth. Runs
 # in a subshell where errexit does not reach, so each step checks itself; a
 # die in it ends only the subshell.
-# A plain data root, mounted, with no run of this script going: copies
-# sealed and keys made for a volume an encrypt's start never made (one cut
-# off where nothing could start it again, B42) are left over, and go.
-plain_leftovers() {
-    local f gone=0
-    for f in "${ROOT}${SIDECAR_FILE_REAL}" "${ROOT}${SIDECAR_DEVICE_REAL}" "${ROOT}${DRIVING_SIDECAR_REAL}" \
-             "${ENCRYPT_RUN_DIR}/slot.key" "${ROOT}/run/joinery/data-root-key."*; do
-        [[ -e "$f" ]] || continue
-        rm -rf "$f" && gone=1
-    done
-    (( gone == 0 )) || say "data root: removed the keys and sealed copies an encrypt's start left behind; the data root is plain"
-    return 0
-}
-
 tick_upkeep() {
     ensure_units || return 1
     # Once a boot: a data root made before 1.24 is locked underneath too, and
@@ -3830,7 +3492,6 @@ tick_upkeep() {
         fi
     fi
     migrate_forget_old || true
-    is_luks || plain_leftovers
     if is_luks; then
         luks_reboot_policy || true
         luks_reseal_if_due || true
@@ -3841,8 +3502,8 @@ tick_upkeep() {
         luks_moves_due || true
         luks_log_sweep || true
     fi
-    # While the volume is being encrypted or decrypted its table is the run's:
-    # no reload, so no growth until that work is done. The run itself is kept going:
+    # While the volume is being decrypted or re-encrypted its table is the run's:
+    # no reload, so no growth until that is done. The run itself is kept going:
     # a boot that opened the volume and did not start it (T-F2: after a cut
     # during a decrypt) leaves it waiting for nothing.
     if [[ -n "$(conf_get reencrypt)" ]]; then
@@ -3851,7 +3512,7 @@ tick_upkeep() {
             say "data root: its $(conf_get reencrypt)ion was not running; started again"
             systemctl start --no-block "$ENCRYPT_UNIT" 2>/dev/null || true
         fi
-        ! run_rewrites || return 0
+        return 0
     fi
     case "$(conf_get backing)" in
         file|luks-file)
@@ -3893,8 +3554,7 @@ write_public_status() {
 backing=$(conf_get backing)
 tpm2_chip=$(tpm2_present && echo 1 || echo 0)
 tpm2=$( [[ "$(conf_get tpm2)" == off ]] && echo off || echo auto)
-stopped_by_hand=$(stopped_at)
-provider_layer=$(provider_layer_get)"
+stopped_by_hand=$(stopped_at)"
     if is_luks; then
         sidecar="${ROOT}$(conf_get sidecar)"
         [[ -f "$sidecar" ]] && sfpr="$(grep -o '"fingerprint": *"[0-9a-f]*"' "$sidecar" 2>/dev/null | head -n 1 | grep -o '[0-9a-f]\{64\}' || true)"
@@ -3916,65 +3576,8 @@ encrypted=0"
     write_if_changed "$STATUS_PUBLIC" "$out" >/dev/null || true
 }
 
-# An encrypt whose start was cut off (a crash or a power cut) after
-# cryptsetup wrote the volume's header and before this script recorded it:
-# the record still says a plain file or device, so the boot mounts the
-# header as a filesystem and fails. Nothing was encrypted yet (the record
-# changes before the run starts), and cryptsetup's start keeps the data
-# plain: it moved the first 16 MiB to the room added at the end and wrote
-# the header where it was. The key slot it was writing need not have
-# reached the disk (T-F2: it had not), so the start is undone rather than
-# opened: the moved data goes back over the header, the image back to its
-# length, and the data root mounts plain. encrypt can run again.
-encrypt_start_undo() {
-    [[ -f "$CONF" ]] && ! is_luks || return 0
-    local backing dev plan req mode moved_off moved_len prev_len live
-    backing="$(conf_get backing)"
-    case "$backing" in file) dev="$IMAGE" ;; device) dev="$(luks_source)" ;; *) return 0 ;; esac
-    mounted_ok && return 0
-    [[ -e "$dev" ]] && cryptsetup isLuks "$dev" 2>/dev/null || return 0
-    plan="$(cryptsetup luksDump "$dev" 2>/dev/null | awk '
-        /^Requirements:/ && /online-reencrypt/ { req = 1 }
-        /^Data segments:/ { seg = 1; next }
-        /^Keyslots:/ { seg = 0; ks = 1 }
-        /^Tokens:/ { ks = 0 }
-        ks && /^\tMode:/ { mode = $2 }
-        seg && /^  [0-9]+: / { n = $1; type[n] = $2; order[++c] = n; next }
-        seg && /^\toffset:/ { off[n] = $2 }
-        seg && /^\tlength:/ { len[n] = $2 }
-        seg && /^\tflags :/ { flags[n] = $3 }
-        END {
-            for (i = 1; i <= c; i++) { k = order[i]
-                if (flags[k] == "backup-moved-segment") { mo = off[k]; ml = len[k] }
-                else if (flags[k] == "backup-previous") { pl = len[k] }
-                else if (flags[k] == "" && type[k] != "linear") { live = live " " type[k] }
-            }
-            printf "%s %s %s %s %s %s\n", (req ? "req" : "-"), (mode ? mode : "-"), (mo ? mo : "-"), (ml ? ml : "-"), (pl ? pl : "-"), (live == "" ? "plain" : "encrypted")
-        }')"
-    read -r req mode moved_off moved_len prev_len live <<< "$plan"
-    [[ "$req" == req && "$mode" == encrypt ]] || return 0
-    if [[ "$live" != plain || ! "$moved_off" =~ ^[0-9]+$ || ! "$moved_len" =~ ^[0-9]+$ || ! "$prev_len" =~ ^[0-9]+$ ]]; then
-        say "data root: ${dev#"$ROOT"} holds an encryption that started and is not recorded here (${plan}); it is left as it is for a person"
-        return 1
-    fi
-    need_root
-    take_lock nowait || return 0
-    say "data root: an encryption's start was cut off before any data was encrypted; undoing it (the data stays where it is)"
-    dd if="$dev" of="$dev" bs=1M iflag=skip_bytes,count_bytes oflag=seek_bytes conv=notrunc,fsync \
-        skip="$moved_off" seek=0 count="$moved_len" status=none || { say "data root: WARNING: could not put the first ${moved_len} bytes back; ${dev#"$ROOT"} is left as it is"; return 1; }
-    [[ "$backing" == file ]] && truncate -s "$prev_len" "$IMAGE"
-    [[ "$backing" == device ]] && { udevadm trigger --action=change "$dev" 2>/dev/null; udevadm settle 2>/dev/null; } || true
-    rm -f "${ROOT}${SIDECAR_FILE_REAL}" "${ROOT}${SIDECAR_DEVICE_REAL}" "${ROOT}${DRIVING_SIDECAR_REAL}"
-    systemctl reset-failed "$MOUNT_UNIT" 2>/dev/null || true
-    systemctl start "$TARGET_UNIT" 2>/dev/null || true
-    # What the boot could not start without the data root starts now.
-    systemctl start --no-block default.target 2>/dev/null || true
-    say "data root: the encryption's start is undone and the data root is plain again; run encrypt again when ready"
-}
-
 do_tick() {
     local rc=0 rel target
-    encrypt_start_undo || true
     write_public_status
     refresh_installed_self
     # Locked, waiting for its key: not ready, and nothing to say every minute
@@ -3987,19 +3590,12 @@ do_tick() {
     if (( rc == 1 )) && [[ -f "$STOPPED_FLAG" ]] && ! mounted_ok; then
         return 1
     fi
-    # Not mounted, and no run of this script has it (an encrypt holds the
-    # lock while the data root is stopped for its start): a start that ended
-    # without starting it again (B42), or a stop by hand that went around
-    # stop. Started again, and said once while it will not mount.
+    # Not mounted, and no run of this script has it (a decryption's finish
+    # holds the lock while the data root is stopped): a stop by hand that went
+    # around stop. Started again, and said once while it will not mount.
     if (( rc == 1 )) && ! mounted_ok; then
         need_root
         if take_lock nowait; then
-            # Plain, with the volume's mapping still open: a start cut off
-            # after cryptsetup opened it (B49). The mapping holds the loop
-            # device the mount needs.
-            if ! is_luks && mapping_open; then
-                cryptsetup close "$MAPPING" 2>/dev/null || true
-            fi
             # Plain, and not in fstab: a decryption that ended with no room to
             # write its line. The mount unit is made from that line. Quiet: a
             # disk still full would say it every minute.
@@ -4248,7 +3844,6 @@ do_status() {
         return 1
     fi
     say "state: mounted, XFS, project quotas on"
-    say "provider's disk encryption: $(provider_layer_get)"
     if is_luks; then
         luks_status
     fi
@@ -4287,7 +3882,6 @@ do_status() {
 case "${1:-}" in
     create) shift; do_create "$@" ;;
     recipient) shift; do_recipient "$@" ;;
-    provider-layer) do_provider_layer "${2:-}" ;;
     check)  do_check ;;
     grow)   do_grow "${2:-}" ;;
     status) do_status ;;
@@ -4298,12 +3892,12 @@ case "${1:-}" in
     unbind) do_unbind "${2:-}" ;;
     remove-site) do_remove_site "${2:-}" ;;
     migrate) do_migrate "${2:-}" ;;
-    encrypt) shift; do_encrypt "$@" ;;
+    encrypt) die "$NOT_IN_PLACE" ;;
     encrypt-resume) do_encrypt_resume ;;
     decrypt) do_decrypt ;;
     rekey)   do_rekey ;;
     stop)    do_stop; write_public_status ;;
     start)   do_start; write_public_status ;;
     tpm2)    do_tpm2 "${2:-}" ;;
-    *) die "usage: joinery_data_root.sh create [--encrypted [--no-tpm2]] [SIZE] [DEVICE] | recipient [--set-by=site|operator] [PUBLIC_KEY] | provider-layer [enabled|disabled] | check | grow [SIZE|nowait] | status | units | tick | bind REL TARGET | move-in REL TARGET | unbind TARGET | remove-site NAME | migrate [SIZE|DEVICE] | encrypt [--keep-provider-layer] [--no-tpm2] | decrypt | rekey | stop | start | tpm2 on|off" ;;
+    *) die "usage: joinery_data_root.sh create [--encrypted [--no-tpm2]] [SIZE] [DEVICE] | recipient [--set-by=site|operator] [PUBLIC_KEY] | check | grow [SIZE|nowait] | status | units | tick | bind REL TARGET | move-in REL TARGET | unbind TARGET | remove-site NAME | migrate [SIZE|DEVICE] | decrypt | rekey | stop | start | tpm2 on|off" ;;
 esac

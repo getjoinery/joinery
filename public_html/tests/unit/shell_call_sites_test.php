@@ -107,7 +107,7 @@ $read = array(
 	// (rm -rf and rmdir of the staged package, each path escapeshellarg'd at the call), and
 	// install_extension_copy_out() pipes the tar asWebUser() built into root's tar (both paths escapeshellarg'd).
 	'utils/install_extension.php'                                   => 3,
-	'utils/root_request.php'                                        => 5,
+	'utils/root_request.php'                                        => 4,
 	// +3 read 2026-11-22 (email_provider_sdk_removal WP8): upgrade_reload_web_php()'s two calls,
 	// whose $prefix is '' or the run's 'sudo -n ', and the prune script's run.
 	// 1 read 2026-12-21 (batch nine): the retry of a database update the kernel killed (exit 137) runs

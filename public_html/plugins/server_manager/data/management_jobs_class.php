@@ -2,6 +2,7 @@
 /**
  * ManagementJob - A queued, running, or completed server management operation.
  *
+ * @version 1.56 - data_root_encrypt has no claim budget: there is no such job
  * @version 1.55 - publish_upgrade has a claim budget above its two hours
  * @version 1.54 - build_own_agent has a claim budget above its fifteen minutes; rerun() makes a publish, and
  *                 the agent's own build, through ApplyAndPublish like a first press: one at a time, the agent
@@ -293,9 +294,8 @@ class ManagementJob extends SystemBase {
 		// second one is refused while it does, but an early failure would still end
 		// in a red job beside a move that is fine.
 		'data_root_migrate'     => 14520,
-		// 15m + slack: the encryption's start step; the run itself goes on in
+		// 15m + slack: the start step of each; the run itself goes on in
 		// its own unit (specs/hosted_data_promise_disk_encryption.md D5).
-		'data_root_encrypt'     => 1020,
 		'data_root_decrypt'     => 1020,
 		'data_root_rekey'       => 1020,
 		// 32m + slack: one site's container replaced (recreate_site.sh), every

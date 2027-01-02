@@ -3,10 +3,9 @@
  * IncidentSourceTwoLayers - plane:two_layers: a machine's data sits under two
  * layers of encryption, ours and its provider's (specs/site_copy_final_test.md
  * E4). One layer is the rule: a server we make is born with ours and the
- * provider's off, and a machine whose provider's layer is on is moved by a
- * site copy onto one that is, never encrypted where it stands. Only a
- * management node keeps both, until it is replaced, since it never copies
- * itself; it raises nothing.
+ * provider's off, and a site on a server with both is moved by a site copy onto
+ * one that is. Only a management node keeps both, until it is replaced, since
+ * it never copies itself; it raises nothing.
  *
  * Read from stored facts (DataRootLayers): the provider's layer is recorded
  * when a server is made, and from the provider's listing by the daily machine
@@ -23,7 +22,7 @@ class IncidentSourceTwoLayers implements IncidentSource {
 	}
 
 	public function evaluate(ManagedNode $node): ?array {
-		if (trim((string)$node->get('mgn_container_name')) !== '' || DataRootEncryptionOffer::may_keep_provider_layer($node)) {
+		if (trim((string)$node->get('mgn_container_name')) !== '' || DataRootLayers::may_keep_provider_layer($node)) {
 			return null;
 		}
 		$layers = DataRootLayers::of($node);

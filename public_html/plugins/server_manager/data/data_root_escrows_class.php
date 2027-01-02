@@ -396,7 +396,7 @@ class DataRootEscrow extends SystemBase {
 	 * Enrolments made already keep answering.
 	 */
 	public static function takes_new_enrolments(): bool {
-		return DataRootEncryptionOffer::offered();
+		return CustomerCloudProvision::data_root_encryption_offered();
 	}
 
 	const NO_NEW_ENROLMENTS = 'This management node takes no new escrow enrolments yet: none is made anywhere until the release signing keys are rotated. Machines already enrolled here keep opening.';

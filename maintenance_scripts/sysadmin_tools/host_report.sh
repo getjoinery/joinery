@@ -8,6 +8,7 @@
 # the release upgrade Ubuntu last said it offers, and on a Docker host each
 # site container's state and figures.
 #
+# Version: 1.74 - data_root_provider_layer is gone: only an encryption in place asked for it, and there is none
 # Version: 1.73 - failed_units: also a service that keeps failing while systemd waits to start it again, which
 #                systemd does not call failed (host_housekeeping.sh section 10g)
 # Version: 1.72 - security_pending: lists_failing_since, since when the hourly check could not refresh every package
@@ -636,16 +637,6 @@ emit_data_root_encryption() {
     fi
     printf '{"backing":%s,"open":%s,"opened_by":"%s","identity":"%s","holder":"%s","slot":%s,"recipient_fingerprint":"%s","recipient_set_by":"%s","box_fingerprint":"%s","box_sealed":"%s","reboot_held":"%s","reencrypt":"%s","reencrypt_percent":"%s"}' \
         "$(json_str "$backing")" "$open" "$opened" "$identity" "$holder" "$(json_num_or_unknown "${slot:-}")" "$recipient" "$set_by" "$fpr" "$sealed" "$held" "$mode" "$pct"
-}
-
-# The provider's own disk encryption under this machine, as its management node
-# last recorded it here (joinery_data_root.sh provider-layer): "enabled",
-# "disabled", or "unknown" where nothing has. Its management node compares it
-# with what it knows and records it again when they differ.
-emit_data_root_provider_layer() {
-    local dir="${HOST_REPORT_DATA_ROOT_DIR:-/etc/joinery/data-root}" v
-    v="$(awk -F= '$1 == "layer" { print $2; exit }' "$dir/provider_layer" 2>/dev/null)"
-    case "$v" in enabled|disabled) printf '"%s"' "$v" ;; *) printf '"unknown"' ;; esac
 }
 
 # A data root stopped by hand (joinery_data_root.sh stop; reviewer2 B17 D2):
@@ -2534,7 +2525,6 @@ printf '"root_ssh":%s,' "$(emit_root_ssh)"
 printf '"disk":%s,' "$(emit_disk)"
 printf '"disk_pool":%s,' "$(emit_disk_pool)"
 printf '"data_root_encryption":%s,' "$(emit_data_root_encryption)"
-printf '"data_root_provider_layer":%s,' "$(emit_data_root_provider_layer)"
 printf '"data_root_script":%s,' "$(emit_data_root_script)"
 printf '"data_root_stopped":%s,' "$(emit_data_root_stopped)"
 printf '"memory":%s,' "$(emit_memory)"

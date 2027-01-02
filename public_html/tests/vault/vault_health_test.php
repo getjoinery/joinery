@@ -513,24 +513,6 @@ check(strpos(DataRootStatus::TPM2_TEXT, 'whoever boots it as it is gets its data
 	'what a chip protects, and what it does not, is said where the choice is offered (B43)');
 unlink($tmp);
 check(DataRootStatus::read('/nonexistent/data-root.status') === null, 'no status file (no data root, or a container): null');
-harness_set_setting_mem('data_root_encryption_offered', '0');
-$offer = DataRootStatus::encrypt_offer(array('backing' => 'file', 'encrypted' => '0'));
-check(!$offer['offered'] && !$offer['ready'], 'encrypting is not offered while data_root_encryption_offered is off');
-harness_set_setting_mem('data_root_encryption_offered', '1');
-$offer = DataRootStatus::encrypt_offer(array('backing' => 'file', 'encrypted' => '0'));
-check($offer['offered'] && ($offer['ready'] === ($offer['reasons'] === array())), 'on: offered, ready exactly when nothing is missing', implode(' | ', $offer['reasons']));
-$offer = DataRootStatus::encrypt_offer(array('backing' => 'luks-file', 'encrypted' => '1'));
-check(!$offer['offered'], 'on, but encrypted already: not offered');
-// One layer is the rule (E2, B114): its management node records the provider's own encryption in the status file.
-$offer = DataRootStatus::encrypt_offer(array('backing' => 'file', 'encrypted' => '0', 'provider_layer' => 'enabled'));
-$pl = array_values(array_filter($offer['reasons'], function ($r) { return strpos($r, 'provider already encrypts its disk') !== false; }));
-check($offer['offered'] && !$offer['ready'] && count($pl) === 1 && strpos($pl[0], 'Copy the site onto a new server') !== false,
-	'the provider\'s layer on: offered but not ready, saying to copy the site onto a new server instead', implode(' | ', $offer['reasons']));
-foreach (array('disabled', 'unknown') as $v) {
-	$offer = DataRootStatus::encrypt_offer(array('backing' => 'file', 'encrypted' => '0', 'provider_layer' => $v));
-	check(strpos(implode(' ', $offer['reasons']), 'provider already encrypts') === false, "the provider's layer {$v}: no such reason");
-}
-harness_set_setting_mem('data_root_encryption_offered', '0');
 
 harness_finish();
 ?>

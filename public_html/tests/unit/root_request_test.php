@@ -24,6 +24,7 @@
  * @version 1.15 - the stand-in site is harness_owned_scratch_dir(): under cache/, which the web user owns on a real
  *                site, the runner's tree check rightly runs nothing
  * @version 1.14 - removing a plugin takes the copy kept when it was replaced
+ * @version 1.14 - sixteen kinds: data_root_encrypt is gone, and nothing root does for a site encrypts a data root
  * @version 1.13 - seventeen kinds: remove_theme, a deleted theme's files, on the checks a plugin's removal asks and
  *                never the active theme or the applied look; a name ending in a line break is no name
  * @version 1.12 - install_extension.php runs no database half as root, signed package or not
@@ -226,7 +227,7 @@ check(strpos($installer, "'unsigned_package_installed'") !== false
 // this server's data root to the site's own recovery key, which its backups
 // already trust, or republishes the signed release the site runs. If that
 // stops being true, this is the check that should stop it.
-check(count(RootRequest::KINDS) === 17, 'there are seventeen kinds', implode(', ', RootRequest::KINDS));
+check(count(RootRequest::KINDS) === 16, 'there are sixteen kinds', implode(', ', RootRequest::KINDS));
 $dispatcher = (string)file_get_contents(PathHelper::getIncludePath('utils/root_request.php'));
 $publish_case = substr($dispatcher, (int)strpos($dispatcher, "case 'publish_upgrade':"), 2800);
 check(strpos($publish_case, 'if (DeploymentHelper::mayMintReleaseVersion()) {') !== false
@@ -244,15 +245,15 @@ check(!in_array(false, $asked, true) && $asked === array_values(array_unique($as
 	'the publisher is a plugin\'s file: root starts it only out of the copy this site\'s release holds', json_encode($asked));
 check(!in_array('reconcile_composer', RootRequest::KINDS, true), 'no reconcile_composer: a plugin ships its own vendor/ (plugin_own_vendor)');
 
+// A data root is encrypted with the install or never: whoever has broken into
+// a site may write this queue, and must not be able to ask for it.
+check(!in_array('data_root_encrypt', RootRequest::KINDS, true) && strpos($dispatcher, "case 'data_root_encrypt'") === false
+	&& preg_match("/joinery_data_root\\.sh'\\)[^;]*' encrypt/", $dispatcher) === 0 && strpos($dispatcher, "' encrypt'") === false,
+	'no kind encrypts this server\'s data root');
+
 // B43: the TPM2 choice. The queue is the web user's to write, so only the
-// stricter way is read from a request: data_root_encrypt's tpm2 'off' (and
-// nothing looser than an exact 'off'), and data_root_tpm2_off. No kind lets
-// the chip open the data root again; that is root's own command.
-$encrypt_case = substr($dispatcher, strpos($dispatcher, "case 'data_root_encrypt'"));
-$encrypt_case = substr($encrypt_case, 0, strpos($encrypt_case, "\n}\n"));
-check(strpos($encrypt_case, "\$no_tpm2 = ((\$args['tpm2'] ?? null) === 'off') ? ' --no-tpm2' : '';") !== false
-	&& strpos($encrypt_case, "' encrypt' . \$no_tpm2 . ' 2>&1 </dev/null'") !== false,
-	'data_root_encrypt passes --no-tpm2 for exactly tpm2 \'off\' and reads nothing else from the request');
+// stricter way can be asked for (data_root_tpm2_off). No kind lets the chip
+// open the data root again; that is root's own command.
 $tpm2_case = substr($dispatcher, strpos($dispatcher, "case 'data_root_tpm2_off'"));
 $tpm2_case = substr($tpm2_case, 0, strpos($tpm2_case, "\tcase '", 5));
 check(strpos($tpm2_case, "' tpm2 off'") !== false && strpos($tpm2_case, '$args') === false

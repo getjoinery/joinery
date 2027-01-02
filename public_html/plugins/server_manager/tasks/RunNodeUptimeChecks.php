@@ -322,8 +322,8 @@ class RunNodeUptimeChecks implements ScheduledTaskInterface {
 	 * mgn_last_host_report_time is older than the same window. Two words, two
 	 * jobs, one loop; the count returned is jobs of both kinds.
 	 *
-	 * A machine whose last report says its data root is being encrypted,
-	 * decrypted or re-keyed is asked for its report every
+	 * A machine whose last report says its data root is being decrypted
+	 * or re-keyed is asked for its report every
 	 * DATA_ROOT_RUN_REFRESH_SECONDS instead: the run ends on its own, hours
 	 * later, and its end is what calls for the enrolment (DataRootEscrowSync)
 	 * and changes what the node page offers (B62). A machine this plane asked
@@ -392,7 +392,7 @@ class RunNodeUptimeChecks implements ScheduledTaskInterface {
 		return $queued;
 	}
 
-	/** Its last host report says an encryption, its undo or a re-key is running on its data root. */
+	/** Its last host report says a decryption or a re-key is running on its data root. */
 	public static function data_root_run_under_way($node): bool {
 		return DataRootEscrowSync::run_under_way($node);
 	}

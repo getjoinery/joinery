@@ -40,6 +40,7 @@
  * is one string. Those kinds are read as they always were (the alarm), so they
  * alarm no more than before; everything else goes on the review list.
  *
+ * @version 1.7 - data_root_encrypt and data_root_provider_layer, which no job carries, are gone from them
  * @version 1.6 - build_own_agent joins the job types that explain a change
  * @version 1.5 - disable_root_login is no longer a word (specs/remove_emergency_root_access.md)
  * @version 1.4 - update_database joins the job types that explain a change
@@ -103,8 +104,8 @@ class NeverDoCheck {
 		'apply_update', 'update_database', 'agent_converge', 'host_converge', 'run_installer', 'run_plugin_installers',
 		'install_security_updates', 'refresh_site_containers', 'recreate_site', 'site_install', 'site_create',
 		'copy_import', 'copy_restore', 'copy_stage', 'move_to_plane', 'fleet_enroll', 'take_node_id',
-		'data_root_encrypt', 'data_root_decrypt', 'data_root_enrol', 'data_root_migrate', 'data_root_rekey',
-		'data_root_provider_layer', 'data_root_recipient',
+		'data_root_decrypt', 'data_root_enrol', 'data_root_migrate', 'data_root_rekey',
+		'data_root_recipient',
 		'decommission_site', 'decommission_moved_site', 'decommission_held_site',
 		'provision_certificate', 'remove_site_certificate', 'site_certificate_stage',
 		'outbound_limits', 'site_limits', 'hold_container', 'restart_container', 'restart_unit',

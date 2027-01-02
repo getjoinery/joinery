@@ -313,9 +313,8 @@ $escrow_row->set('dre_mgn_managed_node_id', (int)$dock_host->key);
 $tier_why = '';
 EscrowTier2::context($escrow_row, $tier_why);
 check(strpos($tier_why, 'no server of ours is recorded') === false, 'escrow Tier 2 finds the host\'s server', $tier_why);
-DataRootEncryptionOffer::forget_layers();
-check(DataRootEncryptionOffer::provider_layer($dock_host) === 'enabled', 'the host\'s provider layer is read from that record',
-	DataRootEncryptionOffer::provider_layer($dock_host));
+check(DataRootLayers::provider_layer($dock_host) === 'enabled', 'the host\'s provider layer is read from that record',
+	DataRootLayers::provider_layer($dock_host));
 $adopt_why = implode(' ', CloudServerAdoption::refusals($dock_host));
 check(strpos($adopt_why, 'on record with the site it was made for') !== false, 'and it is not offered adoption', $adopt_why);
 // A removed site record is no live record of the machine, but still names

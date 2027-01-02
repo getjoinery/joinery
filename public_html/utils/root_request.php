@@ -24,6 +24,7 @@
  * Exit 0 = done. Anything else is recorded against the request and shown to
  * whoever submitted it.
  *
+ * @version 1.22 - data_root_encrypt is gone: a data root is encrypted with the install or never
  * @version 1.21 - publish_upgrade starts the publisher only from the copy of the server manager this site's release holds
  * @version 1.20 - set_receives_upgrades refuses to write a fork mark where a fork may not be made
  *                 (AbstractExtensionManager::forkRefusal, specs/republish_checks_packages_first.md D5)
@@ -522,53 +523,26 @@ switch ($kind) {
 		exit((int)$code);
 	}
 
-	case 'data_root_encrypt':
 	case 'data_root_reseal': {
-		// This server's data root, sealed to this site's own proven recovery
-		// key (specs/hosted_data_promise_disk_encryption.md WP4, D2). Nothing
-		// in the request is used: the status is root's own file, the key is
+		// This server's encrypted data root, its break-glass copy sealed to
+		// this site's own proven recovery key
+		// (specs/hosted_data_promise_disk_encryption.md WP4, D2). Nothing in
+		// the request is used: the status is root's own file, the key is
 		// the site's, and every condition is checked again here.
 		$st = DataRootStatus::read();
 		if (!BackupRecoveryKey::is_ready()) {
 			fwrite(STDERR, "root_request: $kind refused: this site's recovery key is not set up and proven\n");
 			exit(1);
 		}
-		if ($kind === 'data_root_encrypt') {
-			$offer = DataRootStatus::encrypt_offer($st);
-			if (!$offer['ready']) {
-				fwrite(STDERR, "root_request: data_root_encrypt refused: " . ($offer['offered'] ? implode(' ', $offer['reasons'])
-					: 'encrypting the data root is not offered on this site, or it has none, or it is encrypted already') . "\n");
-				exit(1);
-			}
-		} elseif (!DataRootStatus::encrypted($st)) {
+		if (!DataRootStatus::encrypted($st)) {
 			fwrite(STDERR, "root_request: data_root_reseal refused: this server's data root is not encrypted\n");
 			exit(1);
 		}
 		$tool = escapeshellarg(PathHelper::getSiteRoot() . '/maintenance_scripts/install_tools/joinery_data_root.sh');
 		passthru('bash ' . $tool . ' recipient --set-by=site ' . escapeshellarg(base64_encode(BackupRecoveryKey::public_key())), $code);
-		if ((int)$code !== 0 || $kind === 'data_root_reseal') {
-			if ((int)$code === 0) {
-				echo "the data root's next tick seals the break-glass copy to this site's recovery key, within a minute\n";
-			}
-			exit((int)$code);
+		if ((int)$code === 0) {
+			echo "the data root's next tick seals the break-glass copy to this site's recovery key, within a minute\n";
 		}
-		// The start stops everything that keeps a file on the data root, and
-		// this request's transcript is one: logs/ is a bind on it. Held open
-		// here, it keeps the filesystem mounted and the start refuses. So
-		// this process lets go of it for the start and adds what the start
-		// said once it is over.
-		$transcript = RootState::requestLogDir($site_root) . '/' . $request_id . '.log';
-		ini_set('display_errors', '0');
-		fflush(STDOUT);
-		fclose(STDOUT);
-		fclose(STDERR);
-		$said = array();
-		// The one argument read from the request, and only the stricter way:
-		// with 'off' the TPM2 chip never opens the data root (B43). Anything
-		// else leaves the script's default, as a request with no arguments did.
-		$no_tpm2 = (($args['tpm2'] ?? null) === 'off') ? ' --no-tpm2' : '';
-		exec('bash ' . $tool . ' encrypt' . $no_tpm2 . ' 2>&1 </dev/null', $said, $code);
-		file_put_contents($transcript, implode("\n", $said) . "\n", FILE_APPEND);
 		exit((int)$code);
 	}
 }
